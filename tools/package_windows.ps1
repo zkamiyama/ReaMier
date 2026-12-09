@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Unlicense
+#Requires -Version 7.0
 [CmdletBinding()]
-param([string]$BuildDirectory = 'build', [Parameter(Mandatory=$true)][string]$DependencyRoot)
+param([string]$BuildDirectory = 'build', [Parameter(Mandatory=$true)][string]$DependencyRoot,
+      [string]$Python = 'python')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $BuildDirectory = [IO.Path]::GetFullPath($BuildDirectory)
@@ -21,33 +23,34 @@ foreach ($Directory in @('lib/mlt', 'share/mlt')) {
 }
 Copy-Item -LiteralPath (Join-Path $Runtime 'dependency-manifest.json') -Destination $Destination -Force
 
-# Ship the exact upstream source archives together with the pinned vcpkg ports
-# and MLT source. The ports retain every applied patch and the build recipe.
+# Refuse a missing source bundle even if all binary build/tests passed. The
+# collector's allowlist excludes unrelated NASM/MSYS/tool binary downloads.
+$SourceTool = Join-Path $PSScriptRoot 'dependency_sources.py'
+$SourceBundle = Join-Path $DependencyRoot 'dependency-sources'
+& $Python $SourceTool verify --bundle $SourceBundle --runtime-manifest (Join-Path $Runtime 'dependency-manifest.json')
+if ($LASTEXITCODE -ne 0) { throw 'Corresponding dependency sources are incomplete or do not match the runtime.' }
 $Sources = Join-Path $Package 'DependencySources'
-$Archives = Join-Path $Sources 'downloads'
-New-Item -ItemType Directory -Force -Path $Archives | Out-Null
-Get-ChildItem -LiteralPath (Join-Path $DependencyRoot 'vcpkg/downloads') -File |
-    Where-Object { $_.Name -match '\.(tar\.(gz|bz2|xz|zst)|tgz|zip|7z)$' } |
-    Copy-Item -Destination $Archives -Force
-foreach ($Repository in @('vcpkg', 'mlt')) {
-    $Source = Join-Path $DependencyRoot $Repository
-    & git -C $Source archive --format=tar.gz "--output=$(Join-Path $Sources "$Repository-source.tar.gz")" HEAD
-    if ($LASTEXITCODE -ne 0) { throw "Cannot archive corresponding $Repository source." }
-}
+if (Test-Path -LiteralPath $Sources) { Remove-Item -LiteralPath $Sources -Recurse -Force }
+Copy-Item -LiteralPath $SourceBundle -Destination $Sources -Recurse
 $Instructions = @'
 ReaMier dependency sources
 =========================
 The dependency-manifest.json in UserPlugins/ReaMier/runtime records exact revisions,
 compiler information and FFmpeg configuration. Extract vcpkg-source.tar.gz and
 mlt-source.tar.gz into separate source directories. downloads/ contains the source
-archives consumed by the pinned ports. The vcpkg ports include their applied patches.
+archives for dirent, dlfcn-win32, ffmpeg, libiconv, pthreads and zlib. Each archive's
+SHA512 matches the included pinned port recipe. source-manifest.json records the
+SHA256, size, version, source URLs and recipe hashes; the runtime manifest binds it.
+The vcpkg source contains the patches applied by these ports.
 
-Rebuild with the matching ReaMier source tools/build_mlt_windows.ps1 and
-cmake/mlt-runtime. The script also fetches the recorded commits, verifies pins and
+recipe/ contains the matching tools/build_mlt_windows.ps1, source collector and
+cmake/mlt-runtime manifest/triplet. The script fetches the recorded commits, verifies pins and
 uses MSVC with /MD. Place the included downloads in the vcpkg downloads directory
 to reuse them. You can replace the dynamic libraries in UserPlugins/ReaMier/runtime
 with ABI-compatible modified builds; ReaMier does not verify their signatures or
 hashes before loading. All third-party notices remain applicable to those libraries.
 '@
 $Instructions | Set-Content -LiteralPath (Join-Path $Sources 'README.txt') -Encoding utf8
+& $Python $SourceTool verify --bundle $Sources --runtime-manifest (Join-Path $Destination 'dependency-manifest.json')
+if ($LASTEXITCODE -ne 0) { throw 'Packaged corresponding-source verification failed.' }
 Write-Host "Development package staged at $Package"

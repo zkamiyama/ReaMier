@@ -38,7 +38,7 @@ Scene scene_for(const std::filesystem::path& root) {
     Scene scene;
     scene.width = scene.height = 16;
     scene.frame_rate = Rational(25);
-    for (const auto* name : {"red", "blue", "white", "half-white", "clear", "sequence", "landscape", "mutable", "broken", "ntsc"}) {
+    for (const auto* name : {"red", "blue", "white", "half-white", "clear", "sequence", "landscape", "mutable", "broken", "ntsc", "still"}) {
         MediaAsset asset;
         asset.id = name; asset.path = (root / (std::string(name) + ".mkv")).string();
         asset.width = 16; asset.height = std::string(name) == "landscape" ? 8 : 16;
@@ -47,6 +47,10 @@ Scene scene_for(const std::filesystem::path& root) {
         if (std::string(name) == "ntsc") {
             asset.frame_rate = Rational(30000, 1001);
             asset.logical_extent = TimeRange{0, Time(8 * 1001, 30000)};
+        }
+        if (std::string(name) == "still") {
+            asset.is_still_image = true;
+            asset.logical_extent = TimeRange{0, Time(1, 25)};
         }
         scene.media.push_back(asset);
     }
@@ -120,6 +124,53 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
     solid(renderer.render_frame(ntsc, 4), {0, 0, 255, 255}, "exact fractional mixed output frame rate");
 }
 
+void leading_hold_tests(Renderer& renderer, const std::filesystem::path& root) {
+    auto scene = scene_for(root);
+    auto& asset = scene.media[5]; // Six distinct decoded frames.
+    asset.normalization_start = Time(1, 2);
+    asset.logical_extent = TimeRange{Time(1, 2), Time(1, 2) + Time(6, 25)};
+    scene.tracks[0].clips = {clip("delayed-video", "sequence")};
+    solid(renderer.render(scene, 0), {0, 0, 0, 0}, "leading hold is opt-in");
+    asset.hold_first_frame_before_start = true;
+    solid(renderer.render(scene, 0), {255, 0, 0, 255}, "native leading hold starts at source zero");
+    solid(renderer.render(scene, Time(499, 1000)), {255, 0, 0, 255}, "native leading hold before first PTS");
+    solid(renderer.render(scene, Time(1, 2)), {255, 0, 0, 255}, "first PTS boundary keeps frame zero");
+    solid(renderer.render(scene, Time(1, 2) + Time(1, 25)), {0, 255, 0, 255},
+          "leading hold does not shift later frame times");
+    scene.tracks[0].clips[0].mapping.source_origin = Time(-1, 1000);
+    solid(renderer.render(scene, 0), {0, 0, 0, 0}, "negative original source time remains transparent");
+    scene.tracks[0].clips[0].mapping.source_origin = Time(0);
+    solid(renderer.render(scene, asset.logical_extent->end), {0, 0, 0, 0},
+          "leading hold does not extend the logical video end");
+}
+
+void trailing_hold_tests(Renderer& renderer, const std::filesystem::path& root) {
+    auto scene = scene_for(root);
+    auto& asset = scene.media[5]; // Last stored frame is cyan.
+    asset.normalization_start = Time(1, 2);
+    asset.logical_extent = TimeRange{Time(1, 2), Time(1, 2) + Time(6, 25)};
+    asset.normalized_frame_count = 6;
+    scene.tracks[0].clips = {clip("video-with-audio-tail", "sequence")};
+    solid(renderer.render(scene, asset.logical_extent->end), {0, 0, 0, 0}, "trailing hold is opt-in");
+    asset.hold_first_frame_before_start = true;
+    asset.hold_last_frame_until = Time(9, 10);
+    solid(renderer.render(scene, 0), {255, 0, 0, 255}, "trailing hold preserves the leading hold");
+    solid(renderer.render(scene, Time(1, 2) + Time(1, 25)), {0, 255, 0, 255},
+          "trailing hold does not shift presentation frame times");
+    solid(renderer.render(scene, asset.logical_extent->end), {0, 255, 255, 255},
+          "trailing hold starts at the exact logical video end");
+    solid(renderer.render(scene, Time(899, 1000)), {0, 255, 255, 255},
+          "trailing hold uses the final stored frame until the original source end");
+    solid(renderer.render(scene, Time(9, 10)), {0, 0, 0, 0}, "original source end is exclusive");
+    solid(renderer.render(scene, Time(19, 20)), {0, 0, 0, 0}, "source time after finite hold remains transparent");
+    scene.tracks[0].clips[0].mapping.source_origin = Time(-1, 1000);
+    solid(renderer.render(scene, 0), {0, 0, 0, 0}, "both holds leave negative source time transparent");
+    scene.tracks[0].clips[0].mapping.source_origin = 0;
+    asset.normalized_frame_count = 0;
+    expect_error(renderer, scene, RenderErrorCode::invalid_scene,
+                 "finite trailing hold requires an explicit stored frame count");
+}
+
 void composition_tests(Renderer& renderer, const std::filesystem::path& root) {
     auto scene = scene_for(root);
     auto red = clip("red-clip", "red", 0, 1, 1);
@@ -157,6 +208,27 @@ void composition_tests(Renderer& renderer, const std::filesystem::path& root) {
     scene.tracks[0].enabled = true;
     scene.tracks[1].solo = true;
     solid(renderer.render(scene, Time(3, 25)), {255, 0, 0, 255}, "Video solo controls Video layers");
+}
+
+void still_image_tests(Renderer& renderer, const std::filesystem::path& root) {
+    auto scene = scene_for(root);
+    scene.media.back().hold_last_frame_until = Time(1, 2);
+    scene.media.back().normalized_frame_count = 1;
+    scene.tracks[0].clips = {clip("still-clip", "still", Time(1), Time(4))};
+    auto& image = scene.tracks[0].clips[0];
+    image.mapping.source_origin = Time(99);
+    image.mapping.rate = Rational(3);
+    solid(renderer.render(scene, Time(2)), {128, 0, 0, 128},
+          "real normalized PNG alpha remains visible beyond one second and ignores video offsets");
+    solid(renderer.render(scene, Time(399, 100)), {128, 0, 0, 128}, "still holds until the Clip end");
+    solid(renderer.render(scene, Time(4)), {0, 0, 0, 0}, "still obeys the half-open Clip range");
+    image.fade_in = TimeRange{Time(1), Time(3)};
+    solid(renderer.render(scene, Time(2)), {64, 0, 0, 64}, "still fades use project time");
+    scene.media.back().is_still_image = false;
+    image.mapping.source_origin = Time(0);
+    image.mapping.rate = Rational(1);
+    solid(renderer.render(scene, Time(2)), {0, 0, 0, 0},
+          "one-frame video retains its finite logical extent");
 }
 
 void effect_tests(Renderer& renderer, const std::filesystem::path& root) {
@@ -227,6 +299,89 @@ void lifetime_and_failure_tests(Renderer& renderer, const std::filesystem::path&
     const auto concurrent_result = concurrent.get();
     solid(concurrent_result, {0, 0, 255, 255}, "second serialized renderer produced the correct owned image");
 }
+
+void bounded_resource_tests(const std::filesystem::path& root) {
+    Renderer renderer;
+    auto scene = scene_for(root);
+    for (const auto dimensions : {std::array<int, 2>{4097, 16}, {16, 4097},
+                                  {4096, 2305}, {2305, 4096}}) {
+        scene.width = dimensions[0];
+        scene.height = dimensions[1];
+        expect_error(renderer, scene, RenderErrorCode::invalid_scene,
+                     "oversized canvas fails before allocating surfaces");
+    }
+    scene.width = RendererLimits::max_canvas_dimension;
+    scene.height = 1;
+    auto landscape = renderer.render(scene, 0);
+    require(landscape.width == scene.width && landscape.rgba.size() == 4096 * 4,
+            "canvas edge limit is inclusive");
+    scene.width = 1;
+    scene.height = RendererLimits::max_canvas_dimension;
+    auto portrait = renderer.render(scene, 0);
+    require(portrait.height == scene.height && portrait.rgba.size() == 4096 * 4,
+            "portrait canvas uses the same edge limit");
+    scene = scene_for(root);
+    scene.tracks[0].clips = {clip("resource-clip", "red")};
+    scene.media[0].width = RendererLimits::max_source_dimension + 1;
+    expect_error(renderer, scene, RenderErrorCode::invalid_scene, "oversized source has its own limit");
+    require(renderer.decoder_cache_stats().resident_decoders == 0,
+            "invalid source metadata does not leave an empty cache entry");
+
+    // Distinct real files and asset ids exercise producer destruction and
+    // reopening; alternating known pixels detect stale frames after eviction.
+    scene = scene_for(root);
+    scene.media.clear();
+    const auto count = RendererLimits::max_cached_decoders * 2 + 3;
+    for (std::size_t index = 0; index < count; ++index) {
+        MediaAsset asset;
+        asset.id = "cache-" + std::to_string(index);
+        const auto path = root / (asset.id + ".mkv");
+        std::filesystem::copy_file(root / (index % 2 ? "blue.mkv" : "red.mkv"), path);
+        asset.path = path.u8string();
+        asset.width = asset.height = 16;
+        asset.frame_rate = Rational(25);
+        scene.media.push_back(asset);
+    }
+    auto render_asset = [&](std::size_t index) {
+        scene.tracks[0].clips = {clip("resource-clip", scene.media[index].id)};
+        auto frame = renderer.render(scene, 0);
+        const Color expected = index % 2 ? Color{0, 0, 255, 255} : Color{255, 0, 0, 255};
+        pixel(frame, 8, 8, expected, "bounded cache decodes the selected real source");
+        const auto stats = renderer.decoder_cache_stats();
+        require(stats.resident_decoders <= RendererLimits::max_cached_decoders,
+                "resident producer count never exceeds its bound");
+        require(stats.resident_source_pixels <= RendererLimits::max_cached_source_pixels,
+                "resident source pixel count never exceeds its bound");
+        return frame;
+    };
+    Frame owned;
+    for (std::size_t index = 0; index < RendererLimits::max_cached_decoders; ++index)
+        owned = render_asset(index);
+    auto stats = renderer.decoder_cache_stats();
+    require(stats.resident_decoders == RendererLimits::max_cached_decoders
+                && stats.opened_decoders == RendererLimits::max_cached_decoders
+                && stats.evicted_decoders == 0,
+            "cache fills without early eviction");
+    render_asset(0); // Refresh the earliest entry, making entry 1 the LRU.
+    render_asset(RendererLimits::max_cached_decoders);
+    stats = renderer.decoder_cache_stats();
+    require(stats.opened_decoders == RendererLimits::max_cached_decoders + 1
+                && stats.evicted_decoders == 1,
+            "one extra source evicts exactly one producer");
+    render_asset(0);
+    require(renderer.decoder_cache_stats().opened_decoders == stats.opened_decoders,
+            "recently used producer survives eviction");
+    render_asset(1);
+    require(renderer.decoder_cache_stats().opened_decoders == stats.opened_decoders + 1,
+            "least recently used producer is reopened on demand");
+    for (std::size_t index = RendererLimits::max_cached_decoders + 1; index < count; ++index)
+        render_asset(index);
+    renderer.clear_cache();
+    require(renderer.decoder_cache_stats().resident_decoders == 0
+                && renderer.decoder_cache_stats().resident_source_pixels == 0,
+            "explicit cache clearing releases all retained producers and their budget");
+    pixel(owned, 8, 8, {0, 0, 255, 255}, "owned frame survives producer eviction and cache clearing");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -235,9 +390,13 @@ int main(int argc, char** argv) {
         const std::filesystem::path root(argv[1]);
         Renderer renderer;
         time_and_decode_tests(renderer, root);
+        leading_hold_tests(renderer, root);
+        trailing_hold_tests(renderer, root);
         composition_tests(renderer, root);
+        still_image_tests(renderer, root);
         effect_tests(renderer, root);
         lifetime_and_failure_tests(renderer, root);
+        bounded_resource_tests(root);
         std::cout << "Renderer pixel/lifetime checks passed: " << checks << '\n';
         return 0;
     } catch (const std::exception& error) {

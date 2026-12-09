@@ -3,6 +3,8 @@
 # This is free and unencumbered software released into the public domain.
 
 from pathlib import Path
+import importlib.util
+import json
 import shutil
 import subprocess
 import sys
@@ -35,6 +37,23 @@ def main():
                             ("half-white", (255, 255, 255, 128)), ("clear", (120, 70, 20, 0))]:
             encode(root, name, [color] * 25)
         encode(root, "landscape", [colors[0]] * 25, 16, 8)
+        still_raw = root / "still.rgba"
+        still_raw.write_bytes(bytes((255, 0, 0, 128)) * 256)
+        still = root / "still.png"
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgba",
+            "-video_size", "16x16", "-i", str(still_raw), "-frames:v", "1",
+            "-c:v", "png", "-pix_fmt", "rgba", str(still),
+        ], check=True, timeout=30)
+        script = Path(__file__).resolve().parents[2] / "tools" / "normalize_media.py"
+        spec = importlib.util.spec_from_file_location("normalize_media", script)
+        normalizer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(normalizer)
+        manifest_path = normalizer.normalize(still, root / "prepared", "25")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not manifest["is_still_image"] or manifest["normalized_frame_count"] != 1:
+            raise AssertionError("PNG preparation did not preserve explicit still-image semantics")
+        shutil.copyfile(manifest_path.parent / manifest["output_file"], root / "still.mkv")
         shutil.copyfile(root / "red.mkv", root / "mutable.mkv")
         (root / "broken.mkv").write_bytes(b"This is not video")
         return subprocess.run([sys.argv[1], str(root)], check=False, timeout=90).returncode

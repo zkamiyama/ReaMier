@@ -18,7 +18,7 @@ struct SampledParameter {
     std::string effect_id;
     std::string parameter_id;
     std::int64_t first_frame = 0;
-    std::vector<double> values;
+    std::shared_ptr<const std::vector<double>> values;
 };
 
 struct PreparedProject {

@@ -3,6 +3,7 @@ name: Build and test
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -83,6 +84,8 @@ jobs:
             ${{ runner.temp }}/reamier-deps/binary-cache
             ${{ runner.temp }}/reamier-deps/vcpkg/downloads
           key: msvc-v143-mlt-${{ hashFiles('tools/build_mlt_windows.ps1', 'cmake/mlt-runtime/**') }}
+          restore-keys: |
+            msvc-v143-mlt-
       - name: Build pinned MLT and FFmpeg with MSVC
         shell: pwsh
         run: ./tools/build_mlt_windows.ps1 -BuildRoot "$env:RUNNER_TEMP/reamier-deps" -Jobs 4
@@ -109,3 +112,27 @@ jobs:
             build/test-results.xml
             ${{ runner.temp }}/reamier-deps/mlt-build/CMakeFiles/CMakeConfigureLog.yaml
             ${{ runner.temp }}/reamier-deps/mlt-runtime/dependency-manifest.json
+
+  draft-release:
+    name: Draft release from tested artifacts
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows-core, windows-full]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: ReaMier-*-development
+          path: artifacts
+      - name: Archive tested packages and source
+        run: |
+          python3 tools/archive_release.py --artifacts artifacts --output release
+          git archive --format=tar.gz --output=release/ReaMier-source.tar.gz HEAD
+          sha256sum release/*.zip release/*.tar.gz > release/SHA256SUMS.txt
+      - name: Create a draft for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh release create "$RELEASE_TAG" release/* --verify-tag --draft --title "ReaMier $RELEASE_TAG" --notes-file docs/release-notes.md

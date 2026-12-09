@@ -16,6 +16,13 @@ def main():
         root = Path(directory)
         encode(root, "red", [(255, 0, 0, 255)] * 25)
         encode(root, "blue", [(0, 0, 255, 255)] * 25)
+        subprocess.run(["ffmpeg", "-v", "error", "-itsoffset", "0.5", "-i", str(root / "red.mkv"),
+                        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-map", "0:v:0", "-map", "1:a:0",
+                        "-c:v", "copy", "-c:a", "pcm_s16le", "-t", "2", str(root / "audio-tail.mkv")],
+                       check=True, timeout=30)
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(root / "red.mkv"),
+                        "-frames:v", "1", "-c:v", "png", "-pix_fmt", "rgba", str(root / "still.png")],
+                       check=True, timeout=30)
         (root / "slow_normalizer.py").write_text(
             "from pathlib import Path\nimport sys,time\n"
             "cache=Path(sys.argv[2]); cache.mkdir(parents=True,exist_ok=True)\n"

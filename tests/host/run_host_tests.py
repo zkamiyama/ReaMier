@@ -8,6 +8,7 @@ REAPER nor changes its licensing/evaluation state. No GUI interaction is claimed
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,52 @@ import subprocess
 import sys
 import uuid
 import wave
+
+
+RUNTIME_DIRECTORIES = ("bin", "lib/mlt", "share/mlt", "licenses")
+RUNTIME_MANIFEST = "dependency-manifest.json"
+
+
+def default_runtime() -> Path | None:
+    value = os.environ.get("REAMIER_RUNTIME_PREFIX")
+    return Path(value) if value else None
+
+
+def validate_runtime(runtime: Path | None, required: bool = False) -> Path | None:
+    if runtime is None:
+        if required:
+            raise ValueError("Windows extension tests require --runtime or REAMIER_RUNTIME_PREFIX")
+        return None
+    runtime = runtime.resolve()
+    for relative in RUNTIME_DIRECTORIES:
+        if not (runtime / relative).is_dir():
+            raise ValueError(f"Runtime directory is missing: {runtime / relative}")
+    if not (runtime / RUNTIME_MANIFEST).is_file():
+        raise ValueError(f"Runtime manifest is missing: {runtime / RUNTIME_MANIFEST}")
+    return runtime
+
+
+def runtime_environment(environment: dict[str, str], runtime: Path | None) -> dict[str, str]:
+    environment = environment.copy()
+    if runtime:
+        environment["PATH"] = str(runtime / "bin") + os.pathsep + environment.get("PATH", "")
+        environment["MLT_REPOSITORY"] = str(runtime / "lib/mlt")
+        environment["MLT_DATA"] = str(runtime / "share/mlt")
+        environment["MLT_ROOT"] = str(runtime)
+    return environment
+
+
+def media_tool(name: str, runtime: Path | None, explicit: Path | None = None) -> str:
+    suffix = ".exe" if sys.platform == "win32" else ""
+    candidate = explicit or (runtime / "bin" / (name + suffix) if runtime else None)
+    if candidate:
+        if not candidate.is_file():
+            raise ValueError(f"Media tool is missing: {candidate}")
+        return str(candidate.resolve())
+    found = shutil.which(name)
+    if not found:
+        raise ValueError(f"{name} must be on PATH or selected with --runtime/--{name}")
+    return found
 
 
 def copy_artifact(source: Path, destination: Path) -> None:
@@ -27,11 +74,27 @@ def copy_artifact(source: Path, destination: Path) -> None:
         shutil.copy2(source, destination)
 
 
+def stage_runtime(source: Path | None, destination: Path) -> Path | None:
+    if source is None:
+        return None
+    destination = destination.resolve()
+    if source.resolve() == destination:
+        return destination
+    for relative in RUNTIME_DIRECTORIES:
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copy_artifact(source / relative, target)
+    shutil.copy2(source / RUNTIME_MANIFEST, destination / RUNTIME_MANIFEST)
+    return destination
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reaper", type=Path, required=True)
     parser.add_argument("--bridge", type=Path, required=True)
     parser.add_argument("--extension", type=Path)
+    parser.add_argument("--runtime", type=Path, default=default_runtime(),
+                        help="MLT/FFmpeg prefix; defaults to REAMIER_RUNTIME_PREFIX. Required for Windows extension tests.")
     parser.add_argument("--script", type=Path, default=Path(__file__).with_name("parameter_identity.lua"))
     parser.add_argument("--work-dir", type=Path, default=Path("build/host-tests"))
     parser.add_argument("--timeout", type=float, default=120)
@@ -42,6 +105,10 @@ def main() -> int:
             parser.error(f"{label} path does not exist: {path}")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
+    try:
+        args.runtime = validate_runtime(args.runtime, required=sys.platform == "win32" and args.extension is not None)
+    except ValueError as error:
+        parser.error(str(error))
 
     repository = Path(__file__).resolve().parents[2]
     work = args.work_dir.resolve()
@@ -60,6 +127,7 @@ def main() -> int:
     copy_artifact(args.bridge.resolve(), clap_dir / args.bridge.name)
     if args.extension:
         copy_artifact(args.extension.resolve(), plugins / args.extension.name)
+    installed_runtime = stage_runtime(args.runtime, plugins / "ReaMier/runtime")
     shutil.copy2(repository / "tools/normalize_media.py", plugins / "ReaMier/normalize_media.py")
     for effect in (repository / "tools/jsfx").glob("*.jsfx"):
         shutil.copy2(effect, effects / effect.name)
@@ -75,7 +143,7 @@ def main() -> int:
         audio.setsampwidth(2)
         audio.setframerate(48000)
         audio.writeframes(b"\x00\x10" * (48000 * 4))
-    environment = os.environ.copy()
+    environment = runtime_environment(os.environ, installed_runtime)
     environment.pop("CLAP_PATH", None)
     environment["REAMIER_TEST_RUN_ID"] = run_id
     environment["REAMIER_TEST_REPORT"] = str(report_path)
@@ -85,8 +153,14 @@ def main() -> int:
     command = [str(args.reaper.resolve()), "-newinst", "-new", "-nosplash", "-ignoreerrors",
                "-cfgfile", str(ini), str(args.script.resolve())]
     metadata = {"run_id": run_id, "command": command, "resources": str(resources),
+                "bridge_sha256": hashlib.sha256(args.bridge.read_bytes()).hexdigest() if args.bridge.is_file() else None,
+                "extension_sha256": hashlib.sha256(args.extension.read_bytes()).hexdigest() if args.extension and args.extension.is_file() else None,
                 "bridge": str(args.bridge.resolve()),
                 "extension": str(args.extension.resolve()) if args.extension else None,
+                "runtime_source": str(args.runtime) if args.runtime else None,
+                "runtime_installed": str(installed_runtime) if installed_runtime else None,
+                "runtime_manifest_sha256": hashlib.sha256((installed_runtime / RUNTIME_MANIFEST).read_bytes()).hexdigest()
+                    if installed_runtime else None,
                 "clap_discovery": "UserPlugins/FX; CLAP_PATH unset",
                 "ui_interaction_verified": False}
     exit_code = None

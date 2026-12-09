@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Unlicense
+#Requires -Version 7.0
 # Build the pinned MSVC x64 MLT/FFmpeg development and runtime prefix.
 # Run from an x64 VS 2022 developer environment with CMake, Ninja, Git and pwsh.
 # The source-level recipe is verified; a successful native Windows CI run is the
@@ -7,6 +8,7 @@
 param(
     [string]$BuildRoot = (Join-Path $PSScriptRoot '../.deps/windows'),
     [string]$InstallRoot = '',
+    [string]$Python = 'python',
     [ValidateRange(1, 64)][int]$Jobs = 4
 )
 
@@ -24,7 +26,7 @@ if ($BuildRoot -match '\s') { throw 'FFmpeg vcpkg builds require a build path wi
 if (-not $InstallRoot) { $InstallRoot = Join-Path $BuildRoot 'mlt-runtime' }
 $InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
 if ($InstallRoot -match '[\r\n]') { throw 'Install path cannot contain a newline.' }
-foreach ($Tool in @('git', 'cmake', 'ninja', 'cl.exe')) { $null = Get-Command $Tool -ErrorAction Stop }
+foreach ($Tool in @('git', 'cmake', 'ninja', 'cl.exe', $Python)) { $null = Get-Command $Tool -ErrorAction Stop }
 if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
     throw 'Activate the VS 2022 x64 developer environment before running this script.'
 }
@@ -79,7 +81,10 @@ New-Item -ItemType Directory -Force -Path $BinaryCache | Out-Null
 if (-not $env:VCPKG_BINARY_SOURCES) { $env:VCPKG_BINARY_SOURCES = "clear;files,$BinaryCache,readwrite" }
 Invoke-Checked $Vcpkg @(
     'install', "--x-manifest-root=$ManifestRoot", "--x-install-root=$Installed",
-    "--triplet=$Triplet", '--host-triplet=x64-windows', "--overlay-triplets=$OverlayTriplets", '--clean-after-build'
+    "--triplet=$Triplet", '--host-triplet=x64-windows', "--overlay-triplets=$OverlayTriplets",
+    # --clean-after-build also deletes downloaded source archives. Keep them
+    # available for the source bundle and future builds, but discard build trees.
+    '--clean-buildtrees-after-build', '--clean-packages-after-build'
 )
 $DependencyPrefix = Join-Path $Installed $Triplet
 $Pkgconf = Join-Path $Installed 'x64-windows/tools/pkgconf/pkgconf.exe'
@@ -179,7 +184,20 @@ $BuildRecord = [ordered]@{
     upstream_mlt = "https://github.com/mltframework/mlt/tree/$MltRevision"
     upstream_vcpkg = "https://github.com/microsoft/vcpkg/tree/$VcpkgRevision"
 }
-$BuildRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $InstallRoot 'dependency-manifest.json') -Encoding utf8
+$RuntimeManifest = Join-Path $InstallRoot 'dependency-manifest.json'
+$BuildRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $RuntimeManifest -Encoding utf8
+# A binary cache hit need not download any source. Independently collect exactly
+# the six runtime ports using their pinned recipes and upstream SHA512 values.
+$SourceBundle = Join-Path $BuildRoot 'dependency-sources'
+$SourceTool = Join-Path $ProjectRoot 'tools/dependency_sources.py'
+Invoke-Checked $Python @(
+    $SourceTool, 'collect', '--vcpkg-root', $VcpkgSource, '--mlt-root', $MltSource,
+    '--bundle', $SourceBundle, '--runtime-manifest', $RuntimeManifest,
+    '--vcpkg-command', $Vcpkg, '--download-cache', (Join-Path $VcpkgSource 'downloads')
+)
+$BuildRecord['source_manifest_sha256'] = (Get-FileHash -LiteralPath (Join-Path $SourceBundle 'source-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+$BuildRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $RuntimeManifest -Encoding utf8
+Invoke-Checked $Python @($SourceTool, 'verify', '--bundle', $SourceBundle, '--runtime-manifest', $RuntimeManifest)
 if ($env:GITHUB_ENV) {
     foreach ($Name in @('MLT_ROOT', 'MLT_REPOSITORY', 'MLT_DATA', 'MLT_DEPENDENCY_INCLUDE_DIR')) {
         $Value = [Environment]::GetEnvironmentVariable($Name)

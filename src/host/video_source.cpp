@@ -22,13 +22,15 @@ using RegisterFunction = int (*)(const char*, void*);
 NativeFactory native_factory = nullptr;
 RegisterFunction host_register = nullptr;
 
-// Native source loaders are allowed to read until the end of their context.
-// Supplying the project context directly lets such a loader consume the wrapper
-// terminator, Take FX, and even later Items during Undo/Redo or project loading.
-// Present exactly one nested SOURCE, including its closing line, and then EOF.
+// Confine each native loader to its own SOURCE even if it reads until EOF.
+// Never expose the wrapper terminator, Take FX or later Items to that loader.
+// Also drain an incompletely consumed chunk before returning to the host parser.
 class SourceLoadContext final : public ProjectStateContext {
 public:
     explicit SourceLoadContext(ProjectStateContext& parent) : parent_(parent) {}
+    SourceLoadContext(const SourceLoadContext&) = delete;
+    SourceLoadContext& operator=(const SourceLoadContext&) = delete;
+    ~SourceLoadContext() override { finish(); }
 
     void AddLine(const char*, ...) override {} // This context is read-only.
     int GetLine(char* output, int capacity) override {
@@ -132,15 +134,21 @@ public:
     int LoadState(const char* first_line, ProjectStateContext* context) override {
         if (!first_line || !context || !factory_) return -1;
         LineParser parser;
-        if (parser.parse(first_line) || parser.getnumtokens() < 2 ||
+        // REAPER may already have tokenized this line in place before dispatch:
+        // actual Undo/Redo calls expose only "<SOURCE" here. The registered
+        // factory has selected this source type; accept both host forms.
+        if (parser.parse(first_line) || parser.getnumtokens() < 1 ||
             std::strcmp(parser.gettoken_str(0), "<SOURCE") != 0 ||
-            std::strcmp(parser.gettoken_str(1), source_type) != 0) return -1;
+            (parser.getnumtokens() > 1 &&
+             std::strcmp(parser.gettoken_str(1), source_type) != 0)) return -1;
+
+        SourceLoadContext wrapper_context(*context);
 
         bool version_seen = false;
         std::unique_ptr<PCM_source> replacement;
         int skipped_depth = 0;
         char line[65536];
-        while (context->GetLine(line, static_cast<int>(sizeof(line))) == 0) {
+        while (wrapper_context.GetLine(line, static_cast<int>(sizeof(line))) == 0) {
             if (parser.parse(line)) return -1;
             if (parser.getnumtokens() == 0) continue;
             const char* token = parser.gettoken_str(0);
@@ -163,7 +171,7 @@ public:
                     std::strcmp(parser.gettoken_str(1), source_type) == 0) return -1;
                 replacement.reset(factory_(parser.gettoken_str(1)));
                 if (!replacement) return -1;
-                SourceLoadContext nested(*context);
+                SourceLoadContext nested(static_cast<ProjectStateContext&>(wrapper_context));
                 const int loaded = replacement->LoadState(line, &nested);
                 if (!nested.finish() || loaded < 0) return -1;
             } else if (*token == '<') {

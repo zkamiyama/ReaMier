@@ -299,18 +299,22 @@ void nested_state_roundtrip() {
           native_video_source(restored.get()) == previous_native,
           "incomplete state replaced the last good native source");
     MemoryContext unknown;
-    unknown.lines = {"VERSION 1", "<SOURCE UNKNOWN_DECODER", ">", ">"};
+    unknown.lines = {"VERSION 1", "<SOURCE UNKNOWN_DECODER", ">", ">", "<TAKEFX"};
     check(restored->LoadState("<SOURCE REAMIER_VIDEO", &unknown) < 0 &&
           native_video_source(restored.get()) == previous_native,
           "unknown decoder discarded the last good native source");
+    check(unknown.next == unknown.lines.size() - 1,
+          "failed decoder load did not resume at the outer Item field");
     MemoryContext nested_wrapper;
     nested_wrapper.lines = {"VERSION 1", "<SOURCE REAMIER_VIDEO", ">", ">"};
     check(restored->LoadState("<SOURCE REAMIER_VIDEO", &nested_wrapper) < 0,
           "recursive wrapper state was accepted");
     MemoryContext future;
-    future.lines = {"VERSION 2", ">"};
+    future.lines = {"VERSION 2", "<SOURCE MOCK_SECTION", "STARTPOS 3", ">", ">", "<ITEM"};
     check(restored->LoadState("<SOURCE REAMIER_VIDEO", &future) < 0,
           "unsupported state version was accepted");
+    check(future.next == future.lines.size() - 1,
+          "unsupported wrapper version consumed unrelated state or left its chunk unread");
 }
 
 void native_loader_cannot_consume_later_items() {
@@ -330,7 +334,9 @@ void native_loader_cannot_consume_later_items() {
     read.lines.emplace_back(">");
 
     std::unique_ptr<PCM_source> restored(registered_factory->CreateFromType("REAMIER_VIDEO", 0));
-    check(restored->LoadState("<SOURCE REAMIER_VIDEO", &read) == 0,
+    // Actual REAPER Undo/Redo dispatch has already tokenized the header and
+    // passes just its first token, unlike a caller supplying the complete line.
+    check(restored->LoadState("<SOURCE", &read) == 0,
           "EOF-oriented native source could not be loaded");
     const auto* restored_native = static_cast<MockSource*>(native_video_source(restored.get()));
     check(restored_native && restored_native->state == original_state &&

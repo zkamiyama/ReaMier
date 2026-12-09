@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 MODULE_PATH = Path(__file__).resolve().parents[2] / "tools" / "normalize_media.py"
 SPEC = importlib.util.spec_from_file_location("normalize_media", MODULE_PATH)
@@ -83,6 +84,8 @@ class NormalizationTests(unittest.TestCase):
         manifest = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(decode(path.parent / "media.mkv"), pixels * 7)
         self.assertEqual(manifest["original_timing"]["logical_duration_seconds"], "1/4")
+        self.assertFalse(manifest["hold_first_frame_before_start"])
+        self.assertIsNone(manifest["hold_last_frame_until_seconds"])
         self.assertEqual(manifest["stored_duration_seconds"], "7/25")
         self.assertEqual(manifest["alpha_mode"], "straight")
 
@@ -102,9 +105,44 @@ class NormalizationTests(unittest.TestCase):
         timing = manifest["original_timing"]
         self.assertEqual(Fraction(timing["container_epoch_seconds"]), 0)
         self.assertEqual(Fraction(timing["normalization_start_seconds"]), Fraction(8, 25))
+        self.assertTrue(manifest["hold_first_frame_before_start"])
         self.assertEqual(Fraction(timing["logical_duration_seconds"]), Fraction(6, 25))
+        self.assertEqual(Fraction(timing["logical_original_end_seconds"]), Fraction(14, 25))
+        self.assertEqual(Fraction(timing["source_end_seconds"]), 1)
+        self.assertEqual(Fraction(manifest["hold_last_frame_until_seconds"]), 1)
+        self.assertEqual(manifest["normalized_frame_count"], 6)
+        self.assertEqual(timing["source_end_method"], "max_selected_video_end_and_audio_packet_ends_minus_container_epoch")
         self.assertEqual(decode(path.parent / "media.mkv"), raw.read_bytes())
         self.assertEqual(source.read_bytes(), original)
+        # This shifted Matroska reports format.duration=3 even though its
+        # original source coordinates still span one second (PTS 2 through 3).
+        # The derivation must use packet timestamps and subtract epoch once.
+        shifted = self.root / "offset-epoch-two.mkv"
+        run("ffmpeg", "-v", "error", "-copyts", "-itsoffset", "2", "-i", str(source),
+            "-map", "0", "-c", "copy", "-avoid_negative_ts", "disabled", str(shifted))
+        shifted_path = normalizer.normalize(shifted, self.cache, "25")
+        shifted_manifest = json.loads(shifted_path.read_text(encoding="utf-8"))
+        shifted_timing = shifted_manifest["original_timing"]
+        self.assertEqual(Fraction(shifted_timing["container_epoch_seconds"]), 2)
+        self.assertEqual(Fraction(shifted_timing["format_duration_reported_seconds"]), 3)
+        self.assertEqual(Fraction(shifted_timing["normalization_start_seconds"]), Fraction(8, 25))
+        self.assertEqual(Fraction(shifted_timing["logical_original_end_seconds"]), Fraction(14, 25))
+        self.assertEqual(Fraction(shifted_timing["source_end_seconds"]), 1)
+        self.assertEqual(Fraction(shifted_manifest["hold_last_frame_until_seconds"]), 1)
+        audio_end = shifted_timing["audio_presentation_ends"][0]
+        self.assertEqual((audio_end["final_packet_pts"] + audio_end["final_packet_duration"])
+                         * Fraction(audio_end["time_base"]), 3)
+        self.assertEqual(Fraction(audio_end["end_presentation_seconds"]), 3)
+        self.assertEqual(audio_end["method"], "final_audio_packet_pts_plus_duration")
+        self.assertEqual(shifted_manifest["normalized_frame_count"], 6)
+        self.assertEqual(decode(shifted_path.parent / "media.mkv"), raw.read_bytes())
+
+    def test_unknown_final_audio_duration_is_rejected(self):
+        probe = {"streams": [{"index": 1, "time_base": "1/48000"}],
+                 "packets": [{"stream_index": 1, "pts": 0}]}
+        with mock.patch.object(normalizer, "_run", return_value=json.dumps(probe).encode()):
+            with self.assertRaisesRegex(normalizer.NormalizationError, "positive final packet duration"):
+                normalizer.probe_audio_ends(self.root / "unknown-end.mkv", "ffprobe")
 
     def test_unsupported_input_leaves_failed_job_without_ready_asset(self):
         source, _ = self.rgba_fixture()
@@ -146,6 +184,36 @@ class NormalizationTests(unittest.TestCase):
                 self.assertEqual(decode(path.parent / "media.mkv"),
                                  b"".join(bytes((*color, 255)) * 256 for color in expected))
                 self.assertEqual(manifest["normalized_frame_count"], expected_count)
+
+    def test_verified_still_images_are_distinct_from_one_frame_video(self):
+        video, pixels = self.rgba_fixture()
+        png = self.root / "still.png"
+        jpeg = self.root / "still.jpg"
+        run("ffmpeg", "-v", "error", "-i", str(video), "-frames:v", "1",
+            "-c:v", "png", "-pix_fmt", "rgba", str(png))
+        run("ffmpeg", "-v", "error", "-i", str(video), "-frames:v", "1",
+            "-c:v", "mjpeg", "-pix_fmt", "yuvj444p", str(jpeg))
+        for source in (png, jpeg):
+            before = source.read_bytes()
+            # The image demuxer's nominal 1/25 second packet must not produce
+            # three stored frames when the chosen derivative rate is 60fps.
+            path = normalizer.normalize(source, self.cache, "60/1")
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            self.assertTrue(manifest["is_still_image"])
+            self.assertIsNone(manifest["hold_last_frame_until_seconds"])
+            self.assertEqual(manifest["sampling_policy"], "static_frame_hold")
+            self.assertEqual(manifest["normalized_frame_count"], 1)
+            self.assertEqual(manifest["original_timing"]["input_frame_count"], 1)
+            self.assertEqual(manifest["original_timing"]["duration_semantics"], "image_demuxer_placeholder")
+            self.assertEqual(manifest["stored_duration_seconds"], "1/60")
+            self.assertEqual(source.read_bytes(), before)
+            if source == png:
+                self.assertEqual(decode(path.parent / "media.mkv"), pixels)
+        ordinary = json.loads(normalizer.normalize(video, self.cache, "25").read_text(encoding="utf-8"))
+        self.assertEqual(ordinary["original_timing"]["input_frame_count"], 1)
+        self.assertFalse(ordinary["is_still_image"])
+        self.assertEqual(ordinary["original_timing"]["duration_semantics"], "video_presentation_extent")
+        self.assertEqual(ordinary["original_timing"]["logical_duration_seconds"], "1/4")
 
 
 if __name__ == "__main__":

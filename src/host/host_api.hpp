@@ -11,10 +11,12 @@
 #define REAPERAPI_WANT_CountTracks
 #define REAPERAPI_WANT_GetTrack
 #define REAPERAPI_WANT_GetMasterTrack
+#define REAPERAPI_WANT_GetParentTrack
 #define REAPERAPI_WANT_InsertTrackAtIndex
 #define REAPERAPI_WANT_CountSelectedTracks
 #define REAPERAPI_WANT_GetSelectedTrack
 #define REAPERAPI_WANT_GetSetMediaTrackInfo_String
+#define REAPERAPI_WANT_GetSetMediaTrackInfo
 #define REAPERAPI_WANT_GetMediaTrackInfo_Value
 #define REAPERAPI_WANT_SetMediaTrackInfo_Value
 #define REAPERAPI_WANT_GetTrackGUID
@@ -22,6 +24,7 @@
 #define REAPERAPI_WANT_GetTrackSendInfo_Value
 #define REAPERAPI_WANT_SetTrackSendInfo_Value
 #define REAPERAPI_WANT_GetSetTrackSendInfo_String
+#define REAPERAPI_WANT_GetSetTrackSendInfo
 #define REAPERAPI_WANT_CountTrackMediaItems
 #define REAPERAPI_WANT_GetTrackMediaItem
 #define REAPERAPI_WANT_GetMediaItemTrack
@@ -44,6 +47,7 @@
 #define REAPERAPI_WANT_CountSelectedMediaItems
 #define REAPERAPI_WANT_GetSelectedMediaItem
 #define REAPERAPI_WANT_GetProjectStateChangeCount
+#define REAPERAPI_WANT_MarkProjectDirty
 #define REAPERAPI_WANT_GetProjectLength
 #define REAPERAPI_WANT_GetPlayStateEx
 #define REAPERAPI_WANT_TimeMap_curFrameRate
@@ -57,12 +61,14 @@
 #define REAPERAPI_WANT_UpdateArrange
 #define REAPERAPI_WANT_TrackList_AdjustWindows
 #define REAPERAPI_WANT_Main_OnCommandEx
+#define REAPERAPI_WANT_kbd_getTextFromCmd
 #define REAPERAPI_WANT_ShowMessageBox
 #define REAPERAPI_WANT_GetUserFileNameForRead
 #define REAPERAPI_WANT_GetUserInputs
 #define REAPERAPI_WANT_ShowConsoleMsg
 #define REAPERAPI_WANT_TrackFX_AddByName
 #define REAPERAPI_WANT_TrackFX_GetCount
+#define REAPERAPI_WANT_TrackFX_GetRecCount
 #define REAPERAPI_WANT_TrackFX_GetFXGUID
 #define REAPERAPI_WANT_TrackFX_GetNamedConfigParm
 #define REAPERAPI_WANT_TrackFX_SetNamedConfigParm
@@ -72,6 +78,7 @@
 #define REAPERAPI_WANT_TrackFX_SetOffline
 #define REAPERAPI_WANT_TrackFX_GetParam
 #define REAPERAPI_WANT_TrackFX_GetNumParams
+#define REAPERAPI_WANT_TrackFX_GetParamFromIdent
 #define REAPERAPI_WANT_TrackFX_SetPinMappings
 #define REAPERAPI_WANT_TrackFX_GetPinMappings
 #define REAPERAPI_WANT_TrackFX_GetIOSize
@@ -87,9 +94,12 @@
 #define REAPERAPI_WANT_TakeFX_GetOffline
 #define REAPERAPI_WANT_TakeFX_GetParam
 #define REAPERAPI_WANT_TakeFX_GetNumParams
+#define REAPERAPI_WANT_TakeFX_GetParamFromIdent
 #define REAPERAPI_WANT_TakeFX_GetEnvelope
 #define REAPERAPI_WANT_TakeFX_Show
 #define REAPERAPI_WANT_GetFXEnvelope
+#define REAPERAPI_WANT_GetEnvelopeStateChunk
+#define REAPERAPI_WANT_CountAutomationItems
 #define REAPERAPI_WANT_GetSetEnvelopeInfo_String
 #define REAPERAPI_WANT_Envelope_Evaluate
 #define REAPERAPI_WANT_GetEnvelopeScalingMode
@@ -97,5 +107,16 @@
 #define REAPERAPI_WANT_guidToString
 #define REAPERAPI_WANT_projectconfig_var_getoffs
 #define REAPERAPI_WANT_projectconfig_var_addr
+#define REAPERAPI_WANT_GetSetMediaItemInfo
+#define REAPERAPI_WANT_get_config_var_string
+#define REAPERAPI_WANT_TakeFX_CopyToTake
+#define REAPERAPI_WANT_TakeFX_Delete
+#define REAPERAPI_WANT_CountAutomationItems
+#define REAPERAPI_WANT_CountEnvelopePoints
+#define REAPERAPI_WANT_GetEnvelopePoint
+#define REAPERAPI_WANT_SetEnvelopePoint
+#define REAPERAPI_WANT_Envelope_SortPoints
+#define REAPERAPI_WANT_GetEnvelopeStateChunk
+#define REAPERAPI_WANT_SetEnvelopeStateChunk
 #include "reaper_plugin_functions.h"
 

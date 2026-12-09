@@ -93,8 +93,8 @@ void RenderWorker::run() {
                     for (const auto& curve : prepared.automation) {
                         if (curve.effect_id != effect.id) continue;
                         const auto offset = index - curve.first_frame;
-                        if (offset >= 0 && static_cast<std::size_t>(offset) < curve.values.size())
-                            effect.parameters[curve.parameter_id] = curve.values[static_cast<std::size_t>(offset)];
+                        if (curve.values && offset >= 0 && static_cast<std::size_t>(offset) < curve.values->size())
+                            effect.parameters[curve.parameter_id] = (*curve.values)[static_cast<std::size_t>(offset)];
                     }
                 }
             };

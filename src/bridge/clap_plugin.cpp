@@ -97,7 +97,10 @@ private:
     *info = {};
     info->id = 0;
     std::strncpy(info->name, "Audio", sizeof(info->name) - 1);
+    // A Master passthrough must not force REAPER's mix through float32. Merely
+    // advertising support leaves that conversion up to the host's preference.
     info->flags = CLAP_AUDIO_PORT_IS_MAIN | CLAP_AUDIO_PORT_SUPPORTS_64BITS |
+                  CLAP_AUDIO_PORT_PREFERS_64BITS |
                   CLAP_AUDIO_PORT_REQUIRES_COMMON_SAMPLE_SIZE;
     info->channel_count = self(p).gate_ ? 64 : 2;
     info->port_type = self(p).gate_ ? nullptr : CLAP_PORT_STEREO;

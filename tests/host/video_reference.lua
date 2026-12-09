@@ -1,0 +1,164 @@
+-- SPDX-License-Identifier: Unlicense
+-- Native audio-only WAV source + explicit provenance to a different video.
+-- The companion runner extracts audio at original-video t=1.0. This test uses
+-- WAV offset .25 and rate 1.5, so video time is 1+.25+(project_time-2)*1.5.
+local run_id=assert(os.getenv("REAMIER_TEST_RUN_ID"))
+local report_path=assert(os.getenv("REAMIER_TEST_REPORT"))
+local project_path=assert(os.getenv("REAMIER_TEST_PROJECT"))
+local audio_path=assert(os.getenv("REAMIER_REFERENCE_AUDIO"))
+local video_path=assert(os.getenv("REAMIER_REFERENCE_VIDEO"))
+local report={run_id=run_id,passed=false,checks={},reaper_version=reaper.GetAppVersion(),
+  source_origin=1,take_source_offset=.25,take_rate=1.5,item_position=2,
+  ui_interaction_verified=false,file_picker_verified=false}
+local function quote(value)
+  return '"'..value:gsub('[%z\1-\31\\"]',function(c)
+    if c=='"' then return '\\"' elseif c=='\\' then return '\\\\' end
+    return string.format('\\u%04x',string.byte(c))
+  end)..'"'
+end
+local function json(value)
+  if type(value)=="string" then return quote(value)
+  elseif type(value)=="boolean" or type(value)=="number" then return tostring(value)
+  elseif type(value)~="table" then return "null" end
+  local keys,array={},true
+  for key in pairs(value) do keys[#keys+1]=key; if type(key)~="number" then array=false end end
+  table.sort(keys)
+  local fields={}
+  for _,key in ipairs(keys) do fields[#fields+1]=(array and "" or quote(key)..":")..json(value[key]) end
+  return (array and "[" or "{")..table.concat(fields,",")..(array and "]" or "}")
+end
+local function check(value,name)
+  if not value then error(name,2) end
+  report.checks[#report.checks+1]=name
+end
+local function near(a,b) return math.abs(a-b)<1e-9 end
+local function item_id(item) local _,id=reaper.GetSetMediaItemInfo_String(item,"GUID","",false); return id end
+local function find_item(id)
+  for index=0,reaper.CountMediaItems(0)-1 do
+    local item=reaper.GetMediaItem(0,index)
+    if item_id(item)==id then return item end
+  end
+  error("Native item disappeared: "..id)
+end
+local function take_source(item)
+  return reaper.GetMediaItemTake_Source(assert(reaper.GetActiveTake(item)))
+end
+local function source_path(item) return reaper.GetMediaSourceFileName(take_source(item),"") end
+local function source_type(item) return reaper.GetMediaSourceType(take_source(item),"") end
+local function prepare() check(reaper.ReaMier_PrepareProject(0),"Prepare: "..reaper.ReaMier_GetLastError(0)) end
+local function frame(time)
+  local path=project_path..".rgba"
+  check(reaper.ReaMier_RenderFrame(0,time,path),"Read associated video frame at "..time..": "..reaper.ReaMier_GetLastError(0))
+  local file=assert(io.open(path,"rb")); local value=file:read("*a"); file:close()
+  check(#value==16*16*4,"Associated video uses the configured output dimensions")
+  return value
+end
+local function reference(origin)
+  return '{"schema":1,"path":'..quote(video_path)..',"source_origin":'..origin..'}'
+end
+local item_properties={"B_MUTE","D_VOL","D_FADEINLEN","D_FADEOUTLEN","D_FADEINLEN_AUTO","D_FADEOUTLEN_AUTO",
+  "D_FADEINDIR_NEW","D_FADEOUTDIR_NEW","D_FADEINDIR2_NEW","D_FADEOUTDIR2_NEW","B_LOOPSRC"}
+local take_properties={"D_STARTOFFS","D_PLAYRATE","D_VOL","D_PAN","D_PITCH","B_PPITCH"}
+local function audio_state(item)
+  local value={item={},take={},path=source_path(item),type=source_type(item)}
+  for _,key in ipairs(item_properties) do value.item[key]=reaper.GetMediaItemInfo_Value(item,key) end
+  for _,key in ipairs(take_properties) do value.take[key]=reaper.GetMediaItemTakeInfo_Value(reaper.GetActiveTake(item),key) end
+  return value
+end
+local function check_audio_state(item,expected,label)
+  check(source_type(item)==expected.type,label..": native source type restored")
+  check(source_path(item)==expected.path,label..": original extracted WAV retained")
+  for _,key in ipairs(item_properties) do
+    check(near(reaper.GetMediaItemInfo_Value(item,key),expected.item[key]),label..": Item "..key)
+  end
+  for _,key in ipairs(take_properties) do
+    check(near(reaper.GetMediaItemTakeInfo_Value(reaper.GetActiveTake(item),key),expected.take[key]),label..": Take "..key)
+  end
+end
+local function add_audio_item(track,position)
+  local item=reaper.AddMediaItemToTrack(track)
+  reaper.SetMediaItemInfo_Value(item,"D_POSITION",position)
+  reaper.SetMediaItemInfo_Value(item,"D_LENGTH",1)
+  reaper.SetMediaItemInfo_Value(item,"B_LOOPSRC",0)
+  local take=reaper.AddTakeToMediaItem(item)
+  check(reaper.SetMediaItemTake_Source(take,assert(reaper.PCM_Source_CreateFromFile(audio_path))),"Native WAV source assigned")
+  return item,take
+end
+local function test()
+  check(reaper.APIExists("ReaMier_PrepareProject"),"Extension loaded")
+  reaper.Main_OnCommand(40023,0)
+  reaper.SetProjExtState(0,"ReaMier","width","16")
+  reaper.SetProjExtState(0,"ReaMier","height","16")
+  for index,name in ipairs({"Original Sound","Associated Video"}) do
+    reaper.InsertTrackAtIndex(index-1,false)
+    reaper.GetSetMediaTrackInfo_String(reaper.GetTrack(0,index-1),"P_NAME",name,true)
+  end
+  local sound,video=reaper.GetTrack(0,0),reaper.GetTrack(0,1)
+  local untouched=add_audio_item(sound,0)
+  reaper.SetMediaItemInfo_Value(untouched,"D_VOL",.41)
+  local untouched_id=item_id(untouched)
+  local original_untouched=audio_state(untouched)
+  local item,take=add_audio_item(sound,2)
+  local id=item_id(item)
+  for key,value in pairs({B_MUTE=1,D_VOL=.23,D_FADEINLEN=.1,D_FADEOUTLEN=.2,
+    D_FADEINDIR_NEW=.4,D_FADEOUTDIR_NEW=-.25,D_FADEINDIR2_NEW=.15,D_FADEOUTDIR2_NEW=-.2}) do
+    reaper.SetMediaItemInfo_Value(item,key,value)
+  end
+  for key,value in pairs({D_STARTOFFS=.25,D_PLAYRATE=1.5,D_VOL=.61,D_PAN=.15,D_PITCH=2,B_PPITCH=0}) do
+    reaper.SetMediaItemTakeInfo_Value(take,key,value)
+  end
+  local original=audio_state(item)
+  check(original.type~="REAMIER_VIDEO" and original.path==audio_path,"The associated source starts as a native audio-only WAV")
+  check(reaper.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.video_reference",reference(1),true),
+        "Explicit original-video provenance is stored on the native Take")
+  reaper.SetOnlyTrackSelected(video)
+  reaper.Main_OnCommand(reaper.NamedCommandLookup("_REAMIER_MARK_VIDEO_TRACKS"),0)
+  reaper.Undo_BeginBlock2(0)
+  check(reaper.MoveMediaItemToTrack(item,video),"Extracted WAV item moved to Video")
+  prepare()
+  reaper.Undo_EndBlock2(0,"Move extracted WAV to Video",-1)
+  item=find_item(id); take=reaper.GetActiveTake(item)
+  check(source_type(item)=="REAMIER_VIDEO" and source_path(item)==audio_path,"Video wraps the WAV while using the associated video separately")
+  check(near(reaper.GetMediaSourceSampleRate(take_source(item)),0),"Wrapped WAV exposes no native audio sample rate")
+  check(reaper.GetMediaItemInfo_Value(item,"B_MUTE")==0 and near(reaper.GetMediaItemInfo_Value(item,"D_VOL"),1),
+        "Parked Sound mute and volume do not affect associated video opacity")
+  local green=string.rep(string.char(0,255,0,255),16*16)
+  local blue=string.rep(string.char(0,0,255,255),16*16)
+  local red=string.rep(string.char(255,0,0,255),16*16)
+  local expected={{time=2.0,pixels=green},{time=2.4,pixels=green},{time=2.6,pixels=blue},{time=2.9,pixels=blue}}
+  for _,sample in ipairs(expected) do
+    check(frame(sample.time)==sample.pixels,"Origin + WAV offset + playback rate selects the correct original frame at "..sample.time)
+  end
+  check_audio_state(find_item(untouched_id),original_untouched,"Untouched Sound item before save")
+  check(reaper.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.video_reference",reference(0),true),"Zero-origin control reference applied")
+  prepare()
+  check(frame(2.0)==red and frame(2.6)==green,"Zero-origin control proves the nonzero provenance offset changes the selected source frames")
+  reaper.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.video_reference",reference(1),true)
+  prepare()
+  reaper.Main_SaveProjectEx(0,project_path,8)
+  reaper.Main_openProject(project_path)
+  prepare()
+  item=find_item(id); take=reaper.GetActiveTake(item)
+  local _,saved_reference=reaper.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.video_reference","",false)
+  check(saved_reference==reference(1),"Nonzero original-video provenance survives RPP save/reopen")
+  check(source_type(item)=="REAMIER_VIDEO" and source_path(item)==audio_path,"Nested native WAV source survives wrapper save/reopen")
+  for _,sample in ipairs(expected) do check(frame(sample.time)==sample.pixels,"RPP reopen preserves associated-video frame "..sample.time) end
+  check_audio_state(find_item(untouched_id),original_untouched,"Untouched Sound item after reopen")
+  video=reaper.GetTrack(0,1)
+  reaper.SetOnlyTrackSelected(video)
+  reaper.Main_OnCommand(reaper.NamedCommandLookup("_REAMIER_MARK_SOUND_TRACKS"),0)
+  prepare()
+  item=find_item(id)
+  check_audio_state(item,original,"Returning associated Video to Sound")
+  check(near(reaper.GetMediaItemInfo_Value(item,"D_POSITION"),2) and near(reaper.GetMediaItemInfo_Value(item,"D_LENGTH"),1),
+        "Sound return keeps the edited Item position and length")
+  local _,returned_reference=reaper.GetSetMediaItemTakeInfo_String(reaper.GetActiveTake(item),"P_EXT:ReaMier.video_reference","",false)
+  check(returned_reference==reference(1),"Sound return retains the explicit video association for later Video use")
+  check_audio_state(find_item(untouched_id),original_untouched,"Untouched Sound item after Sound return")
+  report.passed=true
+end
+local ok,err=xpcall(test,debug.traceback)
+if not ok then report.error=err end
+local file=assert(io.open(report_path,"wb")); file:write(json(report),"\n"); file:close()
+reaper.Main_SaveProjectEx(0,project_path,8)
+reaper.Main_OnCommand(40004,0)

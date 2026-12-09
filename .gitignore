@@ -3,6 +3,7 @@
 /.cache/
 /out/
 /.yomiyasu-check/
+/.yomiyasu/
 *.user
 *.swp
 __pycache__/

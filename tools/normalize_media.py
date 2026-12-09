@@ -5,7 +5,8 @@ The original is never replaced. A completed content-addressed directory contains
 media.mkv and manifest.json; an interrupted/failed job stays in an .incomplete
 directory and cannot be mistaken for a ready asset. Sound continues using the
 original file. This initial implementation accepts progressive, square-pixel,
-8-bit SDR sources and stores FFV1 BGRA so alpha is retained.
+8-bit SDR sources and stores FFV1 BGRA so alpha is retained. A verified single
+image stores one frame and is explicitly marked for holding over its Clip range.
 
 This is free and unencumbered software released into the public domain.
 """
@@ -83,6 +84,34 @@ def _fraction(value: Any, label: str) -> Fraction:
         raise NormalizationError(f"Missing or invalid {label}: {value!r}") from exc
 
 
+def probe_audio_ends(path: Path, ffprobe: str) -> list[dict[str, Any]]:
+    """Read finite audio presentation ends without interpreting format.duration."""
+    data = json.loads(_run([
+        ffprobe, "-v", "error", "-select_streams", "a", "-show_streams", "-show_packets",
+        "-show_entries", "stream=index,time_base:packet=stream_index,pts,duration",
+        "-of", "json", str(path),
+    ]))
+    results = []
+    for stream in data.get("streams", []):
+        index = int(stream["index"])
+        base = _fraction(stream.get("time_base"), "audio time_base")
+        packets = [packet for packet in data.get("packets", []) if packet.get("stream_index") == index]
+        if base <= 0 or not packets or any(packet.get("pts") is None for packet in packets):
+            raise NormalizationError("Cannot determine an audio stream's presentation end from timestamped packets")
+        final = max(packets, key=lambda packet: int(packet["pts"]))
+        duration = final.get("duration")
+        if duration is None or int(duration) <= 0:
+            raise NormalizationError("Cannot determine the audio end without a positive final packet duration")
+        pts, ticks = int(final["pts"]), int(duration)
+        results.append({
+            "stream_index": index, "time_base": _ratio(base),
+            "final_packet_pts": pts, "final_packet_duration": ticks,
+            "end_presentation_seconds": _ratio((pts + ticks) * base),
+            "method": "final_audio_packet_pts_plus_duration",
+        })
+    return results
+
+
 def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
     data = json.loads(_run([
         ffprobe, "-v", "error", "-select_streams", f"v:{video_stream}",
@@ -115,6 +144,13 @@ def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
         raise NormalizationError("The selected video stream has no decoded frames")
     if any(frame.get("interlaced_frame", 0) for frame in frames):
         raise NormalizationError("Interlaced frames are not supported")
+    source_format = data.get("format", {}).get("format_name", "")
+    # FFmpeg's *_pipe demuxers are image sequences. A single decoded picture
+    # from one of these image formats has no intrinsic timeline duration. Do
+    # not apply this rule to a one-frame MOV/MKV or yuv4mpegpipe video stream.
+    image_demuxer = any(name.endswith("_pipe") or name in {"image2", "image2pipe", "apng", "gif", "ico"}
+                        for name in source_format.split(","))
+    is_still_image = image_demuxer and len(frames) == 1
     base = _fraction(stream.get("time_base"), "video time_base")
     if base <= 0:
         raise NormalizationError("Video time base must be positive")
@@ -144,6 +180,13 @@ def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
     epoch = _fraction(format_start, "container start time") if format_start is not None else Fraction(0)
     duration = end - first
     normalization_start = first - epoch
+    # Matroska can report an absolute end in format.duration when timestamps
+    # start after zero. Derive the original source end from presentation
+    # timestamps instead, then subtract the common epoch exactly once.
+    # Audio codec priming/discard padding is not interpreted here; native
+    # compatibility of this finite hold is currently verified for PCM/MKV.
+    audio_ends = [] if is_still_image else probe_audio_ends(path, ffprobe)
+    source_end = max([end, *(Fraction(item["end_presentation_seconds"]) for item in audio_ends)]) - epoch
     # A CFR Matroska stream may quantize nominal 30000/1001 timestamps to
     # milliseconds. Applying preceding-frame hold to this quantization noise
     # would duplicate/drop perfectly valid source frames at the same rate.
@@ -168,6 +211,8 @@ def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
         pass
     return {
         "stream": stream,
+        "source_format": source_format,
+        "is_still_image": is_still_image,
         "cfr_grid": verified_grid,
         "original_timing": {
             "time_base": _ratio(base), "first_pts": pts[0], "last_pts": pts[-1],
@@ -178,7 +223,12 @@ def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
             "logical_duration_seconds": _ratio(duration),
             "logical_original_start_seconds": _ratio(normalization_start),
             "logical_original_end_seconds": _ratio(end - epoch),
+            "source_end_seconds": _ratio(source_end),
+            "source_end_method": "max_selected_video_end_and_audio_packet_ends_minus_container_epoch",
+            "audio_presentation_ends": audio_ends,
+            "format_duration_reported_seconds": data.get("format", {}).get("duration"),
             "duration_method": duration_method,
+            "duration_semantics": "image_demuxer_placeholder" if is_still_image else "video_presentation_extent",
             "input_frame_count": len(pts),
             "avg_frame_rate": stream.get("avg_frame_rate"),
             "r_frame_rate": stream.get("r_frame_rate"),
@@ -230,10 +280,11 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
         metadata = probe_source(source, ffprobe, video_stream)
         stream = metadata["stream"]
         timing = metadata["original_timing"]
+        is_still_image = metadata["is_still_image"]
         duration = Fraction(timing["logical_duration_seconds"])
-        expected_frames = math.ceil(duration * fps)
+        expected_frames = 1 if is_still_image else math.ceil(duration * fps)
         grid = metadata["cfr_grid"]
-        matching_cfr = grid["verified"] and Fraction(grid["nominal_rate"]) == fps
+        matching_cfr = not is_still_image and grid["verified"] and Fraction(grid["nominal_rate"]) == fps
         rounding = "near" if matching_cfr else "up"
         output = staging / "media.mkv"
         # copyts retains the original timestamp differences; setpts changes only
@@ -253,6 +304,8 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
         for field, option in (("color_primaries", "-color_primaries"), ("color_transfer", "-color_trc")):
             if stream.get(field, "unknown") != "unknown":
                 argv += [option, stream[field]]
+        if is_still_image:
+            argv += ["-frames:v", "1"]
         argv.append(str(output))
         _run(argv)
         check = json.loads(_run([
@@ -282,9 +335,15 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
         manifest = {
             "schema_version": 1, "status": "ready", "cache_key": key, **key_data,
             "source_path_at_preparation": str(source), "original_stream_index": stream["index"],
+            "source_format": metadata["source_format"], "is_still_image": is_still_image,
+            "hold_first_frame_before_start": Fraction(timing["normalization_start_seconds"]) > 0,
+            "hold_last_frame_until_seconds": timing["source_end_seconds"]
+                if not is_still_image and Fraction(timing["source_end_seconds"]) > Fraction(timing["logical_original_end_seconds"])
+                else None,
             "original_timing": timing,
             "cfr_grid_verification": grid,
-            "sampling_policy": "nearest_for_verified_identical_cfr" if matching_cfr else "preceding_frame_pts_hold",
+            "sampling_policy": "static_frame_hold" if is_still_image else (
+                "nearest_for_verified_identical_cfr" if matching_cfr else "preceding_frame_pts_hold"),
             "original_color": {field: stream.get(field) for field in (
                 "pix_fmt", "color_range", "color_space", "color_transfer", "color_primaries")},
             "color_policy": "8-bit decoded SDR RGB; untagged SDR assumed; no tone mapping",

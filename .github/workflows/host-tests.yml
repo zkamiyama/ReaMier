@@ -1,0 +1,65 @@
+name: Opt-in REAPER host tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The runner owner supplies an installed/licensed REAPER and the dependency prefix.
+# Never execute pull-request code on a signed-in desktop or a licensed runner.
+jobs:
+  reaper:
+    runs-on: [self-hosted, Windows, X64, reamier-reaper]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+      - name: Validate dedicated host-test paths
+        shell: pwsh
+        run: |
+          foreach ($Name in @('REAMIER_REAPER', 'REAMIER_RUNTIME_PREFIX', 'REAMIER_HOST_TEST_ROOT')) {
+            $Value = [Environment]::GetEnvironmentVariable($Name)
+            if (-not $Value) { throw "Set $Name on the dedicated runner." }
+          }
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+      - name: Build this main commit for the installed runtime
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DMLT_ROOT=$env:REAMIER_RUNTIME_PREFIX" "-DMLT_DEPENDENCY_INCLUDE_DIR=$env:REAMIER_RUNTIME_PREFIX/include"
+          if ($LASTEXITCODE -ne 0) { throw 'Host test configure failed.' }
+          cmake --build build --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw 'Host test build failed.' }
+      - name: Native FX identity and idle parameter persistence
+        shell: pwsh
+        run: python tests/host/run_host_tests.py --reaper "$env:REAMIER_REAPER" --bridge build/src/bridge/ReaMier.clap --extension build/src/host/reaper_reamier.dll --work-dir "$env:REAMIER_HOST_TEST_ROOT"
+      - name: Native MP4 render and Sound background comparison
+        shell: pwsh
+        run: python tests/host/run_video_bridge_render.py --reaper "$env:REAMIER_REAPER" --bridge build/src/bridge/ReaMier.clap --extension build/src/host/reaper_reamier.dll --work-dir "$env:REAMIER_HOST_TEST_ROOT" --sink ffmpeg --timeout 600
+      - name: Native Sound PCM and Video audio isolation
+        shell: pwsh
+        run: python tests/host/run_audio_isolation.py --reaper "$env:REAMIER_REAPER" --bridge build/src/bridge/ReaMier.clap --extension build/src/host/reaper_reamier.dll --work-dir "$env:REAMIER_HOST_TEST_ROOT"
+      - name: Native split, dense Bezier and single Undo
+        shell: pwsh
+        run: python tests/host/run_renderer_pipeline.py --reaper "$env:REAMIER_REAPER" --bridge build/src/bridge/ReaMier.clap --extension build/src/host/reaper_reamier.dll --work-dir "$env:REAMIER_HOST_TEST_ROOT" --copy-mode off
+      - name: Extracted audio reference and Sound restoration
+        shell: pwsh
+        run: python tests/host/run_video_reference.py --reaper "$env:REAMIER_REAPER" --bridge build/src/bridge/ReaMier.clap --extension build/src/host/reaper_reamier.dll --work-dir "$env:REAMIER_HOST_TEST_ROOT"
+      - name: Native delayed video and bounded final frame hold
+        shell: pwsh
+        run: python tests/host/run_video_time_origin.py --reaper "$env:REAMIER_REAPER" --bridge build/src/bridge/ReaMier.clap --extension build/src/host/reaper_reamier.dll --work-dir "$env:REAMIER_HOST_TEST_ROOT" --audio-tail
+      - name: Collect test reports
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path host-results | Out-Null
+          Get-ChildItem -LiteralPath "$env:REAMIER_HOST_TEST_ROOT/runs" -Recurse -File -Filter '*.json' |
+            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination "host-results/$($_.Directory.Name)-$($_.Name)" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: reaper-host-reports
+          path: host-results

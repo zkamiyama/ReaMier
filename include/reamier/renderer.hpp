@@ -4,6 +4,7 @@
 
 #include "reamier/model.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
@@ -38,6 +39,26 @@ private:
     RenderErrorCode code_;
 };
 
+// Hard limits for the reference CPU path. Portrait canvases use the same pixel
+// budget. Decoder-internal allocations and frames retained by callers are not
+// included in the compositor's per-call working-buffer budget.
+struct RendererLimits {
+    static constexpr int max_canvas_dimension = 4096;
+    static constexpr std::uint64_t max_canvas_pixels = 4096ULL * 2304;
+    static constexpr int max_source_dimension = 16384;
+    static constexpr std::uint64_t max_source_pixels = 64ULL * 1024 * 1024;
+    static constexpr std::size_t max_cached_decoders = 16;
+    static constexpr std::uint64_t max_cached_source_pixels = max_source_pixels;
+    static constexpr std::uint64_t max_working_buffer_bytes = 1024ULL * 1024 * 1024;
+};
+
+struct DecoderCacheStats {
+    std::size_t resident_decoders = 0;
+    std::uint64_t resident_source_pixels = 0;
+    std::uint64_t opened_decoders = 0;
+    std::uint64_t evicted_decoders = 0;
+};
+
 // MLT performs silent source decoding. The reference CPU compositor implements
 // fit, transform, brightness, opacity, premultiplied dissolves and source-over.
 // MLT access (including destruction and lazy get_image) is globally serialized.
@@ -54,6 +75,7 @@ public:
     Frame render(const Scene& scene, Time absolute_project_time);
     Frame render_frame(const Scene& scene, std::int64_t frame_index);
     void clear_cache();
+    DecoderCacheStats decoder_cache_stats() const;
 
 private:
     class Impl;

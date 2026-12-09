@@ -126,6 +126,14 @@ PreparationResult load_manifest(const RequestKey& key, const std::string& proces
     result.original_content_hash = source_hash;
     result.asset.path = (path.parent_path() / "media.mkv").u8string();
     result.asset.content_hash = hash;
+    result.asset.is_still_image = manifest.value("is_still_image", false);
+    result.asset.hold_first_frame_before_start = manifest.value("hold_first_frame_before_start", false);
+    result.asset.normalized_frame_count = manifest.at("normalized_frame_count").get<std::int64_t>();
+    if (result.asset.normalized_frame_count <= 0)
+        throw std::runtime_error("Prepared media must contain at least one stored frame");
+    if (result.asset.is_still_image && (manifest.at("normalized_frame_count") != 1
+            || manifest.at("original_timing").at("input_frame_count") != 1))
+        throw std::runtime_error("Prepared still image must contain exactly one decoded frame");
     result.asset.video_stream_index = 0;
     result.asset.width = manifest.at("width").get<int>();
     result.asset.height = manifest.at("height").get<int>();
@@ -136,6 +144,12 @@ PreparationResult load_manifest(const RequestKey& key, const std::string& proces
     result.asset.normalization_start = read_rational(timing.at("normalization_start_seconds"));
     result.asset.logical_extent = TimeRange{read_rational(timing.at("logical_original_start_seconds")),
                                           read_rational(timing.at("logical_original_end_seconds"))};
+    if (manifest.contains("hold_last_frame_until_seconds") && !manifest.at("hold_last_frame_until_seconds").is_null()) {
+        result.asset.hold_last_frame_until = read_rational(manifest.at("hold_last_frame_until_seconds"));
+        if (*result.asset.hold_last_frame_until <= result.asset.logical_extent->end
+                || *result.asset.hold_last_frame_until != read_rational(timing.at("source_end_seconds")))
+            throw std::runtime_error("Prepared last-frame hold must end after the logical video end");
+    }
     result.original_common_epoch = read_rational(timing.at("container_epoch_seconds"));
     result.original_first_presentation = read_rational(timing.at("first_presentation_seconds"));
     result.original_first_pts = timing.at("first_pts").get<std::int64_t>();

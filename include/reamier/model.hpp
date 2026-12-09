@@ -76,8 +76,12 @@ struct MediaAsset {
     int height = 0;
     Rational frame_rate{25};
     Time normalization_start; // Original source time of decoded frame zero.
-    std::optional<TimeRange> logical_extent = std::nullopt; // Original time, excluding CFR padding.
+    std::optional<TimeRange> logical_extent = std::nullopt; // Video time, excluding CFR padding; ignored for still images.
     MediaState state = MediaState::ready;
+    bool is_still_image = false; // Verified image input: hold decoded frame zero for the entire Clip range.
+    bool hold_first_frame_before_start = false; // Hold frame zero only for original source time [0, normalization_start).
+    std::optional<Time> hold_last_frame_until = std::nullopt; // Exclusive original source end for a finite post-video hold.
+    std::int64_t normalized_frame_count = 0; // Stored CFR frame count; required for a finite last-frame hold.
 };
 
 Time normalized_source_time(const MediaAsset& asset, const SourceMapping& mapping, Time time);

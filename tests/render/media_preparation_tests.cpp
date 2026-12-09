@@ -38,6 +38,9 @@ int main(int argc, char** argv) {
         require(queue.generation() == 1, "duplicate requests must share a single job");
         require(result->asset.width == 16 && result->asset.height == 16, "prepared dimensions wrong");
         require(result->asset.frame_rate == Rational(25), "stored frame rate wrong");
+        require(result->asset.normalized_frame_count == 25, "stored frame count was lost while loading the manifest");
+        require(!result->asset.hold_last_frame_until, "video-only media gained an unbounded trailing hold");
+        require(!result->asset.is_still_image, "ordinary video was misclassified as a still image");
         require(result->asset.normalization_start == Time(0), "normalization origin wrong");
         require(result->asset.logical_extent == std::optional<TimeRange>(TimeRange{0, 1}), "logical extent wrong");
         require(result->asset.content_hash.size() == 64 && result->original_content_hash.size() == 64, "content hashes missing");
@@ -77,6 +80,30 @@ int main(int argc, char** argv) {
         }
         require(changed, "background source watcher did not prepare changed media");
         require(queue.generation() >= 6, "source change must invalidate before publishing a new ready derivative");
+        const auto tail_path = (root / "audio-tail.mkv").u8string();
+        queue.request(tail_path, Rational(25));
+        queue.wait_until_idle();
+        const auto tail = queue.query(tail_path, Rational(25));
+        if (!tail || tail->asset.state != MediaState::ready)
+            throw std::runtime_error(tail ? tail->error : "Prepared audio-tail result is missing");
+        require(tail->asset.normalization_start == Time(1, 2), "audio-tail normalization origin changed");
+        require(tail->asset.logical_extent == std::optional<TimeRange>(TimeRange{Time(1, 2), Time(3, 2)}),
+                "audio-tail extended the actual video presentation extent");
+        require(tail->asset.hold_first_frame_before_start, "audio-tail lost its explicit leading hold");
+        require(tail->asset.hold_last_frame_until == std::optional<Time>(Time(2)),
+                "audio-tail finite source end was lost while loading the manifest");
+        require(tail->asset.normalized_frame_count == 25, "audio-tail stored count incorrectly includes the held region");
+        const auto still_path = (root / "still.png").u8string();
+        const auto still_before = bytes(fs::u8path(still_path));
+        queue.request(still_path, Rational(25));
+        queue.wait_until_idle();
+        const auto still = queue.query(still_path, Rational(25));
+        if (!still || still->asset.state != MediaState::ready)
+            throw std::runtime_error(still ? still->error : "Prepared PNG result is missing");
+        require(still->asset.is_still_image, "verified PNG still semantics were lost while loading the manifest");
+        require(still->asset.normalized_frame_count == 1 && !still->asset.hold_last_frame_until,
+                "static image must retain its separate whole-Clip hold semantics");
+        require(bytes(fs::u8path(still_path)) == still_before, "preparation changed the original still image");
         const auto slow_cache = root / "slow-cache";
         auto slow = std::make_unique<MediaPreparation>((root / "slow_normalizer.py").u8string(),
             slow_cache.u8string(), argv[3], "ffmpeg", "ffprobe", std::chrono::seconds(60));

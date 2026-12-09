@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Archive only the complete tested platform artifacts from the current run."""
+# SPDX-License-Identifier: Unlicense
+from __future__ import annotations
+import argparse
+from pathlib import Path
+import shutil
+from dependency_sources import verify_bundle
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--artifacts', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    for platform, extension in (('linux', 'reaper_reamier.so'), ('windows', 'reaper_reamier.dll')):
+        package = args.artifacts / f'ReaMier-{platform}-x64-development'
+        required = ['LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md',
+                    f'UserPlugins/{extension}', 'Effects/ReaMier/opacity_v1.jsfx',
+                    'Effects/ReaMier/brightness_v1.jsfx', 'Effects/ReaMier/transform_v1.jsfx',
+                    'UserPlugins/FX/ReaMier.clap', 'UserPlugins/ReaMier/normalize_media.py',
+                    'licenses/REAPER_SDK/LICENSE', 'licenses/CLAP/LICENSE',
+                    'licenses/JSON/LICENSE.MIT', 'licenses/WDL/swell.h',
+                    'docs/architecture.md', 'docs/testing.md', 'docs/ci-cd.md']
+        if platform == 'windows':
+            required += ['UserPlugins/ReaMier/runtime/dependency-manifest.json',
+                         'DependencySources/mlt-source.tar.gz', 'DependencySources/vcpkg-source.tar.gz',
+                         'DependencySources/source-manifest.json']
+        for name in required:
+            if not (package / name).is_file():
+                raise SystemExit(f'Incomplete {platform} package: {name}')
+        if platform == 'windows':
+            verify_bundle(package / 'DependencySources',
+                          package / 'UserPlugins/ReaMier/runtime/dependency-manifest.json')
+        shutil.make_archive(str(args.output / f'ReaMier-{platform}-x64'), 'zip', package)
+
+if __name__ == '__main__':
+    main()

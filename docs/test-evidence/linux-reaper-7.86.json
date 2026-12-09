@@ -1,0 +1,5626 @@
+{
+  "date": "2026-12-09",
+  "platform": "Linux x86_64",
+  "reaper": "7.86/linux-x86_64",
+  "extension": "0.1.0",
+  "gui_interaction_verified": false,
+  "identity": {
+    "run_id": "45dece9d7e5c434e923e4345995acce3",
+    "passed": true,
+    "checks": [
+      "Audio device is closed for idle parameter persistence tests",
+      "ReaMier extension exposes version API",
+      "ReaMier Create Video Track action is registered",
+      "CLAP is discovered in resource UserPlugins/FX without CLAP_PATH",
+      "Audio gate has the expected immutable descriptor",
+      "Host sees all 64 audio gate input/output pins",
+      "Track FX loads: ReaMier Opacity",
+      "Track FX loads: ReaMier Brightness",
+      "Track FX loads: ReaMier Transform",
+      "Descriptor ID is visible: ReaMier/opacity_v1.jsfx",
+      "Parameter name remains fixed: Opacity",
+      "Parameter range: Opacity",
+      "Host exposes parameter identifier: Opacity",
+      "Descriptor ID is visible: ReaMier/brightness_v1.jsfx",
+      "Parameter name remains fixed: Gain",
+      "Parameter range: Gain",
+      "Host exposes parameter identifier: Gain",
+      "Descriptor ID is visible: ReaMier/transform_v1.jsfx",
+      "Parameter name remains fixed: Position X (px)",
+      "Parameter range: Position X (px)",
+      "Host exposes parameter identifier: Position X (px)",
+      "Parameter name remains fixed: Position Y (px)",
+      "Parameter range: Position Y (px)",
+      "Host exposes parameter identifier: Position Y (px)",
+      "Parameter name remains fixed: Scale X",
+      "Parameter range: Scale X",
+      "Host exposes parameter identifier: Scale X",
+      "Parameter name remains fixed: Scale Y",
+      "Parameter range: Scale Y",
+      "Host exposes parameter identifier: Scale Y",
+      "Parameter name remains fixed: Rotation (degrees)",
+      "Parameter range: Rotation (degrees)",
+      "Host exposes parameter identifier: Rotation (degrees)",
+      "Separate effect instances have separate FX GUIDs",
+      "Track slider changes immediately without audio processing",
+      "Parameter envelope can be created",
+      "Moving a Track FX preserves its GUID at the new index",
+      "Track FX move preserves envelope points",
+      "Track effect can be deleted",
+      "Deleted FX GUID is absent",
+      "Undo deletion succeeds",
+      "Undo restores original FX identity",
+      "Undo restores the original envelope",
+      "Redo deletion succeeds",
+      "Redo removes the same FX identity",
+      "Undo makes original effect available again",
+      "Track FX loads: ReaMier Opacity",
+      "New effect never reuses deleted effect GUID",
+      "New effect does not inherit the old envelope",
+      "Take FX loads: ReaMier Opacity",
+      "Take FX loads: ReaMier Brightness",
+      "Take slider change is accepted by host API",
+      "Sourceless idle Take slider changes immediately",
+      "Idle Take normalized slider value is current",
+      "Immediate save/reopen preserves an unprocessed Take slider",
+      "Parameter envelope can be created",
+      "Moving a Take FX preserves its GUID",
+      "Take FX move preserves envelope points",
+      "Native split returns the right item",
+      "Native split retains both Take FX",
+      "Native duplicate creates one item",
+      "Native duplicate selects a distinct item",
+      "Project is written to the unique test path",
+      "Save/reopen preserves track identity",
+      "Save/reopen preserves FX GUIDs",
+      "Native JSFX state restores the plain brightness value",
+      "Save/reopen restores original automation binding"
+    ],
+    "observations": {
+      "audio_device_mode": "",
+      "audio_device_open": false,
+      "brightness_after_set": 2.5,
+      "extension_version": "0.1.0",
+      "schemas": [
+        {
+          "id": "ReaMier/opacity_v1.jsfx",
+          "native_parameter_count": 4,
+          "params": [
+            {
+              "id": "0",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "name": "Opacity",
+              "value": 1.0
+            }
+          ]
+        },
+        {
+          "id": "ReaMier/brightness_v1.jsfx",
+          "native_parameter_count": 4,
+          "params": [
+            {
+              "id": "0",
+              "maximum": 4.0,
+              "minimum": 0.0,
+              "name": "Gain",
+              "value": 1.0
+            }
+          ]
+        },
+        {
+          "id": "ReaMier/transform_v1.jsfx",
+          "native_parameter_count": 8,
+          "params": [
+            {
+              "id": "0",
+              "maximum": 16384.0,
+              "minimum": -16384.0,
+              "name": "Position X (px)",
+              "value": 0.0
+            },
+            {
+              "id": "1",
+              "maximum": 16384.0,
+              "minimum": -16384.0,
+              "name": "Position Y (px)",
+              "value": 0.0
+            },
+            {
+              "id": "2",
+              "maximum": 16.0,
+              "minimum": 0.01,
+              "name": "Scale X",
+              "value": 1.0
+            },
+            {
+              "id": "3",
+              "maximum": 16.0,
+              "minimum": 0.01,
+              "name": "Scale Y",
+              "value": 1.0
+            },
+            {
+              "id": "4",
+              "maximum": 3600.0,
+              "minimum": -3600.0,
+              "name": "Rotation (degrees)",
+              "value": 0.0
+            }
+          ]
+        }
+      ],
+      "take_before_split": {
+        "effects": [
+          {
+            "envelope": [],
+            "first_value": 1.75,
+            "guid": "{054C4932-168A-3536-0CB8-1F19885AF2B0}",
+            "ident": "ReaMier/brightness_v1.jsfx",
+            "name": "JS: ReaMier Brightness"
+          },
+          {
+            "envelope": [
+              {
+                "shape": 0,
+                "time": 0.0,
+                "value": 0.2
+              },
+              {
+                "shape": 0,
+                "time": 1.0,
+                "value": 0.8
+              }
+            ],
+            "first_value": 1.0,
+            "guid": "{F19976A2-0161-1C7D-2897-6E9424FB3EC8}",
+            "ident": "ReaMier/opacity_v1.jsfx",
+            "name": "JS: ReaMier Opacity"
+          }
+        ],
+        "take_guid": "{4BE6F421-0BE7-406F-C9F5-706DDE5A17E5}"
+      },
+      "take_duplicate": {
+        "effects": [
+          {
+            "envelope": [],
+            "first_value": 1.75,
+            "guid": "{054C4932-168A-3536-0CB8-1F19885AF2B0}",
+            "ident": "ReaMier/brightness_v1.jsfx",
+            "name": "JS: ReaMier Brightness"
+          },
+          {
+            "envelope": [
+              {
+                "shape": 0,
+                "time": 0.0,
+                "value": 0.8
+              }
+            ],
+            "first_value": 1.0,
+            "guid": "{F19976A2-0161-1C7D-2897-6E9424FB3EC8}",
+            "ident": "ReaMier/opacity_v1.jsfx",
+            "name": "JS: ReaMier Opacity"
+          }
+        ],
+        "take_guid": "{9019D4DE-6751-C15E-42C6-D521F979000A}"
+      },
+      "take_has_media_file": false,
+      "take_idle_parameter_delivery": true,
+      "take_left_after_split": {
+        "effects": [
+          {
+            "envelope": [],
+            "first_value": 1.75,
+            "guid": "{054C4932-168A-3536-0CB8-1F19885AF2B0}",
+            "ident": "ReaMier/brightness_v1.jsfx",
+            "name": "JS: ReaMier Brightness"
+          },
+          {
+            "envelope": [
+              {
+                "shape": 0,
+                "time": 0.0,
+                "value": 0.2
+              },
+              {
+                "shape": 0,
+                "time": 1.0,
+                "value": 0.8
+              },
+              {
+                "shape": 0,
+                "time": 2.0,
+                "value": 0.8
+              }
+            ],
+            "first_value": 1.0,
+            "guid": "{F19976A2-0161-1C7D-2897-6E9424FB3EC8}",
+            "ident": "ReaMier/opacity_v1.jsfx",
+            "name": "JS: ReaMier Opacity"
+          }
+        ],
+        "take_guid": "{4BE6F421-0BE7-406F-C9F5-706DDE5A17E5}"
+      },
+      "take_normalized_before_processing": 0.4375,
+      "take_right_after_split": {
+        "effects": [
+          {
+            "envelope": [],
+            "first_value": 1.75,
+            "guid": "{054C4932-168A-3536-0CB8-1F19885AF2B0}",
+            "ident": "ReaMier/brightness_v1.jsfx",
+            "name": "JS: ReaMier Brightness"
+          },
+          {
+            "envelope": [
+              {
+                "shape": 0,
+                "time": 0.0,
+                "value": 0.8
+              }
+            ],
+            "first_value": 1.0,
+            "guid": "{F19976A2-0161-1C7D-2897-6E9424FB3EC8}",
+            "ident": "ReaMier/opacity_v1.jsfx",
+            "name": "JS: ReaMier Opacity"
+          }
+        ],
+        "take_guid": "{25A7CDDA-E489-02D2-7CBF-4A59C752B20C}"
+      },
+      "take_value_before_processing": 1.75
+    }
+  },
+  "video": {
+    "run_id": "c81e0e351d6c4f2da6b247bb6be093f5",
+    "passed": true,
+    "center_pixels_each_frame": [
+      {
+        "case": "video_only",
+        "decoded_frames": 30,
+        "maximum_channel_error": 1,
+        "codec": "h264",
+        "width": 16,
+        "height": 16,
+        "passed": true
+      },
+      {
+        "case": "native_background",
+        "decoded_frames": 30,
+        "maximum_channel_error": 2,
+        "codec": "h264",
+        "width": 16,
+        "height": 16,
+        "passed": true
+      },
+      {
+        "case": "half_overlay",
+        "decoded_frames": 30,
+        "maximum_channel_error": 2,
+        "codec": "h264",
+        "width": 16,
+        "height": 16,
+        "passed": true
+      },
+      {
+        "case": "background_off",
+        "decoded_frames": 30,
+        "maximum_channel_error": 1,
+        "codec": "h264",
+        "width": 16,
+        "height": 16,
+        "passed": true
+      },
+      {
+        "case": "native_stack_baseline",
+        "decoded_frames": 30,
+        "maximum_channel_error": 2,
+        "codec": "h264",
+        "width": 1280,
+        "height": 720,
+        "passed": true
+      },
+      {
+        "case": "native_stack_control",
+        "decoded_frames": 30,
+        "maximum_channel_error": 2,
+        "codec": "h264",
+        "width": 1280,
+        "height": 720,
+        "passed": true
+      },
+      {
+        "case": "native_stack_transparent",
+        "decoded_frames": 30,
+        "maximum_channel_error": 2,
+        "codec": "h264",
+        "width": 1280,
+        "height": 720,
+        "passed": true
+      },
+      {
+        "case": "native_stack_half_overlay",
+        "decoded_frames": 30,
+        "maximum_channel_error": 2,
+        "codec": "h264",
+        "width": 1280,
+        "height": 720,
+        "passed": true
+      },
+      {
+        "case": "small_native_background",
+        "decoded_frames": 30,
+        "maximum_channel_error": 2,
+        "codec": "h264",
+        "width": 1280,
+        "height": 720,
+        "passed": true
+      }
+    ],
+    "first_full_frame_only": {
+      "identical": true,
+      "baseline_sha256": "604be550df52c15718e7f21caca35a9ce32bffef050aefb929ace0b986680676",
+      "compared_sha256": "604be550df52c15718e7f21caca35a9ce32bffef050aefb929ace0b986680676",
+      "decoded_bytes": [
+        2764800,
+        2764800
+      ],
+      "maximum_channel_error": 0
+    },
+    "native_control_first_frame": {
+      "identical": true,
+      "baseline_sha256": "604be550df52c15718e7f21caca35a9ce32bffef050aefb929ace0b986680676",
+      "compared_sha256": "604be550df52c15718e7f21caca35a9ce32bffef050aefb929ace0b986680676",
+      "decoded_bytes": [
+        2764800,
+        2764800
+      ],
+      "maximum_channel_error": 0
+    }
+  },
+  "audio": {
+    "run_id": "aa5cf5f32103416c92295b0f458caedb",
+    "passed": true,
+    "sample_rate": 48000,
+    "channels": 2,
+    "bits": 24,
+    "comparisons": [
+      {
+        "case": "sound_baseline",
+        "pcm_sha256": "b61d99858d6f7dcac337bc702086f7f5e8db84ee67867aeaed1466cb932596c6",
+        "samples_per_channel": 48000,
+        "channel_peaks": [
+          0.1831129789352417,
+          0.1220700740814209
+        ],
+        "identical_to_sound_baseline": true,
+        "maximum_sample_error": 0.0
+      },
+      {
+        "case": "video_original_added",
+        "pcm_sha256": "b61d99858d6f7dcac337bc702086f7f5e8db84ee67867aeaed1466cb932596c6",
+        "samples_per_channel": 48000,
+        "channel_peaks": [
+          0.1831129789352417,
+          0.1220700740814209
+        ],
+        "identical_to_sound_baseline": true,
+        "maximum_sample_error": 0.0
+      },
+      {
+        "case": "receive_pre_fx_send_repaired",
+        "pcm_sha256": "b61d99858d6f7dcac337bc702086f7f5e8db84ee67867aeaed1466cb932596c6",
+        "samples_per_channel": 48000,
+        "channel_peaks": [
+          0.1831129789352417,
+          0.1220700740814209
+        ],
+        "identical_to_sound_baseline": true,
+        "maximum_sample_error": 0.0
+      },
+      {
+        "case": "independent_video_solo",
+        "pcm_sha256": "b61d99858d6f7dcac337bc702086f7f5e8db84ee67867aeaed1466cb932596c6",
+        "samples_per_channel": 48000,
+        "channel_peaks": [
+          0.1831129789352417,
+          0.1220700740814209
+        ],
+        "identical_to_sound_baseline": true,
+        "maximum_sample_error": 0.0
+      }
+    ]
+  },
+  "split_pipeline": [
+    {
+      "run_id": "1f8ecf6c006f427e8c80effc3262c50b",
+      "passed": true,
+      "check_count": 287,
+      "checks": [
+        "Extension loaded",
+        "Native split-copy preference is readable",
+        "Native split-copy preference enabled for this test",
+        "Video parent audio send disabled",
+        "Pre-FX audio send disabled independently of the gate",
+        "Prepare: ",
+        "Moved item uses silent Video source",
+        "Another item sharing the original media remains native Sound",
+        "Sound mute and gain do not govern the visual item",
+        "Audio fade is parked on conversion",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Video renderer decodes expected blue opaque frame",
+        "Reconciliation adds no second Undo operation",
+        "One Undo returns item to Sound",
+        "Prepare: ",
+        "Undo restores track and native source",
+        "Undo restores original Sound state",
+        "One Redo returns item to Video",
+        "Prepare: ",
+        "Redo re-establishes the silent source",
+        "Video Take parameter bridge loads",
+        "Static Video FX exists independently of a curve",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Take envelope drives frame alpha at project time",
+        "Prepare: ",
+        "Native Split succeeds",
+        "Prepare: ",
+        "Prepare: ",
+        "Split retains both static and automated Video FX",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 19",
+        "Split reconciliation preserves single native Undo: Split Video",
+        "Prepare: ",
+        "Preparation preserves Redo: was Split Video, now Split Video",
+        "One Undo removes the split",
+        "Redo Split native operation succeeds",
+        "Redo Split restores children before reconciliation, got 2",
+        "Prepare: ",
+        "One Redo restores split children",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 19",
+        "Explicit child FX deletion succeeds",
+        "Prepare: ",
+        "An intentionally deleted child FX is not resurrected",
+        "Native Undo restores explicitly deleted FX",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 19",
+        "Curve updated immediately before the standard Split action",
+        "Standard Split action produces both children",
+        "Standard Split action has one native Undo label",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.9",
+        "One Undo reverses the standard Split action",
+        "Prepare: ",
+        "Standard Split Undo removes exactly its new child",
+        "Prepare: ",
+        "Returning to Sound restores parent send",
+        "Returning to Sound restores pre-FX send channels",
+        "Returning to Sound restores original source after split/save/reopen"
+      ]
+    },
+    {
+      "run_id": "177e5f8b4fff4a04a696742ffd046211",
+      "passed": true,
+      "check_count": 288,
+      "checks": [
+        "Extension loaded",
+        "Native split-copy preference is readable",
+        "Native split-copy preference disabled for this test",
+        "Video parent audio send disabled",
+        "Pre-FX audio send disabled independently of the gate",
+        "Prepare: ",
+        "Moved item uses silent Video source",
+        "Another item sharing the original media remains native Sound",
+        "Sound mute and gain do not govern the visual item",
+        "Audio fade is parked on conversion",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Video renderer decodes expected blue opaque frame",
+        "Reconciliation adds no second Undo operation",
+        "One Undo returns item to Sound",
+        "Prepare: ",
+        "Undo restores track and native source",
+        "Undo restores original Sound state",
+        "One Redo returns item to Video",
+        "Prepare: ",
+        "Redo re-establishes the silent source",
+        "Video Take parameter bridge loads",
+        "Static Video FX exists independently of a curve",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Take envelope drives frame alpha at project time",
+        "Prepare: ",
+        "Native Split succeeds",
+        "Native split-copy-off removes child FX before reconciliation",
+        "Prepare: ",
+        "Prepare: ",
+        "Split retains both static and automated Video FX",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 19",
+        "Split reconciliation preserves single native Undo: Split Video",
+        "Prepare: ",
+        "Preparation preserves Redo: was Split Video, now Split Video",
+        "One Undo removes the split",
+        "Redo Split native operation succeeds",
+        "Redo Split restores children before reconciliation, got 2",
+        "Prepare: ",
+        "One Redo restores split children",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 19",
+        "Explicit child FX deletion succeeds",
+        "Prepare: ",
+        "An intentionally deleted child FX is not resurrected",
+        "Native Undo restores explicitly deleted FX",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 19",
+        "Curve updated immediately before the standard Split action",
+        "Standard Split action produces both children",
+        "Standard Split action has one native Undo label",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.9",
+        "One Undo reverses the standard Split action",
+        "Prepare: ",
+        "Standard Split Undo removes exactly its new child",
+        "Prepare: ",
+        "Returning to Sound restores parent send",
+        "Returning to Sound restores pre-FX send channels",
+        "Returning to Sound restores original source after split/save/reopen"
+      ]
+    },
+    {
+      "run_id": "4c04b5e39c014ba685c07b63c49245f4",
+      "passed": true,
+      "check_count": 289,
+      "checks": [
+        "Extension loaded",
+        "Native split-copy preference is readable",
+        "Native split-copy preference disabled for this test",
+        "Video parent audio send disabled",
+        "Pre-FX audio send disabled independently of the gate",
+        "Prepare: ",
+        "Moved item uses silent Video source",
+        "Another item sharing the original media remains native Sound",
+        "Sound mute and gain do not govern the visual item",
+        "Audio fade is parked on conversion",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Video renderer decodes expected blue opaque frame",
+        "Reconciliation adds no second Undo operation",
+        "One Undo returns item to Sound",
+        "Prepare: ",
+        "Undo restores track and native source",
+        "Undo restores original Sound state",
+        "One Redo returns item to Video",
+        "Prepare: ",
+        "Redo re-establishes the silent source",
+        "Video Take parameter bridge loads",
+        "Static Video FX exists independently of a curve",
+        "Prepare: ",
+        "Dense native curve inheritance state exceeds a fixed 64 KiB string buffer",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Take envelope drives frame alpha at project time",
+        "Prepare: ",
+        "Native Split succeeds",
+        "Native split-copy-off removes child FX before reconciliation",
+        "Prepare: ",
+        "Prepare: ",
+        "Split retains both static and automated Video FX",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 19",
+        "Split reconciliation preserves single native Undo: Split Video",
+        "Prepare: ",
+        "Preparation preserves Redo: was Split Video, now Split Video",
+        "One Undo removes the split",
+        "Redo Split native operation succeeds",
+        "Redo Split restores children before reconciliation, got 2",
+        "Prepare: ",
+        "One Redo restores split children",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 19",
+        "Explicit child FX deletion succeeds",
+        "Prepare: ",
+        "An intentionally deleted child FX is not resurrected",
+        "Native Undo restores explicitly deleted FX",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 19",
+        "Curve updated immediately before the standard Split action",
+        "Standard Split action produces both children",
+        "Standard Split action has one native Undo label",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.9",
+        "One Undo reverses the standard Split action",
+        "Prepare: ",
+        "Standard Split Undo removes exactly its new child",
+        "Prepare: ",
+        "Returning to Sound restores parent send",
+        "Returning to Sound restores pre-FX send channels",
+        "Returning to Sound restores original source after split/save/reopen"
+      ]
+    }
+  ],
+  "final_build_validation": [
+    {
+      "kind": "native_video",
+      "run_id": "b570bc40c33445c288307a76484e3897",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "bridge_sha256": "eca4ea64ef3ddba0494ed4e3f5f32f8314dfec7afd7856e0da1866dec24a8218",
+      "extension_sha256": "c1c365d386d6442236c61afa2e110abbd00a66c480186058ba5a1153a1f5ec59",
+      "ui_interaction_verified": false,
+      "pixel_results": [
+        {
+          "case": "video_only",
+          "expected": [
+            0,
+            0,
+            255
+          ],
+          "first": [
+            0,
+            0,
+            254
+          ],
+          "last": [
+            0,
+            0,
+            254
+          ],
+          "decoded_frames": 30,
+          "maximum_channel_error": 1,
+          "codec": "h264",
+          "width": 16,
+          "height": 16,
+          "passed": true
+        },
+        {
+          "case": "native_background",
+          "expected": [
+            255,
+            0,
+            0
+          ],
+          "first": [
+            253,
+            0,
+            0
+          ],
+          "last": [
+            253,
+            0,
+            0
+          ],
+          "decoded_frames": 30,
+          "maximum_channel_error": 2,
+          "codec": "h264",
+          "width": 16,
+          "height": 16,
+          "passed": true
+        },
+        {
+          "case": "half_overlay",
+          "expected": [
+            127,
+            0,
+            128
+          ],
+          "first": [
+            127,
+            0,
+            126
+          ],
+          "last": [
+            127,
+            0,
+            126
+          ],
+          "decoded_frames": 30,
+          "maximum_channel_error": 2,
+          "codec": "h264",
+          "width": 16,
+          "height": 16,
+          "passed": true
+        },
+        {
+          "case": "background_off",
+          "expected": [
+            0,
+            0,
+            128
+          ],
+          "first": [
+            0,
+            0,
+            127
+          ],
+          "last": [
+            0,
+            0,
+            127
+          ],
+          "decoded_frames": 30,
+          "maximum_channel_error": 1,
+          "codec": "h264",
+          "width": 16,
+          "height": 16,
+          "passed": true
+        },
+        {
+          "case": "native_stack_baseline",
+          "expected": [
+            127,
+            127,
+            0
+          ],
+          "first": [
+            126,
+            125,
+            0
+          ],
+          "last": [
+            126,
+            125,
+            0
+          ],
+          "decoded_frames": 30,
+          "maximum_channel_error": 2,
+          "codec": "h264",
+          "width": 1280,
+          "height": 720,
+          "passed": true
+        },
+        {
+          "case": "native_stack_control",
+          "expected": [
+            127,
+            127,
+            0
+          ],
+          "first": [
+            126,
+            125,
+            0
+          ],
+          "last": [
+            126,
+            125,
+            0
+          ],
+          "decoded_frames": 30,
+          "maximum_channel_error": 2,
+          "codec": "h264",
+          "width": 1280,
+          "height": 720,
+          "passed": true
+        },
+        {
+          "case": "native_stack_transparent",
+          "expected": [
+            127,
+            127,
+            0
+          ],
+          "first": [
+            126,
+            125,
+            0
+          ],
+          "last": [
+            126,
+            125,
+            0
+          ],
+          "decoded_frames": 30,
+          "maximum_channel_error": 2,
+          "codec": "h264",
+          "width": 1280,
+          "height": 720,
+          "passed": true
+        },
+        {
+          "case": "native_stack_half_overlay",
+          "expected": [
+            63,
+            63,
+            128
+          ],
+          "first": [
+            61,
+            61,
+            127
+          ],
+          "last": [
+            61,
+            61,
+            127
+          ],
+          "decoded_frames": 30,
+          "maximum_channel_error": 2,
+          "codec": "h264",
+          "width": 1280,
+          "height": 720,
+          "passed": true
+        },
+        {
+          "case": "small_native_background",
+          "expected": [
+            127,
+            0,
+            128
+          ],
+          "first": [
+            127,
+            0,
+            126
+          ],
+          "last": [
+            127,
+            0,
+            126
+          ],
+          "decoded_frames": 30,
+          "maximum_channel_error": 2,
+          "codec": "h264",
+          "width": 1280,
+          "height": 720,
+          "passed": true
+        }
+      ],
+      "native_baseline_comparison": {
+        "identical": true,
+        "baseline_sha256": "604be550df52c15718e7f21caca35a9ce32bffef050aefb929ace0b986680676",
+        "compared_sha256": "604be550df52c15718e7f21caca35a9ce32bffef050aefb929ace0b986680676",
+        "decoded_bytes": [
+          2764800,
+          2764800
+        ],
+        "maximum_channel_error": 0
+      },
+      "native_control_comparison": {
+        "identical": true,
+        "baseline_sha256": "604be550df52c15718e7f21caca35a9ce32bffef050aefb929ace0b986680676",
+        "compared_sha256": "604be550df52c15718e7f21caca35a9ce32bffef050aefb929ace0b986680676",
+        "decoded_bytes": [
+          2764800,
+          2764800
+        ],
+        "maximum_channel_error": 0
+      }
+    },
+    {
+      "kind": "native_audio",
+      "run_id": "1e86929800924d37a3143bfda2324544",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "bridge_sha256": "eca4ea64ef3ddba0494ed4e3f5f32f8314dfec7afd7856e0da1866dec24a8218",
+      "extension_sha256": "c1c365d386d6442236c61afa2e110abbd00a66c480186058ba5a1153a1f5ec59",
+      "ui_interaction_verified": false,
+      "native_assertions": 47,
+      "comparisons": [
+        {
+          "case": "sound_baseline",
+          "pcm_sha256": "b61d99858d6f7dcac337bc702086f7f5e8db84ee67867aeaed1466cb932596c6",
+          "samples_per_channel": 48000,
+          "channel_peaks": [
+            0.1831129789352417,
+            0.1220700740814209
+          ],
+          "format_valid": true,
+          "identical_to_sound_baseline": true,
+          "maximum_sample_error": 0.0
+        },
+        {
+          "case": "video_original_added",
+          "pcm_sha256": "b61d99858d6f7dcac337bc702086f7f5e8db84ee67867aeaed1466cb932596c6",
+          "samples_per_channel": 48000,
+          "channel_peaks": [
+            0.1831129789352417,
+            0.1220700740814209
+          ],
+          "format_valid": true,
+          "identical_to_sound_baseline": true,
+          "maximum_sample_error": 0.0
+        },
+        {
+          "case": "receive_pre_fx_send_repaired",
+          "pcm_sha256": "b61d99858d6f7dcac337bc702086f7f5e8db84ee67867aeaed1466cb932596c6",
+          "samples_per_channel": 48000,
+          "channel_peaks": [
+            0.1831129789352417,
+            0.1220700740814209
+          ],
+          "format_valid": true,
+          "identical_to_sound_baseline": true,
+          "maximum_sample_error": 0.0
+        },
+        {
+          "case": "independent_video_solo",
+          "pcm_sha256": "b61d99858d6f7dcac337bc702086f7f5e8db84ee67867aeaed1466cb932596c6",
+          "samples_per_channel": 48000,
+          "channel_peaks": [
+            0.1831129789352417,
+            0.1220700740814209
+          ],
+          "format_valid": true,
+          "identical_to_sound_baseline": true,
+          "maximum_sample_error": 0.0
+        }
+      ]
+    },
+    {
+      "kind": "positive_first_pts",
+      "run_id": "a2dc935a6e2642a7a5ded7f511d5eb74",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "bridge_sha256": "eca4ea64ef3ddba0494ed4e3f5f32f8314dfec7afd7856e0da1866dec24a8218",
+      "extension_sha256": "c1c365d386d6442236c61afa2e110abbd00a66c480186058ba5a1153a1f5ec59",
+      "ui_interaction_verified": false,
+      "comparisons": {
+        "native_sound": {
+          "same_timing_as_native": true,
+          "frames": 45,
+          "differences": [],
+          "maximum_palette_error": 3
+        },
+        "native_control": {
+          "same_timing_as_native": true,
+          "frames": 45,
+          "differences": [],
+          "maximum_palette_error": 3
+        },
+        "reamier_video": {
+          "same_timing_as_native": true,
+          "frames": 45,
+          "differences": [],
+          "maximum_palette_error": 3
+        }
+      },
+      "observations": {
+        "native_sound": [
+          {
+            "output_frame": 0,
+            "time": "0.000000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 1,
+            "time": "0.033333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 2,
+            "time": "0.066667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 3,
+            "time": "0.100000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 4,
+            "time": "0.133333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 5,
+            "time": "0.166667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 6,
+            "time": "0.200000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 7,
+            "time": "0.233333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 8,
+            "time": "0.266667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 9,
+            "time": "0.300000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 10,
+            "time": "0.333333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 11,
+            "time": "0.366667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 12,
+            "time": "0.400000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 13,
+            "time": "0.433333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 14,
+            "time": "0.466667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 15,
+            "time": "0.500000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 16,
+            "time": "0.533333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 17,
+            "time": "0.566667",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 18,
+            "time": "0.600000",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 19,
+            "time": "0.633333",
+            "rgb": [
+              35,
+              181,
+              46
+            ],
+            "source_frame": 3,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 20,
+            "time": "0.666667",
+            "rgb": [
+              42,
+              179,
+              51
+            ],
+            "source_frame": 4,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 21,
+            "time": "0.700000",
+            "rgb": [
+              49,
+              176,
+              56
+            ],
+            "source_frame": 5,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 22,
+            "time": "0.733333",
+            "rgb": [
+              63,
+              168,
+              65
+            ],
+            "source_frame": 7,
+            "palette_error": 3
+          },
+          {
+            "output_frame": 23,
+            "time": "0.766667",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 24,
+            "time": "0.800000",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 25,
+            "time": "0.833333",
+            "rgb": [
+              77,
+              165,
+              76
+            ],
+            "source_frame": 9,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 26,
+            "time": "0.866667",
+            "rgb": [
+              92,
+              158,
+              86
+            ],
+            "source_frame": 11,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 27,
+            "time": "0.900000",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 28,
+            "time": "0.933333",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 29,
+            "time": "0.966667",
+            "rgb": [
+              106,
+              152,
+              95
+            ],
+            "source_frame": 13,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 30,
+            "time": "1.000000",
+            "rgb": [
+              113,
+              148,
+              100
+            ],
+            "source_frame": 14,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 31,
+            "time": "1.033333",
+            "rgb": [
+              120,
+              147,
+              106
+            ],
+            "source_frame": 15,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 32,
+            "time": "1.066667",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 33,
+            "time": "1.100000",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 34,
+            "time": "1.133333",
+            "rgb": [
+              141,
+              137,
+              120
+            ],
+            "source_frame": 18,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 35,
+            "time": "1.166667",
+            "rgb": [
+              147,
+              135,
+              125
+            ],
+            "source_frame": 19,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 36,
+            "time": "1.200000",
+            "rgb": [
+              156,
+              131,
+              130
+            ],
+            "source_frame": 20,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 37,
+            "time": "1.233333",
+            "rgb": [
+              168,
+              125,
+              140
+            ],
+            "source_frame": 22,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 38,
+            "time": "1.266667",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 39,
+            "time": "1.300000",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 40,
+            "time": "1.333333",
+            "rgb": [
+              184,
+              119,
+              151
+            ],
+            "source_frame": 24,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 41,
+            "time": "1.366667",
+            "rgb": [
+              196,
+              113,
+              162
+            ],
+            "source_frame": 26,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 42,
+            "time": "1.400000",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 43,
+            "time": "1.433333",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 44,
+            "time": "1.466667",
+            "rgb": [
+              211,
+              106,
+              172
+            ],
+            "source_frame": 28,
+            "palette_error": 2
+          }
+        ],
+        "native_control": [
+          {
+            "output_frame": 0,
+            "time": "0.000000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 1,
+            "time": "0.033333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 2,
+            "time": "0.066667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 3,
+            "time": "0.100000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 4,
+            "time": "0.133333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 5,
+            "time": "0.166667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 6,
+            "time": "0.200000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 7,
+            "time": "0.233333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 8,
+            "time": "0.266667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 9,
+            "time": "0.300000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 10,
+            "time": "0.333333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 11,
+            "time": "0.366667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 12,
+            "time": "0.400000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 13,
+            "time": "0.433333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 14,
+            "time": "0.466667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 15,
+            "time": "0.500000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 16,
+            "time": "0.533333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 17,
+            "time": "0.566667",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 18,
+            "time": "0.600000",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 19,
+            "time": "0.633333",
+            "rgb": [
+              35,
+              181,
+              46
+            ],
+            "source_frame": 3,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 20,
+            "time": "0.666667",
+            "rgb": [
+              42,
+              179,
+              51
+            ],
+            "source_frame": 4,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 21,
+            "time": "0.700000",
+            "rgb": [
+              49,
+              176,
+              56
+            ],
+            "source_frame": 5,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 22,
+            "time": "0.733333",
+            "rgb": [
+              63,
+              168,
+              65
+            ],
+            "source_frame": 7,
+            "palette_error": 3
+          },
+          {
+            "output_frame": 23,
+            "time": "0.766667",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 24,
+            "time": "0.800000",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 25,
+            "time": "0.833333",
+            "rgb": [
+              77,
+              165,
+              76
+            ],
+            "source_frame": 9,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 26,
+            "time": "0.866667",
+            "rgb": [
+              92,
+              158,
+              86
+            ],
+            "source_frame": 11,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 27,
+            "time": "0.900000",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 28,
+            "time": "0.933333",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 29,
+            "time": "0.966667",
+            "rgb": [
+              106,
+              152,
+              95
+            ],
+            "source_frame": 13,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 30,
+            "time": "1.000000",
+            "rgb": [
+              113,
+              148,
+              100
+            ],
+            "source_frame": 14,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 31,
+            "time": "1.033333",
+            "rgb": [
+              120,
+              147,
+              106
+            ],
+            "source_frame": 15,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 32,
+            "time": "1.066667",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 33,
+            "time": "1.100000",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 34,
+            "time": "1.133333",
+            "rgb": [
+              141,
+              137,
+              120
+            ],
+            "source_frame": 18,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 35,
+            "time": "1.166667",
+            "rgb": [
+              147,
+              135,
+              125
+            ],
+            "source_frame": 19,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 36,
+            "time": "1.200000",
+            "rgb": [
+              156,
+              131,
+              130
+            ],
+            "source_frame": 20,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 37,
+            "time": "1.233333",
+            "rgb": [
+              168,
+              125,
+              140
+            ],
+            "source_frame": 22,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 38,
+            "time": "1.266667",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 39,
+            "time": "1.300000",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 40,
+            "time": "1.333333",
+            "rgb": [
+              184,
+              119,
+              151
+            ],
+            "source_frame": 24,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 41,
+            "time": "1.366667",
+            "rgb": [
+              196,
+              113,
+              162
+            ],
+            "source_frame": 26,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 42,
+            "time": "1.400000",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 43,
+            "time": "1.433333",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 44,
+            "time": "1.466667",
+            "rgb": [
+              211,
+              106,
+              172
+            ],
+            "source_frame": 28,
+            "palette_error": 2
+          }
+        ],
+        "reamier_video": [
+          {
+            "output_frame": 0,
+            "time": "0.000000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 1,
+            "time": "0.033333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 2,
+            "time": "0.066667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 3,
+            "time": "0.100000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 4,
+            "time": "0.133333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 5,
+            "time": "0.166667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 6,
+            "time": "0.200000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 7,
+            "time": "0.233333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 8,
+            "time": "0.266667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 9,
+            "time": "0.300000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 10,
+            "time": "0.333333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 11,
+            "time": "0.366667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 12,
+            "time": "0.400000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 13,
+            "time": "0.433333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 14,
+            "time": "0.466667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 15,
+            "time": "0.500000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 16,
+            "time": "0.533333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 17,
+            "time": "0.566667",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 18,
+            "time": "0.600000",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 19,
+            "time": "0.633333",
+            "rgb": [
+              35,
+              181,
+              46
+            ],
+            "source_frame": 3,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 20,
+            "time": "0.666667",
+            "rgb": [
+              42,
+              179,
+              51
+            ],
+            "source_frame": 4,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 21,
+            "time": "0.700000",
+            "rgb": [
+              49,
+              176,
+              56
+            ],
+            "source_frame": 5,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 22,
+            "time": "0.733333",
+            "rgb": [
+              63,
+              168,
+              65
+            ],
+            "source_frame": 7,
+            "palette_error": 3
+          },
+          {
+            "output_frame": 23,
+            "time": "0.766667",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 24,
+            "time": "0.800000",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 25,
+            "time": "0.833333",
+            "rgb": [
+              77,
+              165,
+              76
+            ],
+            "source_frame": 9,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 26,
+            "time": "0.866667",
+            "rgb": [
+              92,
+              158,
+              86
+            ],
+            "source_frame": 11,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 27,
+            "time": "0.900000",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 28,
+            "time": "0.933333",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 29,
+            "time": "0.966667",
+            "rgb": [
+              106,
+              152,
+              95
+            ],
+            "source_frame": 13,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 30,
+            "time": "1.000000",
+            "rgb": [
+              113,
+              148,
+              100
+            ],
+            "source_frame": 14,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 31,
+            "time": "1.033333",
+            "rgb": [
+              120,
+              147,
+              106
+            ],
+            "source_frame": 15,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 32,
+            "time": "1.066667",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 33,
+            "time": "1.100000",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 34,
+            "time": "1.133333",
+            "rgb": [
+              141,
+              137,
+              120
+            ],
+            "source_frame": 18,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 35,
+            "time": "1.166667",
+            "rgb": [
+              147,
+              135,
+              125
+            ],
+            "source_frame": 19,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 36,
+            "time": "1.200000",
+            "rgb": [
+              156,
+              131,
+              130
+            ],
+            "source_frame": 20,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 37,
+            "time": "1.233333",
+            "rgb": [
+              168,
+              125,
+              140
+            ],
+            "source_frame": 22,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 38,
+            "time": "1.266667",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 39,
+            "time": "1.300000",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 40,
+            "time": "1.333333",
+            "rgb": [
+              184,
+              119,
+              151
+            ],
+            "source_frame": 24,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 41,
+            "time": "1.366667",
+            "rgb": [
+              196,
+              113,
+              162
+            ],
+            "source_frame": 26,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 42,
+            "time": "1.400000",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 43,
+            "time": "1.433333",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 44,
+            "time": "1.466667",
+            "rgb": [
+              211,
+              106,
+              172
+            ],
+            "source_frame": 28,
+            "palette_error": 2
+          }
+        ]
+      },
+      "native_source_length": 1.5
+    },
+    {
+      "kind": "positive_first_pts_with_audio_tail",
+      "run_id": "4da29e9d426b4b139e3932685524a051",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "bridge_sha256": "eca4ea64ef3ddba0494ed4e3f5f32f8314dfec7afd7856e0da1866dec24a8218",
+      "extension_sha256": "c1c365d386d6442236c61afa2e110abbd00a66c480186058ba5a1153a1f5ec59",
+      "ui_interaction_verified": false,
+      "comparisons": {
+        "native_sound": {
+          "same_timing_as_native": true,
+          "frames": 60,
+          "differences": [],
+          "maximum_palette_error": 3
+        },
+        "native_control": {
+          "same_timing_as_native": true,
+          "frames": 60,
+          "differences": [],
+          "maximum_palette_error": 3
+        },
+        "reamier_video": {
+          "same_timing_as_native": true,
+          "frames": 60,
+          "differences": [],
+          "maximum_palette_error": 3
+        }
+      },
+      "observations": {
+        "native_sound": [
+          {
+            "output_frame": 0,
+            "time": "0.000000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 1,
+            "time": "0.033333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 2,
+            "time": "0.066667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 3,
+            "time": "0.100000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 4,
+            "time": "0.133333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 5,
+            "time": "0.166667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 6,
+            "time": "0.200000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 7,
+            "time": "0.233333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 8,
+            "time": "0.266667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 9,
+            "time": "0.300000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 10,
+            "time": "0.333333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 11,
+            "time": "0.366667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 12,
+            "time": "0.400000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 13,
+            "time": "0.433333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 14,
+            "time": "0.466667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 15,
+            "time": "0.500000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 16,
+            "time": "0.533333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 17,
+            "time": "0.566667",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 18,
+            "time": "0.600000",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 19,
+            "time": "0.633333",
+            "rgb": [
+              35,
+              181,
+              46
+            ],
+            "source_frame": 3,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 20,
+            "time": "0.666667",
+            "rgb": [
+              42,
+              179,
+              51
+            ],
+            "source_frame": 4,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 21,
+            "time": "0.700000",
+            "rgb": [
+              49,
+              176,
+              56
+            ],
+            "source_frame": 5,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 22,
+            "time": "0.733333",
+            "rgb": [
+              63,
+              168,
+              65
+            ],
+            "source_frame": 7,
+            "palette_error": 3
+          },
+          {
+            "output_frame": 23,
+            "time": "0.766667",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 24,
+            "time": "0.800000",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 25,
+            "time": "0.833333",
+            "rgb": [
+              77,
+              165,
+              76
+            ],
+            "source_frame": 9,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 26,
+            "time": "0.866667",
+            "rgb": [
+              92,
+              158,
+              86
+            ],
+            "source_frame": 11,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 27,
+            "time": "0.900000",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 28,
+            "time": "0.933333",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 29,
+            "time": "0.966667",
+            "rgb": [
+              106,
+              152,
+              95
+            ],
+            "source_frame": 13,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 30,
+            "time": "1.000000",
+            "rgb": [
+              113,
+              148,
+              100
+            ],
+            "source_frame": 14,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 31,
+            "time": "1.033333",
+            "rgb": [
+              120,
+              147,
+              106
+            ],
+            "source_frame": 15,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 32,
+            "time": "1.066667",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 33,
+            "time": "1.100000",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 34,
+            "time": "1.133333",
+            "rgb": [
+              141,
+              137,
+              120
+            ],
+            "source_frame": 18,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 35,
+            "time": "1.166667",
+            "rgb": [
+              147,
+              135,
+              125
+            ],
+            "source_frame": 19,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 36,
+            "time": "1.200000",
+            "rgb": [
+              156,
+              131,
+              130
+            ],
+            "source_frame": 20,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 37,
+            "time": "1.233333",
+            "rgb": [
+              168,
+              125,
+              140
+            ],
+            "source_frame": 22,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 38,
+            "time": "1.266667",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 39,
+            "time": "1.300000",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 40,
+            "time": "1.333333",
+            "rgb": [
+              184,
+              119,
+              151
+            ],
+            "source_frame": 24,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 41,
+            "time": "1.366667",
+            "rgb": [
+              196,
+              113,
+              162
+            ],
+            "source_frame": 26,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 42,
+            "time": "1.400000",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 43,
+            "time": "1.433333",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 44,
+            "time": "1.466667",
+            "rgb": [
+              211,
+              106,
+              172
+            ],
+            "source_frame": 28,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 45,
+            "time": "1.500000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 46,
+            "time": "1.533333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 47,
+            "time": "1.566667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 48,
+            "time": "1.600000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 49,
+            "time": "1.633333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 50,
+            "time": "1.666667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 51,
+            "time": "1.700000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 52,
+            "time": "1.733333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 53,
+            "time": "1.766667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 54,
+            "time": "1.800000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 55,
+            "time": "1.833333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 56,
+            "time": "1.866667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 57,
+            "time": "1.900000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 58,
+            "time": "1.933333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 59,
+            "time": "1.966667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          }
+        ],
+        "native_control": [
+          {
+            "output_frame": 0,
+            "time": "0.000000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 1,
+            "time": "0.033333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 2,
+            "time": "0.066667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 3,
+            "time": "0.100000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 4,
+            "time": "0.133333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 5,
+            "time": "0.166667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 6,
+            "time": "0.200000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 7,
+            "time": "0.233333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 8,
+            "time": "0.266667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 9,
+            "time": "0.300000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 10,
+            "time": "0.333333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 11,
+            "time": "0.366667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 12,
+            "time": "0.400000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 13,
+            "time": "0.433333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 14,
+            "time": "0.466667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 15,
+            "time": "0.500000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 16,
+            "time": "0.533333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 17,
+            "time": "0.566667",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 18,
+            "time": "0.600000",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 19,
+            "time": "0.633333",
+            "rgb": [
+              35,
+              181,
+              46
+            ],
+            "source_frame": 3,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 20,
+            "time": "0.666667",
+            "rgb": [
+              42,
+              179,
+              51
+            ],
+            "source_frame": 4,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 21,
+            "time": "0.700000",
+            "rgb": [
+              49,
+              176,
+              56
+            ],
+            "source_frame": 5,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 22,
+            "time": "0.733333",
+            "rgb": [
+              63,
+              168,
+              65
+            ],
+            "source_frame": 7,
+            "palette_error": 3
+          },
+          {
+            "output_frame": 23,
+            "time": "0.766667",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 24,
+            "time": "0.800000",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 25,
+            "time": "0.833333",
+            "rgb": [
+              77,
+              165,
+              76
+            ],
+            "source_frame": 9,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 26,
+            "time": "0.866667",
+            "rgb": [
+              92,
+              158,
+              86
+            ],
+            "source_frame": 11,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 27,
+            "time": "0.900000",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 28,
+            "time": "0.933333",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 29,
+            "time": "0.966667",
+            "rgb": [
+              106,
+              152,
+              95
+            ],
+            "source_frame": 13,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 30,
+            "time": "1.000000",
+            "rgb": [
+              113,
+              148,
+              100
+            ],
+            "source_frame": 14,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 31,
+            "time": "1.033333",
+            "rgb": [
+              120,
+              147,
+              106
+            ],
+            "source_frame": 15,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 32,
+            "time": "1.066667",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 33,
+            "time": "1.100000",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 34,
+            "time": "1.133333",
+            "rgb": [
+              141,
+              137,
+              120
+            ],
+            "source_frame": 18,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 35,
+            "time": "1.166667",
+            "rgb": [
+              147,
+              135,
+              125
+            ],
+            "source_frame": 19,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 36,
+            "time": "1.200000",
+            "rgb": [
+              156,
+              131,
+              130
+            ],
+            "source_frame": 20,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 37,
+            "time": "1.233333",
+            "rgb": [
+              168,
+              125,
+              140
+            ],
+            "source_frame": 22,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 38,
+            "time": "1.266667",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 39,
+            "time": "1.300000",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 40,
+            "time": "1.333333",
+            "rgb": [
+              184,
+              119,
+              151
+            ],
+            "source_frame": 24,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 41,
+            "time": "1.366667",
+            "rgb": [
+              196,
+              113,
+              162
+            ],
+            "source_frame": 26,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 42,
+            "time": "1.400000",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 43,
+            "time": "1.433333",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 44,
+            "time": "1.466667",
+            "rgb": [
+              211,
+              106,
+              172
+            ],
+            "source_frame": 28,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 45,
+            "time": "1.500000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 46,
+            "time": "1.533333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 47,
+            "time": "1.566667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 48,
+            "time": "1.600000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 49,
+            "time": "1.633333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 50,
+            "time": "1.666667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 51,
+            "time": "1.700000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 52,
+            "time": "1.733333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 53,
+            "time": "1.766667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 54,
+            "time": "1.800000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 55,
+            "time": "1.833333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 56,
+            "time": "1.866667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 57,
+            "time": "1.900000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 58,
+            "time": "1.933333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 59,
+            "time": "1.966667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          }
+        ],
+        "reamier_video": [
+          {
+            "output_frame": 0,
+            "time": "0.000000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 1,
+            "time": "0.033333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 2,
+            "time": "0.066667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 3,
+            "time": "0.100000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 4,
+            "time": "0.133333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 5,
+            "time": "0.166667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 6,
+            "time": "0.200000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 7,
+            "time": "0.233333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 8,
+            "time": "0.266667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 9,
+            "time": "0.300000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 10,
+            "time": "0.333333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 11,
+            "time": "0.366667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 12,
+            "time": "0.400000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 13,
+            "time": "0.433333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 14,
+            "time": "0.466667",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 15,
+            "time": "0.500000",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 16,
+            "time": "0.533333",
+            "rgb": [
+              15,
+              191,
+              32
+            ],
+            "source_frame": 0,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 17,
+            "time": "0.566667",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 18,
+            "time": "0.600000",
+            "rgb": [
+              30,
+              185,
+              42
+            ],
+            "source_frame": 2,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 19,
+            "time": "0.633333",
+            "rgb": [
+              35,
+              181,
+              46
+            ],
+            "source_frame": 3,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 20,
+            "time": "0.666667",
+            "rgb": [
+              42,
+              179,
+              51
+            ],
+            "source_frame": 4,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 21,
+            "time": "0.700000",
+            "rgb": [
+              49,
+              176,
+              56
+            ],
+            "source_frame": 5,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 22,
+            "time": "0.733333",
+            "rgb": [
+              63,
+              168,
+              65
+            ],
+            "source_frame": 7,
+            "palette_error": 3
+          },
+          {
+            "output_frame": 23,
+            "time": "0.766667",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 24,
+            "time": "0.800000",
+            "rgb": [
+              72,
+              166,
+              71
+            ],
+            "source_frame": 8,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 25,
+            "time": "0.833333",
+            "rgb": [
+              77,
+              165,
+              76
+            ],
+            "source_frame": 9,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 26,
+            "time": "0.866667",
+            "rgb": [
+              92,
+              158,
+              86
+            ],
+            "source_frame": 11,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 27,
+            "time": "0.900000",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 28,
+            "time": "0.933333",
+            "rgb": [
+              99,
+              154,
+              90
+            ],
+            "source_frame": 12,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 29,
+            "time": "0.966667",
+            "rgb": [
+              106,
+              152,
+              95
+            ],
+            "source_frame": 13,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 30,
+            "time": "1.000000",
+            "rgb": [
+              113,
+              148,
+              100
+            ],
+            "source_frame": 14,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 31,
+            "time": "1.033333",
+            "rgb": [
+              120,
+              147,
+              106
+            ],
+            "source_frame": 15,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 32,
+            "time": "1.066667",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 33,
+            "time": "1.100000",
+            "rgb": [
+              134,
+              139,
+              115
+            ],
+            "source_frame": 17,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 34,
+            "time": "1.133333",
+            "rgb": [
+              141,
+              137,
+              120
+            ],
+            "source_frame": 18,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 35,
+            "time": "1.166667",
+            "rgb": [
+              147,
+              135,
+              125
+            ],
+            "source_frame": 19,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 36,
+            "time": "1.200000",
+            "rgb": [
+              156,
+              131,
+              130
+            ],
+            "source_frame": 20,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 37,
+            "time": "1.233333",
+            "rgb": [
+              168,
+              125,
+              140
+            ],
+            "source_frame": 22,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 38,
+            "time": "1.266667",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 39,
+            "time": "1.300000",
+            "rgb": [
+              177,
+              122,
+              148
+            ],
+            "source_frame": 23,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 40,
+            "time": "1.333333",
+            "rgb": [
+              184,
+              119,
+              151
+            ],
+            "source_frame": 24,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 41,
+            "time": "1.366667",
+            "rgb": [
+              196,
+              113,
+              162
+            ],
+            "source_frame": 26,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 42,
+            "time": "1.400000",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 43,
+            "time": "1.433333",
+            "rgb": [
+              204,
+              109,
+              167
+            ],
+            "source_frame": 27,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 44,
+            "time": "1.466667",
+            "rgb": [
+              211,
+              106,
+              172
+            ],
+            "source_frame": 28,
+            "palette_error": 2
+          },
+          {
+            "output_frame": 45,
+            "time": "1.500000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 46,
+            "time": "1.533333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 47,
+            "time": "1.566667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 48,
+            "time": "1.600000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 49,
+            "time": "1.633333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 50,
+            "time": "1.666667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 51,
+            "time": "1.700000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 52,
+            "time": "1.733333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 53,
+            "time": "1.766667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 54,
+            "time": "1.800000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 55,
+            "time": "1.833333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 56,
+            "time": "1.866667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 57,
+            "time": "1.900000",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 58,
+            "time": "1.933333",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          },
+          {
+            "output_frame": 59,
+            "time": "1.966667",
+            "rgb": [
+              218,
+              104,
+              177
+            ],
+            "source_frame": 29,
+            "palette_error": 1
+          }
+        ]
+      },
+      "native_source_length": 2.0
+    },
+    {
+      "kind": "dense_bezier_split_copy_off",
+      "run_id": "5eae24b494a64887a87640f0026d508c",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "bridge_sha256": "eca4ea64ef3ddba0494ed4e3f5f32f8314dfec7afd7856e0da1866dec24a8218",
+      "extension_sha256": "c1c365d386d6442236c61afa2e110abbd00a66c480186058ba5a1153a1f5ec59",
+      "ui_interaction_verified": false,
+      "native_assertions": 289,
+      "checks": [
+        "Extension loaded",
+        "Native split-copy preference is readable",
+        "Native split-copy preference disabled for this test",
+        "Video parent audio send disabled",
+        "Pre-FX audio send disabled independently of the gate",
+        "Prepare: ",
+        "Moved item uses silent Video source",
+        "Another item sharing the original media remains native Sound",
+        "Sound mute and gain do not govern the visual item",
+        "Audio fade is parked on conversion",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Video renderer decodes expected blue opaque frame",
+        "Reconciliation adds no second Undo operation",
+        "One Undo returns item to Sound",
+        "Prepare: ",
+        "Undo restores track and native source",
+        "Undo restores original Sound state",
+        "One Redo returns item to Video",
+        "Prepare: ",
+        "Redo re-establishes the silent source",
+        "Video Take parameter bridge loads",
+        "Static Video FX exists independently of a curve",
+        "Prepare: ",
+        "Dense native curve inheritance state exceeds a fixed 64 KiB string buffer",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Take envelope drives frame alpha at project time",
+        "Prepare: ",
+        "Native Split succeeds",
+        "Native split-copy-off removes child FX before reconciliation",
+        "Prepare: ",
+        "Prepare: ",
+        "Split retains both static and automated Video FX",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Split preserves complete rendered frame 19",
+        "Split reconciliation preserves single native Undo: Split Video",
+        "Prepare: ",
+        "Preparation preserves Redo: was Split Video, now Split Video",
+        "One Undo removes the split",
+        "Redo Split native operation succeeds",
+        "Redo Split restores children before reconciliation, got 2",
+        "Prepare: ",
+        "One Redo restores split children",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "RPP reopen preserves frame 19",
+        "Explicit child FX deletion succeeds",
+        "Prepare: ",
+        "An intentionally deleted child FX is not resurrected",
+        "Native Undo restores explicitly deleted FX",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 0",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 2",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 3",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 5",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 7",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 8",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 9",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 10",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 11",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 12",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 13",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 14",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 15",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 16",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 17",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 18",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Undo FX deletion restores rendered frame 19",
+        "Curve updated immediately before the standard Split action",
+        "Standard Split action produces both children",
+        "Standard Split action has one native Undo label",
+        "Prepare: ",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.1",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.4",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.6",
+        "Frame: ",
+        "Native configured output dimensions are used",
+        "Standard Split refreshes and preserves the latest curve at 1.9",
+        "One Undo reverses the standard Split action",
+        "Prepare: ",
+        "Standard Split Undo removes exactly its new child",
+        "Prepare: ",
+        "Returning to Sound restores parent send",
+        "Returning to Sound restores pre-FX send channels",
+        "Returning to Sound restores original source after split/save/reopen"
+      ]
+    },
+    {
+      "kind": "extracted_audio_reference",
+      "run_id": "27239fd516004dbb97863fdf7f1a7dfd",
+      "passed": true,
+      "exit_code": 0,
+      "timed_out": false,
+      "bridge_sha256": "eca4ea64ef3ddba0494ed4e3f5f32f8314dfec7afd7856e0da1866dec24a8218",
+      "extension_sha256": "c1c365d386d6442236c61afa2e110abbd00a66c480186058ba5a1153a1f5ec59",
+      "ui_interaction_verified": false,
+      "native_assertions": 124,
+      "checks": [
+        "Extension loaded",
+        "Native WAV source assigned",
+        "Native WAV source assigned",
+        "The associated source starts as a native audio-only WAV",
+        "Explicit original-video provenance is stored on the native Take",
+        "Extracted WAV item moved to Video",
+        "Prepare: ",
+        "Video wraps the WAV while using the associated video separately",
+        "Wrapped WAV exposes no native audio sample rate",
+        "Parked Sound mute and volume do not affect associated video opacity",
+        "Read associated video frame at 2.0: ",
+        "Associated video uses the configured output dimensions",
+        "Origin + WAV offset + playback rate selects the correct original frame at 2.0",
+        "Read associated video frame at 2.4: ",
+        "Associated video uses the configured output dimensions",
+        "Origin + WAV offset + playback rate selects the correct original frame at 2.4",
+        "Read associated video frame at 2.6: ",
+        "Associated video uses the configured output dimensions",
+        "Origin + WAV offset + playback rate selects the correct original frame at 2.6",
+        "Read associated video frame at 2.9: ",
+        "Associated video uses the configured output dimensions",
+        "Origin + WAV offset + playback rate selects the correct original frame at 2.9",
+        "Untouched Sound item before save: native source type restored",
+        "Untouched Sound item before save: original extracted WAV retained",
+        "Untouched Sound item before save: Item B_MUTE",
+        "Untouched Sound item before save: Item D_VOL",
+        "Untouched Sound item before save: Item D_FADEINLEN",
+        "Untouched Sound item before save: Item D_FADEOUTLEN",
+        "Untouched Sound item before save: Item D_FADEINLEN_AUTO",
+        "Untouched Sound item before save: Item D_FADEOUTLEN_AUTO",
+        "Untouched Sound item before save: Item D_FADEINDIR_NEW",
+        "Untouched Sound item before save: Item D_FADEOUTDIR_NEW",
+        "Untouched Sound item before save: Item D_FADEINDIR2_NEW",
+        "Untouched Sound item before save: Item D_FADEOUTDIR2_NEW",
+        "Untouched Sound item before save: Item B_LOOPSRC",
+        "Untouched Sound item before save: Take D_STARTOFFS",
+        "Untouched Sound item before save: Take D_PLAYRATE",
+        "Untouched Sound item before save: Take D_VOL",
+        "Untouched Sound item before save: Take D_PAN",
+        "Untouched Sound item before save: Take D_PITCH",
+        "Untouched Sound item before save: Take B_PPITCH",
+        "Zero-origin control reference applied",
+        "Prepare: ",
+        "Read associated video frame at 2.0: ",
+        "Associated video uses the configured output dimensions",
+        "Read associated video frame at 2.6: ",
+        "Associated video uses the configured output dimensions",
+        "Zero-origin control proves the nonzero provenance offset changes the selected source frames",
+        "Prepare: ",
+        "Prepare: ",
+        "Nonzero original-video provenance survives RPP save/reopen",
+        "Nested native WAV source survives wrapper save/reopen",
+        "Read associated video frame at 2.0: ",
+        "Associated video uses the configured output dimensions",
+        "RPP reopen preserves associated-video frame 2.0",
+        "Read associated video frame at 2.4: ",
+        "Associated video uses the configured output dimensions",
+        "RPP reopen preserves associated-video frame 2.4",
+        "Read associated video frame at 2.6: ",
+        "Associated video uses the configured output dimensions",
+        "RPP reopen preserves associated-video frame 2.6",
+        "Read associated video frame at 2.9: ",
+        "Associated video uses the configured output dimensions",
+        "RPP reopen preserves associated-video frame 2.9",
+        "Untouched Sound item after reopen: native source type restored",
+        "Untouched Sound item after reopen: original extracted WAV retained",
+        "Untouched Sound item after reopen: Item B_MUTE",
+        "Untouched Sound item after reopen: Item D_VOL",
+        "Untouched Sound item after reopen: Item D_FADEINLEN",
+        "Untouched Sound item after reopen: Item D_FADEOUTLEN",
+        "Untouched Sound item after reopen: Item D_FADEINLEN_AUTO",
+        "Untouched Sound item after reopen: Item D_FADEOUTLEN_AUTO",
+        "Untouched Sound item after reopen: Item D_FADEINDIR_NEW",
+        "Untouched Sound item after reopen: Item D_FADEOUTDIR_NEW",
+        "Untouched Sound item after reopen: Item D_FADEINDIR2_NEW",
+        "Untouched Sound item after reopen: Item D_FADEOUTDIR2_NEW",
+        "Untouched Sound item after reopen: Item B_LOOPSRC",
+        "Untouched Sound item after reopen: Take D_STARTOFFS",
+        "Untouched Sound item after reopen: Take D_PLAYRATE",
+        "Untouched Sound item after reopen: Take D_VOL",
+        "Untouched Sound item after reopen: Take D_PAN",
+        "Untouched Sound item after reopen: Take D_PITCH",
+        "Untouched Sound item after reopen: Take B_PPITCH",
+        "Prepare: ",
+        "Returning associated Video to Sound: native source type restored",
+        "Returning associated Video to Sound: original extracted WAV retained",
+        "Returning associated Video to Sound: Item B_MUTE",
+        "Returning associated Video to Sound: Item D_VOL",
+        "Returning associated Video to Sound: Item D_FADEINLEN",
+        "Returning associated Video to Sound: Item D_FADEOUTLEN",
+        "Returning associated Video to Sound: Item D_FADEINLEN_AUTO",
+        "Returning associated Video to Sound: Item D_FADEOUTLEN_AUTO",
+        "Returning associated Video to Sound: Item D_FADEINDIR_NEW",
+        "Returning associated Video to Sound: Item D_FADEOUTDIR_NEW",
+        "Returning associated Video to Sound: Item D_FADEINDIR2_NEW",
+        "Returning associated Video to Sound: Item D_FADEOUTDIR2_NEW",
+        "Returning associated Video to Sound: Item B_LOOPSRC",
+        "Returning associated Video to Sound: Take D_STARTOFFS",
+        "Returning associated Video to Sound: Take D_PLAYRATE",
+        "Returning associated Video to Sound: Take D_VOL",
+        "Returning associated Video to Sound: Take D_PAN",
+        "Returning associated Video to Sound: Take D_PITCH",
+        "Returning associated Video to Sound: Take B_PPITCH",
+        "Sound return keeps the edited Item position and length",
+        "Sound return retains the explicit video association for later Video use",
+        "Untouched Sound item after Sound return: native source type restored",
+        "Untouched Sound item after Sound return: original extracted WAV retained",
+        "Untouched Sound item after Sound return: Item B_MUTE",
+        "Untouched Sound item after Sound return: Item D_VOL",
+        "Untouched Sound item after Sound return: Item D_FADEINLEN",
+        "Untouched Sound item after Sound return: Item D_FADEOUTLEN",
+        "Untouched Sound item after Sound return: Item D_FADEINLEN_AUTO",
+        "Untouched Sound item after Sound return: Item D_FADEOUTLEN_AUTO",
+        "Untouched Sound item after Sound return: Item D_FADEINDIR_NEW",
+        "Untouched Sound item after Sound return: Item D_FADEOUTDIR_NEW",
+        "Untouched Sound item after Sound return: Item D_FADEINDIR2_NEW",
+        "Untouched Sound item after Sound return: Item D_FADEOUTDIR2_NEW",
+        "Untouched Sound item after Sound return: Item B_LOOPSRC",
+        "Untouched Sound item after Sound return: Take D_STARTOFFS",
+        "Untouched Sound item after Sound return: Take D_PLAYRATE",
+        "Untouched Sound item after Sound return: Take D_VOL",
+        "Untouched Sound item after Sound return: Take D_PAN",
+        "Untouched Sound item after Sound return: Take D_PITCH",
+        "Untouched Sound item after Sound return: Take B_PPITCH"
+      ],
+      "source_origin": 1,
+      "audio_only_extraction_verified": true,
+      "originals_preserved": true,
+      "file_picker_verified": false,
+      "original_sha256": {
+        "original_video.mkv": "5c066d32983dc334738e985a87a226e7a90f7fdafa1b67e493801b8039d44e71",
+        "extracted_at_video_second_1.wav": "2da3b03d3a2c89fefb3e8852420eedecdc3908a30437fcb281f4bc16c3c36cff"
+      }
+    }
+  ],
+  "final_build_binaries": {
+    "extension_sha256": "c1c365d386d6442236c61afa2e110abbd00a66c480186058ba5a1153a1f5ec59",
+    "bridge_sha256": "eca4ea64ef3ddba0494ed4e3f5f32f8314dfec7afd7856e0da1866dec24a8218"
+  }
+}

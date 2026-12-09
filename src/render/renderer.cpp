@@ -14,7 +14,7 @@ extern "C" {
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
-#include <map>
+#include <list>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -27,16 +27,38 @@ std::size_t runtime_users = 0;
 std::string runtime_repository;
 
 struct Pixel { float r = 0, g = 0, b = 0, a = 0; };
+static_assert(sizeof(Pixel) == 16, "Working-buffer calculations require float4 pixels");
+// During an incoming clip transform the output, track, outgoing, incoming and
+// transform surfaces coexist. During fitting, four surfaces coexist with one
+// owned source RGBA copy. Each path stays under the per-call CPU buffer budget.
+static_assert(5 * sizeof(Pixel) * RendererLimits::max_canvas_pixels
+                  < RendererLimits::max_working_buffer_bytes,
+              "The compositor's five live surfaces must fit its memory budget");
+static_assert(4 * sizeof(Pixel) * RendererLimits::max_canvas_pixels
+                      + 4 * RendererLimits::max_source_pixels
+                  < RendererLimits::max_working_buffer_bytes,
+              "Fitting and the source RGBA copy must fit the memory budget");
+
+std::size_t checked_canvas_pixels(int width, int height) {
+    if (width <= 0 || height <= 0 || width > RendererLimits::max_canvas_dimension
+        || height > RendererLimits::max_canvas_dimension
+        || static_cast<std::uint64_t>(width) * height > RendererLimits::max_canvas_pixels)
+        throw RenderError(RenderErrorCode::invalid_scene,
+                          "CPU canvas exceeds 4096 pixels per side or 4096 x 2304 total pixels");
+    return static_cast<std::size_t>(width) * height;
+}
+
 struct Surface {
     int width, height;
     std::vector<Pixel> pixels;
-    Surface(int w, int h) : width(w), height(h), pixels(static_cast<std::size_t>(w) * h) {}
+    Surface(int w, int h) : width(w), height(h), pixels(checked_canvas_pixels(w, h)) {}
 };
 
-std::size_t checked_size(int width, int height) {
-    if (width <= 0 || height <= 0 || width > 16384 || height > 16384
-        || static_cast<std::uint64_t>(width) * height > 67108864ULL)
-        throw RenderError(RenderErrorCode::invalid_scene, "Unsupported frame dimensions");
+std::size_t checked_source_bytes(int width, int height) {
+    if (width <= 0 || height <= 0 || width > RendererLimits::max_source_dimension
+        || height > RendererLimits::max_source_dimension
+        || static_cast<std::uint64_t>(width) * height > RendererLimits::max_source_pixels)
+        throw RenderError(RenderErrorCode::invalid_scene, "Unsupported source frame dimensions");
     return static_cast<std::size_t>(width) * height * 4;
 }
 
@@ -158,9 +180,11 @@ void apply_effects(Surface& surface, const std::vector<Effect>& effects) {
 struct Decoder {
     mlt_profile profile = nullptr;
     mlt_producer producer = nullptr;
+    std::string asset_id;
     std::string signature;
     std::filesystem::file_time_type modified;
     std::uintmax_t size = 0;
+    std::uint64_t source_pixels = 0;
     ~Decoder() { if (producer) mlt_producer_close(producer); if (profile) mlt_profile_close(profile); }
 };
 
@@ -211,19 +235,35 @@ public:
         const std::string signature = asset.path + "\n" + std::to_string(asset.width) + ":" + std::to_string(asset.height)
             + ":" + std::to_string(asset.video_stream_index) + ":" + std::to_string(asset.frame_rate.numerator())
             + "/" + std::to_string(asset.frame_rate.denominator()) + ":" + asset.content_hash;
-        auto& stored = decoders[asset.id];
-        if (stored && stored->signature != signature) stored.reset();
-        if (stored && (stored->modified != modified || stored->size != size))
+        auto found = std::find_if(decoders.begin(), decoders.end(), [&](const auto& value) {
+            return value->asset_id == asset.id;
+        });
+        if (found != decoders.end() && (*found)->signature != signature) {
+            cached_source_pixels -= (*found)->source_pixels;
+            decoders.erase(found);
+            found = decoders.end();
+        }
+        if (found != decoders.end() && ((*found)->modified != modified || (*found)->size != size))
             throw RenderError(RenderErrorCode::media_changed, "Media changed after decoder creation: " + asset.path);
-        if (!stored) {
-            checked_size(asset.width, asset.height);
+        if (found == decoders.end()) {
+            const auto source_pixels = checked_source_bytes(asset.width, asset.height) / 4;
             if (asset.frame_rate <= Rational(0) || asset.frame_rate.numerator() > std::numeric_limits<int>::max()
                 || asset.frame_rate.denominator() > std::numeric_limits<int>::max())
                 throw RenderError(RenderErrorCode::invalid_scene, "Invalid source frame rate");
+            // Evict before creating a replacement, so even the transient open
+            // decoder count is bounded. Destruction still holds the MLT lock.
+            while (!decoders.empty() && (decoders.size() >= RendererLimits::max_cached_decoders
+                    || cached_source_pixels + source_pixels > RendererLimits::max_cached_source_pixels)) {
+                cached_source_pixels -= decoders.back()->source_pixels;
+                decoders.pop_back();
+                ++evicted_decoders;
+            }
             auto decoder = std::make_unique<Decoder>();
+            decoder->asset_id = asset.id;
             decoder->signature = signature;
             decoder->modified = modified;
             decoder->size = size;
+            decoder->source_pixels = source_pixels;
             decoder->profile = mlt_profile_init(nullptr);
             if (!decoder->profile) throw RenderError(RenderErrorCode::decode_failed, "Could not create MLT profile");
             auto profile = decoder->profile;
@@ -240,9 +280,15 @@ public:
             mlt_properties_set_int(properties, "video_index", asset.video_stream_index);
             mlt_properties_set_int(properties, "threads", 1);
             mlt_properties_set_int(properties, "autorotate", 0);
+            mlt_properties_set_int(properties, "noimagecache", 1);
             mlt_producer_set_speed(decoder->producer, 0);
-            stored = std::move(decoder);
+            decoders.push_front(std::move(decoder));
+            cached_source_pixels += source_pixels;
+            ++opened_decoders;
+        } else {
+            decoders.splice(decoders.begin(), decoders, found);
         }
+        const auto& stored = decoders.front();
         if (frame_index < 0 || frame_index > std::numeric_limits<mlt_position>::max()
             || frame_index >= mlt_producer_get_length(stored->producer))
             throw RenderError(RenderErrorCode::decode_failed, "Requested source frame is outside decoded media");
@@ -269,7 +315,7 @@ public:
             throw RenderError(RenderErrorCode::decode_failed, "Decoded frame rate disagrees with prepared CFR metadata");
         if (mlt_properties_get_int(properties, "video_index") != asset.video_stream_index)
             throw RenderError(RenderErrorCode::decode_failed, "Requested video stream was not selected");
-        const auto byte_count = checked_size(width, height);
+        const auto byte_count = checked_source_bytes(width, height);
         Frame result{width, height, {}};
         result.rgba.assign(pixels, pixels + byte_count); // Owned before frame close.
         return result;
@@ -279,12 +325,28 @@ public:
         const auto& asset = find_media(scene, clip.source_id);
         if (asset.state != MediaState::ready)
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
-        const auto source_time = clip.mapping.source_time(time);
-        if (asset.logical_extent && !asset.logical_extent->contains(source_time))
-            return Surface(scene.width, scene.height);
-        const auto local = normalized_source_time(asset, clip.mapping, time);
-        if (local < Rational(0)) return Surface(scene.width, scene.height);
-        const auto index = (local * asset.frame_rate).floor();
+        std::int64_t index = 0;
+        if (!asset.is_still_image) {
+            const auto source_time = clip.mapping.source_time(time);
+            // Explicit native-compatible leading hold. The normalization
+            // origin remains unchanged, so all later frame times stay intact.
+            const bool hold_first = asset.hold_first_frame_before_start &&
+                source_time >= Time(0) && source_time < asset.normalization_start;
+            if (asset.hold_last_frame_until && (!asset.logical_extent || asset.normalized_frame_count <= 0
+                    || *asset.hold_last_frame_until <= asset.logical_extent->end))
+                throw RenderError(RenderErrorCode::invalid_scene, "Invalid finite last-frame hold metadata");
+            const bool hold_last = asset.hold_last_frame_until &&
+                source_time >= asset.logical_extent->end && source_time < *asset.hold_last_frame_until;
+            if (hold_last) {
+                index = asset.normalized_frame_count - 1;
+            } else if (!hold_first) {
+                if (asset.logical_extent && !asset.logical_extent->contains(source_time))
+                    return Surface(scene.width, scene.height);
+                const auto local = normalized_source_time(asset, clip.mapping, time);
+                if (local < Rational(0)) return Surface(scene.width, scene.height);
+                index = (local * asset.frame_rate).floor();
+            }
+        }
         auto surface = fit_image(decode(asset, index), scene.width, scene.height, clip.fit);
         apply_effects(surface, clip.effects);
         opacity(surface, clip_opacity_at(clip, time));
@@ -293,7 +355,7 @@ public:
 
     Frame render(const Scene& scene, Time time) {
         std::lock_guard<std::mutex> guard(mlt_mutex);
-        checked_size(scene.width, scene.height);
+        const auto canvas_pixels = checked_canvas_pixels(scene.width, scene.height);
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
         Surface output(scene.width, scene.height);
@@ -319,7 +381,7 @@ public:
             for (std::size_t i = 0; i < output.pixels.size(); ++i)
                 output.pixels[i] = over(composed.pixels[i], output.pixels[i]);
         }
-        Frame result{scene.width, scene.height, std::vector<std::uint8_t>(checked_size(scene.width, scene.height))};
+        Frame result{scene.width, scene.height, std::vector<std::uint8_t>(canvas_pixels * 4)};
         const auto quantize = [](float value) {
             return static_cast<std::uint8_t>(std::floor(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f));
         };
@@ -334,7 +396,10 @@ public:
         return result;
     }
 
-    std::map<std::string, std::unique_ptr<Decoder>> decoders;
+    std::list<std::unique_ptr<Decoder>> decoders; // Most recently used first.
+    std::uint64_t cached_source_pixels = 0;
+    std::uint64_t opened_decoders = 0;
+    std::uint64_t evicted_decoders = 0;
 };
 
 Renderer::Renderer(std::string repository) : impl_(std::make_unique<Impl>(repository)) {}
@@ -349,6 +414,15 @@ Frame Renderer::render_frame(const Scene& scene, std::int64_t index) {
     catch (const RenderError&) { throw; }
     catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
 }
-void Renderer::clear_cache() { std::lock_guard<std::mutex> guard(mlt_mutex); impl_->decoders.clear(); }
+void Renderer::clear_cache() {
+    std::lock_guard<std::mutex> guard(mlt_mutex);
+    impl_->decoders.clear();
+    impl_->cached_source_pixels = 0;
+}
+DecoderCacheStats Renderer::decoder_cache_stats() const {
+    std::lock_guard<std::mutex> guard(mlt_mutex);
+    return {impl_->decoders.size(), impl_->cached_source_pixels,
+            impl_->opened_decoders, impl_->evicted_decoders};
+}
 
 } // namespace reamier

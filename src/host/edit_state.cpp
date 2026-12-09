@@ -475,6 +475,7 @@ ReconciledEditState reconcile_edits(
         }
 
         std::vector<bool> pure_split(working.clips.size(), false);
+        std::vector<SplitInheritance> new_split_children;
         for (auto& group : owner_groups) {
             auto& indices = group.second;
             if (indices.size() < 2) continue;
@@ -492,6 +493,9 @@ ReconciledEditState reconcile_edits(
             }
             partition = partition && native_boundary_equal(next, parent.range.end);
             if (partition) {
+                const bool parent_present = std::any_of(indices.begin(), indices.end(), [&](std::size_t index) {
+                    return working.clips[index].id == parent.owner && working.clips[index].take_id == parent.take;
+                });
                 for (std::size_t part = 0; part < indices.size(); ++part) {
                     const auto index = indices[part];
                     pure_split[index] = true;
@@ -499,6 +503,10 @@ ReconciledEditState reconcile_edits(
                     clip.range.start = part == 0 ? parent.range.start : clip.range.start;
                     clip.range.end = part + 1 == indices.size() ? parent.range.end : working.clips[indices[part + 1]].range.start;
                     clip.mapping = parent.mapping;
+                    if (parent_present && clip.id != parent.owner && clip.take_id != parent.take) {
+                        new_split_children.push_back({parent.owner, parent.take, clip.id, clip.take_id,
+                            (native_ranges[index].start - parent.native_range.start) * absolute(parent.native_mapping.rate)});
+                    }
                 }
             }
         }
@@ -531,6 +539,7 @@ ReconciledEditState reconcile_edits(
         carry_transitions(working, track_state, previous);
 
         ReconciledEditState result;
+        result.new_split_children = std::move(new_split_children);
         for (std::size_t index = 0; index < working.clips.size(); ++index) {
             const auto& clip = working.clips[index];
             Json value{ {"version", 1}, {"track", working.id}, {"owner", clip.id}, {"take", clip.take_id},

@@ -200,6 +200,7 @@ void audio_test(bool gate, uint32_t channels) {
   clap_audio_port_info_t info{};
   CHECK(ports->get(plugin.plugin, 0, false, &info));
   CHECK(info.channel_count == (gate ? 64u : 2u));
+  CHECK((info.flags & CLAP_AUDIO_PORT_PREFERS_64BITS) != 0);
   constexpr uint32_t frames = 7;
   std::vector<std::array<Sample, frames>> input(channels), output(channels);
   std::vector<Sample *> in(channels), out(channels);

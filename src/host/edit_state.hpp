@@ -8,9 +8,23 @@
 
 namespace reamier::host {
 
+struct SplitInheritance {
+    std::string parent_item_id;
+    std::string parent_take_id;
+    std::string child_item_id;
+    std::string child_take_id;
+    // Positive native Take-envelope time displacement. Source reverse does not
+    // reverse a Take FX envelope's coordinate system.
+    Time envelope_time_delta;
+};
+
 struct ReconciledEditState {
     std::map<std::string, std::string> item_state;
     std::string track_state;
+    // Only newly born children of a proved partition with the original
+    // Item/Take owner still present. Empty on subsequent captures or ordinary
+    // copies, so an intentional later FX deletion cannot trigger inheritance.
+    std::vector<SplitInheritance> new_split_children;
 };
 
 // Input Clip fades are the currently observed native manual fade handles. Output

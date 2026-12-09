@@ -107,6 +107,13 @@ void split_phase_and_roundtrip() {
     const auto native = native_split(original, Time{5});
     auto split = native;
     const auto saved = reconcile_edits(split, inherited_split_state(initial), initial.track_state);
+    check(saved.new_split_children.size() == 1 &&
+          saved.new_split_children[0].parent_item_id == "a" &&
+          saved.new_split_children[0].parent_take_id == "take-a" &&
+          saved.new_split_children[0].child_item_id == "a-right" &&
+          saved.new_split_children[0].child_take_id == "take-a-right" &&
+          saved.new_split_children[0].envelope_time_delta == Time{5},
+          "pure split did not expose precise, owner-scoped inheritance evidence");
     check(split.clips[0].participant_id == split.clips[1].participant_id,
           "a pure split lost participant continuity");
     check(split.clips[0].stack_order == split.clips[1].stack_order,
@@ -122,6 +129,8 @@ void split_phase_and_roundtrip() {
     const auto again = reconcile_edits(reloaded, saved.item_state, saved.track_state);
     check(again.item_state == saved.item_state && again.track_state == saved.track_state,
           "unchanged capture changed canonical persisted metadata");
+    check(again.new_split_children.empty(),
+          "an existing child could inherit deleted FX again on a later capture");
     check(reloaded.clips[1].fade_in == split.clips[1].fade_in,
           "save/reload lost a fade extending outside a child");
 
@@ -129,9 +138,11 @@ void split_phase_and_roundtrip() {
     looped.clips[0].mapping = {Time{0}, Time{5}, Rational{-2}, TimeRange{Time{3}, Time{7}}};
     const auto loop_state = reconcile_edits(looped, {}, {});
     auto loop_split = native_split(looped, Time{5});
-    reconcile_edits(loop_split, inherited_split_state(loop_state), loop_state.track_state);
+    const auto reversed = reconcile_edits(loop_split, inherited_split_state(loop_state), loop_state.track_state);
     check(loop_split.clips[0].participant_id == loop_split.clips[1].participant_id,
           "equivalent reverse loop mappings failed split detection");
+    check(reversed.new_split_children.size() == 1 && reversed.new_split_children[0].envelope_time_delta == Time{10},
+          "source reverse incorrectly reversed the Take envelope time coordinate");
 }
 
 void duplicate_and_piece_move() {
@@ -145,7 +156,8 @@ void duplicate_and_piece_move() {
     duplicated.clips.push_back(copy);
     auto input = initial.item_state;
     input[copy.id] = input.at("a");
-    reconcile_edits(duplicated, input, initial.track_state);
+    const auto copied = reconcile_edits(duplicated, input, initial.track_state);
+    check(copied.new_split_children.empty(), "an ordinary duplicate was accepted as native split inheritance");
     check(duplicated.clips[0].participant_id != duplicated.clips[1].participant_id,
           "ordinary duplicate retained the original participant");
     check(duplicated.clips[1].fade_in == std::optional<TimeRange>{{Time{30}, Time{40}}},
