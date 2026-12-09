@@ -6,6 +6,11 @@
 #define REAPERAPI_MINIMAL
 #define REAPERAPI_WANT_GetAppVersion
 #define REAPERAPI_WANT_GetResourcePath
+#define REAPERAPI_WANT_GetExePath
+#define REAPERAPI_WANT_GetExtState
+#define REAPERAPI_WANT_SetExtState
+#define REAPERAPI_WANT_PCM_Source_CreateFromFile
+#define REAPERAPI_WANT_PCM_Source_Destroy
 #define REAPERAPI_WANT_GetProjectPathEx
 #define REAPERAPI_WANT_EnumProjects
 #define REAPERAPI_WANT_CountTracks

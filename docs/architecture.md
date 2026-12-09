@@ -9,11 +9,11 @@ Parameter Bridgeは映像エフェクトのパラメータをREAPERのFXとEnvel
 | REAPER拡張 | native編集状態を読み、Video素材と編集の対応を管理 | `src/host` |
 | Parameter Bridge | 値、Envelope、FXの並び順をnative状態として保持 | `tools/jsfx` |
 | 編集モデル | 有理数の時刻、素材対応、レイヤー、遷移 | `include/reamier/model.hpp`、`src/core` |
-| Renderer | MLTでデコードし、所有するRGBAへコピーしてCPU合成 | `src/render` |
+| Renderer | MLTでデコードし、CPUまたはOpenGLで合成 | `src/render` |
 | Video Bridge | native Sound背景と合成し、REAPERの映像コールバックへ返却 | `src/bridge` |
 | 素材準備 | FFmpegによるCFR化、検査、内容ハッシュ、完了後の公開 | `tools/normalize_media.py`、`media_preparation.cpp` |
 
-現段階でMLTが担当するのは素材のデコードです。レイヤーとエフェクトの合成は、正確さを検証しやすいCPU実装を使っています。MLT Tractorへの全面投影や任意のMLTフィルターの公開を実装済みとは扱いません。
+現段階でMLTが担当するのは素材のデコードです。レイヤーとエフェクトにはCPU実装と、同じ画素の扱いに合わせたOpenGL実装を使います。MLT Tractorへの全面投影や任意のMLTフィルターの公開を実装済みとは扱いません。
 
 ## Parameter BridgeをJSFXにした理由
 
@@ -67,9 +67,40 @@ REAPER APIの読出し・変更はmainスレッドに限定します。Envelope�
 
 映像Workerは取得済みの同じスナップショットから画素、背景設定、編集世代を返します。公開中のスナップショットが更新されても、処理中のフレームへ別世代の情報を混ぜません。MLTのseekと遅延デコード、画像のコピー、破棄は直列化します。ホストから返却されたフレームのメモリは明示的な解放まで所有します。
 
+## デコーダーとFFmpegの選択
+
+素材準備の`ffmpeg`／`ffprobe`は別プロセス、MLTのFFmpegライブラリはREAPER内で動くライブラリです。二つの選択を別に記録します。REAPERの近くでCLIを見つけた事実だけで、REAPERと同じデコーダーを使用しているとは扱いません。
+
+CLIは明示指定、REAPERの関連フォルダー、同梱runtime、`PATH`の順に探索します。バージョンの文字列と実行時のlibavutil・libavcodec・libavformatのバージョンを照合し、libavformat major 60以上を要求します。無効な明示指定はそのエラーを維持します。自動候補が不適合の場合は次の候補を調べます。
+
+Windowsでは、MLTをビルドしたFFmpegヘッダーから、必要なavutil・swresample・swscale・avcodec・avformat・avfilterのDLL名と最低バージョンを決めます。既に読み込まれた同名DLLがある場合は、その一式を優先します。各ライブラリのABI majorが一致し、実行時のバージョンが最低バージョン以上で、同じフォルダーの同じビルド構成の六つがそろうことを検査します。REAPERの関連フォルダーから未読込の候補を選ぶ場合も同じ検査を行います。候補を使えなければ同梱版を使いますが、既に読み込まれた同名DLLが非互換の場合は、別のDLLへ置換せず起動を失敗させます。
+
+各DLLはReaMierが所有する参照だけを解放します。MLTの本体とmoduleは専用runtimeから読み込みます。他の同名support DLLを別パスから共有する場合は同梱版との内容一致を要求します。LinuxではOSの共有ライブラリローダーを使い、Windowsと同じ選択機構を提供しているとは扱いません。
+
+ネイティブの素材検査はmainスレッド上で独立した`PCM_source`を作り、型、長さ、音声の有無、デコーダー情報を読みます。projectのsourceは変更しません。現行SDKの`renderInputVideoFrame`は処理中のnative入力グラフを読むもので、素材パスと独立した素材時刻を指定するAPIではありません。`PCM_SOURCE_EXT_GETIMAGE`にも時刻引数がありません。このため、独立Videoの任意時刻デコードをREAPERへ切り替えるfallbackは提供していません。Soundは従来どおりREAPERのnativeグラフを使用します。
+
+## OpenGL合成
+
+MLTのMovitは今回の合成経路には使いません。Movitの色・座標の扱いをそのまま導入すると、既存のSDR RGB合成やTransformの結果を変えるためです。MLTのデコード結果をReaMierのOpenGL実装へ渡し、Opacity、Brightness、Transform、source-over、ディゾルブを実行します。CPU版は比較の基準とfallbackの実装として維持します。
+
+GPU専用スレッドがEGLまたはWGLのcontextを作成し、使用と破棄も同じスレッドで行います。GPUスレッドからREAPER APIは呼びません。MLTのデコードと画素コピーには既存の直列化を使います。OpenGL関数は実行時に取得するため、GPUが使えなくてもCPU描画を利用できます。
+
+作業用のRGBA32Fテクスチャ五つと入力用のRGBA8テクスチャを再利用し、GPU作業領域の予算を1GiB未満に制限します。GPUとCPUは同じ素材時刻・レイヤー順・エフェクト順を使用します。RGBA8へ戻すときの丸めもそろえます。画素のuploadとreadbackは残っており、zero-copyやハードウェアデコードは実装していません。
+
+GPUの初期化や描画で障害を検出した場合は、GPUの資源を解放してから同じスナップショットと時刻をCPUで描き直します。障害後はそのRendererのGPUを無効にし、毎フレームの再初期化を避けます。素材やエフェクトのエラーをGPU障害として隠しません。backendを変更した場合は、変更後に投入されたjobから新しい設定を使います。
+
+既定の`auto`はソフトウェアOpenGLを選択しません。試験では`gpu`と`REAMIER_GPU_ALLOW_SOFTWARE=1`の組み合わせで明示的に許可します。診断には要求されたbackend、実際のbackend、GL vendor／renderer／version、hardware判定、CPU／GPUの描画数、fallback理由を残します。
+
+| ReaScript API | 返す内容・操作 |
+| --- | --- |
+| `ReaMier_GetDecoderCapabilities()` | CLIの選択結果、各候補の失敗理由、MLTのFFmpeg runtimeの選択結果をJSONで取得 |
+| `ReaMier_GetNativeMediaInfo(path)` | REAPERのnative source検査結果をJSONで取得 |
+| `ReaMier_GetRenderDiagnostics()` | 実際の合成経路とfallback理由をJSONで取得 |
+| `ReaMier_SetRenderingBackend(mode)` | `auto`／`cpu`／`gpu`を保存。無効な値ではfalseを返す |
+
 ## 画素とSound背景
 
-CPU合成のバッファはpremultiplied RGBAです。ディゾルブは`(1-u)A + uB`として計算し、二枚をそれぞれ半透明にして順にsource-overする方法にはしません。
+合成のバッファはpremultiplied RGBAです。ディゾルブは`(1-u)A + uB`として計算し、二枚をそれぞれ半透明にして順にsource-overする方法にはしません。
 
 REAPERのRGBAフレームのバイト順はBGRAとして扱い、Bridgeで対応を変換します。透明なVideoフレームと背景ONの組み合わせでは、native入力フレームをそのまま返し、不要な色変換を避けます。大きさが違うnative入力はアスペクト比を維持してキャンバス内へ配置します。
 
@@ -82,5 +113,8 @@ nativeの複数SoundトラックとVideo Processorを使う比較試験では、
 - [JSFXの説明](https://www.reaper.fm/sdk/js/js.php)
 - [CLAP API](https://github.com/free-audio/clap)
 - [MLT](https://github.com/mltframework/mlt)
+- [MLT Movit module](https://github.com/mltframework/mlt/tree/master/src/modules/movit)
+- [FFmpeg APIとABIの互換性](https://ffmpeg.org/doxygen/8.1/index.html)
+- [Windows DLLの検索順序](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order)
 
 依存するソースのコミットは`cmake/Dependencies.cmake`とWindowsのビルドレシピに固定しています。公開APIの記述だけで動作を保証せず、[実機試験](testing.md)と区別します。

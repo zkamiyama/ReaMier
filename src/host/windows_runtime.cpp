@@ -14,11 +14,22 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <optional>
 #include <vector>
+
+extern "C" {
+#include <libavcodec/version.h>
+#include <libavfilter/version.h>
+#include <libavformat/version.h>
+#include <libavutil/version.h>
+#include <libswresample/version.h>
+#include <libswscale/version.h>
+}
 #endif
 
 namespace reamier::host {
@@ -28,6 +39,84 @@ namespace {
 namespace fs = std::filesystem;
 std::mutex loader_mutex;
 bool loader_active = false;
+
+// GetModuleHandleW returns a borrowed handle. Pin a normal reference while
+// inspecting it so a concurrent host FreeLibrary cannot invalidate the call.
+class LoadedModule {
+public:
+    explicit LoadedModule(const wchar_t* name) { GetModuleHandleExW(0, name, &module_); }
+    ~LoadedModule() { if (module_) FreeLibrary(module_); }
+    LoadedModule(const LoadedModule&) = delete;
+    LoadedModule& operator=(const LoadedModule&) = delete;
+    LoadedModule(LoadedModule&& other) noexcept : module_(std::exchange(other.module_, nullptr)) {}
+    HMODULE get() const { return module_; }
+private:
+    HMODULE module_ = nullptr;
+};
+
+struct FfmpegSpec {
+    const char* stem;
+    unsigned version;
+    std::wstring filename() const {
+        const std::string name = std::string(stem) + "-" + std::to_string(version >> 16) + ".dll";
+        return std::wstring(name.begin(), name.end());
+    }
+};
+
+// Use the headers from the same dependency prefix that built MLT. FFmpeg's
+// public ABI is backward compatible within a major version, not across one.
+const std::array<FfmpegSpec, 6> ffmpeg_specs{{
+    {"avutil", LIBAVUTIL_VERSION_INT}, {"swresample", LIBSWRESAMPLE_VERSION_INT},
+    {"swscale", LIBSWSCALE_VERSION_INT}, {"avcodec", LIBAVCODEC_VERSION_INT},
+    {"avformat", LIBAVFORMAT_VERSION_INT}, {"avfilter", LIBAVFILTER_VERSION_INT},
+}};
+
+std::string version_text(unsigned version) {
+    return std::to_string(version >> 16) + "." + std::to_string((version >> 8) & 255)
+           + "." + std::to_string(version & 255);
+}
+
+bool equivalent_file(const fs::path& a, const fs::path& b) {
+    std::error_code error;
+    return fs::equivalent(a, b, error) && !error;
+}
+
+bool identical_file_contents(const fs::path& a, const fs::path& b) {
+    std::error_code error;
+    const auto a_size = fs::file_size(a, error);
+    if (error) return false;
+    const auto b_size = fs::file_size(b, error);
+    if (error || a_size != b_size) return false;
+    std::ifstream left(a, std::ios::binary), right(b, std::ios::binary);
+    if (!left || !right) return false;
+    std::array<char, 65536> l{}, r{};
+    while (left) {
+        left.read(l.data(), static_cast<std::streamsize>(l.size()));
+        right.read(r.data(), static_cast<std::streamsize>(r.size()));
+        if (left.gcount() != right.gcount()
+            || !std::equal(l.begin(), l.begin() + left.gcount(), r.begin())) return false;
+    }
+    return left.eof() && right.eof();
+}
+
+bool ffmpeg_filename(const fs::path& file) {
+    const auto name = file.filename().wstring();
+    return std::any_of(ffmpeg_specs.begin(), ffmpeg_specs.end(), [&](const auto& spec) {
+        return _wcsicmp(name.c_str(), spec.filename().c_str()) == 0;
+    });
+}
+
+unsigned validate_ffmpeg_version(HMODULE module, const FfmpegSpec& spec) {
+    const auto symbol = std::string(spec.stem) + "_version";
+    const auto get_version = reinterpret_cast<unsigned (*)()>(GetProcAddress(module, symbol.c_str()));
+    if (!get_version) throw std::runtime_error("Host FFmpeg library has no " + symbol);
+    const auto version = get_version();
+    if ((version >> 16) != (spec.version >> 16) || version < spec.version)
+        throw std::runtime_error("Incompatible host FFmpeg " + std::string(spec.stem) + " version "
+                                 + version_text(version) + "; MLT requires at least "
+                                 + version_text(spec.version) + " with the same ABI major");
+    return version;
+}
 
 std::wstring module_path(HMODULE module) {
     std::vector<wchar_t> buffer(512);
@@ -94,10 +183,12 @@ void restore_environment(const char* name, const std::optional<std::string>& pre
 
 class WindowsRuntime::Impl {
 public:
-    explicit Impl(const std::string& prefix) {
+    explicit Impl(const std::string& prefix, const std::vector<std::string>& host_directories) {
         std::lock_guard<std::mutex> lock(loader_mutex);
         if (loader_active) throw std::runtime_error("A ReaMier Windows runtime is already active");
         try {
+            libraries_.reserve(ffmpeg_specs.size() + 3);
+            directories_.reserve(3);
             const auto physical_root = fs::canonical(fs::u8path(prefix));
             const auto root = compatible_module_root(physical_root);
             const auto bin = root / L"bin";
@@ -106,29 +197,16 @@ public:
                                      root / L"share" / L"mlt" / L"profiles" / L"dv_pal"})
                 if (!fs::is_regular_file(path)) throw std::runtime_error("Bundled MLT runtime file is missing: " + path.u8string());
 
-            // Imports bind by DLL name inside a shared host process. A different
-            // already-loaded build cannot be safely replaced by this loader.
-            for (const auto& directory : {bin, modules}) {
-                for (const auto& entry : fs::directory_iterator(directory)) {
-                    if (!entry.is_regular_file()) continue;
-                    auto extension = entry.path().extension().wstring();
-                    std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t c) {
-                        return static_cast<wchar_t>(c >= L'A' && c <= L'Z' ? c - L'A' + L'a' : c);
-                    });
-                    if (extension != L".dll") continue;
-                    if (HMODULE existing = GetModuleHandleW(entry.path().filename().c_str())) {
-                        std::error_code error;
-                        const fs::path loaded(module_path(existing));
-                        if (!fs::equivalent(loaded, entry.path(), error) || error)
-                            throw std::runtime_error("A conflicting runtime DLL is already loaded: " + loaded.u8string());
-                    }
-                }
-            }
+            check_non_ffmpeg_conflicts(bin, modules);
             for (const auto& directory : {bin, modules}) {
                 const auto cookie = AddDllDirectory(directory.c_str());
                 if (!cookie) throw std::runtime_error("Cannot add the private runtime directory: " + windows_error(GetLastError()));
                 directories_.push_back(cookie);
             }
+            select_ffmpeg(bin, host_directories);
+            // A shared FFmpeg may itself load dependencies. It must not replace
+            // MLT's runtime or bind a different build of another bundled DLL.
+            check_non_ffmpeg_conflicts(bin, modules);
             for (const auto& dll : {bin / L"mlt-7.dll", modules / L"mltcore.dll", modules / L"mltavformat.dll"}) {
                 const auto module = LoadLibraryExW(dll.c_str(), nullptr,
                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
@@ -159,7 +237,133 @@ public:
         if (active_) loader_active = false;
     }
 
+    WindowsRuntimeDiagnostics diagnostics;
+
 private:
+    void check_non_ffmpeg_conflicts(const fs::path& bin, const fs::path& modules) {
+        for (const auto& directory : {bin, modules}) {
+            for (const auto& entry : fs::directory_iterator(directory)) {
+                if (!entry.is_regular_file() || ffmpeg_filename(entry.path())) continue;
+                auto extension = entry.path().extension().wstring();
+                if (_wcsicmp(extension.c_str(), L".dll") != 0) continue;
+                const LoadedModule reference(entry.path().filename().c_str());
+                if (HMODULE existing = reference.get()) {
+                    const fs::path loaded(module_path(existing));
+                    if (equivalent_file(loaded, entry.path())) continue;
+                    const auto name = entry.path().filename().wstring();
+                    // An identical support DLL can accompany a relocated host
+                    // FFmpeg. MLT itself is always our exact private module.
+                    const bool mlt_module = name.size() >= 3 && _wcsnicmp(name.c_str(), L"mlt", 3) == 0;
+                    if (!mlt_module && identical_file_contents(loaded, entry.path())) continue;
+                    throw std::runtime_error("A conflicting runtime DLL is already loaded: " + loaded.u8string());
+                }
+            }
+        }
+    }
+
+    static bool complete_ffmpeg_directory(const fs::path& directory) {
+        return std::all_of(ffmpeg_specs.begin(), ffmpeg_specs.end(), [&](const auto& spec) {
+            std::error_code error;
+            return fs::is_regular_file(directory / spec.filename(), error) && !error;
+        });
+    }
+
+    void load_ffmpeg_set(const fs::path& directory, const std::string& source) {
+        if (!complete_ffmpeg_directory(directory))
+            throw std::runtime_error("The host FFmpeg directory does not contain the complete compatible library set: "
+                                     + directory.u8string());
+        std::vector<HMODULE> pending;
+        std::vector<RuntimeLibrary> records;
+        std::string configuration;
+        pending.reserve(ffmpeg_specs.size());
+        records.reserve(ffmpeg_specs.size());
+        libraries_.reserve(libraries_.size() + ffmpeg_specs.size());
+        directories_.reserve(directories_.size() + 1);
+        auto cookie = AddDllDirectory(directory.c_str());
+        if (!cookie) throw std::runtime_error("Cannot register the selected FFmpeg directory");
+        try {
+            for (const auto& spec : ffmpeg_specs) {
+                const auto path = directory / spec.filename();
+                const LoadedModule reference(spec.filename().c_str());
+                if (HMODULE existing = reference.get()) {
+                    if (!equivalent_file(fs::path(module_path(existing)), path))
+                        throw std::runtime_error("FFmpeg libraries are already loaded from different directories");
+                    validate_ffmpeg_version(existing, spec);
+                }
+                const auto module = LoadLibraryExW(path.c_str(), nullptr,
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                if (!module) throw std::runtime_error("Cannot load the selected FFmpeg library "
+                                                       + path.u8string() + ": " + windows_error(GetLastError()));
+                pending.push_back(module); // Own a reference even when the host loaded it first.
+                if (!equivalent_file(fs::path(module_path(module)), path))
+                    throw std::runtime_error("Windows bound a different FFmpeg library than the selected set");
+                const auto version = validate_ffmpeg_version(module, spec);
+                const auto configuration_symbol = std::string(spec.stem) + "_configuration";
+                const auto get_configuration = reinterpret_cast<const char* (*)()>(GetProcAddress(module, configuration_symbol.c_str()));
+                if (!get_configuration || !get_configuration())
+                    throw std::runtime_error("Selected FFmpeg library has no build configuration");
+                const std::string actual_configuration(get_configuration());
+                if (!configuration.empty() && actual_configuration != configuration)
+                    throw std::runtime_error("The selected FFmpeg libraries have inconsistent build configurations");
+                configuration = actual_configuration;
+                records.push_back({path.filename().u8string(), fs::path(module_path(module)).u8string(), version, spec.version});
+            }
+            WindowsRuntimeDiagnostics next;
+            next.ffmpeg_source = source;
+            next.ffmpeg_directory = directory.u8string();
+            next.ffmpeg_libraries = std::move(records);
+            // All potentially allocating preparation is complete. Transfer
+            // each owned handle/cookie once, before publishing diagnostics.
+            libraries_.insert(libraries_.end(), pending.begin(), pending.end());
+            pending.clear();
+            directories_.push_back(cookie);
+            cookie = nullptr;
+            diagnostics = std::move(next);
+        } catch (...) {
+            for (auto it = pending.rbegin(); it != pending.rend(); ++it) FreeLibrary(*it);
+            if (cookie) RemoveDllDirectory(cookie);
+            throw;
+        }
+    }
+
+    void select_ffmpeg(const fs::path& bundled, const std::vector<std::string>& host_directories) {
+        std::optional<fs::path> loaded_root;
+        std::vector<LoadedModule> references;
+        references.reserve(ffmpeg_specs.size());
+        for (const auto& spec : ffmpeg_specs) {
+            references.emplace_back(spec.filename().c_str());
+            if (HMODULE existing = references.back().get()) {
+                validate_ffmpeg_version(existing, spec);
+                const auto directory = fs::path(module_path(existing)).parent_path();
+                if (loaded_root && !equivalent_file(*loaded_root, directory))
+                    throw std::runtime_error("FFmpeg libraries are already loaded from different directories");
+                loaded_root = directory;
+            }
+        }
+        if (loaded_root) {
+            load_ffmpeg_set(*loaded_root, equivalent_file(*loaded_root, bundled) ? "bundled" : "host-loaded");
+            diagnostics.selection_reason = "Reused the already-loaded coherent FFmpeg set after ABI and version validation";
+            return;
+        }
+        std::string rejected;
+        for (const auto& candidate : host_directories) {
+            std::error_code error;
+            const auto directory = fs::canonical(fs::u8path(candidate), error);
+            if (error || !complete_ffmpeg_directory(directory) || equivalent_file(directory, bundled)) continue;
+            try {
+                load_ffmpeg_set(directory, "reaper-directory");
+                diagnostics.selection_reason = "Selected a compatible FFmpeg set from a REAPER installation directory";
+                return;
+            } catch (const std::exception& failure) {
+                rejected = failure.what();
+            }
+        }
+        load_ffmpeg_set(bundled, "bundled");
+        diagnostics.selection_reason = rejected.empty()
+            ? "No complete compatible host FFmpeg set was found; using the bundled set"
+            : "Host FFmpeg candidate rejected: " + rejected + "; using the bundled set";
+    }
+
     void cleanup() noexcept {
         if (environment_installed_) {
             restore_environment("MLT_REPOSITORY", previous_repository_, repository_);
@@ -188,7 +392,8 @@ std::string WindowsRuntime::bundled_root(void* extension_module_handle) {
 
 class WindowsRuntime::Impl {
 public:
-    explicit Impl(const std::string&) {}
+    explicit Impl(const std::string&, const std::vector<std::string>&) {}
+    WindowsRuntimeDiagnostics diagnostics{"system", {}, "MLT uses the platform shared-library loader", {}};
 };
 std::string WindowsRuntime::bundled_root(void*) {
     throw std::runtime_error("Windows runtime module discovery is only available on Windows");
@@ -196,7 +401,9 @@ std::string WindowsRuntime::bundled_root(void*) {
 
 #endif
 
-WindowsRuntime::WindowsRuntime(std::string prefix) : impl_(std::make_unique<Impl>(std::move(prefix))) {}
+WindowsRuntime::WindowsRuntime(std::string prefix, std::vector<std::string> host_directories)
+    : impl_(std::make_unique<Impl>(prefix, host_directories)) {}
 WindowsRuntime::~WindowsRuntime() = default;
+WindowsRuntimeDiagnostics WindowsRuntime::diagnostics() const { return impl_->diagnostics; }
 
 } // namespace reamier::host

@@ -33,7 +33,7 @@ struct PreparedProject {
 // by the main thread before publishing an immutable PreparedProject.
 class RenderWorker {
 public:
-    RenderWorker();
+    explicit RenderWorker(RendererOptions options = {});
     ~RenderWorker();
     RenderWorker(const RenderWorker&) = delete;
     RenderWorker& operator=(const RenderWorker&) = delete;
@@ -45,11 +45,16 @@ public:
     void error(void* project, const std::string& message);
     std::string last_error(void* project);
     void clear_error(void* project);
+    void configure(RendererOptions options);
+    RendererOptions configuration();
+    RendererDiagnostics diagnostics();
 private:
     struct Job {
         std::shared_ptr<const PreparedProject> project;
         double time;
         double fps;
+        RendererOptions options;
+        std::uint64_t configuration_generation = 0;
         std::promise<Frame> result;
     };
     void run();
@@ -59,6 +64,9 @@ private:
     std::map<void*, std::string> errors_;
     std::deque<std::unique_ptr<Job>> jobs_;
     bool stopping_ = false;
+    RendererOptions options_;
+    std::uint64_t configuration_generation_ = 1;
+    RendererDiagnostics diagnostics_;
     std::thread thread_;
 };
 

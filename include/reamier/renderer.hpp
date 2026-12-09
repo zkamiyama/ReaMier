@@ -22,6 +22,34 @@ struct Frame {
     std::size_t stride() const noexcept { return static_cast<std::size_t>(width) * 4; }
 };
 
+// Decoder output is straight (unassociated) RGBA8. It is deliberately a
+// different type from the premultiplied composited Frame above.
+struct DecodedFrame {
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> rgba;
+};
+
+enum class RenderBackend { automatic, cpu, gpu };
+
+struct RendererOptions {
+    RenderBackend backend = RenderBackend::cpu;
+    // Explicit test/development opt-in; automatic mode always rejects a
+    // software OpenGL implementation. Software GL is never reported as GPU hardware.
+    bool allow_software_gl = false;
+};
+
+struct RendererDiagnostics {
+    RenderBackend requested_backend = RenderBackend::cpu;
+    std::string active_backend = "cpu";
+    bool gpu_available = false;
+    bool hardware_accelerated = false;
+    bool software_gl = false;
+    std::string gl_vendor, gl_renderer, gl_version;
+    std::string fallback_reason;
+    std::uint64_t gpu_frames = 0, cpu_frames = 0, gpu_attempts = 0;
+};
+
 enum class RenderErrorCode {
     invalid_scene,
     media_not_ready,
@@ -59,13 +87,15 @@ struct DecoderCacheStats {
     std::uint64_t evicted_decoders = 0;
 };
 
-// MLT performs silent source decoding. The reference CPU compositor implements
-// fit, transform, brightness, opacity, premultiplied dissolves and source-over.
+// MLT performs silent source decoding. CPU and optional OpenGL compositors use
+// the same encoded-RGB, premultiplied fit/effect/dissolve/source-over semantics.
 // MLT access (including destruction and lazy get_image) is globally serialized.
-// No preview/export fallback is performed: a failed frame throws RenderError.
+// A GPU failure disables that backend and recomputes the same scene and time
+// on CPU. Media/effect errors still throw; no previously rendered frame is used.
 class Renderer {
 public:
-    explicit Renderer(std::string mlt_repository_path = {});
+    explicit Renderer(std::string mlt_repository_path = {}, RendererOptions options = {});
+    explicit Renderer(RendererOptions options, std::string mlt_repository_path = {});
     ~Renderer();
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
@@ -76,6 +106,7 @@ public:
     Frame render_frame(const Scene& scene, std::int64_t frame_index);
     void clear_cache();
     DecoderCacheStats decoder_cache_stats() const;
+    RendererDiagnostics diagnostics() const;
 
 private:
     class Impl;

@@ -1,6 +1,10 @@
 // This is free and unencumbered software released into the public domain.
 
 #include "reamier/renderer.hpp"
+#include "render_parameters.hpp"
+#if defined(REAMIER_BUILD_GPU)
+#include "gpu_compositor.hpp"
+#endif
 
 extern "C" {
 #include <framework/mlt_factory.h>
@@ -16,11 +20,15 @@ extern "C" {
 #include <limits>
 #include <list>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <utility>
 
 namespace reamier {
 namespace {
+
+using detail::parameter;
+using detail::check_parameters;
 
 std::mutex mlt_mutex;
 std::size_t runtime_users = 0;
@@ -84,7 +92,7 @@ Pixel bilinear(double x, double y, const Fetch& fetch) {
                mix(fetch(left, top + 1), fetch(left + 1, top + 1), fx), fy);
 }
 
-Surface fit_image(const Frame& straight, int width, int height, FitMode fit) {
+Surface fit_image(const DecodedFrame& straight, int width, int height, FitMode fit) {
     Surface result(width, height);
     double sx = static_cast<double>(width) / straight.width;
     double sy = static_cast<double>(height) / straight.height;
@@ -113,26 +121,9 @@ Surface fit_image(const Frame& straight, int width, int height, FitMode fit) {
 }
 
 void opacity(Surface& surface, double amount) {
-    if (!std::isfinite(amount) || amount < 0 || amount > 1)
-        throw RenderError(RenderErrorCode::invalid_scene, "Opacity must be finite and between 0 and 1");
+    detail::validate_opacity(amount);
     const auto factor = static_cast<float>(amount);
     for (auto& p : surface.pixels) { p.r *= factor; p.g *= factor; p.b *= factor; p.a *= factor; }
-}
-
-double parameter(const Effect& effect, const char* name, double default_value, double low, double high) {
-    const auto found = effect.parameters.find(name);
-    const double value = found == effect.parameters.end() ? default_value : found->second;
-    if (!std::isfinite(value) || value < low || value > high)
-        throw RenderError(RenderErrorCode::unsupported_effect, "Invalid parameter " + effect.service + ":" + name);
-    return value;
-}
-
-void check_parameters(const Effect& effect, const std::set<std::string>& allowed) {
-    if (!effect.properties.empty())
-        throw RenderError(RenderErrorCode::unsupported_effect, "Unsupported effect properties: " + effect.service);
-    for (const auto& parameter : effect.parameters)
-        if (!allowed.count(parameter.first))
-            throw RenderError(RenderErrorCode::unsupported_effect, "Unsupported parameter: " + parameter.first);
 }
 
 void apply_effects(Surface& surface, const std::vector<Effect>& effects) {
@@ -200,7 +191,8 @@ RenderError::RenderError(RenderErrorCode code, std::string message)
 
 class Renderer::Impl {
 public:
-    explicit Impl(std::string repository) {
+    explicit Impl(std::string repository, RendererOptions selected) : options(selected) {
+        diagnostic.requested_backend = options.backend;
         std::lock_guard<std::mutex> guard(mlt_mutex);
         if (repository.empty()) {
             if (const char* configured = std::getenv("MLT_REPOSITORY")) repository = configured;
@@ -217,11 +209,14 @@ public:
 
     ~Impl() {
         std::lock_guard<std::mutex> guard(mlt_mutex);
+#if defined(REAMIER_BUILD_GPU)
+        gpu.reset(); // Its worker releases only GL resources; it never takes the MLT lock.
+#endif
         decoders.clear();
         if (--runtime_users == 0) { mlt_factory_close(); runtime_repository.clear(); }
     }
 
-    Frame decode(const MediaAsset& asset, std::int64_t frame_index) {
+    DecodedFrame decode(const MediaAsset& asset, std::int64_t frame_index) {
         if (asset.state != MediaState::ready)
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
         std::error_code error;
@@ -316,12 +311,12 @@ public:
         if (mlt_properties_get_int(properties, "video_index") != asset.video_stream_index)
             throw RenderError(RenderErrorCode::decode_failed, "Requested video stream was not selected");
         const auto byte_count = checked_source_bytes(width, height);
-        Frame result{width, height, {}};
+        DecodedFrame result{width, height, {}};
         result.rgba.assign(pixels, pixels + byte_count); // Owned before frame close.
         return result;
     }
 
-    Surface clip_image(const Scene& scene, const Clip& clip, Time time) {
+    std::optional<DecodedFrame> decode_clip(const Scene& scene, const Clip& clip, Time time) {
         const auto& asset = find_media(scene, clip.source_id);
         if (asset.state != MediaState::ready)
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
@@ -341,13 +336,19 @@ public:
                 index = asset.normalized_frame_count - 1;
             } else if (!hold_first) {
                 if (asset.logical_extent && !asset.logical_extent->contains(source_time))
-                    return Surface(scene.width, scene.height);
+                    return std::nullopt;
                 const auto local = normalized_source_time(asset, clip.mapping, time);
-                if (local < Rational(0)) return Surface(scene.width, scene.height);
+                if (local < Rational(0)) return std::nullopt;
                 index = (local * asset.frame_rate).floor();
             }
         }
-        auto surface = fit_image(decode(asset, index), scene.width, scene.height, clip.fit);
+        return decode(asset, index);
+    }
+
+    Surface clip_image(const Scene& scene, const Clip& clip, Time time) {
+        const auto image = decode_clip(scene, clip, time);
+        if (!image) return Surface(scene.width, scene.height);
+        auto surface = fit_image(*image, scene.width, scene.height, clip.fit);
         apply_effects(surface, clip.effects);
         opacity(surface, clip_opacity_at(clip, time));
         return surface;
@@ -358,6 +359,36 @@ public:
         const auto canvas_pixels = checked_canvas_pixels(scene.width, scene.height);
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
+        if (options.backend != RenderBackend::cpu && !gpu_disabled) {
+#if defined(REAMIER_BUILD_GPU)
+            try {
+                if (!gpu) {
+                    ++diagnostic.gpu_attempts;
+                    gpu = std::make_unique<detail::GpuCompositor>(
+                        options.backend == RenderBackend::gpu && options.allow_software_gl);
+                    const auto& info = gpu->info();
+                    diagnostic.gl_vendor = info.vendor; diagnostic.gl_renderer = info.renderer;
+                    diagnostic.gl_version = info.version; diagnostic.software_gl = info.software;
+                    diagnostic.gpu_available = info.available;
+                    if (!info.available) throw detail::GpuError(info.error);
+                }
+                // This caller holds the sole MLT lock while synchronously
+                // waiting for the GL worker. decode_clip does not re-lock it;
+                // no other thread accesses the decoder cache until completion.
+                auto frame = gpu->render(scene, time, [&](const Clip& clip) { return decode_clip(scene, clip, time); });
+                diagnostic.hardware_accelerated = gpu->info().hardware;
+                diagnostic.active_backend = diagnostic.hardware_accelerated ? "opengl-hardware" : "opengl-software";
+                ++diagnostic.gpu_frames;
+                return frame;
+            } catch (const detail::GpuError& error) { disable_gpu(error.what()); }
+              catch (const std::bad_alloc&) { disable_gpu("OpenGL allocation failed"); }
+              catch (const std::system_error& error) { disable_gpu(std::string("OpenGL worker failed: ") + error.what()); }
+#else
+            disable_gpu("OpenGL compositor was disabled at build time");
+#endif
+        }
+        // CPU fallback always resolves and renders this same immutable scene
+        // at this same exact time. A previous frame is never substituted.
         Surface output(scene.width, scene.height);
         const bool solo = std::any_of(scene.tracks.begin(), scene.tracks.end(), [](const VideoTrack& t) { return t.enabled && t.solo; });
         for (auto track = scene.tracks.rbegin(); track != scene.tracks.rend(); ++track) {
@@ -393,8 +424,29 @@ public:
             result.rgba[i * 4 + 2] = std::min(quantize(p.b), alpha);
             result.rgba[i * 4 + 3] = alpha;
         }
+        diagnostic.active_backend = "cpu";
+        diagnostic.hardware_accelerated = false;
+        ++diagnostic.cpu_frames;
         return result;
     }
+
+    void disable_gpu(std::string reason) {
+        gpu_disabled = true;
+        diagnostic.gpu_available = false;
+        diagnostic.hardware_accelerated = false;
+        diagnostic.active_backend = "cpu";
+        diagnostic.fallback_reason = std::move(reason);
+#if defined(REAMIER_BUILD_GPU)
+        gpu.reset(); // Release GPU allocations before allocating CPU surfaces.
+#endif
+    }
+
+    RendererOptions options;
+    RendererDiagnostics diagnostic;
+    bool gpu_disabled = false;
+#if defined(REAMIER_BUILD_GPU)
+    std::unique_ptr<detail::GpuCompositor> gpu;
+#endif
 
     std::list<std::unique_ptr<Decoder>> decoders; // Most recently used first.
     std::uint64_t cached_source_pixels = 0;
@@ -402,7 +454,8 @@ public:
     std::uint64_t evicted_decoders = 0;
 };
 
-Renderer::Renderer(std::string repository) : impl_(std::make_unique<Impl>(repository)) {}
+Renderer::Renderer(std::string repository, RendererOptions options) : impl_(std::make_unique<Impl>(repository, options)) {}
+Renderer::Renderer(RendererOptions options, std::string repository) : Renderer(std::move(repository), options) {}
 Renderer::~Renderer() = default;
 Frame Renderer::render(const Scene& scene, Time time) {
     try { return impl_->render(scene, time); }
@@ -423,6 +476,10 @@ DecoderCacheStats Renderer::decoder_cache_stats() const {
     std::lock_guard<std::mutex> guard(mlt_mutex);
     return {impl_->decoders.size(), impl_->cached_source_pixels,
             impl_->opened_decoders, impl_->evicted_decoders};
+}
+RendererDiagnostics Renderer::diagnostics() const {
+    std::lock_guard<std::mutex> guard(mlt_mutex);
+    return impl_->diagnostic;
 }
 
 } // namespace reamier

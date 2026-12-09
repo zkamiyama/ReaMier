@@ -26,6 +26,19 @@ int main(int argc, char** argv) {
         const auto root = fs::u8path(argv[1]);
         const auto source = (root / "red.mkv").u8string();
         const auto original = bytes(fs::u8path(source));
+        {
+            const std::string reason = "Explicit FFmpeg tool selection is invalid; no native video fallback is available";
+            MediaPreparation unavailable("not-executed.py", (root / "unavailable cache").u8string(),
+                "not-executed-python", "not-executed-ffmpeg", "not-executed-ffprobe", std::chrono::seconds(1), reason);
+            const auto failed = unavailable.request(source, Rational(25));
+            require(failed.asset.state == MediaState::failed && failed.error == reason,
+                    "backend-unavailable must fail the media request with its exact diagnostic");
+            unavailable.wait_until_idle();
+            require(unavailable.query(source, Rational(25))->error == reason,
+                    "backend-unavailable diagnostic must remain queryable");
+            require(!fs::exists(root / "unavailable cache"), "backend-unavailable must not run a fallback command");
+            require(bytes(fs::u8path(source)) == original, "backend-unavailable must preserve original Sound media");
+        }
         MediaPreparation queue(argv[2], (root / "prepared cache").u8string(), argv[3]);
         require(!queue.query(source, Rational(25)), "query should not implicitly enqueue");
         require(queue.request(source, Rational(25)).asset.state == MediaState::preparing,

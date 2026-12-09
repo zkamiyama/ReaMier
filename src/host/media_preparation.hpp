@@ -34,7 +34,8 @@ public:
     MediaPreparation(std::string script, std::string cache_root,
                      std::string python = "python3", std::string ffmpeg = "ffmpeg",
                      std::string ffprobe = "ffprobe",
-                     std::chrono::seconds timeout = std::chrono::seconds(3600));
+                     std::chrono::seconds timeout = std::chrono::seconds(3600),
+                     std::string backend_unavailable_reason = {});
     ~MediaPreparation();
     MediaPreparation(const MediaPreparation&) = delete;
     MediaPreparation& operator=(const MediaPreparation&) = delete;

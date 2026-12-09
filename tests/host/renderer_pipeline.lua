@@ -7,7 +7,13 @@ local fixture = assert(os.getenv("REAMIER_PIPELINE_VIDEO"))
 local copy_off = os.getenv("REAMIER_PIPELINE_COPY_OFF") == "1"
 local bezier = os.getenv("REAMIER_PIPELINE_BEZIER") == "1"
 local dense = os.getenv("REAMIER_PIPELINE_DENSE") == "1"
+local gpu_test = os.getenv("REAMIER_PIPELINE_GPU") == "1"
 local original_split_preference
+local original_renderer_setting, original_renderer_exists, original_renderer_backend
+local expected_backend = gpu_test and "gpu" or nil
+local backend_snapshots = {}
+local gpu_verified_frames, cpu_verified_frames = 0, 0
+local backend_roundtrip_verified = false
 local report = {run_id = run_id, passed = false, checks = {}, reaper_version = reaper.GetAppVersion()}
 local function check(value, name)
   if not value then error(name, 2) end
@@ -19,6 +25,52 @@ local function quote(s)
     if c == '"' then return '\\"' elseif c == '\\' then return '\\\\' end
     return string.format('\\u%04x', string.byte(c))
   end) .. '"'
+end
+-- Only fixed, nonescaped backend names and scalar fields are interpreted here.
+-- The complete API JSON is preserved unchanged in the report for diagnostics.
+local function diagnostic_string(raw, name)
+  return raw:match('"' .. name .. '"%s*:%s*"([^"\\]*)"')
+end
+local function diagnostic_number(raw, name)
+  return tonumber(raw:match('"' .. name .. '"%s*:%s*(%d+)'))
+end
+local function diagnostic_boolean(raw, name, value)
+  return raw:match('"' .. name .. '"%s*:%s*' .. tostring(value) .. '%s*[,}]') ~= nil
+end
+local function save_backend_snapshot(label)
+  backend_snapshots[#backend_snapshots + 1] = '{"label":' .. quote(label)
+    .. ',"diagnostics":' .. reaper.ReaMier_GetRenderDiagnostics() .. '}'
+end
+local function verify_backend(time)
+  if not expected_backend then return end
+  local raw = reaper.ReaMier_GetRenderDiagnostics()
+  local valid = diagnostic_string(raw, "configured_backend") == expected_backend
+    and diagnostic_string(raw, "last_requested_backend") == expected_backend
+    and diagnostic_string(raw, "fallback_reason") == ""
+  if expected_backend == "gpu" then
+    valid = valid and diagnostic_string(raw, "active_backend") == "opengl-software"
+      and (diagnostic_number(raw, "gpu_frames") or 0) > 0
+      and diagnostic_number(raw, "cpu_frames") == 0
+      and diagnostic_boolean(raw, "gpu_available", true)
+      and diagnostic_boolean(raw, "software_gl", true)
+      and diagnostic_boolean(raw, "hardware_accelerated", false)
+      and diagnostic_boolean(raw, "allow_software_gl", true)
+    if valid then gpu_verified_frames = gpu_verified_frames + 1 end
+  else
+    valid = valid and diagnostic_string(raw, "active_backend") == "cpu"
+      and (diagnostic_number(raw, "cpu_frames") or 0) > 0
+      and diagnostic_number(raw, "gpu_frames") == 0
+      and diagnostic_number(raw, "gpu_attempts") == 0
+    if valid then cpu_verified_frames = cpu_verified_frames + 1 end
+  end
+  if not valid then
+    error("Required " .. expected_backend .. " backend at " .. time .. ": " .. raw)
+  end
+  check(true, "Required " .. expected_backend .. " backend rendered time " .. time .. " without fallback")
+end
+local function select_backend(name)
+  check(reaper.ReaMier_SetRenderingBackend(name), "Select rendering backend " .. name)
+  expected_backend = name
 end
 local function item_guid(item) local _, id = reaper.GetSetMediaItemInfo_String(item, "GUID", "", false); return id end
 local function find_item(id)
@@ -40,6 +92,7 @@ local function frame(time)
   check(reaper.ReaMier_RenderFrame(0, time, path), "Frame: " .. reaper.ReaMier_GetLastError(0))
   local file = assert(io.open(path, "rb")); local data = file:read("*a"); file:close()
   check(#data == 16*16*4, "Native configured output dimensions are used")
+  verify_backend(time)
   return data
 end
 local function add_item(track)
@@ -52,6 +105,14 @@ local function add_item(track)
 end
 local function test()
   check(reaper.APIExists("ReaMier_PrepareProject"), "Extension loaded")
+  if gpu_test then
+    check(reaper.APIExists("ReaMier_GetRenderDiagnostics") and reaper.APIExists("ReaMier_SetRenderingBackend"),
+          "Rendering backend and diagnostics APIs loaded")
+    original_renderer_setting = reaper.GetExtState("ReaMier", "renderer")
+    original_renderer_exists = reaper.HasExtState("ReaMier", "renderer")
+    original_renderer_backend = diagnostic_string(reaper.ReaMier_GetRenderDiagnostics(), "configured_backend")
+    check(original_renderer_backend == "gpu", "GPU opt-in configured before the first frame")
+  end
   if os.getenv("REAMIER_PIPELINE_COPY_OFF") then
     local found,value=reaper.get_config_var_string("relativeedges")
     check(found and tonumber(value), "Native split-copy preference is readable")
@@ -120,6 +181,24 @@ local function test()
   if dense then
     local _,saved=reaper.GetSetMediaItemInfo_String(item,"P_EXT:ReaMier.take_fx_state","",false)
     check(#saved>65536,"Dense native curve inheritance state exceeds a fixed 64 KiB string buffer")
+  end
+  if gpu_test then
+    select_backend("cpu")
+    local cpu_before = frame(.5)
+    save_backend_snapshot("cpu_before")
+    select_backend("gpu")
+    local gpu_frame = frame(.5)
+    save_backend_snapshot("gpu_between")
+    check(gpu_frame == cpu_before, "CPU to GPU preserves every byte of the automated frame")
+    select_backend("cpu")
+    local cpu_after = frame(.5)
+    save_backend_snapshot("cpu_after")
+    check(cpu_after == cpu_before and cpu_after == gpu_frame,
+          "GPU to CPU restores the same automated frame without a stale frame")
+    select_backend("gpu")
+    check(frame(.5) == cpu_before, "GPU resumes with the same automated frame")
+    save_backend_snapshot("gpu_resumed")
+    backend_roundtrip_verified = true
   end
   local frames = {}; for i=0,19 do frames[i] = frame(i/10) end
   local _,expected_alpha=reaper.Envelope_Evaluate(envelope,.5,48000,1)
@@ -198,6 +277,11 @@ local function test()
   check(reaper.GetMediaTrackInfo_Value(video, "B_MAINSEND") == 1, "Returning to Sound restores parent send")
   check(reaper.GetTrackSendInfo_Value(video, 0, 0, "I_SRCCHAN") == 0, "Returning to Sound restores pre-FX send channels")
   check(source_type(find_item(id)) ~= "REAMIER_VIDEO", "Returning to Sound restores original source after split/save/reopen")
+  if gpu_test then
+    save_backend_snapshot("gpu_pipeline_complete")
+    check(gpu_verified_frames > 0 and cpu_verified_frames == 2 and backend_roundtrip_verified,
+          "Software OpenGL pipeline and CPU GPU CPU switching completed")
+  end
   report.passed = true
 end
 local ok, err = xpcall(test, debug.traceback)
@@ -205,10 +289,24 @@ if original_split_preference then
   local restored=reaper.set_config_var_string("relativeedges",original_split_preference,0)==1
   if not restored then report.passed=false; ok=false; err="Native split-copy preference could not be restored" end
 end
+if original_renderer_backend then
+  local restored, restore_error = pcall(function()
+    check(reaper.ReaMier_SetRenderingBackend(original_renderer_backend), "Restore original rendering backend")
+    if original_renderer_exists then
+      reaper.SetExtState("ReaMier", "renderer", original_renderer_setting, true)
+    else
+      reaper.DeleteExtState("ReaMier", "renderer", true)
+    end
+  end)
+  if not restored then report.passed=false; ok=false; err="Rendering backend could not be restored: " .. tostring(restore_error) end
+end
 local entries = {}; for _, name in ipairs(report.checks) do entries[#entries+1] = quote(name) end
 local file = assert(io.open(report_path, "wb"))
 file:write('{"run_id":',quote(run_id),',"passed":',tostring(report.passed),',"reaper_version":',quote(report.reaper_version),
   ',"copy_off":',tostring(copy_off),',"bezier":',tostring(bezier),',"dense":',tostring(dense),
+  ',"gpu_test":{"requested":',tostring(gpu_test),',"verified_gpu_frames":',tostring(gpu_verified_frames),
+  ',"verified_cpu_frames":',tostring(cpu_verified_frames),',"backend_roundtrip_verified":',tostring(backend_roundtrip_verified),
+  ',"snapshots":[',table.concat(backend_snapshots,','),']}',
   ',"standard_split_action":40012,"ui_interaction_verified":false,"checks":[',table.concat(entries,','),'],"error":',quote(ok and "" or err),'}\n'); file:close()
 reaper.Main_SaveProjectEx(0, project_path, 8)
 reaper.Main_OnCommand(40004, 0)

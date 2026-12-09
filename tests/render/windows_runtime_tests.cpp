@@ -8,6 +8,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef _WIN32_WINNT
@@ -29,11 +30,23 @@ std::string environment(const char* name) {
     return value ? value : "";
 }
 
-void decode_from_private_runtime(const fs::path& root, const fs::path& fixture) {
+void decode_from_private_runtime(const fs::path& root, const fs::path& fixture,
+                                 const std::vector<std::string>& host_directories = {},
+                                 const std::string& expected_source = "bundled") {
     const auto repository_before = environment("MLT_REPOSITORY");
     const auto data_before = environment("MLT_DATA");
     {
-        reamier::host::WindowsRuntime runtime(root.u8string());
+        reamier::host::WindowsRuntime runtime(root.u8string(), host_directories);
+        const auto diagnostic = runtime.diagnostics();
+        require(diagnostic.ffmpeg_source == expected_source, "Unexpected selected FFmpeg source");
+        require(diagnostic.ffmpeg_libraries.size() == 6, "Incomplete FFmpeg library diagnostics");
+        for (const auto& library : diagnostic.ffmpeg_libraries) {
+            require(library.version >= library.required_version
+                        && (library.version >> 16) == (library.required_version >> 16),
+                    "A shared FFmpeg library failed the ABI/version rule");
+            require(fs::equivalent(fs::u8path(library.path).parent_path(), fs::u8path(diagnostic.ffmpeg_directory)),
+                    "FFmpeg library group contains different directories");
+        }
         reamier::Renderer renderer;
         reamier::Scene scene;
         scene.width = scene.height = 16;
@@ -72,6 +85,58 @@ void decode_from_private_runtime(const fs::path& root, const fs::path& fixture) 
             "Runtime did not restore the original MLT environment");
 }
 
+fs::path named_library(const fs::path& directory, const std::string& prefix) {
+    for (const auto& entry : fs::directory_iterator(directory)) {
+        const auto name = entry.path().filename().u8string();
+        if (name.rfind(prefix, 0) == 0 && entry.path().extension() == L".dll") return entry.path();
+    }
+    throw std::runtime_error("Test runtime is missing library " + prefix);
+}
+
+void share_host_ffmpeg(const fs::path& root, const fs::path& fixture, bool preload) {
+    const auto directory = root.parent_path().parent_path().parent_path() / "host-ffmpeg";
+    fs::copy(root / "bin", directory, fs::copy_options::recursive);
+    const auto avformat = named_library(directory, "avformat-");
+    HMODULE host_reference = nullptr;
+    if (preload) {
+        host_reference = LoadLibraryExW(avformat.c_str(), nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        require(host_reference != nullptr, "Cannot preload the host FFmpeg fixture");
+    }
+    try {
+        decode_from_private_runtime(root, fixture, preload ? std::vector<std::string>{}
+                                                          : std::vector<std::string>{directory.u8string()},
+                                    preload ? "host-loaded" : "reaper-directory");
+        if (preload)
+            require(GetModuleHandleW(avformat.filename().c_str()) == host_reference,
+                    "Runtime destruction unloaded the host's own FFmpeg reference");
+    } catch (...) {
+        if (host_reference) FreeLibrary(host_reference);
+        throw;
+    }
+    if (host_reference) FreeLibrary(host_reference);
+}
+
+void reject_incompatible_ffmpeg(const fs::path& root, const fs::path& incompatible_dll) {
+    const auto directory = root.parent_path().parent_path().parent_path() / "old-host-ffmpeg";
+    fs::create_directories(directory);
+    const auto avutil = directory / named_library(root / "bin", "avutil-").filename();
+    fs::copy_file(incompatible_dll, avutil);
+    const auto host_reference = LoadLibraryExW(avutil.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    require(host_reference != nullptr, "Cannot load incompatible-version test DLL");
+    bool rejected = false;
+    try {
+        reamier::host::WindowsRuntime runtime(root.u8string());
+    } catch (const std::exception& error) {
+        rejected = std::string(error.what()).find("Incompatible host FFmpeg") != std::string::npos;
+    }
+    const bool retained = GetModuleHandleW(avutil.filename().c_str()) == host_reference;
+    FreeLibrary(host_reference);
+    require(rejected, "An older same-major FFmpeg library was not rejected");
+    require(retained, "Failed initialization unloaded the host's incompatible DLL");
+}
+
 void reject_conflicting_core(const fs::path& root) {
     const auto conflict = root.parent_path().parent_path().parent_path() / "other-runtime";
     fs::create_directories(conflict);
@@ -105,13 +170,16 @@ void reject_conflicting_core(const fs::path& root) {
 int main(int argc, char** argv) {
 #ifdef _WIN32
     try {
-        if (argc != 3) throw std::runtime_error("usage: windows_runtime_tests MODE NORMALIZED_FIXTURE");
+        if (argc != 3 && argc != 4) throw std::runtime_error("usage: windows_runtime_tests MODE NORMALIZED_FIXTURE [INCOMPATIBLE_DLL]");
         require(GetModuleHandleW(L"mlt-7.dll") == nullptr,
                 "MLT loaded before private runtime initialization; /DELAYLOAD is missing");
         const auto root = fs::u8path(reamier::host::WindowsRuntime::bundled_root(GetModuleHandleW(nullptr)));
         const std::string mode = argv[1];
         if (mode == "decode") decode_from_private_runtime(root, fs::u8path(argv[2]));
         else if (mode == "conflict") reject_conflicting_core(root);
+        else if (mode == "host-loaded") share_host_ffmpeg(root, fs::u8path(argv[2]), true);
+        else if (mode == "host-directory") share_host_ffmpeg(root, fs::u8path(argv[2]), false);
+        else if (mode == "ffmpeg-incompatible" && argc == 4) reject_incompatible_ffmpeg(root, fs::u8path(argv[3]));
         else throw std::runtime_error("Unknown private runtime test mode");
         std::cout << "Windows private runtime " << mode << " checks passed\n";
         return 0;

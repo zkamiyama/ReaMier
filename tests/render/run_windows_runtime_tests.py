@@ -15,10 +15,11 @@ import tempfile
 def main():
     if os.name != "nt":
         raise SystemExit("Private DLL loading must be tested on native Windows")
-    if len(sys.argv) != 3 or not sys.argv[2]:
-        raise SystemExit("usage: run_windows_runtime_tests.py TEST_EXECUTABLE MLT_PREFIX")
+    if len(sys.argv) != 4 or not sys.argv[2]:
+        raise SystemExit("usage: run_windows_runtime_tests.py TEST_EXECUTABLE MLT_PREFIX INCOMPATIBLE_DLL")
     executable = Path(sys.argv[1]).resolve()
     prefix = Path(sys.argv[2]).resolve()
+    incompatible_dll = Path(sys.argv[3]).resolve()
     script = Path(__file__).resolve().parents[2] / "tools" / "normalize_media.py"
     spec = importlib.util.spec_from_file_location("normalize_media", script)
     normalizer = importlib.util.module_from_spec(spec)
@@ -55,8 +56,12 @@ def main():
         environment["PATH"] = os.pathsep.join((str(windows / "System32"), str(windows)))
         environment.pop("MLT_REPOSITORY", None)
         environment.pop("MLT_DATA", None)
-        for mode in ("decode", "conflict"):
-            subprocess.run([str(child), mode, str(fixture)], env=environment, cwd=root,
+        for mode in ("decode", "conflict", "host-loaded", "host-directory", "ffmpeg-incompatible"):
+            # Each child starts with a fresh loaded-module list.
+            host_directory = root / "host-ffmpeg"
+            if host_directory.exists():
+                shutil.rmtree(host_directory)
+            subprocess.run([str(child), mode, str(fixture), str(incompatible_dll)], env=environment, cwd=root,
                            check=True, timeout=60)
     return 0
 

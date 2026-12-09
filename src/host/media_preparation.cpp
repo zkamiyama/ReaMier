@@ -169,9 +169,10 @@ PreparationResult load_manifest(const RequestKey& key, const std::string& proces
 class MediaPreparation::Impl {
 public:
     Impl(std::string script, std::string cache_root, std::string python,
-         std::string ffmpeg, std::string ffprobe, std::chrono::seconds timeout)
+         std::string ffmpeg, std::string ffprobe, std::chrono::seconds timeout, std::string backend_unavailable_reason)
         : script_(std::move(script)), cache_root_(fs::absolute(fs::u8path(cache_root)).lexically_normal().u8string()),
-          python_(std::move(python)), ffmpeg_(std::move(ffmpeg)), ffprobe_(std::move(ffprobe)), timeout_(timeout),
+          python_(std::move(python)), ffmpeg_(std::move(ffmpeg)), ffprobe_(std::move(ffprobe)),
+          backend_unavailable_reason_(std::move(backend_unavailable_reason)), timeout_(timeout),
           worker_([this] { run(); }) {}
 
     ~Impl() {
@@ -190,6 +191,13 @@ public:
         if (existing != results_.end() && (!retry || existing->second.asset.state == MediaState::preparing))
             return existing->second;
         auto result = pending(key);
+        if (!backend_unavailable_reason_.empty()) {
+            result.asset.state = MediaState::failed;
+            result.error = backend_unavailable_reason_;
+            results_[key] = result;
+            generation_.fetch_add(1, std::memory_order_release);
+            return result;
+        }
         results_[key] = result;
         jobs_.push_back(key);
         wake_.notify_one();
@@ -281,7 +289,7 @@ public:
 
     std::atomic<std::uint64_t> generation_{0};
 private:
-    std::string script_, cache_root_, python_, ffmpeg_, ffprobe_;
+    std::string script_, cache_root_, python_, ffmpeg_, ffprobe_, backend_unavailable_reason_;
     std::chrono::seconds timeout_;
     mutable std::mutex mutex_;
     std::condition_variable wake_, idle_;
@@ -295,9 +303,10 @@ private:
 };
 
 MediaPreparation::MediaPreparation(std::string script, std::string cache_root, std::string python,
-                                   std::string ffmpeg, std::string ffprobe, std::chrono::seconds timeout)
+                                   std::string ffmpeg, std::string ffprobe, std::chrono::seconds timeout,
+                                   std::string backend_unavailable_reason)
     : impl_(std::make_unique<Impl>(std::move(script), std::move(cache_root), std::move(python),
-                                   std::move(ffmpeg), std::move(ffprobe), timeout)) {}
+                                   std::move(ffmpeg), std::move(ffprobe), timeout, std::move(backend_unavailable_reason))) {}
 MediaPreparation::~MediaPreparation() = default;
 PreparationResult MediaPreparation::request(const std::string& path, Rational fps, int ordinal) {
     return impl_->request(make_key(path, fps, ordinal), false);

@@ -1,0 +1,40 @@
+#pragma once
+// SPDX-License-Identifier: Unlicense
+#include "reamier/renderer.hpp"
+#include <functional>
+#include <optional>
+
+namespace reamier::detail {
+
+struct GpuError : std::runtime_error { using std::runtime_error::runtime_error; };
+
+struct GpuInfo {
+    bool available = false, hardware = false, software = false;
+    std::string vendor, renderer, version, error;
+};
+
+// The callback performs only serialized decoding, not any host API call.
+// nullopt means a transparent source-time gap. Source timing is resolved once
+// in Renderer, shared by both composition backends.
+using DecodeClip = std::function<std::optional<DecodedFrame>(const Clip&)>;
+
+#if defined(REAMIER_GPU_TEST_HOOKS)
+// Compiled only in test builds. Forces a recoverable failure after actual
+// shader passes so Renderer fallback is checked against a partially drawn frame.
+void inject_gpu_failure_for_testing(int passes_before_failure);
+#endif
+
+class GpuCompositor {
+public:
+    explicit GpuCompositor(bool allow_software);
+    ~GpuCompositor();
+    GpuCompositor(const GpuCompositor&) = delete;
+    GpuCompositor& operator=(const GpuCompositor&) = delete;
+    const GpuInfo& info() const noexcept;
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode);
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace reamier::detail

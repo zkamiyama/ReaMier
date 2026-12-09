@@ -5,7 +5,10 @@
 #include <stdexcept>
 
 namespace reamier::host {
-RenderWorker::RenderWorker() : thread_([this] { run(); }) {}
+RenderWorker::RenderWorker(RendererOptions options) : options_(options), thread_([this] { run(); }) {
+    diagnostics_.requested_backend = options.backend;
+    diagnostics_.fallback_reason = "Renderer has not rendered a frame yet";
+}
 RenderWorker::~RenderWorker() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -44,6 +47,8 @@ Frame RenderWorker::render(std::shared_ptr<const PreparedProject> project, doubl
         if (stopping_)
             throw std::runtime_error("Project snapshot is not ready");
         job->project = std::move(project);
+        job->options = options_;
+        job->configuration_generation = configuration_generation_;
         jobs_.push_back(std::move(job));
     }
     wake_.notify_one();
@@ -62,8 +67,23 @@ void RenderWorker::clear_error(void* project) {
     std::lock_guard<std::mutex> lock(mutex_);
     errors_.erase(project);
 }
+void RenderWorker::configure(RendererOptions options) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (options_.backend == options.backend && options_.allow_software_gl == options.allow_software_gl) return;
+    options_ = options;
+    ++configuration_generation_;
+}
+RendererOptions RenderWorker::configuration() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return options_;
+}
+RendererDiagnostics RenderWorker::diagnostics() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return diagnostics_;
+}
 void RenderWorker::run() {
     std::unique_ptr<Renderer> renderer;
+    std::uint64_t renderer_generation = 0;
     for (;;) {
         std::unique_ptr<Job> job;
         {
@@ -103,9 +123,22 @@ void RenderWorker::run() {
                 for (auto& clip : track.clips) if (clip.range.contains(render_time))
                     apply(clip.effects);
             }
-            if (!renderer) renderer = std::make_unique<Renderer>();
-            job->result.set_value(renderer->render(scene, render_time));
+            if (!renderer || renderer_generation != job->configuration_generation) {
+                renderer.reset();
+                renderer = std::make_unique<Renderer>(job->options);
+                renderer_generation = job->configuration_generation;
+            }
+            auto frame = renderer->render(scene, render_time);
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                diagnostics_ = renderer->diagnostics();
+            }
+            job->result.set_value(std::move(frame));
         } catch (...) {
+            if (renderer) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                diagnostics_ = renderer->diagnostics();
+            }
             job->result.set_exception(std::current_exception());
         }
     }

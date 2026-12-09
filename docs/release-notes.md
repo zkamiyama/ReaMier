@@ -1,5 +1,9 @@
 # ReaMier v0.1 development
 
-REAPERのnative Item、Take、FX、Envelopeを使う映像編集の初期実装です。Videoトラックの独立編集、固定スキーマのJSFX、MLTによるデコード、CPU合成、CFR素材準備、MasterのVideo Bridgeを含みます。
+REAPERのnative Item、Take、FX、Envelopeを使う映像編集の初期実装です。Videoトラックの独立編集、固定スキーマのJSFX、MLTによるデコード、CPU／OpenGL合成、CFR素材準備、MasterのVideo Bridgeを含みます。
+
+REAPERの関連フォルダーからFFmpeg／ffprobeを探し、Windowsでは互換なFFmpegのDLL群を共有します。CLIが利用できない場合もSoundへの復帰とnative素材の診断を利用できます。独立VideoのデコードをREAPERへ切り替える機能は含みません。
+
+OpenGL合成にはCPUへのfallbackと実行経路の診断を備えます。通常CIはMesaでシェーダーを試験し、物理GPU用の手動workflowを別に用意しています。物理GPUでの動作・速度はまだ実測していません。
 
 配布前に、同じコミットのCI結果とREAPER実機試験を確認してください。対応範囲、インストール手順、未対応の機能はREADMEに記載しています。独自コードはUnlicense、依存ライブラリは同梱の各ライセンスに従います。

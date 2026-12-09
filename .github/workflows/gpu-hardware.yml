@@ -1,0 +1,93 @@
+name: Opt-in physical GPU tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Physical GPU runner operating system
+        type: choice
+        required: true
+        default: Linux
+        options:
+          - Linux
+          - Windows
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpu-hardware-${{ inputs.platform }}
+  cancel-in-progress: false
+
+# The owner registers an x64 runner with the reamier-gpu label and an
+# accessible GPU/driver supporting desktop OpenGL 3.3. Linux uses headless EGL;
+# Windows requires a desktop/session in which WGL exposes the hardware driver.
+# Build prerequisites: CMake >= 3.24, Ninja, C++17 compiler, Python 3, MLT 7
+# development files/modules, FFmpeg, libEGL and libGL. This workflow does not
+# install drivers, register runners, or create a paid hosted GPU runner.
+# Windows additionally uses VS 2022 and an existing REAMIER_RUNTIME_PREFIX
+# created by tools/build_mlt_windows.ps1. REAPER is not required by these tests.
+# Keep physical hardware separate from the software-Mesa test in ci.yml.
+jobs:
+  linux:
+    name: Linux / physical GPU / EGL
+    if: github.ref == 'refs/heads/main' && inputs.platform == 'Linux'
+    runs-on: [self-hosted, Linux, X64, reamier-gpu]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Configure renderer and hardware tests
+        run: cmake -S . -B build-gpu-hardware -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_HOST=OFF -DREAMIER_BUILD_BRIDGE=OFF -DREAMIER_BUILD_GPU=ON
+      - name: Build GPU test executable
+        run: cmake --build build-gpu-hardware --target reamier_gpu_tests --parallel 4
+      - name: Compare hardware OpenGL shaders against CPU
+        run: python3 tests/render/run_gpu_tests.py build-gpu-hardware/reamier_gpu_tests --device hardware --diagnostics build-gpu-hardware/gpu-hardware-diagnostics.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: gpu-hardware-linux-diagnostics
+          path: build-gpu-hardware/gpu-hardware-diagnostics.json
+          retention-days: 14
+
+  windows:
+    name: Windows / physical GPU / WGL
+    if: github.ref == 'refs/heads/main' && inputs.platform == 'Windows'
+    runs-on: [self-hosted, Windows, X64, reamier-gpu]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Select installed MLT runtime
+        shell: pwsh
+        run: |
+          if (-not $env:REAMIER_RUNTIME_PREFIX) { throw 'Set REAMIER_RUNTIME_PREFIX on the dedicated GPU runner.' }
+          $Runtime = (Resolve-Path -LiteralPath $env:REAMIER_RUNTIME_PREFIX).Path
+          foreach ($Relative in @('bin/ffmpeg.exe', 'include', 'lib/mlt', 'share/mlt')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $Runtime $Relative))) {
+              throw "The installed MLT runtime is missing $Relative."
+            }
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $Runtime 'bin') -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "MLT_REPOSITORY=$(Join-Path $Runtime 'lib/mlt')" -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "MLT_DATA=$(Join-Path $Runtime 'share/mlt')" -Encoding utf8
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - name: Configure renderer and hardware tests
+        shell: pwsh
+        run: cmake -S . -B build-gpu-hardware -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_HOST=OFF -DREAMIER_BUILD_BRIDGE=OFF -DREAMIER_BUILD_GPU=ON "-DMLT_ROOT=$env:REAMIER_RUNTIME_PREFIX" "-DMLT_DEPENDENCY_INCLUDE_DIR=$env:REAMIER_RUNTIME_PREFIX/include"
+      - name: Build GPU test executable
+        run: cmake --build build-gpu-hardware --target reamier_gpu_tests --parallel 4
+      - name: Compare hardware OpenGL shaders against CPU
+        run: python tests/render/run_gpu_tests.py build-gpu-hardware/reamier_gpu_tests.exe --device hardware --diagnostics build-gpu-hardware/gpu-hardware-diagnostics.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: gpu-hardware-windows-diagnostics
+          path: build-gpu-hardware/gpu-hardware-diagnostics.json
+          retention-days: 14

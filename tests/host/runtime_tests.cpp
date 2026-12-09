@@ -32,6 +32,17 @@ int main() {
         bool failed = false;
         try { worker.render(&project_identity, 0, 30); } catch (const std::exception&) { failed = true; }
         check(failed, "A new request for a closed project must fail");
+        check(worker.diagnostics().cpu_frames == 3 && worker.diagnostics().gpu_frames == 0,
+              "Completed render diagnostics must be visible when its future completes");
+        worker.configure({RenderBackend::automatic, false});
+        check(worker.configuration().backend == RenderBackend::automatic, "Backend configuration was not stored");
+        check(worker.render(acquired, 0, first->scene.frame_rate.to_double()).width == 8,
+              "A backend change must preserve the captured project and frame dimensions");
+        check(worker.diagnostics().requested_backend == RenderBackend::automatic,
+              "The newly configured backend was not used by the next job");
+        worker.configure({RenderBackend::cpu, false});
+        check(worker.render(acquired, 0, first->scene.frame_rate.to_double()).rgba == retained.rgba,
+              "Returning to CPU changed the captured transparent frame");
         std::cout << "Runtime snapshot lifetime and generation checks passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

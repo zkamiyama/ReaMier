@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: Unlicense
+#include "reamier/renderer.hpp"
+#include "gpu_compositor.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <thread>
+
+using namespace reamier;
+namespace {
+int checks = 0, cases = 0, maximum_error = 0;
+void require(bool ok, const std::string& message) { ++checks; if (!ok) throw std::runtime_error(message); }
+std::string quoted(const std::string& input) {
+    std::ostringstream out; out << '"';
+    for (unsigned char ch : input) {
+        if (ch == '"' || ch == '\\') out << '\\' << ch;
+        else if (ch < 32) { const char* digits = "0123456789abcdef"; out << "\\u00" << digits[ch >> 4] << digits[ch & 15]; }
+        else out << ch;
+    }
+    out << '"'; return out.str();
+}
+void report(const std::filesystem::path& path, const RendererDiagnostics& d, bool success,
+            const std::string& error, bool fallback, bool software_rejected) {
+    std::ofstream out(path);
+    out << "{\n  \"success\": " << (success ? "true" : "false")
+        << ",\n  \"requested_backend\": " << quoted(d.requested_backend == RenderBackend::gpu ? "gpu" : d.requested_backend == RenderBackend::automatic ? "auto" : "cpu")
+        << ",\n  \"active_backend\": " << quoted(d.active_backend)
+        << ",\n  \"gpu_available\": " << (d.gpu_available ? "true" : "false")
+        << ",\n  \"hardware_accelerated\": " << (d.hardware_accelerated ? "true" : "false")
+        << ",\n  \"software_gl\": " << (d.software_gl ? "true" : "false")
+        << ",\n  \"gl_vendor\": " << quoted(d.gl_vendor)
+        << ",\n  \"gl_renderer\": " << quoted(d.gl_renderer)
+        << ",\n  \"gl_version\": " << quoted(d.gl_version)
+        << ",\n  \"fallback_reason\": " << quoted(d.fallback_reason)
+        << ",\n  \"gpu_frames\": " << d.gpu_frames << ",\n  \"cpu_frames\": " << d.cpu_frames
+        << ",\n  \"gpu_attempts\": " << d.gpu_attempts
+        << ",\n  \"cases\": " << cases << ",\n  \"checks\": " << checks
+        << ",\n  \"parity_max_error\": " << maximum_error
+        << ",\n  \"failure_fallback_verified\": " << (fallback ? "true" : "false")
+        << ",\n  \"software_auto_rejected\": " << (software_rejected ? "true" : "false")
+        << ",\n  \"error\": " << quoted(error) << "\n}\n";
+}
+MediaAsset asset(const std::filesystem::path& root, const std::string& name, int width = 16, int height = 16) {
+    MediaAsset value;
+    value.id = name; value.path = (root / (name + ".mkv")).u8string();
+    value.width = width; value.height = height; value.frame_rate = Rational(25);
+    value.logical_extent = TimeRange{Time(0), Time(1)};
+    return value;
+}
+Clip clip(const std::string& source, const std::string& id = "clip") {
+    Clip value;
+    value.id = id; value.take_id = id; value.participant_id = id; value.source_id = source;
+    value.range = {Time(0), Time(1)};
+    return value;
+}
+Scene scene(const std::filesystem::path& root) {
+    Scene result; result.width = result.height = 16; result.frame_rate = Rational(25);
+    for (const auto name : {"red", "blue", "half-red", "half-blue", "clear", "sequence"}) result.media.push_back(asset(root, name));
+    result.media.push_back(asset(root, "pattern", 13, 9));
+    VideoTrack track; track.id = "track"; track.clips.push_back(clip("red")); result.tracks.push_back(track);
+    return result;
+}
+Effect effect(const std::string& service, std::map<std::string, double> parameters) {
+    Effect result; result.id = service; result.service = service; result.parameters = std::move(parameters); return result;
+}
+Frame compare(Renderer& cpu, Renderer& gpu, const Scene& value, Time time, const std::string& label, int tolerance = 1) {
+    const auto expected = cpu.render(value, time), actual = gpu.render(value, time);
+    require(expected.width == actual.width && expected.height == actual.height && expected.rgba.size() == actual.rgba.size(), label + ": dimensions differ");
+    for (std::size_t i = 0; i < expected.rgba.size(); ++i) {
+        const int difference = std::abs(static_cast<int>(expected.rgba[i]) - actual.rgba[i]);
+        maximum_error = std::max(maximum_error, difference);
+        require(difference <= tolerance, label + ": pixel " + std::to_string(i / 4) + " channel " + std::to_string(i % 4)
+                + " expected " + std::to_string(expected.rgba[i]) + " actual " + std::to_string(actual.rgba[i]));
+        if (i % 4 != 3) require(actual.rgba[i] <= actual.rgba[(i / 4) * 4 + 3], label + ": non-premultiplied output");
+    }
+    ++cases; return actual;
+}
+void uniform(const Frame& frame, std::array<int, 4> expected, const std::string& label) {
+    for (std::size_t i = 0; i < frame.rgba.size(); ++i)
+        require(std::abs(static_cast<int>(frame.rgba[i]) - expected[i % 4]) <= 1, label + ": independently expected color differs");
+}
+}
+
+int main(int argc, char** argv) {
+    if (argc != 4) { std::cerr << "gpu_tests FIXTURES optional|software|hardware DIAGNOSTICS_JSON\n"; return 2; }
+    const auto root = std::filesystem::u8path(argv[1]), diagnostics_path = std::filesystem::u8path(argv[3]);
+    const std::string device = argv[2];
+    std::unique_ptr<Renderer> gpu;
+    bool fallback_verified = false, software_rejected = false;
+    try {
+        Renderer cpu;
+        const RendererOptions options{RenderBackend::gpu, device == "software"};
+        gpu = std::make_unique<Renderer>(options);
+        auto value = scene(root);
+        uniform(compare(cpu, *gpu, value, Time(0), "opaque source"), {255, 0, 0, 255}, "red");
+        const auto initial = gpu->diagnostics();
+        if (device != "optional") {
+            require(initial.gpu_frames == 1 && initial.cpu_frames == 0, "The requested OpenGL shader path did not execute: " + initial.fallback_reason);
+            require(device == "software" ? initial.software_gl && !initial.hardware_accelerated : initial.hardware_accelerated && !initial.software_gl,
+                    "OpenGL device does not match the requested test category");
+        }
+
+        value.tracks.clear(); uniform(compare(cpu, *gpu, value, Time(0), "empty scene"), {0, 0, 0, 0}, "transparent gap");
+        value = scene(root); value.tracks[0].clips[0].source_id = "clear";
+        uniform(compare(cpu, *gpu, value, Time(0), "hidden straight RGB"), {0, 0, 0, 0}, "canonical transparent source");
+        value = scene(root); value.tracks[0].clips[0].source_id = "sequence";
+        uniform(compare(cpu, *gpu, value, Time(1, 25), "exact frame selection"), {0, 255, 0, 255}, "sequence green");
+        value.tracks[0].clips[0].mapping.source_origin = Time(1, 25);
+        uniform(compare(cpu, *gpu, value, Time(1, 25), "source offset"), {0, 0, 255, 255}, "offset blue");
+        value.tracks[0].clips[0].mapping.rate = Rational(2);
+        uniform(compare(cpu, *gpu, value, Time(1, 25), "source rate"), {255, 255, 0, 255}, "rate yellow");
+        value.tracks[0].clips[0].mapping = {};
+        value.tracks[0].clips[0].mapping.loop_range = TimeRange{Time(0), Time(6, 25)};
+        uniform(compare(cpu, *gpu, value, Time(7, 25), "source loop"), {0, 255, 0, 255}, "loop green");
+
+        value = scene(root); value.media[0].logical_extent = TimeRange{Time(0), Time(1, 25)};
+        uniform(compare(cpu, *gpu, value, Time(1, 2), "source-time gap"), {0, 0, 0, 0}, "gap");
+        value.media[0].is_still_image = true;
+        uniform(compare(cpu, *gpu, value, Time(1, 2), "still hold"), {255, 0, 0, 255}, "still");
+        value.media[0].is_still_image = false;
+        value.media[0].hold_last_frame_until = Time(1); value.media[0].normalized_frame_count = 1;
+        uniform(compare(cpu, *gpu, value, Time(1, 2), "finite last hold"), {255, 0, 0, 255}, "last hold");
+        value = scene(root); value.media[0].normalization_start = Time(1, 4);
+        value.media[0].logical_extent = TimeRange{Time(1, 4), Time(1)}; value.media[0].hold_first_frame_before_start = true;
+        uniform(compare(cpu, *gpu, value, Time(0), "leading hold"), {255, 0, 0, 255}, "first hold");
+
+        value = scene(root); value.tracks[0].clips[0].source_id = "half-red";
+        VideoTrack back; back.id = "back"; back.clips = {clip("blue", "blue-back")}; value.tracks.push_back(back);
+        uniform(compare(cpu, *gpu, value, Time(1, 2), "source over alpha"), {128, 0, 127, 255}, "alpha over");
+        value = scene(root); value.tracks[0].clips = {clip("red", "out"), clip("half-blue", "in")};
+        Dissolve dissolve; dissolve.id = "dissolve"; dissolve.outgoing_participant_id = "out";
+        dissolve.incoming_participant_id = "in"; dissolve.range = dissolve.phase_range = {Time(0), Time(1)};
+        value.tracks[0].dissolves = {dissolve};
+        uniform(compare(cpu, *gpu, value, Time(1, 2), "premultiplied dissolve"), {128, 0, 64, 192}, "half dissolve");
+        auto third = clip("half-red", "third"); third.stack_order = 10; third.opacity = 0.3;
+        value.tracks[0].clips.push_back(third); compare(cpu, *gpu, value, Time(1, 3), "dissolve and third layer");
+        value.tracks[0].effects = {effect("reamier.transform", {{"translate_x", 0.25}, {"rotation_degrees", 17}}), effect("reamier.brightness", {{"gain", 1.7}})};
+        value.tracks[0].opacity = 0.7; compare(cpu, *gpu, value, Time(1, 3), "track effects after composition");
+
+        value = scene(root); value.width = 31; value.height = 19; value.tracks[0].clips[0].source_id = "pattern";
+        for (auto fit : {FitMode::contain, FitMode::cover, FitMode::stretch, FitMode::original}) {
+            value.tracks[0].clips[0].fit = fit; compare(cpu, *gpu, value, Time(0), "fit mode");
+        }
+        for (double rotation : {0.0, 30.0, 90.0, -15.0}) {
+            value.tracks[0].clips[0].effects = {effect("reamier.transform", {{"translate_x", 0.25}, {"translate_y", -0.5},
+                {"scale_x", 0.8}, {"scale_y", 1.3}, {"rotation_degrees", rotation}})};
+            compare(cpu, *gpu, value, Time(0), "subpixel alpha edge and rotation");
+        }
+        const auto transform = effect("reamier.transform", {{"translate_x", 0.3}, {"rotation_degrees", 23}});
+        const auto brightness = effect("reamier.brightness", {{"gain", 2.6}});
+        value.tracks[0].clips[0].effects = {brightness, transform};
+        const auto order_a = compare(cpu, *gpu, value, Time(0), "brightness before transform");
+        value.tracks[0].clips[0].effects = {transform, brightness};
+        const auto order_b = compare(cpu, *gpu, value, Time(0), "brightness after transform");
+        require(order_a.rgba != order_b.rgba, "Effect-order fixture does not distinguish the operations");
+        value.tracks[0].clips[0].fade_in = TimeRange{Time(0), Time(1)};
+        compare(cpu, *gpu, value, Time(1, 4), "clip fade after effects");
+        value.width = 128; value.height = 72; compare(cpu, *gpu, value, Time(1, 2), "resize larger");
+        value.width = 17; value.height = 29; compare(cpu, *gpu, value, Time(1, 2), "resize portrait");
+
+        // A second GL context must not terminate the first one's EGL display.
+        if (gpu->diagnostics().software_gl) {
+            {
+                Renderer automatic(RendererOptions{RenderBackend::automatic, true});
+                const auto expected = cpu.render(value, Time(1, 3));
+                require(automatic.render(value, Time(1, 3)).rgba == expected.rgba, "Software auto fallback is not same-frame CPU output");
+                const auto d = automatic.diagnostics();
+                software_rejected = d.active_backend == "cpu" && d.software_gl && !d.hardware_accelerated && !d.fallback_reason.empty();
+                require(software_rejected, "Automatic mode accepted software GL");
+            }
+            compare(cpu, *gpu, value, Time(1, 3), "surviving EGL display owner");
+        }
+        auto owned = compare(cpu, *gpu, value, Time(1, 3), "owned readback");
+        const auto retained = owned.rgba;
+        value = scene(root); value.tracks[0].clips[0].source_id = "blue";
+        compare(cpu, *gpu, value, Time(0), "subsequent frame");
+        require(owned.rgba == retained, "A subsequent render modified an owned frame");
+        std::exception_ptr thread_error;
+        std::thread caller([&] { try { compare(cpu, *gpu, value, Time(0), "different caller thread"); } catch (...) { thread_error = std::current_exception(); } });
+        caller.join(); if (thread_error) std::rethrow_exception(thread_error);
+
+        if (initial.gpu_frames > 0) {
+            const auto before = gpu->diagnostics();
+            value.tracks[0].clips[0].effects = {effect("unsupported.service", {})};
+            bool effect_rejected = false;
+            try { gpu->render(value, Time(0)); } catch (const RenderError& error) { effect_rejected = error.code() == RenderErrorCode::unsupported_effect; }
+            require(effect_rejected, "Unsupported effect was hidden by GPU fallback");
+            value.tracks[0].clips[0].effects.clear();
+            value.media[1].path = (root / "missing-media.mkv").u8string();
+            bool media_rejected = false;
+            try { gpu->render(value, Time(0)); } catch (const RenderError& error) { media_rejected = error.code() == RenderErrorCode::missing_media; }
+            require(media_rejected, "Missing media was hidden by GPU fallback");
+            const auto after = gpu->diagnostics();
+            require(after.gpu_frames == before.gpu_frames && after.cpu_frames == before.cpu_frames
+                    && after.gpu_available && after.fallback_reason.empty(), "A media/effect error disabled a healthy GPU");
+        }
+
+        if (initial.gpu_frames > 0) {
+            Renderer fault(options);
+            value = scene(root); value.tracks[0].clips[0].source_id = "sequence";
+            fault.render(value, Time(0));
+            detail::inject_gpu_failure_for_testing(1);
+            require(fault.render(value, Time(1, 25)).rgba == cpu.render(value, Time(1, 25)).rgba, "Partial GPU failure did not recompute the requested green frame");
+            const auto failed = fault.diagnostics();
+            require(failed.active_backend == "cpu" && failed.gpu_frames == 1 && failed.gpu_attempts == 1 && !failed.fallback_reason.empty(), "GPU failure diagnostic is incorrect");
+            fault.clear_cache();
+            require(fault.render(value, Time(2, 25)).rgba == cpu.render(value, Time(2, 25)).rgba, "Latched CPU fallback returned a stale frame");
+            require(fault.diagnostics().gpu_attempts == 1, "GPU failure retried without an explicit new renderer");
+            fallback_verified = true;
+            compare(cpu, *gpu, value, Time(2, 25), "surviving GPU after another context failed");
+        } else {
+            const auto before = gpu->diagnostics();
+            require(!before.fallback_reason.empty() && before.gpu_attempts <= 1, "Unavailable GPU was not diagnosed");
+            gpu->clear_cache(); compare(cpu, *gpu, value, Time(0), "latched initialization fallback", 0);
+            require(gpu->diagnostics().gpu_attempts == before.gpu_attempts, "Initialization failure retried");
+            fallback_verified = true;
+        }
+        const auto completed = gpu->diagnostics();
+        if (device != "optional")
+            require(completed.gpu_frames == static_cast<std::uint64_t>(cases) && completed.cpu_frames == 0
+                    && completed.gpu_available && completed.fallback_reason.empty(),
+                    "Some parity cases silently used CPU fallback instead of the required shader path");
+        require(cpu.diagnostics().gpu_attempts == 0 && cpu.diagnostics().gpu_frames == 0,
+                "The reference renderer unexpectedly attempted GPU execution");
+        report(diagnostics_path, completed, true, "", fallback_verified, software_rejected);
+        std::cout << cases << " composition cases; " << checks << " checks; maximum CPU/OpenGL byte difference " << maximum_error
+                  << "; backend=" << gpu->diagnostics().active_backend << "; renderer=" << gpu->diagnostics().gl_renderer << '\n';
+        return 0;
+    } catch (const std::exception& error) {
+        report(diagnostics_path, gpu ? gpu->diagnostics() : RendererDiagnostics{}, false, error.what(), fallback_verified, software_rejected);
+        std::cerr << error.what() << '\n'; return 1;
+    }
+}

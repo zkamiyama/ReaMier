@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   linux:
-    name: Linux / MLT / host extension
+    name: Linux / MLT / host / software OpenGL
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -27,13 +27,19 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libmlt-dev libmlt-data melt ffmpeg
+          sudo apt-get install -y ninja-build libmlt-dev libmlt-data melt ffmpeg libegl1 libgl1 libgl1-mesa-dri
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON
       - name: Build
         run: cmake --build build --parallel 4
       - name: Test core, decoder, normalization and bridge
         run: ctest --test-dir build --output-on-failure --output-junit test-results.xml
+      - name: Compare OpenGL shaders against CPU with software Mesa
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: 'true'
+          GALLIUM_DRIVER: llvmpipe
+        run: python3 tests/render/run_gpu_tests.py build/reamier_gpu_tests --device software --diagnostics build/gpu-software-diagnostics.json
       - name: Stage extension and JSFX
         run: cmake --install build --prefix build/package
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -45,7 +51,9 @@ jobs:
         if: always()
         with:
           name: test-results-linux
-          path: build/test-results.xml
+          path: |
+            build/test-results.xml
+            build/gpu-software-diagnostics.json
 
   windows-core:
     name: Windows / MSVC / bridge
@@ -91,7 +99,7 @@ jobs:
         run: ./tools/build_mlt_windows.ps1 -BuildRoot "$env:RUNNER_TEMP/reamier-deps" -Jobs 4
       - name: Configure
         shell: pwsh
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DMLT_ROOT=$env:MLT_ROOT" "-DMLT_DEPENDENCY_INCLUDE_DIR=$env:MLT_DEPENDENCY_INCLUDE_DIR"
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON "-DMLT_ROOT=$env:MLT_ROOT" "-DMLT_DEPENDENCY_INCLUDE_DIR=$env:MLT_DEPENDENCY_INCLUDE_DIR"
       - name: Build
         run: cmake --build build --parallel 4
       - name: Test

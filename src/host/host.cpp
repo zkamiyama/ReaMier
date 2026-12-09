@@ -8,6 +8,8 @@
 #include "take_fx_state.hpp"
 #include "project_audit.hpp"
 #include "windows_runtime.hpp"
+#include "ffmpeg_tools.hpp"
+#include "native_media_probe.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
@@ -31,6 +33,8 @@ reaper_plugin_info_t* reaper_host = nullptr;
 std::unique_ptr<RenderWorker> worker;
 std::unique_ptr<MediaPreparation> preparation;
 std::unique_ptr<WindowsRuntime> windows_runtime;
+std::unique_ptr<NativeMediaProbe> native_media_probe;
+FfmpegTools ffmpeg_tools;
 std::atomic<std::uint64_t> revision{0};
 std::map<ReaProject*, int> observed_changes;
 std::uint64_t preparation_generation = 0;
@@ -737,6 +741,86 @@ const ReaMierBridgeApiV1* get_bridge_api(uint32_t version) noexcept {
 }
 
 const char* get_version() { return REAMIER_VERSION; }
+const char* backend_name(RenderBackend value) {
+    if (value == RenderBackend::automatic) return "auto";
+    if (value == RenderBackend::gpu) return "gpu";
+    return "cpu";
+}
+std::optional<RenderBackend> parse_backend(const char* value) {
+    if (!value) return std::nullopt;
+    if (std::strcmp(value, "auto") == 0) return RenderBackend::automatic;
+    if (std::strcmp(value, "cpu") == 0) return RenderBackend::cpu;
+    if (std::strcmp(value, "gpu") == 0) return RenderBackend::gpu;
+    return std::nullopt;
+}
+RendererOptions initial_renderer_options() {
+    const char* configured = std::getenv("REAMIER_RENDERER");
+    if (!configured || !*configured) configured = GetExtState("ReaMier", "renderer");
+    RendererOptions options;
+    options.backend = parse_backend(configured).value_or(RenderBackend::automatic);
+    const char* software = std::getenv("REAMIER_GPU_ALLOW_SOFTWARE");
+    options.allow_software_gl = software && std::strcmp(software, "1") == 0;
+    return options;
+}
+bool set_renderer_backend(const char* name) {
+    const auto backend = parse_backend(name);
+    if (!backend || !worker) return false;
+    auto options = worker->configuration();
+    options.backend = *backend;
+    worker->configure(options);
+    SetExtState("ReaMier", "renderer", backend_name(*backend), true);
+    UpdateArrange();
+    return true;
+}
+const char* get_render_diagnostics() {
+    static thread_local std::string output;
+    const auto diagnostic = worker ? worker->diagnostics() : RendererDiagnostics{};
+    const auto configured = worker ? worker->configuration() : RendererOptions{};
+    output = Json{{"configured_backend", backend_name(configured.backend)},
+                  {"last_requested_backend", backend_name(diagnostic.requested_backend)},
+                  {"active_backend", diagnostic.active_backend},
+                  {"gpu_available", diagnostic.gpu_available}, {"hardware_accelerated", diagnostic.hardware_accelerated},
+                  {"software_gl", diagnostic.software_gl}, {"allow_software_gl", configured.allow_software_gl},
+                  {"gl_vendor", diagnostic.gl_vendor}, {"gl_renderer", diagnostic.gl_renderer},
+                  {"gl_version", diagnostic.gl_version}, {"fallback_reason", diagnostic.fallback_reason},
+                  {"gpu_frames", diagnostic.gpu_frames}, {"cpu_frames", diagnostic.cpu_frames},
+                  {"gpu_attempts", diagnostic.gpu_attempts}}.dump();
+    return output.c_str();
+}
+const char* get_decoder_capabilities() {
+    static thread_local std::string output;
+    Json attempts = Json::array();
+    for (const auto& attempt : ffmpeg_tools.attempts)
+        attempts.push_back({{"source", attempt.source}, {"ffmpeg", attempt.ffmpeg}, {"ffprobe", attempt.ffprobe}, {"error", attempt.error}});
+    Json libraries = Json::array();
+    const auto runtime = windows_runtime ? windows_runtime->diagnostics() : WindowsRuntimeDiagnostics{
+        "system", {}, "MLT uses the platform shared-library loader", {}};
+    for (const auto& library : runtime.ffmpeg_libraries)
+        libraries.push_back({{"name", library.name}, {"path", library.path}, {"version", library.version},
+                             {"required_version", library.required_version}});
+    output = Json{{"ffmpeg_cli", {{"available", ffmpeg_tools.available}, {"source", ffmpeg_tools.source},
+                  {"ffmpeg", ffmpeg_tools.ffmpeg}, {"ffprobe", ffmpeg_tools.ffprobe}, {"version", ffmpeg_tools.version},
+                  {"ffmpeg_version", ffmpeg_tools.ffmpeg_version}, {"ffprobe_version", ffmpeg_tools.ffprobe_version},
+                  {"error", ffmpeg_tools.error}, {"attempts", attempts}}},
+                  {"native_source_inspection", native_media_probe && native_media_probe->available()},
+                  {"native_timeline_video_processor", reaper_host && reaper_host->GetFunc("video_CreateVideoProcessor") != nullptr},
+                  {"native_arbitrary_time_video_decode", false},
+                  {"native_video_decode_limitation", "The public REAPER SDK exposes timeline inputs and untimed source images, not an independent file-and-time video decoder."},
+                  {"cli_shares_reaper_loaded_libraries", false},
+                  {"mlt_ffmpeg_runtime", {{"source", runtime.ffmpeg_source}, {"directory", runtime.ffmpeg_directory},
+                      {"selection_reason", runtime.selection_reason}, {"libraries", libraries}}}}.dump();
+    return output.c_str();
+}
+const char* get_native_media_info(const char* path) {
+    static thread_local std::string output;
+    const auto result = native_media_probe ? native_media_probe->inspect(path ? path : "") : NativeMediaInfo{};
+    output = Json{{"source_created", result.source_created}, {"available", result.available}, {"source_type", result.source_type},
+                  {"has_audio", result.has_audio}, {"length_seconds", result.length_seconds}, {"information", result.information},
+                  {"source_image_available", result.source_image_available}, {"image_width", result.image_width},
+                  {"image_height", result.image_height}, {"arbitrary_time_video_decode", result.arbitrary_time_video_decode},
+                  {"error", native_media_probe ? result.error : "Native source-inspection APIs are unavailable"}}.dump();
+    return output.c_str();
+}
 const char* get_last_error(ReaProject* project) {
     static thread_local std::string error;
     error = worker ? worker->last_error(project ? project : EnumProjects(-1, nullptr, 0)) : startup_error;
@@ -769,7 +853,7 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, associate_video, status, cancel_render, video_size };
+enum class Command { create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, associate_video, status, cancel_render, video_size, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CREATE_VIDEO_TRACK", "ReaMier: Create Video track", Command::create_video},
@@ -786,13 +870,14 @@ Action actions[] = {
     {"REAMIER_STATUS", "ReaMier: Show video preparation status", Command::status},
     {"REAMIER_CANCEL_RENDER_PREPARATION", "ReaMier: Cancel pending render preparation", Command::cancel_render},
     {"REAMIER_VIDEO_SIZE", "ReaMier: Set project video dimensions", Command::video_size},
+    {"REAMIER_RENDER_BACKEND", "ReaMier: Set rendering backend (auto, cpu, gpu)", Command::render_backend},
 };
 bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     Action* action = nullptr;
     for (auto& candidate : actions) if (candidate.numeric == command) action = &candidate;
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
-    bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::effects && action->command != Command::status && action->command != Command::cancel_render;
+    bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::effects && action->command != Command::status && action->command != Command::cancel_render && action->command != Command::render_backend;
     if (undo) { Undo_BeginBlock2(project); PreventUIRefresh(1); }
     try {
         if (action->command == Command::create_video) {
@@ -827,6 +912,11 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 if (width_end != comma || height_end != text.size() - comma - 1 || !set_video_size(project, width, height))
                     throw std::runtime_error("Supported dimensions are at most 4096 on either side and 4096 x 2304 pixels in total");
             }
+        } else if (action->command == Command::render_backend) {
+            char value[32]{};
+            std::strncpy(value, backend_name(worker->configuration().backend), sizeof(value) - 1);
+            if (GetUserInputs("ReaMier rendering backend", 1, "Backend (auto / cpu / gpu)", value, sizeof(value)))
+                if (!set_renderer_backend(value)) throw std::runtime_error("Choose auto, cpu or gpu");
         } else if (action->command == Command::prepare_render) {
             begin_render_preparation(project, 40015, 0);
         } else if (action->command == Command::cancel_render) {
@@ -839,6 +929,22 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 for (const auto& asset : snapshot->scene.media) if (asset.state == MediaState::ready) ++ready;
             }
             std::string message = "Prepared video sources: " + std::to_string(ready) + " / " + std::to_string(total);
+            if (ffmpeg_tools.available) {
+                message += "\n\nVideo preparation tools: " + ffmpeg_tools.source + " (" + ffmpeg_tools.version + ")"
+                    + "\nFFmpeg: " + ffmpeg_tools.ffmpeg + "\nffprobe: " + ffmpeg_tools.ffprobe;
+            } else {
+                message += "\n\nVideo preparation tools: unavailable\n" + ffmpeg_tools.error;
+            }
+            message += "\n\nSound uses REAPER's own decoder path. Independent native video decoding is not exposed by the public REAPER SDK.";
+            if (windows_runtime) {
+                const auto libraries = windows_runtime->diagnostics();
+                message += "\n\nMLT FFmpeg libraries: " + libraries.ffmpeg_source + "\n" + libraries.ffmpeg_directory;
+            }
+            const auto render = worker->diagnostics();
+            message += "\n\nRendering: " + std::string(backend_name(worker->configuration().backend))
+                + " (last frame: " + render.active_backend + ")";
+            if (!render.gl_renderer.empty()) message += "\nOpenGL: " + render.gl_renderer;
+            if (!render.fallback_reason.empty()) message += "\n" + render.fallback_reason;
             if (pending_render) message += "\nRender preparation is in progress. You can continue editing or cancel preparation from Actions.";
             const auto error = worker->last_error(project);
             if (!error.empty()) message += "\n\n" + error;
@@ -962,6 +1068,12 @@ bool on_keyboard_action(KbdSectionInfo* section, int command, int, int, int, HWN
 }
 
 void* version_vararg(void**, int) { return const_cast<char*>(get_version()); }
+void* decoder_capabilities_vararg(void**, int) { return const_cast<char*>(get_decoder_capabilities()); }
+void* render_diagnostics_vararg(void**, int) { return const_cast<char*>(get_render_diagnostics()); }
+void* set_renderer_vararg(void** args, int count) {
+    return reinterpret_cast<void*>(static_cast<intptr_t>(count == 1 && set_renderer_backend(static_cast<const char*>(args[0]))));
+}
+void* native_media_info_vararg(void** args, int count) { return const_cast<char*>(get_native_media_info(count ? static_cast<const char*>(args[0]) : nullptr)); }
 void* error_vararg(void** args, int count) { return const_cast<char*>(get_last_error(count ? static_cast<ReaProject*>(args[0]) : nullptr)); }
 void* prepare_vararg(void** args, int count) { return reinterpret_cast<void*>(static_cast<intptr_t>(prepare_project(count ? static_cast<ReaProject*>(args[0]) : nullptr))); }
 void* size_vararg(void** args, int count) {
@@ -976,6 +1088,10 @@ void* render_vararg(void** args, int count) {
 struct ApiRegistration { const char* name; void* pointer; void* wrapper; const char* definition; };
 ApiRegistration apis[] = {
     {"ReaMier_GetVersion", reinterpret_cast<void*>(get_version), reinterpret_cast<void*>(version_vararg), "const char*\0\0\0ReaMier version."},
+    {"ReaMier_GetDecoderCapabilities", reinterpret_cast<void*>(get_decoder_capabilities), reinterpret_cast<void*>(decoder_capabilities_vararg), "const char*\0\0\0JSON describing validated CLI tools and public native API limits. Main thread only."},
+    {"ReaMier_GetRenderDiagnostics", reinterpret_cast<void*>(get_render_diagnostics), reinterpret_cast<void*>(render_diagnostics_vararg), "const char*\0\0\0JSON identifying the last completed render backend, OpenGL device and CPU fallback. Main thread only."},
+    {"ReaMier_SetRenderingBackend", reinterpret_cast<void*>(set_renderer_backend), reinterpret_cast<void*>(set_renderer_vararg), "bool\0const char*\0backend\0Select auto, cpu or gpu for subsequent frames and persist the application setting. Main thread only."},
+    {"ReaMier_GetNativeMediaInfo", reinterpret_cast<void*>(get_native_media_info), reinterpret_cast<void*>(native_media_info_vararg), "const char*\0const char*\0path\0Inspect an independent native source without changing the project. Returns JSON; source images are not time-addressable video. Main thread only."},
     {"ReaMier_GetLastError", reinterpret_cast<void*>(get_last_error), reinterpret_cast<void*>(error_vararg), "const char*\0ReaProject*\0project\0Latest ReaMier preparation or video error."},
     {"ReaMier_PrepareProject", reinterpret_cast<void*>(prepare_project), reinterpret_cast<void*>(prepare_vararg), "bool\0ReaProject*\0project\0Prepare media and video-time envelope samples. Main thread only."},
     {"ReaMier_SetVideoSize", reinterpret_cast<void*>(set_video_size), reinterpret_cast<void*>(size_vararg), "bool\0ReaProject*,int,int\0project,width,height\0Set the native project video canvas dimensions. Main thread only; wrap edits in a native Undo block."},
@@ -1014,7 +1130,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
             std::unique_lock<std::mutex> lock(bridge_lifetime_mutex);
             bridge_idle.wait(lock, [] { return bridge_calls == 0; });
         }
-        preparation.reset(); worker.reset(); windows_runtime.reset(); reaper_host = nullptr;
+        preparation.reset(); worker.reset(); native_media_probe.reset(); windows_runtime.reset(); reaper_host = nullptr;
         return 0;
     }
     if (info->caller_version != REAPER_PLUGIN_VERSION || !info->GetFunc || REAPERAPI_LoadAPI(info->GetFunc)) return 0;
@@ -1023,20 +1139,32 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         const auto resource = std::filesystem::u8path(GetResourcePath());
         const auto script = resource / "UserPlugins" / "ReaMier" / "normalize_media.py";
         const auto cache = resource / "ReaMier" / "media";
+        FfmpegToolSearch tool_search;
+        if (const auto* value = std::getenv("REAMIER_FFMPEG")) tool_search.ffmpeg_override = value;
+        if (const auto* value = std::getenv("REAMIER_FFPROBE")) tool_search.ffprobe_override = value;
+        tool_search.path_directories = split_executable_path(environment_or("PATH", ""));
+        if (const auto* path = GetExePath(); path && *path) {
+            const auto executable = std::filesystem::u8path(path);
+            tool_search.reaper_directories = {executable.u8string(), (executable / "Plugins").u8string(),
+                                             (executable / "UserPlugins").u8string()};
+        }
+        tool_search.reaper_directories.push_back((resource / "UserPlugins").u8string());
+        tool_search.bundled_bin = (resource / "UserPlugins" / "ReaMier" / "runtime" / "bin").u8string();
 #ifdef _WIN32
         const auto runtime = WindowsRuntime::bundled_root(module);
-        windows_runtime = std::make_unique<WindowsRuntime>(runtime);
+        windows_runtime = std::make_unique<WindowsRuntime>(runtime, tool_search.reaper_directories);
         const char* default_python = "python";
-        const auto ffmpeg = (std::filesystem::u8path(runtime) / "bin" / "ffmpeg.exe").u8string();
-        const auto ffprobe = (std::filesystem::u8path(runtime) / "bin" / "ffprobe.exe").u8string();
+        tool_search.bundled_bin = (std::filesystem::u8path(runtime) / "bin").u8string();
 #else
         (void)module;
         const char* default_python = "python3";
-        const std::string ffmpeg = "ffmpeg", ffprobe = "ffprobe";
 #endif
-        worker = std::make_unique<RenderWorker>();
+        ffmpeg_tools = discover_ffmpeg_tools(tool_search);
+        native_media_probe = std::make_unique<NativeMediaProbe>(NativeMediaApi{PCM_Source_CreateFromFile, PCM_Source_Destroy});
+        worker = std::make_unique<RenderWorker>(initial_renderer_options());
         preparation = std::make_unique<MediaPreparation>(script.u8string(), cache.u8string(),
-            environment_or("REAMIER_PYTHON", default_python), environment_or("REAMIER_FFMPEG", ffmpeg.c_str()), environment_or("REAMIER_FFPROBE", ffprobe.c_str()));
+            environment_or("REAMIER_PYTHON", default_python), ffmpeg_tools.ffmpeg, ffmpeg_tools.ffprobe,
+            std::chrono::seconds(3600), ffmpeg_tools.error);
         if (!register_video_source(reaper_host)) throw std::runtime_error("Cannot register Video media source");
         reaper_host->Register("API_ReaMier_GetBridgeApi", reinterpret_cast<void*>(get_bridge_api));
         register_apis(true);
@@ -1053,7 +1181,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
     } catch (const std::exception& error) {
         startup_error = error.what();
         ShowConsoleMsg(("ReaMier load failed: " + startup_error + "\n").c_str());
-        preparation.reset(); worker.reset(); windows_runtime.reset(); reaper_host = nullptr;
+        preparation.reset(); worker.reset(); native_media_probe.reset(); windows_runtime.reset(); reaper_host = nullptr;
         return 0;
     }
 }

@@ -17,6 +17,7 @@ ReaMierはREAPERのArrangeとEnvelopeを使って映像を編集する拡張で�
 | VFR素材を使用 | Video用のCFR素材を生成します。Soundが参照する原本は変更しません。 |
 | PNG・JPEGの静止画を配置 | 1枚の画像をItem全体に保持します。PNGのアルファも保持します。 |
 | 抽出した音声を映像編集に利用 | 元映像と音声ソースの開始時刻の対応を指定し、同じアイテムから映像を参照できます。 |
+| GPUで合成 | 利用できるOpenGL GPUを自動で選びます。初期化や描画に失敗したフレームはCPUで描き直します。 |
 | 書き出し | 素材とEnvelopeの準備後、REAPER標準のMasterレンダーへ映像を渡します。 |
 
 映像と音声を同期したまま編集する場合は、Soundトラック上でREAPER標準の動画アイテムを使います。Videoへの移動時に、Sound用の相方を自動で作る処理はありません。
@@ -28,6 +29,8 @@ ReaMierはREAPERのArrangeとEnvelopeを使って映像を編集する拡張で�
 | REAPER | 64bit。実機試験に使用しているバージョンは7.86です。 |
 | Windows | x64、MSVC ABIでビルド。MLT・FFmpegの専用ランタイムを同梱する構成です。Visual C++のx64ランタイムが必要です。 |
 | Linux | x64。MLT 7の開発・実行環境、FFmpeg、ffprobeを使用します。CIはUbuntu 24.04です。 |
+| 素材準備用FFmpeg | `ffmpeg`と`ffprobe`の同じ構成の組。FFmpeg 6以降を対象とします。REAPERが使うデコード用ライブラリとは別に検出します。 |
+| GPU（任意） | OpenGL 3.3以降。LinuxはEGL、WindowsはWGLを使用します。GPUを使えない環境ではCPU合成を使用します。 |
 | Python | Python 3.10以降。素材の準備処理が使用します。REAPER本体のReaScript Python設定は不要です。 |
 | ビルド | C++17、CMake 3.24以降、Ninja、Git。WindowsではPowerShell 7とVisual Studio 2022のC++開発環境を使用します。 |
 
@@ -51,7 +54,27 @@ REAPERの「Options → Show REAPER resource path in explorer/finder」でリソ
 
 WindowsのMLT module loaderにはパス文字列の制約が残っています。ASCIIの短縮パスを取得できない非ASCIIのインストール先では、読込時に明示的なエラーになります。その場合はASCIIのパスへ配置したportable REAPERを使用してください。
 
-Pythonを通常の検索パスから起動できない場合は、REAPER起動時の環境変数`REAMIER_PYTHON`に実行ファイルを指定します。FFmpegとffprobeを明示する場合は`REAMIER_FFMPEG`と`REAMIER_FFPROBE`を使います。Windowsでは既定で同梱ランタイム内の実行ファイルを使用します。
+Pythonを通常の検索パスから起動できない場合は、REAPER起動時の環境変数`REAMIER_PYTHON`に実行ファイルを指定します。FFmpegとffprobeを明示する場合は`REAMIER_FFMPEG`と`REAMIER_FFPROBE`を使います。
+
+素材準備用の実行ファイルは、明示指定、REAPERのインストール先・リソースフォルダーの`UserPlugins`、同梱ランタイム、`PATH`の順で探します。二つの実行ファイルと主要ライブラリのバージョンを検査します。明示指定が壊れている場合は、その誤りを報告します。
+
+WindowsのMLTデコードでは、REAPER内に既に読み込まれたFFmpegのDLL群を、ABI major・最低バージョン・配置・ビルド構成が合う場合に再利用します。まだ読み込まれていない場合も、REAPERの関連フォルダーに互換なDLL群があれば優先します。必要な六つのライブラリがそろわない場合や互換性がない場合まで、共有を保証するものではありません。同名の非互換DLLが既に読み込まれている場合は起動エラーにします。使用元と各ライブラリのバージョンは診断APIで確認できます。
+
+`ffmpeg`／`ffprobe`が見つからない場合も拡張は起動します。Video用の素材準備は利用できませんが、Sound側はREAPER標準のデコードを使えます。独立したVideo描画をREAPERのデコーダへ切り替える機能はありません。公開SDKの確認範囲では、任意の動画ファイルと時刻を指定してフレームを取り出すAPIを確認できていません。
+
+## 合成処理の選択
+
+`ReaMier: Set rendering backend (auto, cpu, gpu)`で選択します。設定はREAPERの環境設定として保存されます。起動時の環境変数`REAMIER_RENDERER`でも指定でき、環境変数を優先します。
+
+| 設定 | 動作 |
+| --- | --- |
+| `auto`（既定） | ハードウェアOpenGLを使える場合にGPU合成を選び、それ以外はCPUで描画します。 |
+| `cpu` | CPU合成を使います。 |
+| `gpu` | OpenGL合成を試みます。GPUの初期化や描画に失敗した場合は、同じフレームをCPUで描き直して理由を記録します。 |
+
+GPUが担当するのはOpacity、Brightness、Transform、レイヤー合成、ディゾルブです。MLTによるデコードと素材準備は引き続きCPUで行います。MLTのMovitフィルターを有効にする方式ではなく、CPU版と同じ画素の扱いを保つReaMierのOpenGL実装を使います。ハードウェアデコードやGPUエンコードは含みません。
+
+実際の処理経路は`ReaMier_GetRenderDiagnostics()`で確認できます。GPUの障害を検出した後は同じRendererで再試行を繰り返しません。GPUを再試行するときは、いったん`cpu`に切り替えてから`auto`または`gpu`に戻します。ソフトウェアOpenGLは通常の自動選択から除外しており、試験で使うときだけ`gpu`と`REAMIER_GPU_ALLOW_SOFTWARE=1`を指定します。
 
 ## 基本操作
 
@@ -73,7 +96,7 @@ Video用の派生素材はFFV1/BGRAで保存し、REAPERのリソースフォル
 
 静止画も同じ画素形式・色・回転の制約を受けます。PNGとJPEGは実入力で確認しています。複数フレームのGIF・APNGは専用の回帰試験を行っておらず、ファイル内のループ回数は解釈しません。
 
-キャンバスは各辺4,096ピクセル以下、合計4,096×2,304ピクセル以下です。CPU合成の作業バッファと保持するデコーダー数に上限を設けています。4Kでのリアルタイム再生速度を保証するものではありません。プロキシ、完成フレームのキャッシュ、GPU合成は今後の最適化対象です。
+キャンバスは各辺4,096ピクセル以下、合計4,096×2,304ピクセル以下です。CPU合成の作業バッファ、GPUの作業用テクスチャ、保持するデコーダー数に上限を設けています。4Kでのリアルタイム再生速度を保証するものではありません。プロキシ、完成フレームのキャッシュ、GPUとCPUの間の画素転送の削減は今後の最適化対象です。物理GPUでの動作と速度の測定は、ソフトウェアOpenGLでの画素比較とは別に行う必要があります。
 
 書き出しのFPSはプロジェクトFPSに合わせてください。Envelopeの評価表と異なるFPS、または評価表にない時刻をレンダーが要求すると、診断フレームとエラーを返します。レンダー中に発生したデコードエラーをREAPERの出力ファイル作成そのものへ取り消しとして伝えるAPIは、この実装では使用していません。書き出し後にエラーが報告された出力は完成品として扱わないでください。
 
@@ -90,7 +113,7 @@ MasterのVideo BridgeとVideoトラック末尾のAudio Gateは内部処理用�
 Linuxの例です。
 
 ```bash
-sudo apt-get install ninja-build libmlt-dev libmlt-data ffmpeg
+sudo apt-get install ninja-build libmlt-dev libmlt-data ffmpeg libegl1 libgl1 libgl1-mesa-dri
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure
@@ -108,6 +131,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 MLT・FFmpegを使わず、編集モデルとCLAPだけをビルドする場合は`-DREAMIER_BUILD_RENDERER=OFF -DREAMIER_BUILD_HOST=OFF`を指定できます。
+
+GPU合成は既定でビルドします。CPUだけの構成にする場合は`-DREAMIER_BUILD_GPU=OFF`を指定します。OpenGL関数は実行時に読み込むため、GPUを使わない利用者にOpenGLの開発用ヘッダーは必要ありません。
 
 ## 開発資料
 
