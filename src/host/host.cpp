@@ -5,14 +5,17 @@
 #include "video_source.hpp"
 #include "media_preparation.hpp"
 #include "edit_state.hpp"
+#include "windows_runtime.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -24,11 +27,32 @@ using Json = nlohmann::json;
 reaper_plugin_info_t* reaper_host = nullptr;
 std::unique_ptr<RenderWorker> worker;
 std::unique_ptr<MediaPreparation> preparation;
+std::unique_ptr<WindowsRuntime> windows_runtime;
 std::atomic<std::uint64_t> revision{0};
 std::map<ReaProject*, int> observed_changes;
 std::uint64_t preparation_generation = 0;
 bool in_update = false;
 std::string startup_error;
+std::mutex bridge_lifetime_mutex;
+std::condition_variable bridge_idle;
+std::size_t bridge_calls = 0;
+bool bridge_closing = false;
+
+class BridgeCall {
+public:
+    BridgeCall() {
+        std::lock_guard<std::mutex> lock(bridge_lifetime_mutex);
+        if (!bridge_closing && worker) { instance_ = worker.get(); ++bridge_calls; }
+    }
+    ~BridgeCall() {
+        if (!instance_) return;
+        std::lock_guard<std::mutex> lock(bridge_lifetime_mutex);
+        if (--bridge_calls == 0) bridge_idle.notify_all();
+    }
+    RenderWorker* get() const noexcept { return instance_; }
+private:
+    RenderWorker* instance_ = nullptr;
+};
 
 std::string guid(const GUID* value) {
     char text[64]{};
@@ -143,6 +167,54 @@ void ensure_audio_gate(MediaTrack* track) {
             const auto got_low = static_cast<unsigned>(TrackFX_GetPinMappings(track, index, output, pin, &got_high));
             if (got_low != low || static_cast<unsigned>(got_high) != high)
                 TrackFX_SetPinMappings(track, index, output, pin, static_cast<int>(low), static_cast<int>(high));
+        }
+    }
+}
+
+// Video tracks are silent routing endpoints. In particular a pre-FX send must
+// not bypass the final gate. Keep original routing on the send itself so native
+// reordering/deletion cannot make an array index restore another send's state.
+void park_audio_routing(MediaTrack* track, bool video) {
+    constexpr auto key = "P_EXT:ReaMier.audio_routing";
+    const auto text = track_text(track, key);
+    auto saved = read_json(text);
+    if (video && text.empty()) {
+        for (const char* property : {"B_MAINSEND", "I_RECMON", "I_RECARM", "I_SOLO", "I_FXEN", "B_MUTE"})
+            saved[property] = GetMediaTrackInfo_Value(track, property);
+        set_track_text(track, key, saved.dump());
+        SetMediaTrackInfo_Value(track, "B_MUTE", 0);
+        SetMediaTrackInfo_Value(track, "I_SOLO", 0);
+    }
+    if (video) {
+        // Native Solo belongs to REAPER's audio graph. Consume a new click as
+        // the independent visual toggle; the dedicated action exposes it too.
+        if (GetMediaTrackInfo_Value(track, "I_SOLO") != 0) {
+            set_track_text(track, "P_EXT:ReaMier.solo", track_text(track, "P_EXT:ReaMier.solo") == "1" ? "0" : "1");
+            SetMediaTrackInfo_Value(track, "I_SOLO", 0);
+        }
+        for (const char* property : {"B_MAINSEND", "I_RECMON", "I_RECARM"})
+            if (GetMediaTrackInfo_Value(track, property) != 0) SetMediaTrackInfo_Value(track, property, 0);
+    } else if (!text.empty()) {
+        for (const auto& property : saved.items())
+            SetMediaTrackInfo_Value(track, property.key().c_str(), property.value().get<double>());
+        set_track_text(track, key, "");
+    }
+    for (const int category : {0, 1}) {
+        for (int index = 0; index < GetTrackNumSends(track, category); ++index) {
+            char previous[128]{};
+            GetSetTrackSendInfo_String(track, category, index, key, previous, false);
+            if (video) {
+                if (!*previous) {
+                    const auto value = std::to_string(GetTrackSendInfo_Value(track, category, index, "I_SRCCHAN"));
+                    GetSetTrackSendInfo_String(track, category, index, key, const_cast<char*>(value.c_str()), true);
+                }
+                if (GetTrackSendInfo_Value(track, category, index, "I_SRCCHAN") != -1)
+                    SetTrackSendInfo_Value(track, category, index, "I_SRCCHAN", -1);
+            } else if (*previous) {
+                SetTrackSendInfo_Value(track, category, index, "I_SRCCHAN", std::stod(previous));
+                char empty[] = "";
+                GetSetTrackSendInfo_String(track, category, index, key, empty, true);
+            }
         }
     }
 }
@@ -321,11 +393,21 @@ std::string source_path(PCM_source* source, double& offset, double& length, bool
     return name;
 }
 
-void capture_project(ReaProject* project, bool convert = true) {
+int native_project_dimension(ReaProject* project, const char* name, int fallback) {
+    int size = 0;
+    const int offset = projectconfig_var_getoffs(name, &size);
+    if (offset < 0 || size != sizeof(int)) return fallback;
+    const auto* address = static_cast<const int*>(projectconfig_var_addr(project, offset));
+    return address && *address > 0 ? *address : fallback;
+}
+
+void capture_project(ReaProject* project, bool convert = true, bool refresh_media = false) {
     auto prepared = std::make_shared<PreparedProject>();
     prepared->revision = ++revision;
     try {
         prepared->scene.frame_rate = frame_rate(project);
+        prepared->scene.width = native_project_dimension(project, "projvidw", prepared->scene.width);
+        prepared->scene.height = native_project_dimension(project, "projvidh", prepared->scene.height);
         char setting[256]{};
         if (GetProjExtState(project, "ReaMier", "width", setting, sizeof(setting)) > 0)
             prepared->scene.width = std::stoi(setting);
@@ -334,6 +416,7 @@ void capture_project(ReaProject* project, bool convert = true) {
         if (GetProjExtState(project, "ReaMier", "native_background", setting, sizeof(setting)) > 0)
             prepared->native_background = std::strcmp(setting, "0") != 0;
         const double project_end = GetProjectLength(project);
+        std::set<std::string> refreshed_sources;
         bool any_video = false;
         for (int index = 0; index < CountTracks(project); ++index) {
             auto* native_track = GetTrack(project, index);
@@ -341,6 +424,7 @@ void capture_project(ReaProject* project, bool convert = true) {
             if (convert) {
                 for (int j = 0; j < CountTrackMediaItems(native_track); ++j)
                     convert_item(GetTrackMediaItem(native_track, j), is_video, prepared->scene.frame_rate);
+                park_audio_routing(native_track, is_video);
                 if (is_video) { park_native_fx(native_track, nullptr, true); ensure_audio_gate(native_track); }
             }
             if (!is_video) continue;
@@ -373,21 +457,35 @@ void capture_project(ReaProject* project, bool convert = true) {
                 const double take_offset = GetMediaItemTakeInfo_Value(take, "D_STARTOFFS");
                 double section_offset = 0, section_length = 0;
                 bool reversed = false;
-                const auto filename = source_path(source, section_offset, section_length, reversed);
+                auto filename = source_path(source, section_offset, section_length, reversed);
+                double reference_origin = 0;
+                const auto reference = take_text(take, "P_EXT:ReaMier.video_reference");
+                if (!reference.empty()) {
+                    const auto saved = read_json(reference);
+                    if (saved.at("schema").get<int>() != 1)
+                        throw std::runtime_error("This associated video reference requires a newer ReaMier version");
+                    filename = saved.at("path").get<std::string>();
+                    reference_origin = saved.at("source_origin").get<double>();
+                    if (!std::isfinite(reference_origin)) throw std::runtime_error("Invalid associated video source origin");
+                }
                 if (filename.empty()) throw std::runtime_error("Associate an original video file with this Video item");
                 const auto stored_fps = item_text(item, "P_EXT:ReaMier.normalization_fps");
-                auto result = preparation->request(filename, stored_fps.empty() ? prepared->scene.frame_rate : parse_rational(stored_fps));
+                const auto normalization_fps = stored_fps.empty() ? prepared->scene.frame_rate : parse_rational(stored_fps);
+                const auto preparation_key = filename + "|" + ratio_string(normalization_fps);
+                if (refresh_media && refreshed_sources.insert(preparation_key).second)
+                    preparation->retry(filename, normalization_fps);
+                auto result = preparation->request(filename, normalization_fps);
                 if (!result.error.empty()) throw std::runtime_error(result.error);
                 clip.source_id = result.asset.id;
                 if (std::none_of(prepared->scene.media.begin(), prepared->scene.media.end(), [&](const MediaAsset& asset) { return asset.id == result.asset.id; }))
                     prepared->scene.media.push_back(result.asset);
                 clip.range = {Time::from_seconds(start), Time::from_seconds(start + duration)};
                 clip.mapping.timeline_origin = clip.range.start;
-                clip.mapping.source_origin = Time::from_seconds(section_offset + (reversed ? section_length - take_offset : take_offset));
+                clip.mapping.source_origin = Time::from_seconds(reference_origin + section_offset + (reversed ? section_length - take_offset : take_offset));
                 if (reversed) clip.mapping.source_origin = clip.mapping.source_origin - Time(1, 1000000000);
                 clip.mapping.rate = Rational::from_seconds(reversed ? -rate : rate);
                 if (GetMediaItemInfo_Value(item, "B_LOOPSRC") != 0 && section_length > 0)
-                    clip.mapping.loop_range = TimeRange{Time::from_seconds(section_offset), Time::from_seconds(section_offset + section_length)};
+                    clip.mapping.loop_range = TimeRange{Time::from_seconds(reference_origin + section_offset), Time::from_seconds(reference_origin + section_offset + section_length)};
                 clip.effects = capture_effects(nullptr, take, *prepared, start, start + duration, rate);
                 clip.stack_order = order++;
                 clip.enabled = GetMediaItemInfo_Value(item, "B_MUTE") == 0;
@@ -441,10 +539,12 @@ void timer() {
 }
 
 int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV1* response) noexcept {
+    BridgeCall call;
+    auto* frame_worker = call.get();
     try {
-        if (!worker || !request || !response || request->struct_size < sizeof(*request) || response->struct_size < sizeof(*response))
+        if (!frame_worker || !request || !response || request->struct_size < sizeof(*request) || response->struct_size < sizeof(*response))
             return REAMIER_FRAME_ERROR;
-        const auto snapshot = worker->snapshot(request->project_context);
+        const auto snapshot = frame_worker->snapshot(request->project_context);
         if (!snapshot) return REAMIER_FRAME_NOT_READY;
         response->flags = snapshot->native_background ? REAMIER_FRAME_NATIVE_BACKGROUND : 0;
         response->width = static_cast<uint32_t>(snapshot->scene.width);
@@ -452,7 +552,7 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
         response->revision = snapshot->revision;
         if (!snapshot->error.empty()) throw std::runtime_error(snapshot->error);
         if (snapshot->scene.tracks.empty()) return REAMIER_FRAME_EMPTY;
-        auto frame = std::make_unique<Frame>(worker->render(request->project_context, request->project_time, request->frame_rate));
+        auto frame = std::make_unique<Frame>(frame_worker->render(snapshot, request->project_time, request->frame_rate));
         response->width = static_cast<uint32_t>(frame->width);
         response->height = static_cast<uint32_t>(frame->height);
         response->stride_bytes = static_cast<uint32_t>(frame->stride());
@@ -460,7 +560,7 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
         response->lease = frame.release();
         return REAMIER_FRAME_OK;
     } catch (const std::exception& error) {
-        if (worker && request) worker->error(request->project_context, error.what());
+        if (frame_worker && request) frame_worker->error(request->project_context, error.what());
         return REAMIER_FRAME_ERROR;
     } catch (...) { return REAMIER_FRAME_ERROR; }
 }
@@ -470,12 +570,13 @@ void release_frame(void*, ReaMierFrameV1* frame) noexcept {
     frame->lease = nullptr; frame->rgba = nullptr;
 }
 void report_error(void*, void* project, uint32_t, const char* message) noexcept {
-    try { if (worker) worker->error(project, message ? message : "Video Bridge failed"); } catch (...) {}
+    try { BridgeCall call; if (auto* instance = call.get()) instance->error(project, message ? message : "Video Bridge failed"); } catch (...) {}
 }
 ReaMierBridgeApiV1 bridge_api{sizeof(ReaMierBridgeApiV1), REAMIER_BRIDGE_ABI_VERSION, nullptr,
                              acquire_frame, release_frame, report_error};
 const ReaMierBridgeApiV1* get_bridge_api(uint32_t version) noexcept {
-    return version == REAMIER_BRIDGE_ABI_VERSION ? &bridge_api : nullptr;
+    std::lock_guard<std::mutex> lock(bridge_lifetime_mutex);
+    return !bridge_closing && version == REAMIER_BRIDGE_ABI_VERSION ? &bridge_api : nullptr;
 }
 
 const char* get_version() { return REAMIER_VERSION; }
@@ -488,7 +589,7 @@ bool prepare_project(ReaProject* project) {
     if (!project) project = EnumProjects(-1, nullptr, 0);
     try {
         worker->clear_error(project);
-        capture_project(project);
+        capture_project(project, true, true);
         preparation->wait_until_idle();
         capture_project(project);
         const auto snapshot = worker->snapshot(project);
@@ -505,14 +606,14 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
         if (!path || !*path) return false;
         const auto snapshot = worker->snapshot(project);
         if (!snapshot) return false;
-        const auto frame = worker->render(project, time, snapshot->scene.frame_rate.to_double());
+        const auto frame = worker->render(snapshot, time, snapshot->scene.frame_rate.to_double());
         std::ofstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
         file.write(reinterpret_cast<const char*>(frame.rgba.data()), static_cast<std::streamsize>(frame.rgba.size()));
         return file.good();
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects };
+enum class Command { create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, associate_video };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CREATE_VIDEO_TRACK", "ReaMier: Create Video track", Command::create_video},
@@ -524,6 +625,8 @@ Action actions[] = {
     {"REAMIER_ADD_TRANSFORM", "ReaMier: Add Transform to selected items or tracks", Command::transform},
     {"REAMIER_ADD_BRIGHTNESS", "ReaMier: Add Brightness to selected items or tracks", Command::brightness},
     {"REAMIER_SHOW_EFFECTS", "ReaMier: Show Effect Controls", Command::effects},
+    {"REAMIER_TOGGLE_VIDEO_SOLO", "ReaMier: Toggle independent Video solo on selected tracks", Command::solo},
+    {"REAMIER_ASSOCIATE_VIDEO", "ReaMier: Associate original video with selected items", Command::associate_video},
 };
 bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     Action* action = nullptr;
@@ -553,6 +656,28 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         } else if (action->command == Command::prepare_render) {
             if (!prepare_project(project)) throw std::runtime_error(get_last_error(project));
             Main_OnCommandEx(40015, 0, project);
+        } else if (action->command == Command::solo) {
+            for (int i = 0; i < CountSelectedTracks(project); ++i) {
+                auto* track = GetSelectedTrack(project, i);
+                if (video_track(track))
+                    set_track_text(track, "P_EXT:ReaMier.solo", track_text(track, "P_EXT:ReaMier.solo") == "1" ? "0" : "1");
+            }
+        } else if (action->command == Command::associate_video) {
+            if (CountSelectedMediaItems(project) == 0)
+                throw std::runtime_error("Select the extracted audio items to associate with their original video");
+            char filename[4096]{};
+            char source_origin[128] = "0";
+            if (GetUserFileNameForRead(filename, "Choose the original video", "") &&
+                GetUserInputs("Associated video timing", 1, "Video seconds at audio source zero:", source_origin, sizeof(source_origin))) {
+                std::size_t consumed = 0;
+                const double origin = std::stod(source_origin, &consumed);
+                if (consumed != std::strlen(source_origin) || !std::isfinite(origin))
+                    throw std::runtime_error("Enter a finite source origin in seconds");
+                const auto reference = Json{{"schema", 1}, {"path", filename}, {"source_origin", origin}}.dump();
+                for (int i = 0; i < CountSelectedMediaItems(project); ++i)
+                    if (auto* take = GetActiveTake(GetSelectedMediaItem(project, i)))
+                        set_take_text(take, "P_EXT:ReaMier.video_reference", reference);
+            }
         } else if (action->command == Command::effects) {
             if (CountSelectedMediaItems(project) > 0) {
                 if (auto* take = GetActiveTake(GetSelectedMediaItem(project, 0))) TakeFX_Show(take, 0, 1);
@@ -577,7 +702,8 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 }
             }
         }
-        if (action->command != Command::prepare_render) capture_project(project);
+        if (action->command != Command::prepare_render)
+            capture_project(project, true, action->command == Command::refresh);
     } catch (const std::exception& error) {
         worker->error(project, error.what());
         ShowMessageBox(error.what(), "ReaMier", 0);
@@ -585,6 +711,9 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (undo) { PreventUIRefresh(-1); Undo_EndBlock2(project, action->label, UNDO_STATE_ALL); }
     TrackList_AdjustWindows(false); UpdateArrange();
     return true;
+}
+bool on_main_action(int command, int) {
+    return on_action(nullptr, command, 0, 0, 0, nullptr);
 }
 
 void* version_vararg(void**, int) { return const_cast<char*>(get_version()); }
@@ -615,17 +744,26 @@ std::string environment_or(const char* name, const char* fallback) {
 }
 } // namespace
 
-extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_HINSTANCE, reaper_plugin_info_t* info) {
+extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_HINSTANCE module, reaper_plugin_info_t* info) {
     if (!info) {
+        {
+            std::lock_guard<std::mutex> lock(bridge_lifetime_mutex);
+            bridge_closing = true;
+        }
         if (reaper_host) {
             reaper_host->Register("-timer", reinterpret_cast<void*>(timer));
             reaper_host->Register("-hookcommand2", reinterpret_cast<void*>(on_action));
+            reaper_host->Register("-hookcommand", reinterpret_cast<void*>(on_main_action));
             reaper_host->Register("-API_ReaMier_GetBridgeApi", reinterpret_cast<void*>(get_bridge_api));
             register_apis(false);
             for (auto& action : actions) reaper_host->Register("-gaccel", &action.accelerator);
             unregister_video_source(reaper_host);
         }
-        preparation.reset(); worker.reset(); reaper_host = nullptr;
+        {
+            std::unique_lock<std::mutex> lock(bridge_lifetime_mutex);
+            bridge_idle.wait(lock, [] { return bridge_calls == 0; });
+        }
+        preparation.reset(); worker.reset(); windows_runtime.reset(); reaper_host = nullptr;
         return 0;
     }
     if (info->caller_version != REAPER_PLUGIN_VERSION || !info->GetFunc || REAPERAPI_LoadAPI(info->GetFunc)) return 0;
@@ -634,14 +772,20 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         const auto resource = std::filesystem::u8path(GetResourcePath());
         const auto script = resource / "UserPlugins" / "ReaMier" / "normalize_media.py";
         const auto cache = resource / "ReaMier" / "media";
-        worker = std::make_unique<RenderWorker>();
 #ifdef _WIN32
+        const auto runtime = WindowsRuntime::bundled_root(module);
+        windows_runtime = std::make_unique<WindowsRuntime>(runtime);
         const char* default_python = "python";
+        const auto ffmpeg = (std::filesystem::u8path(runtime) / "bin" / "ffmpeg.exe").u8string();
+        const auto ffprobe = (std::filesystem::u8path(runtime) / "bin" / "ffprobe.exe").u8string();
 #else
+        (void)module;
         const char* default_python = "python3";
+        const std::string ffmpeg = "ffmpeg", ffprobe = "ffprobe";
 #endif
+        worker = std::make_unique<RenderWorker>();
         preparation = std::make_unique<MediaPreparation>(script.u8string(), cache.u8string(),
-            environment_or("REAMIER_PYTHON", default_python), environment_or("REAMIER_FFMPEG", "ffmpeg"), environment_or("REAMIER_FFPROBE", "ffprobe"));
+            environment_or("REAMIER_PYTHON", default_python), environment_or("REAMIER_FFMPEG", ffmpeg.c_str()), environment_or("REAMIER_FFPROBE", ffprobe.c_str()));
         if (!register_video_source(reaper_host)) throw std::runtime_error("Cannot register Video media source");
         reaper_host->Register("API_ReaMier_GetBridgeApi", reinterpret_cast<void*>(get_bridge_api));
         register_apis(true);
@@ -652,12 +796,13 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
             reaper_host->Register("gaccel", &action.accelerator);
         }
         reaper_host->Register("hookcommand2", reinterpret_cast<void*>(on_action));
+        reaper_host->Register("hookcommand", reinterpret_cast<void*>(on_main_action));
         reaper_host->Register("timer", reinterpret_cast<void*>(timer));
         return 1;
     } catch (const std::exception& error) {
         startup_error = error.what();
         ShowConsoleMsg(("ReaMier load failed: " + startup_error + "\n").c_str());
-        preparation.reset(); worker.reset(); reaper_host = nullptr;
+        preparation.reset(); worker.reset(); windows_runtime.reset(); reaper_host = nullptr;
         return 0;
     }
 }

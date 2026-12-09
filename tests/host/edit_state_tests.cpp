@@ -86,6 +86,21 @@ double opacity_at(const VideoTrack& track, Time time) {
     return 0;
 }
 
+PremultipliedRgba pixel_at(const VideoTrack& track, Time time) {
+    auto sample = [&](const Clip& clip) {
+        return with_opacity(clip.source_id == "source-a" ? premultiply(1, 0, 0, 1) : premultiply(0, 0, 1, 1),
+                            clip_opacity_at(clip, time));
+    };
+    PremultipliedRgba result;
+    for (const auto& layer : layers_at(track, time)) {
+        const auto value = layer.outgoing && layer.incoming
+            ? cross_dissolve(sample(*layer.outgoing), sample(*layer.incoming), layer.dissolve->progress(time))
+            : sample(layer.outgoing ? *layer.outgoing : *layer.incoming);
+        result = source_over(value, result);
+    }
+    return result;
+}
+
 void split_phase_and_roundtrip() {
     auto original = one_clip();
     const auto initial = reconcile_edits(original, {}, {});
@@ -160,6 +175,32 @@ void duplicate_and_piece_move() {
           "intertrack copy retained a foreign participant");
     check(across.clips[0].fade_in == std::optional<TimeRange>{{Time{4}, Time{14}}},
           "intertrack copy lost its visual fade");
+}
+
+void rounded_native_split_mapping() {
+    auto original = one_clip();
+    original.clips[0].mapping.rate = Rational::from_seconds(1.0 / 3.0);
+    const auto initial = reconcile_edits(original, {}, {});
+    auto observed = native_split(original, Time{1, 2});
+    observed.clips[0].range.end = Time{1, 2} + Time{1, 1000000000};
+    observed.clips[1].mapping.source_origin = Time::from_seconds(1.0 / 6.0);
+    auto split = observed;
+    const auto state = reconcile_edits(split, inherited_split_state(initial), initial.track_state);
+    check(split.clips[0].participant_id == split.clips[1].participant_id &&
+          split.clips[0].range.end == split.clips[1].range.start,
+          "bounded native rounding rejected or disconnected a genuine split");
+    check(split.clips[1].mapping.source_time(Time{1, 2}) == original.clips[0].mapping.source_time(Time{1, 2}),
+          "accepted split did not preserve the prior exact source mapping");
+    auto reloaded = observed;
+    const auto again = reconcile_edits(reloaded, state.item_state, state.track_state);
+    check(again.item_state == state.item_state && again.track_state == state.track_state,
+          "native recapture discarded canonical split time corrections");
+
+    auto slipped = observed;
+    slipped.clips[1].mapping.source_origin = slipped.clips[1].mapping.source_origin + Time{1, 1000};
+    reconcile_edits(slipped, inherited_split_state(initial), initial.track_state);
+    check(slipped.clips[0].participant_id != slipped.clips[1].participant_id,
+          "a material source slip was hidden by native rounding tolerance");
 }
 
 void trim_and_handle_edits() {
@@ -242,6 +283,40 @@ void transition_lifetime() {
     check(after_delete.dissolves.empty(), "deleting a participant left a dangling transition");
 }
 
+void copy_split_transition_group() {
+    VideoTrack original;
+    original.id = "video";
+    original.clips = {make_clip("a", Time{0}, Time{10}), make_clip("b", Time{8}, Time{18}, 1)};
+    const auto initial = reconcile_edits(original, {}, {});
+    const auto observed = native_split(original, Time{9});
+    auto split = observed;
+    const auto state = reconcile_edits(split, inherited_split_state(initial), initial.track_state);
+    for (const bool whole_track : {false, true}) {
+        VideoTrack copied = whole_track ? VideoTrack{} : observed;
+        copied.id = whole_track ? "copied-track" : "video";
+        auto metadata = whole_track ? std::map<std::string, std::string>{} : state.item_state;
+        for (auto clip : observed.clips) {
+            const auto original_id = clip.id;
+            clip.id = "copy-" + clip.id;
+            clip.take_id = "copy-" + clip.take_id;
+            move_clip(clip, Time{30});
+            metadata[clip.id] = state.item_state.at(original_id);
+            copied.clips.push_back(std::move(clip));
+        }
+        reconcile_edits(copied, metadata, state.track_state);
+        check(copied.dissolves.size() == (whole_track ? 1u : 2u),
+              "copied split participants lost their transition");
+        for (int frame = 0; frame < 450; ++frame) {
+            const auto time = frame_time(frame, Rational{25});
+            const auto before = pixel_at(split, time);
+            const auto after = pixel_at(copied, time + Time{30});
+            check(std::abs(before.r - after.r) < 1e-12 && std::abs(before.b - after.b) < 1e-12 &&
+                  std::abs(before.a - after.a) < 1e-12,
+                  "copying a split transition group restarted the dissolve phase");
+        }
+    }
+}
+
 void invalid_state_is_transactional() {
     auto track = one_clip();
     const auto original = track;
@@ -259,8 +334,10 @@ int main() {
     try {
         split_phase_and_roundtrip();
         duplicate_and_piece_move();
+        rounded_native_split_mapping();
         trim_and_handle_edits();
         transition_lifetime();
+        copy_split_transition_group();
         invalid_state_is_transactional();
         std::cout << "edit-state invariants passed\n";
         return 0;

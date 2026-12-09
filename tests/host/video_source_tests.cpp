@@ -89,6 +89,7 @@ public:
     int begin_calls = 0;
     int run_calls = 0;
     int finish_calls = 0;
+    int lines_after_source = 0;
     bool clear_deleted_file = false;
 
     PCM_source* Duplicate() override {
@@ -131,6 +132,9 @@ public:
             if (depth == 0) {
                 state = std::move(replacement);
                 loaded_header = first;
+                if (type_ == "MOCK_READ_TO_EOF") {
+                    while (context->GetLine(line, sizeof(line)) == 0) ++lines_after_source;
+                }
                 return 0;
             }
             replacement.emplace_back(line);
@@ -171,7 +175,8 @@ int register_host(const char* name, void* value) {
 }
 
 PCM_source* create_native(const char* type) {
-    if (std::strcmp(type, "MOCK_SECTION") != 0) return nullptr;
+    if (std::strcmp(type, "MOCK_SECTION") != 0 &&
+        std::strcmp(type, "MOCK_READ_TO_EOF") != 0) return nullptr;
     return new MockSource(type);
 }
 
@@ -308,6 +313,36 @@ void nested_state_roundtrip() {
           "unsupported state version was accepted");
 }
 
+void native_loader_cannot_consume_later_items() {
+    auto* native = new MockSource("MOCK_READ_TO_EOF");
+    const auto original_state = native->state;
+    std::unique_ptr<PCM_source> original(wrap_video_source(native));
+    MemoryContext read;
+    original->SaveState(&read);
+    read.lines.emplace_back(">"); // Wrapper terminator, outside the native SOURCE.
+    const auto first_unrelated_line = read.lines.size();
+    read.lines.emplace_back("<TAKEFX");
+    read.lines.emplace_back("FXID {keep-this-effect}");
+    read.lines.emplace_back(">");
+    read.lines.emplace_back(">"); // Item terminator.
+    read.lines.emplace_back("<ITEM");
+    read.lines.emplace_back("GUID {keep-this-sibling}");
+    read.lines.emplace_back(">");
+
+    std::unique_ptr<PCM_source> restored(registered_factory->CreateFromType("REAMIER_VIDEO", 0));
+    check(restored->LoadState("<SOURCE REAMIER_VIDEO", &read) == 0,
+          "EOF-oriented native source could not be loaded");
+    const auto* restored_native = static_cast<MockSource*>(native_video_source(restored.get()));
+    check(restored_native && restored_native->state == original_state &&
+          restored_native->lines_after_source == 0,
+          "native loader saw state outside its own SOURCE chunk");
+    check(read.next == first_unrelated_line,
+          "native source loader consumed Take FX or a sibling Item");
+    char next[64];
+    check(read.GetLine(next, sizeof(next)) == 0 && std::strcmp(next, "<TAKEFX") == 0,
+          "outer project parser did not resume at the next Item field");
+}
+
 } // namespace
 
 int main() {
@@ -324,6 +359,7 @@ int main() {
         silence_and_video_isolation();
         ownership_and_duplication();
         nested_state_roundtrip();
+        native_loader_cannot_consume_later_items();
         check(live_sources == 0, "native source ownership leaked");
         unregister_video_source(&info);
         unregister_video_source(&info);

@@ -125,6 +125,28 @@ class NormalizationTests(unittest.TestCase):
         with self.assertRaisesRegex(normalizer.NormalizationError, "integrity"):
             normalizer.normalize(source, self.cache)
 
+    def test_ntsc_cfr_quantization_preserves_every_original_frame(self):
+        for count, expected_count in ((6, 6), (8, 9)):
+            with self.subTest(source_frames=count):
+                raw = self.root / f"ntsc-{count}.rgba"
+                selected = [COLORS[index % len(COLORS)] for index in range(count)]
+                raw.write_bytes(b"".join(bytes((*color, 255)) * 256 for color in selected))
+                source = self.root / f"ntsc-{count}.mkv"
+                run("ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgba",
+                    "-video_size", "16x16", "-framerate", "30000/1001", "-i", str(raw),
+                    "-c:v", "ffv1", "-pix_fmt", "bgra", str(source))
+                path = normalizer.normalize(source, self.cache, "30000/1001")
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(manifest["sampling_policy"], "nearest_for_verified_identical_cfr")
+                self.assertTrue(manifest["cfr_grid_verification"]["verified"])
+                # Eight-frame Matroska's logical end is 267ms, just after its
+                # eighth nominal frame boundary. The terminal holding sample
+                # is required until that original end; it is not a dropped frame.
+                expected = selected + [selected[-1]] * (expected_count - count)
+                self.assertEqual(decode(path.parent / "media.mkv"),
+                                 b"".join(bytes((*color, 255)) * 256 for color in expected))
+                self.assertEqual(manifest["normalized_frame_count"], expected_count)
+
 
 if __name__ == "__main__":
     unittest.main()

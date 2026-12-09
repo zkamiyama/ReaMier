@@ -95,6 +95,7 @@ local function inspect_take(take)
 end
 
 local function test()
+  reaper.Main_OnCommand(40023, 0)
   reaper.Audio_Quit()
   local audio_open, audio_mode = reaper.GetAudioDeviceInfo("MODE", "")
   report.observations.audio_device_open = audio_open
@@ -107,7 +108,6 @@ local function test()
           "ReaMier Create Video Track action is registered")
   end
   -- The runner owns a separate persistent resource directory and a new project.
-  reaper.Main_OnCommand(40001, 0)
   reaper.InsertTrackAtIndex(0, false)
   local track = reaper.GetTrack(0, 0)
   reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "Parameter identity test", true)

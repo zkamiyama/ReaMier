@@ -26,7 +26,9 @@ struct PreparationResult {
 // Nonblocking, single-worker Video preparation. The worker never calls REAPER.
 // Sound keeps original_path. Prepared files and these derived states are not RPP
 // authority. A repeated request returns the existing state; failures do not
-// retry automatically. Call retry after an explicit user retry or source change.
+// retry automatically without an observed source change. An idle worker polls
+// source size/mtime every 500 ms, invalidates changed results, then prepares them.
+// Explicit retry also detects same-size/same-mtime content edits by rehashing.
 class MediaPreparation {
 public:
     MediaPreparation(std::string script, std::string cache_root,
@@ -43,7 +45,7 @@ public:
                                          int video_ordinal = 0) const;
     PreparationResult retry(const std::string& original_path, Rational stored_fps,
                             int video_ordinal = 0);
-    std::uint64_t generation() const noexcept;
+    std::uint64_t generation() const noexcept; // Invalidation or completion.
 
     // Only for explicit blocking preparation/actions/tests. Normal host capture
     // uses request/query and observes generation; it does not wait on the worker.

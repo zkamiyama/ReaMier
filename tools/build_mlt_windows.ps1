@@ -94,7 +94,9 @@ $Options = @(
     '-DCMAKE_C_COMPILER=cl', '-DCMAKE_CXX_COMPILER=cl', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL',
     # MLT's public Windows headers need pthread.h even in the melt diagnostic
     # target, whose private MLT dependency does not propagate that include path.
-    "-DCMAKE_C_FLAGS=/I$DependencyPrefix/include", "-DCMAKE_CXX_FLAGS=/I$DependencyPrefix/include",
+    # Upstream melt.c includes SDL.h on Windows unless its MELT_NOSDL guard is
+    # enabled. The diagnostic only queries services, so it needs no SDL runtime.
+    "-DCMAKE_C_FLAGS=/I$DependencyPrefix/include /DMELT_NOSDL", "-DCMAKE_CXX_FLAGS=/I$DependencyPrefix/include",
     "-DPKG_CONFIG_EXECUTABLE=$Pkgconf", '-DWINDOWS_DEPLOY=OFF',
     '-DGPL=OFF', '-DGPL3=OFF', '-DBUILD_TESTING=OFF', '-DBUILD_DOCS=OFF', '-DCLANG_FORMAT=OFF',
     '-DMOD_AVFORMAT=ON', '-DUSE_AVDEVICE=OFF', '-DUSE_LADSPA=OFF', '-DUSE_LV2=OFF', '-DUSE_VST2=OFF'
@@ -143,7 +145,7 @@ $BuildConf = Read-Command $Ffmpeg @('-hide_banner', '-buildconf')
 if ($BuildConf -match '--enable-(gpl|nonfree|version3)\b') { throw 'Unexpected FFmpeg license-altering feature in the minimal build.' }
 $Encoders = Read-Command $Ffmpeg @('-hide_banner', '-encoders')
 if ($Encoders -notmatch '\bffv1\b' -or $Encoders -notmatch '\bpng\b') { throw 'Required FFV1/PNG fixture encoders are absent.' }
-$Producers = Read-Command (Join-Path $RuntimeBin 'melt.exe') @('-query', 'producers')
+$Producers = Read-Command (Join-Path $RuntimeBin 'melt.exe') @('-repository', $env:MLT_REPOSITORY, '-query', 'producers')
 if ($Producers -notmatch '\bavformat\b') { throw 'The installed MLT avformat module could not load.' }
 # melt itself is GPL even when MLT's optional GPL modules are disabled. Keep the
 # build diagnostic outside the application runtime prefix and preserve its license.

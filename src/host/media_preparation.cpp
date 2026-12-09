@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace reamier::host {
 namespace {
@@ -56,6 +57,30 @@ struct RequestKey {
     }
     std::string id() const { return "prepared:" + path + "\n" + rate_string(fps) + ":" + std::to_string(stream); }
 };
+
+struct SourceStamp {
+    bool exists = false;
+    std::uintmax_t size = 0;
+    fs::file_time_type modified{};
+    int error = 0;
+    bool operator==(const SourceStamp& other) const {
+        return exists == other.exists && size == other.size && modified == other.modified && error == other.error;
+    }
+    bool operator!=(const SourceStamp& other) const { return !(*this == other); }
+};
+
+SourceStamp source_stamp(const std::string& path) {
+    SourceStamp result;
+    const auto file = fs::u8path(path);
+    std::error_code error;
+    result.exists = fs::is_regular_file(file, error);
+    if (error || !result.exists) { result.error = error.value(); return result; }
+    result.size = fs::file_size(file, error);
+    if (error) { result.error = error.value(); return result; }
+    result.modified = fs::last_write_time(file, error);
+    result.error = error.value();
+    return result;
+}
 
 RequestKey make_key(const std::string& path, Rational fps, int stream) {
     if (path.empty() || fps <= Rational(0) || fps > Rational(240) || stream < 0)
@@ -172,13 +197,41 @@ public:
     void run() {
         for (;;) {
             RequestKey key;
+            bool have_job = false;
+            std::vector<std::pair<RequestKey, SourceStamp>> watches;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                wake_.wait(lock, [&] { return stopping_ || !jobs_.empty(); });
+                wake_.wait_for(lock, std::chrono::milliseconds(500), [&] { return stopping_ || !jobs_.empty(); });
                 if (stopping_) return;
-                key = jobs_.front(); jobs_.pop_front(); active_ = true;
+                if (!jobs_.empty()) {
+                    key = jobs_.front(); jobs_.pop_front(); active_ = true; have_job = true;
+                } else {
+                    for (const auto& stamp : stamps_) {
+                        const auto result = results_.find(stamp.first);
+                        if (result != results_.end() && result->second.asset.state != MediaState::preparing)
+                            watches.push_back(stamp);
+                    }
+                }
+            }
+            if (!have_job) {
+                for (const auto& watch : watches) {
+                    if (cancel_.load(std::memory_order_acquire)) return;
+                    const auto now = source_stamp(watch.first.path); // No host-thread filesystem I/O.
+                    if (now == watch.second) continue;
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    const auto state = results_.find(watch.first);
+                    const auto old_stamp = stamps_.find(watch.first);
+                    if (state == results_.end() || old_stamp == stamps_.end()
+                        || state->second.asset.state == MediaState::preparing || old_stamp->second != watch.second) continue;
+                    state->second = pending(watch.first); // Immediately discard the old ready derivative.
+                    old_stamp->second = now;
+                    jobs_.push_back(watch.first);
+                    generation_.fetch_add(1, std::memory_order_release);
+                }
+                continue;
             }
             auto result = pending(key);
+            const auto before = source_stamp(key.path);
             try {
                 const auto process = run_process({
                     python_, "-X", "utf8", "-I", script_, key.path, cache_root_,
@@ -195,9 +248,16 @@ public:
                 result.asset.state = MediaState::failed;
                 result.error = "Unknown media preparation failure";
             }
+            const auto after = source_stamp(key.path);
+            if (before != after && result.asset.state == MediaState::ready) {
+                result.asset = pending(key).asset;
+                result.error = "Original media changed during preparation; retry to confirm its new contents";
+                result.asset.state = MediaState::failed;
+            }
             {
                 std::lock_guard<std::mutex> guard(mutex_);
                 results_[key] = std::move(result);
+                stamps_[key] = after;
                 active_ = false;
                 generation_.fetch_add(1, std::memory_order_release);
             }
@@ -212,6 +272,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable wake_, idle_;
     std::map<RequestKey, PreparationResult> results_;
+    std::map<RequestKey, SourceStamp> stamps_;
     std::deque<RequestKey> jobs_;
     std::atomic<bool> cancel_{false};
     bool active_ = false;

@@ -26,7 +26,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libmlt-dev libmlt7-data melt ffmpeg
+          sudo apt-get install -y ninja-build libmlt-dev libmlt-data melt ffmpeg
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
       - name: Build
@@ -76,6 +76,13 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64
+      - name: Cache dependency source archives and MSVC binaries
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/reamier-deps/binary-cache
+            ${{ runner.temp }}/reamier-deps/vcpkg/downloads
+          key: msvc-v143-mlt-${{ hashFiles('tools/build_mlt_windows.ps1', 'cmake/mlt-runtime/**') }}
       - name: Build pinned MLT and FFmpeg with MSVC
         shell: pwsh
         run: ./tools/build_mlt_windows.ps1 -BuildRoot "$env:RUNNER_TEMP/reamier-deps" -Jobs 4
@@ -86,6 +93,14 @@ jobs:
         run: cmake --build build --parallel 4
       - name: Test
         run: ctest --test-dir build --output-on-failure --output-junit test-results.xml
+      - name: Stage development package and dependency sources
+        shell: pwsh
+        run: ./tools/package_windows.ps1 -BuildDirectory build -DependencyRoot "$env:RUNNER_TEMP/reamier-deps"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ReaMier-windows-x64-development
+          path: build/package
+          retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -93,4 +108,4 @@ jobs:
           path: |
             build/test-results.xml
             ${{ runner.temp }}/reamier-deps/mlt-build/CMakeFiles/CMakeConfigureLog.yaml
-            ${{ runner.temp }}/reamier-deps/mlt-runtime/runtime-manifest.json
+            ${{ runner.temp }}/reamier-deps/mlt-runtime/dependency-manifest.json

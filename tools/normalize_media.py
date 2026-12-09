@@ -116,6 +116,8 @@ def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
     if any(frame.get("interlaced_frame", 0) for frame in frames):
         raise NormalizationError("Interlaced frames are not supported")
     base = _fraction(stream.get("time_base"), "video time_base")
+    if base <= 0:
+        raise NormalizationError("Video time base must be positive")
     pts = []
     for frame in frames:
         timestamp = frame.get("pts", frame.get("best_effort_timestamp"))
@@ -142,8 +144,31 @@ def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
     epoch = _fraction(format_start, "container start time") if format_start is not None else Fraction(0)
     duration = end - first
     normalization_start = first - epoch
+    # A CFR Matroska stream may quantize nominal 30000/1001 timestamps to
+    # milliseconds. Applying preceding-frame hold to this quantization noise
+    # would duplicate/drop perfectly valid source frames at the same rate.
+    # Recognize only a declared matching grid verified against every decoded
+    # PTS and the final duration. A coarse time base cannot certify a grid.
+    verified_grid: dict[str, Any] = {"verified": False}
+    try:
+        average = Fraction(stream.get("avg_frame_rate", "0/1"))
+        nominal = Fraction(stream.get("r_frame_rate", "0/1"))
+        if average == nominal and nominal > 0 and base < Fraction(1, 4) / nominal:
+            deviation = max(abs((timestamp - pts[0]) * base - Fraction(index, 1) / nominal)
+                            for index, timestamp in enumerate(pts))
+            end_deviation = abs(duration - Fraction(len(pts), 1) / nominal)
+            if deviation <= base and end_deviation <= base:
+                verified_grid = {
+                    "verified": True, "nominal_rate": _ratio(nominal),
+                    "tolerance_seconds": _ratio(base),
+                    "maximum_pts_deviation_seconds": _ratio(deviation),
+                    "end_deviation_seconds": _ratio(end_deviation),
+                }
+    except (ValueError, ZeroDivisionError):
+        pass
     return {
         "stream": stream,
+        "cfr_grid": verified_grid,
         "original_timing": {
             "time_base": _ratio(base), "first_pts": pts[0], "last_pts": pts[-1],
             "container_epoch_seconds": _ratio(epoch),
@@ -207,15 +232,20 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
         timing = metadata["original_timing"]
         duration = Fraction(timing["logical_duration_seconds"])
         expected_frames = math.ceil(duration * fps)
+        grid = metadata["cfr_grid"]
+        matching_cfr = grid["verified"] and Fraction(grid["nominal_rate"]) == fps
+        rounding = "near" if matching_cfr else "up"
         output = staging / "media.mkv"
         # copyts retains the original timestamp differences; setpts changes only
         # the origin. The fps filter duplicates/drops by PTS, never reinterprets
         # input fps. round=up implements preceding-frame hold on the CFR grid.
+        # At an independently verified identical CFR rate, round=near preserves
+        # frame indices despite representable timestamp quantization noise.
         argv = [
             ffmpeg, "-nostdin", "-v", "error", "-n", "-copyts", "-noautorotate",
             "-i", str(source), "-map", f"0:v:{video_stream}", "-an", "-sn", "-dn",
             "-map_metadata", "-1", "-filter_threads", "1",
-            "-vf", f"setpts=PTS-STARTPTS,fps=fps={_ratio(fps)}:start_time=0:round=up:eof_action=pass",
+            "-vf", f"setpts=PTS-STARTPTS,fps=fps={_ratio(fps)}:start_time=0:round={rounding}:eof_action=pass",
             "-fps_mode", "passthrough", "-sws_flags", "accurate_rnd+bitexact",
             "-c:v", "ffv1", "-level", "3", "-threads", "1", "-pix_fmt", "bgra",
             "-color_range", "pc", "-colorspace", "rgb", "-fflags", "+bitexact", "-flags:v", "+bitexact",
@@ -253,6 +283,8 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
             "schema_version": 1, "status": "ready", "cache_key": key, **key_data,
             "source_path_at_preparation": str(source), "original_stream_index": stream["index"],
             "original_timing": timing,
+            "cfr_grid_verification": grid,
+            "sampling_policy": "nearest_for_verified_identical_cfr" if matching_cfr else "preceding_frame_pts_hold",
             "original_color": {field: stream.get(field) for field in (
                 "pix_fmt", "color_range", "color_space", "color_transfer", "color_primaries")},
             "color_policy": "8-bit decoded SDR RGB; untagged SDR assumed; no tone mapping",

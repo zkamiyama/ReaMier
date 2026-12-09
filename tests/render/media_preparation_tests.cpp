@@ -6,6 +6,7 @@
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
+#include <thread>
 
 using namespace reamier;
 using namespace reamier::host;
@@ -59,7 +60,36 @@ int main(int argc, char** argv) {
         queue.retry(missing, Rational(25));
         queue.wait_until_idle();
         require(queue.generation() == 4, "explicit failed-job retry did not run");
-        std::cout << "Media preparation queue, metadata, duplicate, retry, and original-preservation checks passed\n";
+        const auto old_time = fs::last_write_time(fs::u8path(source));
+        fs::copy_file(root / "blue.mkv", fs::u8path(source), fs::copy_options::overwrite_existing);
+        fs::last_write_time(fs::u8path(source), old_time + std::chrono::seconds(2));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        bool changed = false;
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto update = queue.query(source, Rational(25));
+            if (update && update->asset.state == MediaState::failed) throw std::runtime_error(update->error);
+            if (update && update->asset.state == MediaState::ready && update->asset.content_hash != result->asset.content_hash) {
+                require(update->asset.path != result->asset.path, "changed original reused an old immutable derivative");
+                changed = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        require(changed, "background source watcher did not prepare changed media");
+        require(queue.generation() >= 6, "source change must invalidate before publishing a new ready derivative");
+        const auto slow_cache = root / "slow-cache";
+        auto slow = std::make_unique<MediaPreparation>((root / "slow_normalizer.py").u8string(),
+            slow_cache.u8string(), argv[3], "ffmpeg", "ffprobe", std::chrono::seconds(60));
+        slow->request(source, Rational(25));
+        const auto started_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!fs::exists(slow_cache / "started") && std::chrono::steady_clock::now() < started_deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        require(fs::exists(slow_cache / "started"), "cancellation fixture did not start");
+        const auto stopped = std::chrono::steady_clock::now();
+        slow.reset();
+        require(std::chrono::steady_clock::now() - stopped < std::chrono::seconds(5),
+                "destruction did not cancel and join its own normalization process");
+        std::cout << "Media preparation queue, metadata, duplicate, retry, source-change, cancellation, and original-preservation checks passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Media preparation test failed: " << error.what() << '\n';

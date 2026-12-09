@@ -82,7 +82,7 @@ def main() -> int:
     environment["REAMIER_TEST_PROJECT"] = str(project_path)
     environment["REAMIER_TEST_AUDIO"] = str(audio_path)
     environment["REAMIER_TEST_REQUIRE_EXTENSION"] = "1" if args.extension else "0"
-    command = [str(args.reaper.resolve()), "-newinst", "-nosplash", "-ignoreerrors",
+    command = [str(args.reaper.resolve()), "-newinst", "-new", "-nosplash", "-ignoreerrors",
                "-cfgfile", str(ini), str(args.script.resolve())]
     metadata = {"run_id": run_id, "command": command, "resources": str(resources),
                 "bridge": str(args.bridge.resolve()),

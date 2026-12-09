@@ -65,17 +65,33 @@ local function settings(name, sink)
     reaper.GetSetProjectInfo(0, key, value, true)
   end
 end
+local function native_stack()
+  local green = track("Sound green", fixture_dir .. "/green.png", false)
+  local processor = reaper.TrackFX_AddByName(green, "Video processor", false, -1)
+  assert(processor >= 0, "Native Video Processor is unavailable")
+  assert(reaper.TrackFX_SetPreset(green, processor, "Basic helpers: Track opacity/zoom/pan"),
+         "Native track opacity preset is unavailable")
+  local opacity = nil
+  for index = 0, reaper.TrackFX_GetNumParams(green, processor) - 1 do
+    local _, name = reaper.TrackFX_GetParamName(green, processor, index, "")
+    if name:lower() == "opacity" then opacity = index end
+  end
+  assert(opacity, "Native opacity parameter was not found")
+  reaper.TrackFX_SetParam(green, processor, opacity, .5)
+  track("Sound red below green", fixture_dir .. "/red.png", false)
+end
 local function one_case(spec, sink)
-  reaper.Main_OnCommand(40001, 0)
-  reaper.SetProjExtState(0, "ReaMier", "width", "16")
-  reaper.SetProjExtState(0, "ReaMier", "height", "16")
+  if not spec.reuse_native then reaper.Main_OnCommand(40023, 0) end
+  reaper.SetProjExtState(0, "ReaMier", "width", tostring(spec.width or 16))
+  reaper.SetProjExtState(0, "ReaMier", "height", tostring(spec.height or 16))
   reaper.SetProjExtState(0, "ReaMier", "native_background", spec.background == false and "0" or "1")
-  track("Video blue", fixture_dir .. "/blue.mkv", true, spec.opacity)
+  if spec.video ~= false then track("Video blue", fixture_dir .. "/blue.mkv", true, spec.opacity) end
   if spec.sound then track("Sound red", fixture_dir .. "/red.png", false) end
+  if spec.native_stack then native_stack() end
   assert(reaper.ReaMier_PrepareProject(0), "Prepare failed: " .. reaper.ReaMier_GetLastError(0))
   local master = reaper.GetMasterTrack(0)
   local bridge = reaper.TrackFX_AddByName(master, "CLAP: ReaMier Video Bridge", false, 0)
-  assert(bridge >= 0, "Master Video Bridge was not installed")
+  assert((bridge >= 0) == (spec.video ~= false), "Unexpected Master Video Bridge presence")
   settings(spec.name, sink)
   local _, targets = reaper.GetSetProjectInfo_String(0, "RENDER_TARGETS", "", false)
   local _, format = reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT", "", false)
@@ -93,23 +109,29 @@ end
 local function test()
   assert(reaper.APIExists("ReaMier_PrepareProject"), "ReaMier extension is not loaded")
   report.extension_version = reaper.ReaMier_GetVersion()
+  report.new_project_action = reaper.kbd_getTextFromCmd(40023, 0)
   report.render_action = reaper.kbd_getTextFromCmd(41824, 0)
   assert(report.render_action:lower():find("render", 1, true), "Unexpected render action")
-  local gif = nil
+  local selected_sink = nil
+  report.sink = os.getenv("REAMIER_NATIVE_SINK") or "gif"
   for index = 0, 128 do
     local sink, desc = reaper.PCM_Sink_Enum(index)
     if not sink or sink == 0 then break end
     report.sinks[#report.sinks + 1] = {id = sink, description = desc,
                                       fourcc_hex = string.format("%08x", sink)}
-    if desc:lower():find("gif", 1, true) then gif = sink end
+    if desc:lower():find(report.sink, 1, true) then selected_sink = sink end
   end
-  assert(gif, "Native GIF sink is unavailable; sink list retained in report")
+  assert(selected_sink, "Requested native video sink is unavailable; sink list retained in report")
   for _, spec in ipairs({
     {name = "video_only", opacity = 1, rgb = {0, 0, 255}},
     {name = "native_background", sound = true, opacity = 0, rgb = {255, 0, 0}},
     {name = "half_overlay", sound = true, opacity = .5, rgb = {127, 0, 128}},
-    {name = "background_off", sound = true, opacity = .5, background = false, rgb = {0, 0, 128}}
-  }) do one_case(spec, gif) end
+    {name = "background_off", sound = true, opacity = .5, background = false, rgb = {0, 0, 128}},
+    {name = "native_stack_baseline", video = false, native_stack = true, width = 1280, height = 720, rgb = {127, 127, 0}},
+    {name = "native_stack_transparent", reuse_native = true, opacity = 0, width = 1280, height = 720, rgb = {127, 127, 0}},
+    {name = "native_stack_half_overlay", reuse_native = true, opacity = .5, width = 1280, height = 720, rgb = {63, 63, 128}},
+    {name = "small_native_background", sound = true, opacity = .5, width = 1280, height = 720, rgb = {127, 0, 128}}
+  }) do one_case(spec, selected_sink) end
   report.passed = true
 end
 local ok, err = xpcall(test, debug.traceback)

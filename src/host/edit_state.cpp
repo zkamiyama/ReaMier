@@ -92,6 +92,8 @@ struct SavedItem {
     std::string source;
     TimeRange range;
     SourceMapping mapping;
+    TimeRange native_range;
+    SourceMapping native_mapping;
     std::optional<Time> native_in;
     std::optional<Time> native_out;
     std::optional<TimeRange> fade_in;
@@ -110,6 +112,8 @@ SavedItem read_item(const std::string& text) {
     item.source = nonempty_string(value.at("source"));
     item.range = read_range(value.at("range"));
     item.mapping = read_mapping(value.at("mapping"));
+    item.native_range = value.contains("native_range") ? read_range(value.at("native_range")) : item.range;
+    item.native_mapping = value.contains("native_mapping") ? read_mapping(value.at("native_mapping")) : item.mapping;
     item.native_in = read_optional_time(value.at("native_in"));
     item.native_out = read_optional_time(value.at("native_out"));
     item.fade_in = read_optional_range(value.at("fade_in"));
@@ -169,6 +173,23 @@ bool mapping_equal(const SourceMapping& left, const SourceMapping& right, Time r
     return left.rate == right.rate && left.loop_range == right.loop_range &&
         left.source_time(reference) == right.source_time(reference);
 }
+Time absolute(Time value) { return value < Time{0} ? Time{0} - value : value; }
+bool native_boundary_equal(Time left, Time right) {
+    return absolute(left - right) <= Time{2, 1000000000};
+}
+bool native_mapping_equal(const SourceMapping& left, const SourceMapping& right, Time reference) {
+    if (left.rate != right.rate || left.loop_range != right.loop_range) return false;
+    auto difference = absolute(left.source_time(reference) - right.source_time(reference));
+    if (left.loop_range) difference = std::min(difference, left.loop_range->duration() - difference);
+    // Host capture rounds each time and rate independently to 1e-9. The error
+    // bound includes both source/time observations and rate error over the span.
+    // This tolerance is only for reconciling native observations. Render times
+    // and accepted canonical mappings remain exact rational values.
+    const auto tick = Time{1, 1000000000};
+    const auto span = absolute(reference - left.timeline_origin) + absolute(reference - right.timeline_origin);
+    const auto bound = tick * (Rational{2} + absolute(left.rate) * Rational{2} + span);
+    return difference <= bound;
+}
 bool global_mapping_equal(const Clip& current, const SavedItem& previous) {
     return current.source_id == previous.source &&
         mapping_equal(current.mapping, previous.mapping, previous.range.start);
@@ -182,6 +203,33 @@ bool rigid_copy_or_move(const Clip& current, const SavedItem& previous) {
 TimeRange shifted(TimeRange range, Time delta) { return {range.start + delta, range.end + delta}; }
 std::optional<TimeRange> shifted(const std::optional<TimeRange>& range, Time delta) {
     return range ? std::optional<TimeRange>{shifted(*range, delta)} : std::nullopt;
+}
+
+void canonicalize_observation(Clip& clip, const SavedItem& previous) {
+    if (clip.source_id != previous.source || clip.mapping.rate != previous.native_mapping.rate ||
+        clip.mapping.loop_range != previous.native_mapping.loop_range) return;
+    if (clip.range == previous.native_range &&
+        mapping_equal(clip.mapping, previous.native_mapping, clip.range.start)) {
+        clip.range = previous.range;
+        clip.mapping = previous.mapping;
+        return;
+    }
+    const auto delta = clip.range.start - previous.native_range.start;
+    if (delta != Time{0} &&
+        native_boundary_equal(clip.range.end - previous.native_range.end, delta) &&
+        native_boundary_equal(clip.mapping.source_time(clip.range.start),
+                              previous.native_mapping.source_time(previous.native_range.start))) {
+        clip.range = shifted(previous.range, delta);
+        clip.mapping = previous.mapping;
+        clip.mapping.timeline_origin = clip.mapping.timeline_origin + delta;
+        return;
+    }
+    if (clip.range != previous.native_range &&
+        native_mapping_equal(clip.mapping, previous.native_mapping, clip.range.start)) {
+        if (native_boundary_equal(clip.range.start, previous.native_range.start)) clip.range.start = previous.range.start;
+        if (native_boundary_equal(clip.range.end, previous.native_range.end)) clip.range.end = previous.range.end;
+        clip.mapping = previous.mapping;
+    }
 }
 
 bool same_parent_observation(const SavedItem& left, const SavedItem& right) {
@@ -348,7 +396,8 @@ void carry_transitions(VideoTrack& track, const std::optional<SavedTrack>& previ
                     if (!incoming.consistent || incoming.old_participant != transition.incoming_participant_id ||
                         incoming.delta != outgoing.delta) continue;
                     auto copied = transition;
-                    copied.id = "copy/" + detached_id(outgoing.participant, incoming.participant);
+                    copied.id = "copy/" + std::to_string(transition.id.size()) + ":" + transition.id + "/" +
+                        detached_id(outgoing.participant, incoming.participant);
                     copied.outgoing_participant_id = outgoing.participant;
                     copied.incoming_participant_id = incoming.participant;
                     copied.range = shifted(transition.range, outgoing.delta);
@@ -400,21 +449,26 @@ ReconciledEditState reconcile_edits(
         VideoTrack working = current;
         std::vector<std::optional<SavedItem>> previous(working.clips.size());
         std::vector<std::optional<Time>> native_in(working.clips.size()), native_out(working.clips.size());
+        std::vector<TimeRange> native_ranges;
+        std::vector<SourceMapping> native_mappings;
         std::optional<SavedTrack> track_state;
         if (!track_saved_json.empty()) track_state = read_track(track_saved_json);
         std::set<std::string> ids;
         std::map<std::string, std::vector<std::size_t>> owner_groups;
         std::optional<std::int64_t> highest_order;
         for (std::size_t index = 0; index < working.clips.size(); ++index) {
-            const auto& clip = working.clips[index];
+            auto& clip = working.clips[index];
             require(!clip.id.empty() && ids.insert(clip.id).second, "native item identity is missing or repeated");
             require(!clip.take_id.empty() && !clip.source_id.empty(), "native Take/source identity is empty");
             require(!clip.range.empty(), "native item range is empty");
             native_in[index] = fade_length(clip.fade_in);
             native_out[index] = fade_length(clip.fade_out);
+            native_ranges.push_back(clip.range);
+            native_mappings.push_back(clip.mapping);
             const auto saved = item_saved_json.find(clip.id);
             if (saved == item_saved_json.end() || saved->second.empty()) continue;
             previous[index] = read_item(saved->second);
+            canonicalize_observation(clip, *previous[index]);
             if (previous[index]->track != working.id) continue;
             owner_groups[previous[index]->owner].push_back(index);
             highest_order = highest_order ? std::max(*highest_order, previous[index]->order) : previous[index]->order;
@@ -428,16 +482,25 @@ ReconciledEditState reconcile_edits(
             std::sort(indices.begin(), indices.end(), [&](std::size_t left, std::size_t right) {
                 return working.clips[left].range.start < working.clips[right].range.start;
             });
-            bool partition = working.clips[indices.front()].range.start == parent.range.start;
+            bool partition = native_boundary_equal(working.clips[indices.front()].range.start, parent.range.start);
             Time next = parent.range.start;
             for (const auto index : indices) {
                 const auto& clip = working.clips[index];
                 partition = partition && same_parent_observation(parent, *previous[index]) &&
-                    clip.range.start == next && global_mapping_equal(clip, parent);
+                    native_boundary_equal(clip.range.start, next) && global_mapping_equal(clip, parent);
                 next = clip.range.end;
             }
-            partition = partition && next == parent.range.end;
-            if (partition) for (const auto index : indices) pure_split[index] = true;
+            partition = partition && native_boundary_equal(next, parent.range.end);
+            if (partition) {
+                for (std::size_t part = 0; part < indices.size(); ++part) {
+                    const auto index = indices[part];
+                    pure_split[index] = true;
+                    auto& clip = working.clips[index];
+                    clip.range.start = part == 0 ? parent.range.start : clip.range.start;
+                    clip.range.end = part + 1 == indices.size() ? parent.range.end : working.clips[indices[part + 1]].range.start;
+                    clip.mapping = parent.mapping;
+                }
+            }
         }
 
         const bool has_prior_orders = highest_order.has_value();
@@ -473,6 +536,8 @@ ReconciledEditState reconcile_edits(
             Json value{ {"version", 1}, {"track", working.id}, {"owner", clip.id}, {"take", clip.take_id},
                         {"participant", clip.participant_id}, {"source", clip.source_id},
                         {"range", range_json(clip.range)}, {"mapping", mapping_json(clip.mapping)},
+                        {"native_range", range_json(native_ranges[index])},
+                        {"native_mapping", mapping_json(native_mappings[index])},
                         {"native_in", optional_time_json(native_in[index])},
                         {"native_out", optional_time_json(native_out[index])},
                         {"fade_in", optional_range_json(clip.fade_in)}, {"fade_out", optional_range_json(clip.fade_out)},

@@ -277,6 +277,8 @@ public:
 
     Surface clip_image(const Scene& scene, const Clip& clip, Time time) {
         const auto& asset = find_media(scene, clip.source_id);
+        if (asset.state != MediaState::ready)
+            throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
         const auto source_time = clip.mapping.source_time(time);
         if (asset.logical_extent && !asset.logical_extent->contains(source_time))
             return Surface(scene.width, scene.height);

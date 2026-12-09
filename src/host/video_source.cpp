@@ -22,6 +22,39 @@ using RegisterFunction = int (*)(const char*, void*);
 NativeFactory native_factory = nullptr;
 RegisterFunction host_register = nullptr;
 
+// Native source loaders are allowed to read until the end of their context.
+// Supplying the project context directly lets such a loader consume the wrapper
+// terminator, Take FX, and even later Items during Undo/Redo or project loading.
+// Present exactly one nested SOURCE, including its closing line, and then EOF.
+class SourceLoadContext final : public ProjectStateContext {
+public:
+    explicit SourceLoadContext(ProjectStateContext& parent) : parent_(parent) {}
+
+    void AddLine(const char*, ...) override {} // This context is read-only.
+    int GetLine(char* output, int capacity) override {
+        if (depth_ == 0) return -1;
+        const int result = parent_.GetLine(output, capacity);
+        if (result != 0) return result;
+        const char* token = output + std::strspn(output, " \t");
+        if (*token == '<') ++depth_;
+        else if (*token == '>') --depth_;
+        return 0;
+    }
+    INT64 GetOutputSize() override { return parent_.GetOutputSize(); }
+    int GetTempFlag() override { return parent_.GetTempFlag(); }
+    void SetTempFlag(int value) override { parent_.SetTempFlag(value); }
+
+    bool finish() {
+        char line[65536];
+        while (depth_ != 0 && GetLine(line, static_cast<int>(sizeof(line))) == 0) {}
+        return depth_ == 0;
+    }
+
+private:
+    ProjectStateContext& parent_;
+    int depth_ = 1;
+};
+
 // The native source stays private. In particular GetSource and Extended must not
 // expose its video decoder to REAPER's standard video compositor.
 class VideoSource final : public PCM_source {
@@ -129,7 +162,10 @@ public:
                 if (replacement || parser.getnumtokens() < 2 ||
                     std::strcmp(parser.gettoken_str(1), source_type) == 0) return -1;
                 replacement.reset(factory_(parser.gettoken_str(1)));
-                if (!replacement || replacement->LoadState(line, context) < 0) return -1;
+                if (!replacement) return -1;
+                SourceLoadContext nested(*context);
+                const int loaded = replacement->LoadState(line, &nested);
+                if (!nested.finish() || loaded < 0) return -1;
             } else if (*token == '<') {
                 skipped_depth = 1;
             }

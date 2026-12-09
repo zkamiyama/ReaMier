@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,7 @@ def main() -> int:
     parser.add_argument("--extension", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, default=Path("build/host-tests"))
     parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--sink", choices=("gif", "ffmpeg"), default="gif")
     args = parser.parse_args()
     ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
     if not ffmpeg or not ffprobe:
@@ -44,6 +46,7 @@ def main() -> int:
     fixtures(fixture_dir, ffmpeg)
     environment = os.environ.copy()
     environment["REAMIER_VIDEO_FIXTURES"] = str(fixture_dir)
+    environment["REAMIER_NATIVE_SINK"] = args.sink
     runner = Path(__file__).with_name("run_host_tests.py")
     script = Path(__file__).with_name("video_bridge_render.lua")
     process = subprocess.run([sys.executable, str(runner), "--reaper", str(args.reaper),
@@ -63,6 +66,7 @@ def main() -> int:
     report = result.get("report") or {}
     pixel_results = []
     failures = []
+    decoded_outputs = {}
     if process.returncode != 0:
         failures.append("REAPER scenario runner failed")
     for case in report.get("cases", []):
@@ -71,6 +75,7 @@ def main() -> int:
         if output is None:
             failures.append(case["name"] + ": native rendered output is missing")
             continue
+        decoded_outputs[case["name"]] = output
         try:
             probe = json.loads(command([ffprobe, "-v", "error", "-show_streams", "-show_format",
                                         "-of", "json", str(output)]).stdout)
@@ -93,10 +98,24 @@ def main() -> int:
                 failures.append(case["name"] + ": pixels do not match expected composite")
         except (subprocess.CalledProcessError, KeyError, StopIteration, ValueError) as error:
             failures.append(case["name"] + ": " + str(error))
-    if len(pixel_results) != 4:
-        failures.append("Not all four native video cases were verified")
+    if len(pixel_results) != 8:
+        failures.append("Not all eight native video cases were verified")
+    baseline_comparison = None
+    if all(name in decoded_outputs for name in ("native_stack_baseline", "native_stack_transparent")):
+        decoded = []
+        for name in ("native_stack_baseline", "native_stack_transparent"):
+            decoded.append(command([ffmpeg, "-v", "error", "-i", str(decoded_outputs[name]),
+                                    "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]).stdout)
+        baseline_comparison = {"identical": decoded[0] == decoded[1],
+                               "baseline_sha256": hashlib.sha256(decoded[0]).hexdigest(),
+                               "bridge_sha256": hashlib.sha256(decoded[1]).hexdigest(),
+                               "decoded_bytes": [len(data) for data in decoded],
+                               "maximum_channel_error": max((abs(a - b) for a, b in zip(*decoded)), default=0)}
+        if not baseline_comparison["identical"]:
+            failures.append("Transparent Master bridge changed the native composite's decoded full frame")
     final = {"passed": not failures, "run_id": result["run_id"], "host_result": str(result_path),
-             "pixel_results": pixel_results, "failures": failures, "ui_interaction_verified": False}
+             "pixel_results": pixel_results, "native_baseline_comparison": baseline_comparison,
+             "failures": failures, "ui_interaction_verified": False}
     destination = result_path.parent / "native_video_pixels.json"
     destination.write_text(json.dumps(final, indent=2) + "\n")
     print(json.dumps({"passed": final["passed"], "result": str(destination), "failures": failures}, indent=2))

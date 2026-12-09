@@ -38,12 +38,16 @@ Scene scene_for(const std::filesystem::path& root) {
     Scene scene;
     scene.width = scene.height = 16;
     scene.frame_rate = Rational(25);
-    for (const auto* name : {"red", "blue", "white", "half-white", "clear", "sequence", "landscape", "mutable", "broken"}) {
+    for (const auto* name : {"red", "blue", "white", "half-white", "clear", "sequence", "landscape", "mutable", "broken", "ntsc"}) {
         MediaAsset asset;
         asset.id = name; asset.path = (root / (std::string(name) + ".mkv")).string();
         asset.width = 16; asset.height = std::string(name) == "landscape" ? 8 : 16;
         asset.frame_rate = Rational(25);
         asset.logical_extent = TimeRange{0, std::string(name) == "sequence" ? Time(6, 25) : Time(1)};
+        if (std::string(name) == "ntsc") {
+            asset.frame_rate = Rational(30000, 1001);
+            asset.logical_extent = TimeRange{0, Time(8 * 1001, 30000)};
+        }
         scene.media.push_back(asset);
     }
     VideoTrack track;
@@ -105,6 +109,15 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
     solid(renderer.render(scene, 0), {0, 255, 0, 255}, "normalization offset");
     asset.logical_extent = TimeRange{Time(2), Time(2) + Time(1, 10)};
     solid(renderer.render(scene, Time(3, 50)), {0, 0, 0, 0}, "CFR padding excluded at logical end");
+    auto ntsc = scene_for(root);
+    ntsc.frame_rate = Rational(30000, 1001);
+    ntsc.tracks[0].clips = {clip("ntsc-clip", "ntsc")};
+    const std::array<Color, 8> colors{{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255},
+        {255, 255, 0, 255}, {255, 0, 255, 255}, {0, 255, 255, 255}, {255, 0, 0, 255}, {0, 255, 0, 255}}};
+    for (std::size_t index = 0; index < colors.size(); ++index)
+        solid(renderer.render_frame(ntsc, static_cast<std::int64_t>(index)), colors[index], "exact NTSC frame index");
+    ntsc.frame_rate = Rational(60000, 1001);
+    solid(renderer.render_frame(ntsc, 4), {0, 0, 255, 255}, "exact fractional mixed output frame rate");
 }
 
 void composition_tests(Renderer& renderer, const std::filesystem::path& root) {
@@ -187,6 +200,9 @@ void lifetime_and_failure_tests(Renderer& renderer, const std::filesystem::path&
     solid(owned, {255, 0, 0, 255}, "owned image remains valid after MLT frame and decoder destruction");
     scene.media[0].state = MediaState::preparing;
     expect_error(renderer, scene, RenderErrorCode::media_not_ready, "preparing media cannot export stale frame");
+    scene.tracks[0].clips[0].mapping.source_origin = Time(-2);
+    expect_error(renderer, scene, RenderErrorCode::media_not_ready, "unknown preparation origin cannot become a transparent fallback");
+    scene.tracks[0].clips[0].mapping.source_origin = Time(0);
     scene.media[0].state = MediaState::ready;
     scene.media[0].path = (root / "not-present.mkv").string();
     expect_error(renderer, scene, RenderErrorCode::missing_media, "missing media cannot export stale frame");

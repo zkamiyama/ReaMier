@@ -100,6 +100,7 @@ struct Host {
   int project_token = 0;
   unsigned processors_created = 0, processors_destroyed = 0, native_reads = 0, rescans = 0;
   int last_create_version = 0;
+  int last_native_format = -1;
   std::vector<int> context_queries;
   static Host *api_owner;
 
@@ -155,8 +156,9 @@ IVideoFrame *Processor::newVideoFrame(int w, int h, int fmt) {
   return owner.allocation_failure ? nullptr : new Frame(w, h, fmt);
 }
 int Processor::getNumInputs() { return owner.native ? 1 : 0; }
-IVideoFrame *Processor::renderInputVideoFrame(int index, int) {
+IVideoFrame *Processor::renderInputVideoFrame(int index, int format) {
   ++owner.native_reads;
+  owner.last_native_format = format;
   if (!owner.native || index != 0) return nullptr;
   owner.native->AddRef();
   return owner.native;
@@ -277,6 +279,41 @@ void video_tests() {
     frame = render(host); pixel(frame, {127, 0, 128, 255}); frame->Release();
     CHECK(host.native->pixels == original && host.native->refs == 1);
     frame = render(host, .5); pixel(frame, {191, 0, 64, 255}); frame->Release();
+    // Different native source sizes fit the project canvas, preserving aspect
+    // and exposing black padding instead of stretching the background.
+    host.backend.width = 4; host.backend.height = 2; host.backend.stride = 16;
+    host.backend.pixels.resize(32);
+    for (size_t i = 0; i < 32; i += 4) {
+      host.backend.pixels[i] = 128; host.backend.pixels[i + 1] = 0;
+      host.backend.pixels[i + 2] = 0; host.backend.pixels[i + 3] = 128;
+    }
+    frame = render(host);
+    pixel(frame, {0, 0, 128, 255});
+    CHECK(frame->pixels[4] == 127 && frame->pixels[6] == 128);
+    CHECK(frame->pixels[8] == 127 && frame->pixels[10] == 128);
+    CHECK(frame->pixels[12] == 0 && frame->pixels[14] == 128);
+    frame->Release();
+    // Bilinear sampling must premultiply the native source before interpolation:
+    // invisible red next to opaque blue must not create a red edge.
+    auto *saved_native = host.native;
+    host.native = new Frame(2, 1, rgba);
+    const uint8_t edge[]{255, 0, 0, 255, 0, 0, 255, 0};
+    std::copy(std::begin(edge), std::end(edge), host.native->pixels.begin());
+    for (size_t i = 0; i < 32; i += 4) {
+      host.backend.pixels[i] = 0; host.backend.pixels[i + 1] = 128;
+    }
+    frame = render(host);
+    pixel(frame, {127, 128, 0, 255});
+    CHECK(frame->pixels[4] == 95 && frame->pixels[5] == 128 && frame->pixels[6] == 0);
+    CHECK(frame->pixels[8] == 32 && frame->pixels[9] == 128 && frame->pixels[10] == 0);
+    CHECK(frame->pixels[12] == 0 && frame->pixels[13] == 128 && frame->pixels[14] == 0);
+    frame->Release();
+    host.native->Release(); host.native = saved_native;
+    std::fill(host.backend.pixels.begin(), host.backend.pixels.end(), 0);
+    frame = render(host, 1, 2.5, 0); CHECK(frame == host.native); frame->Release();
+    CHECK(host.last_native_format == 0); // Preserve native format on transparent pass-through.
+    host.backend.width = 1; host.backend.height = 1; host.backend.stride = 8;
+    host.backend.pixels = {128, 0, 0, 128, 88, 88, 88, 88};
     host.backend.flags = 0;
     const auto reads = host.native_reads;
     frame = render(host); pixel(frame, {0, 0, 128, 255}); frame->Release();

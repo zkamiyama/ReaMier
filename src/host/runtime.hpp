@@ -41,6 +41,7 @@ public:
     void forget(void* project);
     std::shared_ptr<const PreparedProject> snapshot(void* project);
     Frame render(void* project, double time, double fps);
+    Frame render(std::shared_ptr<const PreparedProject> project, double time, double fps);
     void error(void* project, const std::string& message);
     std::string last_error(void* project);
     void clear_error(void* project);

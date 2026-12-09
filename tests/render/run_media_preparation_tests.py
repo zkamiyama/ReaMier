@@ -15,6 +15,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="reamier-preparation-") as directory:
         root = Path(directory)
         encode(root, "red", [(255, 0, 0, 255)] * 25)
+        encode(root, "blue", [(0, 0, 255, 255)] * 25)
+        (root / "slow_normalizer.py").write_text(
+            "from pathlib import Path\nimport sys,time\n"
+            "cache=Path(sys.argv[2]); cache.mkdir(parents=True,exist_ok=True)\n"
+            "(cache/'started').write_text('started')\ntime.sleep(30)\n",
+            encoding="utf-8",
+        )
         return subprocess.run([sys.argv[1], str(root), str(script), sys.executable], timeout=60).returncode
 
 

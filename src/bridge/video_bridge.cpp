@@ -2,8 +2,10 @@
 #include "video_bridge.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <limits>
 #include <memory>
 
@@ -40,6 +42,49 @@ bool host_layout(IVideoFrame *frame) noexcept {
 uint8_t rounded_byte(double value) noexcept {
   return static_cast<uint8_t>(std::clamp(value + .5, 0., 255.));
 }
+
+// Square-pixel SDR background fitting. Native sources can arrive at source
+// resolution, while an upstream Video Processor can return a project-sized
+// composite. Preserve the latter and contain-fit the former onto our canvas.
+class NativeSampler {
+public:
+  NativeSampler(IVideoFrame *frame, uint32_t width, uint32_t height) noexcept {
+    if (!frame) return;
+    bits_ = reinterpret_cast<const uint8_t *>(frame->get_bits());
+    width_ = frame->get_w(); height_ = frame->get_h(); stride_ = frame->get_rowspan();
+    direct_ = width_ == static_cast<int>(width) && height_ == static_cast<int>(height);
+    scale_ = std::min(static_cast<double>(width) / width_, static_cast<double>(height) / height_);
+    left_ = (width - width_ * scale_) * .5;
+    top_ = (height - height_ * scale_) * .5;
+  }
+  std::array<double, 3> pixel(uint32_t x, uint32_t y) const noexcept {
+    if (!bits_) return {};
+    if (direct_) return read(static_cast<int>(x), static_cast<int>(y));
+    const double dx = x + .5 - left_, dy = y + .5 - top_;
+    if (dx < 0 || dy < 0 || dx >= width_ * scale_ || dy >= height_ * scale_) return {};
+    const double sx = std::clamp(dx / scale_ - .5, 0., static_cast<double>(width_ - 1));
+    const double sy = std::clamp(dy / scale_ - .5, 0., static_cast<double>(height_ - 1));
+    const int x0 = static_cast<int>(sx), y0 = static_cast<int>(sy);
+    const int x1 = std::min(x0 + 1, width_ - 1), y1 = std::min(y0 + 1, height_ - 1);
+    const double fx = sx - x0, fy = sy - y0;
+    const auto a = read(x0, y0), b = read(x1, y0), c = read(x0, y1), d = read(x1, y1);
+    std::array<double, 3> result{};
+    for (unsigned rgb = 0; rgb < 3; ++rgb)
+      result[rgb] = (a[rgb] * (1 - fx) + b[rgb] * fx) * (1 - fy) +
+                    (c[rgb] * (1 - fx) + d[rgb] * fx) * fy;
+    return result;
+  }
+private:
+  std::array<double, 3> read(int x, int y) const noexcept {
+    const auto *pixel = bits_ + static_cast<size_t>(y) * stride_ + x * 4;
+    const double alpha = pixel[3] / 255.;
+    return {pixel[2] * alpha, pixel[1] * alpha, pixel[0] * alpha};
+  }
+  const uint8_t *bits_ = nullptr;
+  int width_ = 0, height_ = 0, stride_ = 0;
+  bool direct_ = false;
+  double scale_ = 1, left_ = 0, top_ = 0;
+};
 
 } // namespace
 
@@ -146,9 +191,6 @@ IVideoFrame *VideoBridge::render(const double *params, int count, double time,
   wet = std::clamp(wet, 0., 1.);
   if (wet == 0) return processor_->getNumInputs() > 0
                           ? processor_->renderInputVideoFrame(0, format) : nullptr;
-  if (format != 0 && format != rgba_format)
-    return diagnostic(REAMIER_ERROR_HOST_FORMAT,
-                      "Video Bridge currently supports RGBA output only", time, rate);
 
   ReaMierFrameRequestV1 request{};
   request.struct_size = sizeof(request);
@@ -169,19 +211,39 @@ IVideoFrame *VideoBridge::render(const double *params, int count, double time,
                       time, rate, frame.width, frame.height);
 
   const bool native_background = (frame.flags & REAMIER_FRAME_NATIVE_BACKGROUND) != 0;
-  HostFrame native;
-  if ((native_background || wet < 1) && processor_->getNumInputs() > 0)
-    native.reset(processor_->renderInputVideoFrame(0, rgba_format));
-
   // Input 0 is the candidate native background. Whether it contains the same
   // native composition as a bypassed Master is a REAPER integration acceptance
   // test, especially with multiple Sound tracks and upstream Video Processors.
-  if (status == REAMIER_FRAME_EMPTY && native_background && native) return native.release();
   if (status == REAMIER_FRAME_OK &&
       (frame.struct_size < sizeof(frame) || !dimensions(frame.width, frame.height) ||
        !frame.rgba || frame.stride_bytes < frame.width * 4u))
     return diagnostic(REAMIER_ERROR_FRAME_LAYOUT, "Invalid premultiplied RGBA frame layout",
                       time, rate, frame.width, frame.height);
+
+  // A completely transparent Video layer must preserve native output exactly,
+  // including its dimensions and alpha representation. This also avoids a
+  // needless conversion of a host-owned already-composited background.
+  bool transparent = status == REAMIER_FRAME_EMPTY;
+  if (status == REAMIER_FRAME_OK && native_background) {
+    transparent = true;
+    for (uint32_t y = 0; y < frame.height && transparent; ++y) {
+      const auto *row = frame.rgba + static_cast<size_t>(y) * frame.stride_bytes;
+      for (uint32_t byte = 0; byte < frame.width * 4u; ++byte)
+        if (row[byte] != 0) { transparent = false; break; }
+    }
+  }
+  HostFrame native;
+  if (native_background && transparent) {
+    // Do not force an otherwise untouched YUV native composition through RGB.
+    // That extra conversion can change chroma around sharp edges on export.
+    if (processor_->getNumInputs() > 0)
+      if (auto *passthrough = processor_->renderInputVideoFrame(0, format)) return passthrough;
+  } else if ((native_background || wet < 1) && processor_->getNumInputs() > 0) {
+    native.reset(processor_->renderInputVideoFrame(0, rgba_format));
+  }
+  if (format != 0 && format != rgba_format)
+    return diagnostic(REAMIER_ERROR_HOST_FORMAT,
+                      "Video Bridge currently supports RGBA composition output only", time, rate);
 
   uint32_t width = frame.width, height = frame.height;
   if (!dimensions(width, height)) {
@@ -190,11 +252,14 @@ IVideoFrame *VideoBridge::render(const double *params, int count, double time,
       height = static_cast<uint32_t>(native->get_h());
     } else { width = 640; height = 360; }
   }
-  if (native && (!host_layout(native.get()) || native->get_w() != static_cast<int>(width) ||
-                 native->get_h() != static_cast<int>(height)))
-    return diagnostic(REAMIER_ERROR_HOST_FRAME,
-                      "Native background dimensions or RGBA format do not match project frame",
-                      time, rate, width, height);
+  if (native && !host_layout(native.get())) {
+    char detail[180]{};
+    std::snprintf(detail, sizeof(detail),
+                  "Native background %dx%d format %08x stride %d is not a valid RGBA frame for project %ux%u",
+                  native->get_w(), native->get_h(), native->get_fmt(), native->get_rowspan(), width, height);
+    return diagnostic(REAMIER_ERROR_HOST_FRAME, detail, time, rate, width, height);
+  }
+  const NativeSampler background_sampler(native.get(), width, height);
 
   HostFrame output(processor_->newVideoFrame(static_cast<int>(width),
                                              static_cast<int>(height), rgba_format));
@@ -211,19 +276,16 @@ IVideoFrame *VideoBridge::render(const double *params, int count, double time,
   for (uint32_t y = 0; y < height; ++y) {
     const auto *foreground = status == REAMIER_FRAME_OK
         ? frame.rgba + static_cast<size_t>(y) * frame.stride_bytes : nullptr;
-    const auto *background = native
-        ? reinterpret_cast<const uint8_t *>(native->get_bits()) +
-              static_cast<size_t>(y) * native->get_rowspan() : nullptr;
     auto *destination = reinterpret_cast<uint8_t *>(output->get_bits()) +
                         static_cast<size_t>(y) * output->get_rowspan();
     for (uint32_t x = 0; x < width; ++x) {
       const auto *fg = foreground ? foreground + x * 4 : nullptr;
-      const auto *bg = background ? background + x * 4 : nullptr;
+      const auto bg = background_sampler.pixel(x, y);
       auto *out = destination + x * 4;
       const double alpha = fg ? fg[3] / 255. : 0;
       for (unsigned rgb = 0; rgb < 3; ++rgb) {
         const unsigned host_channel = 2 - rgb;
-        const double dry = bg ? bg[host_channel] * (bg[3] / 255.) : 0;
+        const double dry = bg[rgb];
         const double base = native_background ? dry : 0;
         const double color = fg ? std::min(fg[rgb], fg[3]) : 0;
         out[host_channel] = rounded_byte(wet * (color + base * (1 - alpha)) +

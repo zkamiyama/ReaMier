@@ -29,18 +29,21 @@ std::shared_ptr<const PreparedProject> RenderWorker::snapshot(void* project) {
     return it == projects_.end() ? nullptr : it->second;
 }
 Frame RenderWorker::render(void* project, double time, double fps) {
+    return render(snapshot(project), time, fps);
+}
+Frame RenderWorker::render(std::shared_ptr<const PreparedProject> project, double time, double fps) {
     if (!std::isfinite(time) || !std::isfinite(fps) || fps <= 0)
         throw std::invalid_argument("Invalid host video timestamp or frame rate");
+    if (!project) throw std::runtime_error("Project snapshot is not ready");
     auto job = std::make_unique<Job>();
     job->time = time;
     job->fps = fps;
     auto result = job->result.get_future();
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = projects_.find(project);
-        if (stopping_ || it == projects_.end())
+        if (stopping_)
             throw std::runtime_error("Project snapshot is not ready");
-        job->project = it->second;
+        job->project = std::move(project);
         jobs_.push_back(std::move(job));
     }
     wake_.notify_one();
