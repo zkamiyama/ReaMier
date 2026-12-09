@@ -1,0 +1,352 @@
+// This is free and unencumbered software released into the public domain.
+
+#include "reamier/renderer.hpp"
+
+extern "C" {
+#include <framework/mlt_factory.h>
+#include <framework/mlt_frame.h>
+#include <framework/mlt_producer.h>
+#include <framework/mlt_profile.h>
+}
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <limits>
+#include <map>
+#include <mutex>
+#include <set>
+#include <utility>
+
+namespace reamier {
+namespace {
+
+std::mutex mlt_mutex;
+std::size_t runtime_users = 0;
+std::string runtime_repository;
+
+struct Pixel { float r = 0, g = 0, b = 0, a = 0; };
+struct Surface {
+    int width, height;
+    std::vector<Pixel> pixels;
+    Surface(int w, int h) : width(w), height(h), pixels(static_cast<std::size_t>(w) * h) {}
+};
+
+std::size_t checked_size(int width, int height) {
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384
+        || static_cast<std::uint64_t>(width) * height > 67108864ULL)
+        throw RenderError(RenderErrorCode::invalid_scene, "Unsupported frame dimensions");
+    return static_cast<std::size_t>(width) * height * 4;
+}
+
+Pixel mix(Pixel a, Pixel b, float amount) {
+    const auto remain = 1.0f - amount;
+    return {a.r * remain + b.r * amount, a.g * remain + b.g * amount,
+            a.b * remain + b.b * amount, a.a * remain + b.a * amount};
+}
+
+Pixel over(Pixel foreground, Pixel background) {
+    const auto remain = 1.0f - foreground.a;
+    return {foreground.r + remain * background.r, foreground.g + remain * background.g,
+            foreground.b + remain * background.b, foreground.a + remain * background.a};
+}
+
+template<class Fetch>
+Pixel bilinear(double x, double y, const Fetch& fetch) {
+    const int left = static_cast<int>(std::floor(x));
+    const int top = static_cast<int>(std::floor(y));
+    const auto fx = static_cast<float>(x - left);
+    const auto fy = static_cast<float>(y - top);
+    return mix(mix(fetch(left, top), fetch(left + 1, top), fx),
+               mix(fetch(left, top + 1), fetch(left + 1, top + 1), fx), fy);
+}
+
+Surface fit_image(const Frame& straight, int width, int height, FitMode fit) {
+    Surface result(width, height);
+    double sx = static_cast<double>(width) / straight.width;
+    double sy = static_cast<double>(height) / straight.height;
+    if (fit == FitMode::contain) sx = sy = std::min(sx, sy);
+    else if (fit == FitMode::cover) sx = sy = std::max(sx, sy);
+    else if (fit == FitMode::original) sx = sy = 1;
+    const auto fetch = [&](int x, int y) {
+        x = std::clamp(x, 0, straight.width - 1);
+        y = std::clamp(y, 0, straight.height - 1);
+        const auto offset = (static_cast<std::size_t>(y) * straight.width + x) * 4;
+        const float alpha = straight.rgba[offset + 3] / 255.0f;
+        return Pixel{straight.rgba[offset] / 255.0f * alpha,
+                     straight.rgba[offset + 1] / 255.0f * alpha,
+                     straight.rgba[offset + 2] / 255.0f * alpha, alpha};
+    };
+    for (int y = 0; y < height; ++y) {
+        const double source_y = (y + 0.5 - height * 0.5) / sy + straight.height * 0.5 - 0.5;
+        for (int x = 0; x < width; ++x) {
+            const double source_x = (x + 0.5 - width * 0.5) / sx + straight.width * 0.5 - 0.5;
+            if (source_x >= -0.5 && source_x < straight.width - 0.5
+                && source_y >= -0.5 && source_y < straight.height - 0.5)
+                result.pixels[static_cast<std::size_t>(y) * width + x] = bilinear(source_x, source_y, fetch);
+        }
+    }
+    return result;
+}
+
+void opacity(Surface& surface, double amount) {
+    if (!std::isfinite(amount) || amount < 0 || amount > 1)
+        throw RenderError(RenderErrorCode::invalid_scene, "Opacity must be finite and between 0 and 1");
+    const auto factor = static_cast<float>(amount);
+    for (auto& p : surface.pixels) { p.r *= factor; p.g *= factor; p.b *= factor; p.a *= factor; }
+}
+
+double parameter(const Effect& effect, const char* name, double default_value, double low, double high) {
+    const auto found = effect.parameters.find(name);
+    const double value = found == effect.parameters.end() ? default_value : found->second;
+    if (!std::isfinite(value) || value < low || value > high)
+        throw RenderError(RenderErrorCode::unsupported_effect, "Invalid parameter " + effect.service + ":" + name);
+    return value;
+}
+
+void check_parameters(const Effect& effect, const std::set<std::string>& allowed) {
+    if (!effect.properties.empty())
+        throw RenderError(RenderErrorCode::unsupported_effect, "Unsupported effect properties: " + effect.service);
+    for (const auto& parameter : effect.parameters)
+        if (!allowed.count(parameter.first))
+            throw RenderError(RenderErrorCode::unsupported_effect, "Unsupported parameter: " + parameter.first);
+}
+
+void apply_effects(Surface& surface, const std::vector<Effect>& effects) {
+    for (const auto& effect : effects) {
+        if (!effect.enabled) continue;
+        if (effect.service == "reamier.opacity") {
+            check_parameters(effect, {"value"});
+            opacity(surface, parameter(effect, "value", 1, 0, 1));
+        } else if (effect.service == "reamier.brightness") {
+            check_parameters(effect, {"gain"});
+            const auto gain = static_cast<float>(parameter(effect, "gain", 1, 0, 4));
+            for (auto& p : surface.pixels) {
+                p.r = std::min(p.r * gain, p.a); p.g = std::min(p.g * gain, p.a); p.b = std::min(p.b * gain, p.a);
+            }
+        } else if (effect.service == "reamier.transform") {
+            check_parameters(effect, {"translate_x", "translate_y", "scale_x", "scale_y", "rotation_degrees"});
+            const double tx = parameter(effect, "translate_x", 0, -16384, 16384);
+            const double ty = parameter(effect, "translate_y", 0, -16384, 16384);
+            const double sx = parameter(effect, "scale_x", 1, 0.01, 16);
+            const double sy = parameter(effect, "scale_y", 1, 0.01, 16);
+            const double radians = parameter(effect, "rotation_degrees", 0, -3600, 3600) * 3.14159265358979323846 / 180;
+            if (tx == 0 && ty == 0 && sx == 1 && sy == 1 && radians == 0) continue;
+            const double cosine = std::cos(radians), sine = std::sin(radians);
+            Surface transformed(surface.width, surface.height);
+            const auto fetch = [&](int x, int y) {
+                return x >= 0 && y >= 0 && x < surface.width && y < surface.height
+                    ? surface.pixels[static_cast<std::size_t>(y) * surface.width + x] : Pixel{};
+            };
+            for (int y = 0; y < surface.height; ++y) {
+                for (int x = 0; x < surface.width; ++x) {
+                    const double dx = x + 0.5 - surface.width * 0.5 - tx;
+                    const double dy = y + 0.5 - surface.height * 0.5 - ty;
+                    const double ix = (cosine * dx + sine * dy) / sx + surface.width * 0.5 - 0.5;
+                    const double iy = (-sine * dx + cosine * dy) / sy + surface.height * 0.5 - 0.5;
+                    transformed.pixels[static_cast<std::size_t>(y) * surface.width + x] = bilinear(ix, iy, fetch);
+                }
+            }
+            surface = std::move(transformed);
+        } else {
+            throw RenderError(RenderErrorCode::unsupported_effect, "Unsupported enabled effect: " + effect.service);
+        }
+    }
+}
+
+struct Decoder {
+    mlt_profile profile = nullptr;
+    mlt_producer producer = nullptr;
+    std::string signature;
+    std::filesystem::file_time_type modified;
+    std::uintmax_t size = 0;
+    ~Decoder() { if (producer) mlt_producer_close(producer); if (profile) mlt_profile_close(profile); }
+};
+
+struct FrameGuard {
+    mlt_frame frame = nullptr;
+    ~FrameGuard() { if (frame) mlt_frame_close(frame); }
+};
+
+} // namespace
+
+RenderError::RenderError(RenderErrorCode code, std::string message)
+    : std::runtime_error(std::move(message)), code_(code) {}
+
+class Renderer::Impl {
+public:
+    explicit Impl(std::string repository) {
+        std::lock_guard<std::mutex> guard(mlt_mutex);
+        if (repository.empty()) {
+            if (const char* configured = std::getenv("MLT_REPOSITORY")) repository = configured;
+        }
+        if (runtime_users && !repository.empty() && repository != runtime_repository)
+            throw RenderError(RenderErrorCode::decode_failed, "MLT is already initialized with a different repository");
+        if (!runtime_users) {
+            if (!mlt_factory_init(repository.empty() ? nullptr : repository.c_str()))
+                throw RenderError(RenderErrorCode::decode_failed, "MLT factory initialization failed");
+            runtime_repository = repository;
+        }
+        ++runtime_users;
+    }
+
+    ~Impl() {
+        std::lock_guard<std::mutex> guard(mlt_mutex);
+        decoders.clear();
+        if (--runtime_users == 0) { mlt_factory_close(); runtime_repository.clear(); }
+    }
+
+    Frame decode(const MediaAsset& asset, std::int64_t frame_index) {
+        if (asset.state != MediaState::ready)
+            throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
+        std::error_code error;
+        const auto media_path = std::filesystem::u8path(asset.path);
+        if (!std::filesystem::is_regular_file(media_path, error) || error)
+            throw RenderError(RenderErrorCode::missing_media, "Media file is missing: " + asset.path);
+        const auto modified = std::filesystem::last_write_time(media_path, error);
+        if (error) throw RenderError(RenderErrorCode::missing_media, "Cannot stat media: " + asset.path);
+        const auto size = std::filesystem::file_size(media_path, error);
+        if (error) throw RenderError(RenderErrorCode::missing_media, "Cannot stat media: " + asset.path);
+        const std::string signature = asset.path + "\n" + std::to_string(asset.width) + ":" + std::to_string(asset.height)
+            + ":" + std::to_string(asset.video_stream_index) + ":" + std::to_string(asset.frame_rate.numerator())
+            + "/" + std::to_string(asset.frame_rate.denominator()) + ":" + asset.content_hash;
+        auto& stored = decoders[asset.id];
+        if (stored && stored->signature != signature) stored.reset();
+        if (stored && (stored->modified != modified || stored->size != size))
+            throw RenderError(RenderErrorCode::media_changed, "Media changed after decoder creation: " + asset.path);
+        if (!stored) {
+            checked_size(asset.width, asset.height);
+            if (asset.frame_rate <= Rational(0) || asset.frame_rate.numerator() > std::numeric_limits<int>::max()
+                || asset.frame_rate.denominator() > std::numeric_limits<int>::max())
+                throw RenderError(RenderErrorCode::invalid_scene, "Invalid source frame rate");
+            auto decoder = std::make_unique<Decoder>();
+            decoder->signature = signature;
+            decoder->modified = modified;
+            decoder->size = size;
+            decoder->profile = mlt_profile_init(nullptr);
+            if (!decoder->profile) throw RenderError(RenderErrorCode::decode_failed, "Could not create MLT profile");
+            auto profile = decoder->profile;
+            profile->width = asset.width; profile->height = asset.height;
+            profile->frame_rate_num = static_cast<int>(asset.frame_rate.numerator());
+            profile->frame_rate_den = static_cast<int>(asset.frame_rate.denominator());
+            profile->progressive = 1; profile->sample_aspect_num = profile->sample_aspect_den = 1;
+            profile->display_aspect_num = asset.width; profile->display_aspect_den = asset.height;
+            profile->colorspace = 709; profile->is_explicit = 1;
+            decoder->producer = mlt_factory_producer(profile, "avformat", asset.path.c_str());
+            if (!decoder->producer) throw RenderError(RenderErrorCode::decode_failed, "MLT could not open media: " + asset.path);
+            auto properties = mlt_producer_properties(decoder->producer);
+            mlt_properties_set_int(properties, "audio_index", -1);
+            mlt_properties_set_int(properties, "video_index", asset.video_stream_index);
+            mlt_properties_set_int(properties, "threads", 1);
+            mlt_properties_set_int(properties, "autorotate", 0);
+            mlt_producer_set_speed(decoder->producer, 0);
+            stored = std::move(decoder);
+        }
+        if (frame_index < 0 || frame_index > std::numeric_limits<mlt_position>::max()
+            || frame_index >= mlt_producer_get_length(stored->producer))
+            throw RenderError(RenderErrorCode::decode_failed, "Requested source frame is outside decoded media");
+        if (mlt_producer_seek(stored->producer, static_cast<mlt_position>(frame_index)))
+            throw RenderError(RenderErrorCode::decode_failed, "MLT seek failed");
+        FrameGuard frame;
+        if (mlt_service_get_frame(mlt_producer_service(stored->producer), &frame.frame, 0) || !frame.frame)
+            throw RenderError(RenderErrorCode::decode_failed, "MLT did not return a frame");
+        auto format = mlt_image_rgba;
+        int width = asset.width, height = asset.height;
+        std::uint8_t* pixels = nullptr;
+        // Decoding is lazy: get_image must finish while both frame and producer
+        // are alive and while the serialized MLT lock is held.
+        if (mlt_frame_get_image(frame.frame, &pixels, &format, &width, &height, 0)
+            || !pixels || format != mlt_image_rgba || mlt_frame_is_test_card(frame.frame))
+            throw RenderError(RenderErrorCode::decode_failed, "MLT image decoding failed");
+        if (width != asset.width || height != asset.height)
+            throw RenderError(RenderErrorCode::decode_failed, "Decoded dimensions disagree with prepared media metadata");
+        const auto properties = mlt_producer_properties(stored->producer);
+        const int source_rate_num = mlt_properties_get_int(properties, "meta.media.frame_rate_num");
+        const int source_rate_den = mlt_properties_get_int(properties, "meta.media.frame_rate_den");
+        if (source_rate_num <= 0 || source_rate_den <= 0
+            || Rational(source_rate_num, source_rate_den) != asset.frame_rate)
+            throw RenderError(RenderErrorCode::decode_failed, "Decoded frame rate disagrees with prepared CFR metadata");
+        if (mlt_properties_get_int(properties, "video_index") != asset.video_stream_index)
+            throw RenderError(RenderErrorCode::decode_failed, "Requested video stream was not selected");
+        const auto byte_count = checked_size(width, height);
+        Frame result{width, height, {}};
+        result.rgba.assign(pixels, pixels + byte_count); // Owned before frame close.
+        return result;
+    }
+
+    Surface clip_image(const Scene& scene, const Clip& clip, Time time) {
+        const auto& asset = find_media(scene, clip.source_id);
+        const auto source_time = clip.mapping.source_time(time);
+        if (asset.logical_extent && !asset.logical_extent->contains(source_time))
+            return Surface(scene.width, scene.height);
+        const auto local = normalized_source_time(asset, clip.mapping, time);
+        if (local < Rational(0)) return Surface(scene.width, scene.height);
+        const auto index = (local * asset.frame_rate).floor();
+        auto surface = fit_image(decode(asset, index), scene.width, scene.height, clip.fit);
+        apply_effects(surface, clip.effects);
+        opacity(surface, clip_opacity_at(clip, time));
+        return surface;
+    }
+
+    Frame render(const Scene& scene, Time time) {
+        std::lock_guard<std::mutex> guard(mlt_mutex);
+        checked_size(scene.width, scene.height);
+        try { validate_scene(scene); }
+        catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
+        Surface output(scene.width, scene.height);
+        const bool solo = std::any_of(scene.tracks.begin(), scene.tracks.end(), [](const VideoTrack& t) { return t.enabled && t.solo; });
+        for (auto track = scene.tracks.rbegin(); track != scene.tracks.rend(); ++track) {
+            if (!track->enabled || (solo && !track->solo)) continue;
+            Surface composed(scene.width, scene.height);
+            for (const auto& layer : layers_at(*track, time)) {
+                const Clip* first = layer.outgoing ? layer.outgoing : layer.incoming;
+                if (!first) continue;
+                auto foreground = clip_image(scene, *first, time);
+                if (layer.outgoing && layer.incoming && layer.dissolve) {
+                    auto incoming = clip_image(scene, *layer.incoming, time);
+                    const auto progress = static_cast<float>(layer.dissolve->progress(time));
+                    for (std::size_t i = 0; i < foreground.pixels.size(); ++i)
+                        foreground.pixels[i] = mix(foreground.pixels[i], incoming.pixels[i], progress);
+                }
+                for (std::size_t i = 0; i < foreground.pixels.size(); ++i)
+                    composed.pixels[i] = over(foreground.pixels[i], composed.pixels[i]);
+            }
+            apply_effects(composed, track->effects);
+            opacity(composed, track->opacity);
+            for (std::size_t i = 0; i < output.pixels.size(); ++i)
+                output.pixels[i] = over(composed.pixels[i], output.pixels[i]);
+        }
+        Frame result{scene.width, scene.height, std::vector<std::uint8_t>(checked_size(scene.width, scene.height))};
+        const auto quantize = [](float value) {
+            return static_cast<std::uint8_t>(std::floor(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f));
+        };
+        for (std::size_t i = 0; i < output.pixels.size(); ++i) {
+            const auto p = output.pixels[i];
+            const auto alpha = quantize(p.a);
+            result.rgba[i * 4] = std::min(quantize(p.r), alpha);
+            result.rgba[i * 4 + 1] = std::min(quantize(p.g), alpha);
+            result.rgba[i * 4 + 2] = std::min(quantize(p.b), alpha);
+            result.rgba[i * 4 + 3] = alpha;
+        }
+        return result;
+    }
+
+    std::map<std::string, std::unique_ptr<Decoder>> decoders;
+};
+
+Renderer::Renderer(std::string repository) : impl_(std::make_unique<Impl>(repository)) {}
+Renderer::~Renderer() = default;
+Frame Renderer::render(const Scene& scene, Time time) {
+    try { return impl_->render(scene, time); }
+    catch (const RenderError&) { throw; }
+    catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
+}
+Frame Renderer::render_frame(const Scene& scene, std::int64_t index) {
+    try { return render(scene, frame_time(index, scene.frame_rate)); }
+    catch (const RenderError&) { throw; }
+    catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
+}
+void Renderer::clear_cache() { std::lock_guard<std::mutex> guard(mlt_mutex); impl_->decoders.clear(); }
+
+} // namespace reamier

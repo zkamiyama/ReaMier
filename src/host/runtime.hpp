@@ -1,0 +1,64 @@
+#pragma once
+// SPDX-License-Identifier: Unlicense
+#include "reamier/bridge_api.h"
+#include "reamier/model.hpp"
+#include "reamier/renderer.hpp"
+#include <condition_variable>
+#include <deque>
+#include <future>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace reamier::host {
+
+struct SampledParameter {
+    std::string effect_id;
+    std::string parameter_id;
+    std::int64_t first_frame = 0;
+    std::vector<double> values;
+};
+
+struct PreparedProject {
+    Scene scene;
+    std::vector<SampledParameter> automation;
+    std::uint64_t revision = 0;
+    std::string error;
+    bool native_background = true;
+};
+
+// The worker never calls REAPER APIs. All host state and automation are captured
+// by the main thread before publishing an immutable PreparedProject.
+class RenderWorker {
+public:
+    RenderWorker();
+    ~RenderWorker();
+    RenderWorker(const RenderWorker&) = delete;
+    RenderWorker& operator=(const RenderWorker&) = delete;
+    void publish(void* project, std::shared_ptr<const PreparedProject> snapshot);
+    void forget(void* project);
+    std::shared_ptr<const PreparedProject> snapshot(void* project);
+    Frame render(void* project, double time, double fps);
+    void error(void* project, const std::string& message);
+    std::string last_error(void* project);
+    void clear_error(void* project);
+private:
+    struct Job {
+        std::shared_ptr<const PreparedProject> project;
+        double time;
+        double fps;
+        std::promise<Frame> result;
+    };
+    void run();
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::map<void*, std::shared_ptr<const PreparedProject>> projects_;
+    std::map<void*, std::string> errors_;
+    std::deque<std::unique_ptr<Job>> jobs_;
+    bool stopping_ = false;
+    std::thread thread_;
+};
+
+} // namespace reamier::host

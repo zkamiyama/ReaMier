@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: Unlicense
+#include "reamier/model.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
+#include <set>
+#include <stdexcept>
+#include <utility>
+
+namespace reamier {
+namespace {
+
+using Unsigned = std::uint64_t;
+constexpr auto integer_max = std::numeric_limits<std::int64_t>::max();
+constexpr auto integer_min = std::numeric_limits<std::int64_t>::min();
+
+Unsigned magnitude(std::int64_t value) noexcept {
+    return value < 0 ? Unsigned(-(value + 1)) + 1 : Unsigned(value);
+}
+
+std::int64_t signed_magnitude(Unsigned value, bool negative) {
+    const auto limit = Unsigned(integer_max) + Unsigned(negative);
+    if (value > limit) {
+        throw std::overflow_error("rational numerator overflow");
+    }
+    if (negative && value == Unsigned(integer_max) + 1) {
+        return integer_min;
+    }
+    return negative ? -static_cast<std::int64_t>(value) : static_cast<std::int64_t>(value);
+}
+
+Unsigned checked_product(Unsigned lhs, Unsigned rhs) {
+    if (rhs != 0 && lhs > std::numeric_limits<Unsigned>::max() / rhs) {
+        throw std::overflow_error("rational multiplication overflow");
+    }
+    return lhs * rhs;
+}
+
+std::int64_t scaled_numerator(std::int64_t numerator, std::int64_t scale) {
+    return signed_magnitude(checked_product(magnitude(numerator), Unsigned(scale)), numerator < 0);
+}
+
+std::int64_t checked_sum(std::int64_t lhs, std::int64_t rhs, bool subtract) {
+    if (subtract) {
+        if ((rhs > 0 && lhs < integer_min + rhs) || (rhs < 0 && lhs > integer_max + rhs)) {
+            throw std::overflow_error("rational subtraction overflow");
+        }
+        return lhs - rhs;
+    }
+    if ((rhs > 0 && lhs > integer_max - rhs) || (rhs < 0 && lhs < integer_min - rhs)) {
+        throw std::overflow_error("rational addition overflow");
+    }
+    return lhs + rhs;
+}
+
+Rational sum(Rational lhs, Rational rhs, bool subtract) {
+    const auto shared = std::gcd(lhs.denominator(), rhs.denominator());
+    const auto left_scale = rhs.denominator() / shared;
+    const auto right_scale = lhs.denominator() / shared;
+    const auto numerator = checked_sum(scaled_numerator(lhs.numerator(), left_scale),
+                                       scaled_numerator(rhs.numerator(), right_scale), subtract);
+    const auto reduction = std::gcd(magnitude(numerator), Unsigned(shared));
+    const auto denominator = checked_product(Unsigned(right_scale),
+                                              Unsigned(rhs.denominator()) / reduction);
+    if (denominator > Unsigned(integer_max)) {
+        throw std::overflow_error("rational denominator overflow");
+    }
+    return Rational(numerator / static_cast<std::int64_t>(reduction),
+                    static_cast<std::int64_t>(denominator));
+}
+
+int compare_positive(Unsigned left_numerator, Unsigned left_denominator,
+                     Unsigned right_numerator, Unsigned right_denominator) noexcept {
+    bool inverted = false;
+    for (;;) {
+        const auto left_whole = left_numerator / left_denominator;
+        const auto right_whole = right_numerator / right_denominator;
+        if (left_whole != right_whole) {
+            const auto comparison = left_whole < right_whole ? -1 : 1;
+            return inverted ? -comparison : comparison;
+        }
+        const auto left_remainder = left_numerator % left_denominator;
+        const auto right_remainder = right_numerator % right_denominator;
+        if (left_remainder == 0 || right_remainder == 0) {
+            const auto comparison = left_remainder == right_remainder ? 0 :
+                (left_remainder == 0 ? -1 : 1);
+            return inverted ? -comparison : comparison;
+        }
+        left_numerator = left_denominator;
+        left_denominator = left_remainder;
+        right_numerator = right_denominator;
+        right_denominator = right_remainder;
+        inverted = !inverted;
+    }
+}
+
+void require(bool condition, const std::string& message) {
+    if (!condition) {
+        throw std::invalid_argument(message);
+    }
+}
+
+void validate_opacity(double opacity) {
+    require(std::isfinite(opacity) && opacity >= 0.0 && opacity <= 1.0,
+            "opacity must be finite and between zero and one");
+}
+
+struct Participant {
+    std::string id;
+    TimeRange range;
+    std::int64_t stack_order = 0;
+    bool any_enabled = false;
+    std::vector<TimeRange> pieces;
+};
+
+std::map<std::string, Participant> participants(const VideoTrack& track) {
+    std::map<std::string, Participant> result;
+    for (const auto& clip : track.clips) {
+        require(!clip.participant_id.empty(), "clip participant id is empty");
+        require(!clip.range.empty(), "clip range must have a positive duration");
+        auto entry = result.emplace(clip.participant_id,
+            Participant{clip.participant_id, clip.range, clip.stack_order, clip.enabled, {}});
+        auto& participant = entry.first->second;
+        participant.range.start = std::min(participant.range.start, clip.range.start);
+        participant.range.end = std::max(participant.range.end, clip.range.end);
+        participant.stack_order = std::max(participant.stack_order, clip.stack_order);
+        participant.any_enabled = participant.any_enabled || clip.enabled;
+        participant.pieces.push_back(clip.range);
+    }
+    for (auto& entry : result) {
+        auto& pieces = entry.second.pieces;
+        std::sort(pieces.begin(), pieces.end(), [](const TimeRange& lhs, const TimeRange& rhs) {
+            return lhs.start < rhs.start;
+        });
+        for (std::size_t index = 1; index < pieces.size(); ++index) {
+            require(pieces[index - 1].end == pieces[index].start,
+                    "participant pieces must be contiguous without overlap");
+        }
+    }
+    return result;
+}
+
+bool ordinary_overlap(const Participant& outgoing, const Participant& incoming) {
+    return outgoing.range.start < incoming.range.start &&
+           incoming.range.start < outgoing.range.end &&
+           outgoing.range.end <= incoming.range.end;
+}
+
+TimeRange transition_range(const Participant& outgoing, const Participant& incoming) {
+    return {incoming.range.start, outgoing.range.end};
+}
+
+std::string automatic_id(const std::string& outgoing, const std::string& incoming) {
+    return "auto/" + std::to_string(outgoing.size()) + ":" + outgoing + "/" +
+        std::to_string(incoming.size()) + ":" + incoming;
+}
+
+void validate_effects(const std::vector<Effect>& effects, std::set<std::string>& ids) {
+    for (const auto& effect : effects) {
+        require(!effect.id.empty() && ids.insert(effect.id).second,
+                "owner-scoped effect ids must be present and unique");
+        require(!effect.service.empty(), "effect service is empty");
+        for (const auto& parameter : effect.parameters) {
+            require(!parameter.first.empty() && std::isfinite(parameter.second),
+                    "effect parameter must have a name and finite value");
+            require(effect.properties.count(parameter.first) == 0,
+                    "effect property has both numeric and string values");
+        }
+    }
+}
+
+} // namespace
+
+Rational::Rational(std::int64_t numerator, std::int64_t denominator)
+    : numerator_(numerator), denominator_(denominator) {
+    if (denominator <= 0) {
+        throw std::invalid_argument("rational denominator must be positive");
+    }
+    const auto divisor = static_cast<std::int64_t>(std::gcd(magnitude(numerator), Unsigned(denominator)));
+    numerator_ /= divisor;
+    denominator_ /= divisor;
+}
+
+double Rational::to_double() const noexcept {
+    return static_cast<double>(numerator_) / static_cast<double>(denominator_);
+}
+
+std::int64_t Rational::floor() const noexcept {
+    const auto whole = numerator_ / denominator_;
+    return numerator_ % denominator_ < 0 ? whole - 1 : whole;
+}
+
+Rational Rational::from_seconds(double value, std::int64_t ticks_per_second) {
+    if (!std::isfinite(value) || ticks_per_second <= 0) {
+        throw std::invalid_argument("seconds and tick resolution must be finite and valid");
+    }
+    const auto ticks = std::round(static_cast<long double>(value) * ticks_per_second);
+    // 2^63 has an exact floating representation, unlike INT64_MAX on MSVC.
+    const auto limit = std::ldexp(1.0L, 63);
+    if (ticks < -limit || ticks >= limit) {
+        throw std::overflow_error("seconds exceed the rational time range");
+    }
+    return {static_cast<std::int64_t>(ticks), ticks_per_second};
+}
+
+Rational operator+(Rational lhs, Rational rhs) { return sum(lhs, rhs, false); }
+Rational operator-(Rational lhs, Rational rhs) { return sum(lhs, rhs, true); }
+
+Rational operator*(Rational lhs, Rational rhs) {
+    auto left_numerator = magnitude(lhs.numerator());
+    auto right_numerator = magnitude(rhs.numerator());
+    auto left_denominator = Unsigned(lhs.denominator());
+    auto right_denominator = Unsigned(rhs.denominator());
+    const auto first = std::gcd(left_numerator, right_denominator);
+    left_numerator /= first;
+    right_denominator /= first;
+    const auto second = std::gcd(right_numerator, left_denominator);
+    right_numerator /= second;
+    left_denominator /= second;
+    const auto denominator = checked_product(left_denominator, right_denominator);
+    if (denominator > Unsigned(integer_max)) {
+        throw std::overflow_error("rational denominator overflow");
+    }
+    return {signed_magnitude(checked_product(left_numerator, right_numerator),
+                             (lhs.numerator() < 0) != (rhs.numerator() < 0)),
+            static_cast<std::int64_t>(denominator)};
+}
+
+Rational operator/(Rational lhs, Rational rhs) {
+    if (rhs.numerator() == 0) {
+        throw std::invalid_argument("rational division by zero");
+    }
+    auto numerator = magnitude(lhs.numerator());
+    auto divisor = magnitude(rhs.numerator());
+    auto denominator = Unsigned(lhs.denominator());
+    auto multiplier = Unsigned(rhs.denominator());
+    const auto first = std::gcd(numerator, divisor);
+    numerator /= first;
+    divisor /= first;
+    const auto second = std::gcd(multiplier, denominator);
+    multiplier /= second;
+    denominator /= second;
+    const auto result_denominator = checked_product(denominator, divisor);
+    if (result_denominator > Unsigned(integer_max)) {
+        throw std::overflow_error("rational denominator overflow");
+    }
+    return {signed_magnitude(checked_product(numerator, multiplier),
+                             (lhs.numerator() < 0) != (rhs.numerator() < 0)),
+            static_cast<std::int64_t>(result_denominator)};
+}
+
+bool operator==(Rational lhs, Rational rhs) noexcept {
+    return lhs.numerator() == rhs.numerator() && lhs.denominator() == rhs.denominator();
+}
+
+bool operator<(Rational lhs, Rational rhs) noexcept {
+    if ((lhs.numerator() < 0) != (rhs.numerator() < 0)) {
+        return lhs.numerator() < 0;
+    }
+    const auto comparison = compare_positive(magnitude(lhs.numerator()), Unsigned(lhs.denominator()),
+                                             magnitude(rhs.numerator()), Unsigned(rhs.denominator()));
+    return lhs.numerator() < 0 ? comparison > 0 : comparison < 0;
+}
+
+bool TimeRange::contains(Time time) const noexcept { return start <= time && time < end; }
+bool TimeRange::empty() const noexcept { return end <= start; }
+Time TimeRange::duration() const { return end - start; }
+bool operator==(const TimeRange& lhs, const TimeRange& rhs) noexcept {
+    return lhs.start == rhs.start && lhs.end == rhs.end;
+}
+bool operator!=(const TimeRange& lhs, const TimeRange& rhs) noexcept { return !(lhs == rhs); }
+bool overlaps(const TimeRange& lhs, const TimeRange& rhs) noexcept {
+    return !lhs.empty() && !rhs.empty() && lhs.start < rhs.end && rhs.start < lhs.end;
+}
+
+Time frame_time(std::int64_t frame_index, Rational frame_rate, Time origin) {
+    require(frame_rate > Rational{0}, "frame rate must be positive");
+    return origin + Rational{frame_index} / frame_rate;
+}
+
+Time SourceMapping::source_time(Time timeline_time) const {
+    const auto unwrapped = source_origin + (timeline_time - timeline_origin) * rate;
+    if (!loop_range) {
+        return unwrapped;
+    }
+    require(!loop_range->empty(), "source loop range must be nonempty");
+    const auto relative = unwrapped - loop_range->start;
+    const auto duration = loop_range->duration();
+    return loop_range->start + relative - Rational{(relative / duration).floor()} * duration;
+}
+
+Time normalized_source_time(const MediaAsset& asset, const SourceMapping& mapping, Time time) {
+    return mapping.source_time(time) - asset.normalization_start;
+}
+
+Effect evaluate_effect(const Effect& effect, Time time, const ParameterEvaluator& evaluator) {
+    Effect evaluated = effect;
+    if (!evaluator || !effect.enabled) {
+        return evaluated;
+    }
+    for (auto& parameter : evaluated.parameters) {
+        const auto value = evaluator(effect.id, parameter.first, time);
+        if (value) {
+            require(std::isfinite(*value), "evaluated parameter must be finite");
+            parameter.second = *value;
+        }
+    }
+    return evaluated;
+}
+
+double clip_opacity_at(const Clip& clip, Time time) {
+    auto opacity = clip.opacity;
+    if (clip.fade_in) {
+        require(!clip.fade_in->empty(), "fade-in range must be nonempty");
+        opacity *= std::clamp(((time - clip.fade_in->start) / clip.fade_in->duration()).to_double(), 0.0, 1.0);
+    }
+    if (clip.fade_out) {
+        require(!clip.fade_out->empty(), "fade-out range must be nonempty");
+        opacity *= 1.0 - std::clamp(((time - clip.fade_out->start) / clip.fade_out->duration()).to_double(), 0.0, 1.0);
+    }
+    return opacity;
+}
+
+double Dissolve::progress(Time time) const {
+    require(!phase_range.empty(), "dissolve phase must have a positive duration");
+    return std::clamp(((time - phase_range.start) / phase_range.duration()).to_double(), 0.0, 1.0);
+}
+
+const MediaAsset& find_media(const Scene& scene, const std::string& source_id) {
+    const auto asset = std::find_if(scene.media.begin(), scene.media.end(), [&](const MediaAsset& value) {
+        return value.id == source_id;
+    });
+    if (asset == scene.media.end()) {
+        throw std::invalid_argument("missing media asset: " + source_id);
+    }
+    return *asset;
+}
+
+void validate_scene(const Scene& scene) {
+    require(scene.width > 0 && scene.height > 0 && scene.frame_rate > Rational{0},
+            "scene dimensions and frame rate must be positive");
+    std::set<std::string> media_ids;
+    for (const auto& asset : scene.media) {
+        require(!asset.id.empty() && media_ids.insert(asset.id).second,
+                "media ids must be present and unique");
+        require(asset.video_stream_index >= 0, "video stream index must be nonnegative");
+        require(asset.frame_rate > Rational{0}, "media frame rate must be positive");
+        if (asset.state == MediaState::ready) {
+            require(!asset.path.empty() && asset.width > 0 && asset.height > 0,
+                    "ready media requires a path and positive dimensions");
+        }
+        if (asset.logical_extent) {
+            require(!asset.logical_extent->empty(), "media logical extent must be nonempty");
+        }
+    }
+    std::set<std::string> track_ids;
+    std::set<std::string> clip_ids;
+    std::set<std::string> effect_ids;
+    std::set<std::string> dissolve_ids;
+    std::map<std::string, std::string> participant_tracks;
+    for (const auto& track : scene.tracks) {
+        require(!track.id.empty() && track_ids.insert(track.id).second,
+                "track ids must be present and unique");
+        validate_opacity(track.opacity);
+        validate_effects(track.effects, effect_ids);
+        const auto members = participants(track);
+        for (const auto& member : members) {
+            require(participant_tracks.emplace(member.first, track.id).second,
+                    "a participant cannot span multiple Video tracks");
+        }
+        for (const auto& clip : track.clips) {
+            require(!clip.id.empty() && clip_ids.insert(clip.id).second,
+                    "clip ids must be present and unique");
+            require(media_ids.count(clip.source_id) != 0, "clip refers to an unknown media asset");
+            require(clip.mapping.rate != Rational{0}, "zero-speed mapping is not supported");
+            if (clip.mapping.loop_range) {
+                require(!clip.mapping.loop_range->empty(), "source loop range must be nonempty");
+            }
+            if (clip.fade_in) {
+                require(!clip.fade_in->empty(), "fade-in range must be nonempty");
+            }
+            if (clip.fade_out) {
+                require(!clip.fade_out->empty(), "fade-out range must be nonempty");
+            }
+            validate_opacity(clip.opacity);
+            validate_effects(clip.effects, effect_ids);
+        }
+        for (const auto& dissolve : track.dissolves) {
+            require(!dissolve.id.empty() && dissolve_ids.insert(dissolve.id).second,
+                    "dissolve ids must be present and unique");
+            require(!dissolve.range.empty() && !dissolve.phase_range.empty(),
+                    "dissolve ranges must be nonempty");
+            const auto outgoing = members.find(dissolve.outgoing_participant_id);
+            const auto incoming = members.find(dissolve.incoming_participant_id);
+            require(outgoing != members.end() && incoming != members.end() && outgoing != incoming,
+                    "dissolve requires two distinct existing participants");
+            require(outgoing->second.range.start <= dissolve.range.start &&
+                    incoming->second.range.start <= dissolve.range.start &&
+                    dissolve.range.end <= outgoing->second.range.end &&
+                    dissolve.range.end <= incoming->second.range.end,
+                    "dissolve must fit within both participants");
+        }
+    }
+}
+
+SplitResult split_clip(const Clip& clip, Time split_time, const SplitIdentity& right_identity) {
+    require(clip.range.start < split_time && split_time < clip.range.end,
+            "split must be strictly inside the clip");
+    require(!right_identity.clip_id.empty() && right_identity.clip_id != clip.id,
+            "split requires a new clip id");
+    require(!right_identity.take_id.empty() && right_identity.take_id != clip.take_id,
+            "split requires a new take id");
+    require(right_identity.effect_ids.size() == clip.effects.size(),
+            "split requires a new owner-scoped id for each copied effect");
+    std::set<std::string> effect_ids;
+    for (const auto& effect : clip.effects) {
+        effect_ids.insert(effect.id);
+    }
+    SplitResult result{clip, clip};
+    result.left.range.end = split_time;
+    result.right.range.start = split_time;
+    result.right.id = right_identity.clip_id;
+    result.right.take_id = right_identity.take_id;
+    for (std::size_t index = 0; index < result.right.effects.size(); ++index) {
+        const auto& id = right_identity.effect_ids[index];
+        require(!id.empty() && effect_ids.insert(id).second,
+                "copied effect ids must identify the new owner uniquely");
+        result.right.effects[index].id = id;
+    }
+    return result;
+}
+
+void reconcile_automatic_dissolves(VideoTrack& track) {
+    const auto members = participants(track);
+    std::vector<Dissolve> updated;
+    for (auto dissolve : track.dissolves) {
+        if (!dissolve.automatic) {
+            updated.push_back(std::move(dissolve));
+            continue;
+        }
+        const auto outgoing = members.find(dissolve.outgoing_participant_id);
+        const auto incoming = members.find(dissolve.incoming_participant_id);
+        if (outgoing == members.end() || incoming == members.end() ||
+            !ordinary_overlap(outgoing->second, incoming->second)) {
+            continue;
+        }
+        const auto range = transition_range(outgoing->second, incoming->second);
+        if (dissolve.range != range) {
+            dissolve.range = range;
+            dissolve.phase_range = range;
+            dissolve.stack_order = std::max(outgoing->second.stack_order, incoming->second.stack_order);
+        }
+        updated.push_back(std::move(dissolve));
+    }
+    for (auto left = members.begin(); left != members.end(); ++left) {
+        auto right = left;
+        for (++right; right != members.end(); ++right) {
+            const Participant* outgoing = &left->second;
+            const Participant* incoming = &right->second;
+            if (incoming->range.start < outgoing->range.start) {
+                std::swap(outgoing, incoming);
+            }
+            if (!outgoing->any_enabled || !incoming->any_enabled || !ordinary_overlap(*outgoing, *incoming)) {
+                continue;
+            }
+            const auto range = transition_range(*outgoing, *incoming);
+            const auto has_transition = std::any_of(updated.begin(), updated.end(), [&](const Dissolve& value) {
+                return overlaps(range, value.range);
+            });
+            const auto has_third = std::any_of(members.begin(), members.end(), [&](const auto& value) {
+                const auto& other = value.second;
+                return other.id != outgoing->id && other.id != incoming->id && other.any_enabled &&
+                    overlaps(range, other.range);
+            });
+            if (!has_transition && !has_third) {
+                updated.push_back({automatic_id(outgoing->id, incoming->id), outgoing->id, incoming->id,
+                    range, range, std::max(outgoing->stack_order, incoming->stack_order), true, true});
+            }
+        }
+    }
+    track.dissolves = std::move(updated);
+}
+
+std::vector<Layer> layers_at(const VideoTrack& track, Time time) {
+    if (!track.enabled) {
+        return {};
+    }
+    std::map<std::string, const Clip*> active;
+    for (const auto& clip : track.clips) {
+        if (clip.enabled && clip.range.contains(time)) {
+            require(active.emplace(clip.participant_id, &clip).second,
+                    "multiple active clips share a participant id");
+        }
+    }
+    std::set<std::string> consumed;
+    std::vector<Layer> layers;
+    for (const auto& dissolve : track.dissolves) {
+        if (!dissolve.enabled || !dissolve.range.contains(time)) {
+            continue;
+        }
+        const auto outgoing = active.find(dissolve.outgoing_participant_id);
+        const auto incoming = active.find(dissolve.incoming_participant_id);
+        if (outgoing == active.end() && incoming == active.end()) {
+            continue;
+        }
+        for (const auto* id : {&dissolve.outgoing_participant_id, &dissolve.incoming_participant_id}) {
+            require(consumed.insert(*id).second, "simultaneous dissolves share a participant");
+        }
+        layers.push_back({outgoing == active.end() ? nullptr : outgoing->second,
+                          incoming == active.end() ? nullptr : incoming->second,
+                          &dissolve, dissolve.stack_order, dissolve.id});
+    }
+    for (const auto& entry : active) {
+        if (consumed.count(entry.first) == 0) {
+            const auto* clip = entry.second;
+            layers.push_back({clip, nullptr, nullptr, clip->stack_order, clip->id});
+        }
+    }
+    std::sort(layers.begin(), layers.end(), [](const Layer& lhs, const Layer& rhs) {
+        if (lhs.stack_order != rhs.stack_order) {
+            return lhs.stack_order < rhs.stack_order;
+        }
+        return lhs.stable_id < rhs.stable_id;
+    });
+    return layers;
+}
+
+PremultipliedRgba premultiply(double r, double g, double b, double alpha) noexcept {
+    alpha = std::clamp(alpha, 0.0, 1.0);
+    return {r * alpha, g * alpha, b * alpha, alpha};
+}
+
+PremultipliedRgba with_opacity(PremultipliedRgba color, double opacity) noexcept {
+    opacity = std::clamp(opacity, 0.0, 1.0);
+    return {color.r * opacity, color.g * opacity, color.b * opacity, color.a * opacity};
+}
+
+PremultipliedRgba source_over(PremultipliedRgba foreground, PremultipliedRgba background) noexcept {
+    const auto remainder = 1.0 - foreground.a;
+    return {foreground.r + remainder * background.r,
+            foreground.g + remainder * background.g,
+            foreground.b + remainder * background.b,
+            foreground.a + remainder * background.a};
+}
+
+PremultipliedRgba cross_dissolve(PremultipliedRgba outgoing, PremultipliedRgba incoming,
+                               double progress) noexcept {
+    progress = std::clamp(progress, 0.0, 1.0);
+    const auto remaining = 1.0 - progress;
+    return {remaining * outgoing.r + progress * incoming.r,
+            remaining * outgoing.g + progress * incoming.g,
+            remaining * outgoing.b + progress * incoming.b,
+            remaining * outgoing.a + progress * incoming.a};
+}
+
+} // namespace reamier

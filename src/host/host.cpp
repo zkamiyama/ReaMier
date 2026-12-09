@@ -1,0 +1,663 @@
+// SPDX-License-Identifier: Unlicense
+#define REAPERAPI_IMPLEMENT
+#include "host_api.hpp"
+#include "runtime.hpp"
+#include "video_source.hpp"
+#include "media_preparation.hpp"
+#include "edit_state.hpp"
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <utility>
+
+namespace {
+using namespace reamier;
+using namespace reamier::host;
+using Json = nlohmann::json;
+reaper_plugin_info_t* reaper_host = nullptr;
+std::unique_ptr<RenderWorker> worker;
+std::unique_ptr<MediaPreparation> preparation;
+std::atomic<std::uint64_t> revision{0};
+std::map<ReaProject*, int> observed_changes;
+std::uint64_t preparation_generation = 0;
+bool in_update = false;
+std::string startup_error;
+
+std::string guid(const GUID* value) {
+    char text[64]{};
+    if (value) guidToString(value, text);
+    return text;
+}
+std::string item_text(MediaItem* item, const char* key) {
+    char text[65536]{};
+    GetSetMediaItemInfo_String(item, key, text, false);
+    return text;
+}
+std::string take_text(MediaItem_Take* take, const char* key) {
+    char text[65536]{};
+    GetSetMediaItemTakeInfo_String(take, key, text, false);
+    return text;
+}
+std::string track_text(MediaTrack* track, const char* key) {
+    char text[65536]{};
+    GetSetMediaTrackInfo_String(track, key, text, false);
+    return text;
+}
+void set_item_text(MediaItem* item, const char* key, const std::string& value) {
+    GetSetMediaItemInfo_String(item, key, const_cast<char*>(value.c_str()), true);
+}
+void set_take_text(MediaItem_Take* take, const char* key, const std::string& value) {
+    GetSetMediaItemTakeInfo_String(take, key, const_cast<char*>(value.c_str()), true);
+}
+void set_track_text(MediaTrack* track, const char* key, const std::string& value) {
+    GetSetMediaTrackInfo_String(track, key, const_cast<char*>(value.c_str()), true);
+}
+Json read_json(const std::string& text) {
+    if (text.empty()) return Json::object();
+    return Json::parse(text);
+}
+bool video_track(MediaTrack* track) {
+    return track_text(track, "P_EXT:ReaMier.kind") == "video";
+}
+Rational frame_rate(ReaProject* project) {
+    const double fps = TimeMap_curFrameRate(project, nullptr);
+    if (!std::isfinite(fps) || fps <= 0 || fps > 240)
+        throw std::runtime_error("A video frame rate between 1 and 240 fps is required");
+    for (const int n : {24000, 30000, 48000, 60000, 120000})
+        if (std::abs(fps - static_cast<double>(n) / 1001.0) < 0.0001) return {n, 1001};
+    return Rational::from_seconds(fps, 1000000);
+}
+Rational parse_rational(const std::string& text) {
+    const auto slash = text.find('/');
+    return slash == std::string::npos ? Rational(std::stoll(text))
+        : Rational(std::stoll(text.substr(0, slash)), std::stoll(text.substr(slash + 1)));
+}
+std::string ratio_string(Rational value) {
+    return std::to_string(value.numerator()) + "/" + std::to_string(value.denominator());
+}
+
+std::string fx_id(MediaTrack* track, MediaItem_Take* take, int index) {
+    char text[2048]{};
+    if (take) TakeFX_GetNamedConfigParm(take, index, "fx_ident", text, sizeof(text));
+    else TrackFX_GetNamedConfigParm(track, index, "fx_ident", text, sizeof(text));
+    return text;
+}
+bool is_plugin(const std::string& identifier, const char* plugin) {
+    return identifier == plugin;
+}
+bool parameter_plugin(const std::string& identifier) {
+    return is_plugin(identifier, REAMIER_PLUGIN_OPACITY) ||
+           is_plugin(identifier, REAMIER_PLUGIN_TRANSFORM) ||
+           is_plugin(identifier, REAMIER_PLUGIN_BRIGHTNESS);
+}
+int find_fx(MediaTrack* track, const char* plugin) {
+    for (int i = 0; i < TrackFX_GetCount(track); ++i)
+        if (is_plugin(fx_id(track, nullptr, i), plugin)) return i;
+    return -1;
+}
+int add_track_fx(MediaTrack* track, const char* plugin, const char* name) {
+    int index = TrackFX_AddByName(track, plugin, false, -1);
+    if (index < 0) index = TrackFX_AddByName(track, name, false, -1);
+    if (index < 0 || !is_plugin(fx_id(track, nullptr, index), plugin))
+        throw std::runtime_error(std::string("ReaMier effect is unavailable: ") + name);
+    return index;
+}
+void ensure_master(ReaProject* project) {
+    auto* master = GetMasterTrack(project);
+    if (find_fx(master, REAMIER_PLUGIN_VIDEO) < 0)
+        add_track_fx(master, REAMIER_PLUGIN_VIDEO, "CLAP: ReaMier Video Bridge");
+}
+void ensure_audio_gate(MediaTrack* track) {
+    const int channels = static_cast<int>(GetMediaTrackInfo_Value(track, "I_NCHAN"));
+    if (channels < 2 || channels > 64)
+        throw std::runtime_error("Video tracks currently require 2 to 64 native audio channels");
+    if (GetMediaTrackInfo_Value(track, "I_FXEN") == 0)
+        SetMediaTrackInfo_Value(track, "I_FXEN", 1);
+    int index = find_fx(track, REAMIER_PLUGIN_AUDIO_GATE);
+    if (index < 0) index = add_track_fx(track, REAMIER_PLUGIN_AUDIO_GATE, "CLAP: ReaMier Native Audio Gate");
+    if (index != TrackFX_GetCount(track) - 1) {
+        TrackFX_CopyToTrack(track, index, track, TrackFX_GetCount(track), true);
+        index = find_fx(track, REAMIER_PLUGIN_AUDIO_GATE);
+    }
+    if (!TrackFX_GetEnabled(track, index)) TrackFX_SetEnabled(track, index, true);
+    if (TrackFX_GetOffline(track, index)) TrackFX_SetOffline(track, index, false);
+    char parallel[32]{};
+    TrackFX_GetNamedConfigParm(track, index, "parallel", parallel, sizeof(parallel));
+    if (std::strcmp(parallel, "0")) TrackFX_SetNamedConfigParm(track, index, "parallel", "0");
+    int inputs = 0, outputs = 0;
+    TrackFX_GetIOSize(track, index, &inputs, &outputs);
+    if (inputs != 64 || outputs != 64)
+        throw std::runtime_error("The native audio gate did not expose all 64 channels");
+    for (int pin = 0; pin < 64; ++pin) {
+        const unsigned low = pin < 32 ? 1u << pin : 0;
+        const unsigned high = pin >= 32 ? 1u << (pin - 32) : 0;
+        for (int output = 0; output < 2; ++output) {
+            int got_high = 0;
+            const auto got_low = static_cast<unsigned>(TrackFX_GetPinMappings(track, index, output, pin, &got_high));
+            if (got_low != low || static_cast<unsigned>(got_high) != high)
+                TrackFX_SetPinMappings(track, index, output, pin, static_cast<int>(low), static_cast<int>(high));
+        }
+    }
+}
+
+// Preserve audio/native-video FX on the object but bypass them while it is Video.
+// ReaMier parameter FX retain their native envelopes, enabled state and order.
+void park_native_fx(MediaTrack* track, MediaItem_Take* take, bool video) {
+    const char* key = "P_EXT:ReaMier.native_fx";
+    Json saved = read_json(take ? take_text(take, key) : track_text(track, key));
+    bool changed = false;
+    const int count = take ? TakeFX_GetCount(take) : TrackFX_GetCount(track);
+    for (int i = 0; i < count; ++i) {
+        const auto identifier = fx_id(track, take, i);
+        if (parameter_plugin(identifier) || is_plugin(identifier, REAMIER_PLUGIN_AUDIO_GATE)) continue;
+        const auto id = guid(take ? TakeFX_GetFXGUID(take, i) : TrackFX_GetFXGUID(track, i));
+        const bool enabled = take ? TakeFX_GetEnabled(take, i) : TrackFX_GetEnabled(track, i);
+        if (video) {
+            if (!saved.contains(id)) { saved[id] = enabled; changed = true; }
+            if (enabled) {
+                if (take) TakeFX_SetEnabled(take, i, false); else TrackFX_SetEnabled(track, i, false);
+            }
+        } else if (saved.contains(id)) {
+            if (take) TakeFX_SetEnabled(take, i, saved[id].get<bool>());
+            else TrackFX_SetEnabled(track, i, saved[id].get<bool>());
+        }
+    }
+    if (!video && !saved.empty()) { saved = Json::object(); changed = true; }
+    if (changed) {
+        if (take) set_take_text(take, key, saved.dump());
+        else set_track_text(track, key, saved.dump());
+    }
+}
+
+void convert_item(MediaItem* item, bool video, Rational fps) {
+    if (video) {
+        for (int i = 0; i < CountTakes(item); ++i) {
+            auto* take = GetTake(item, i);
+            if (take && GetTakeNumStretchMarkers(take) > 0)
+                throw std::runtime_error("Stretch markers are not yet supported for Video; keep this item on Sound");
+        }
+    }
+    const char* key = "P_EXT:ReaMier.sound_state";
+    auto saved_text = item_text(item, key);
+    if (video && saved_text.empty()) {
+        Json saved;
+        for (const char* property : {"B_MUTE", "D_VOL", "D_FADEINLEN", "D_FADEOUTLEN",
+                                    "D_FADEINLEN_AUTO", "D_FADEOUTLEN_AUTO", "C_FADEINSHAPE", "C_FADEOUTSHAPE"})
+            saved[property] = GetMediaItemInfo_Value(item, property);
+        set_item_text(item, key, saved.dump());
+        SetMediaItemInfo_Value(item, "B_MUTE", 0);
+        SetMediaItemInfo_Value(item, "D_VOL", 1);
+        for (const char* property : {"D_FADEINLEN", "D_FADEOUTLEN"}) SetMediaItemInfo_Value(item, property, 0);
+        SetMediaItemInfo_Value(item, "D_FADEINLEN_AUTO", -1);
+        SetMediaItemInfo_Value(item, "D_FADEOUTLEN_AUTO", -1);
+        set_item_text(item, "P_EXT:ReaMier.participant", item_text(item, "GUID"));
+        set_item_text(item, "P_EXT:ReaMier.normalization_fps", ratio_string(fps));
+        set_item_text(item, "P_EXT:ReaMier.visual_state", "");
+    }
+    for (int i = 0; i < CountTakes(item); ++i) {
+        auto* take = GetTake(item, i);
+        if (!take) continue;
+        auto* source = GetMediaItemTake_Source(take);
+        if (!source) continue;
+        if (video && !native_video_source(source)) {
+            // The duplicate is owned by the wrapper. The original source's
+            // lifetime belongs to REAPER and may be shared by another item.
+            auto* native_copy = source->Duplicate();
+            if (!native_copy) throw std::runtime_error("Cannot duplicate the native source for Video mode");
+            auto* wrapper = wrap_video_source(native_copy);
+            GetSetMediaItemTakeInfo(take, "P_SOURCE", wrapper);
+            if (GetMediaItemTake_Source(take) != wrapper) {
+                delete wrapper;
+                throw std::runtime_error("REAPER did not accept the Video source");
+            }
+            delete source;
+        } else if (!video && native_video_source(source)) {
+            auto* restored = native_video_source(source)->Duplicate();
+            if (!restored) throw std::runtime_error("Cannot restore the native Sound source");
+            GetSetMediaItemTakeInfo(take, "P_SOURCE", restored);
+            if (GetMediaItemTake_Source(take) != restored) {
+                delete restored;
+                throw std::runtime_error("REAPER did not accept the restored Sound source");
+            }
+            delete source;
+        }
+        park_native_fx(nullptr, take, video);
+    }
+    if (!video && !saved_text.empty()) {
+        const auto saved = read_json(saved_text);
+        for (const auto& property : saved.items())
+            SetMediaItemInfo_Value(item, property.key().c_str(), property.value().get<double>());
+        set_item_text(item, key, "");
+    }
+}
+
+struct ParameterDefinition { const char* key; double minimum; double maximum; };
+std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& service) {
+    if (is_plugin(plugin, REAMIER_PLUGIN_OPACITY)) { service = REAMIER_SERVICE_OPACITY; return {{"value", 0, 1}}; }
+    if (is_plugin(plugin, REAMIER_PLUGIN_BRIGHTNESS)) { service = REAMIER_SERVICE_BRIGHTNESS; return {{"gain", 0, 4}}; }
+    if (is_plugin(plugin, REAMIER_PLUGIN_TRANSFORM)) {
+        service = REAMIER_SERVICE_TRANSFORM;
+        return {{"translate_x", -16384, 16384}, {"translate_y", -16384, 16384},
+                {"scale_x", .01, 16}, {"scale_y", .01, 16}, {"rotation_degrees", -3600, 3600}};
+    }
+    return {};
+}
+
+std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, PreparedProject& prepared,
+                                    double start, double end, double take_rate = 1.0) {
+    std::vector<Effect> effects;
+    const auto fps = prepared.scene.frame_rate.to_double();
+    const int count = take ? TakeFX_GetCount(take) : TrackFX_GetCount(track);
+    for (int index = 0; index < count; ++index) {
+        std::string service;
+        const auto definitions = schema(fx_id(track, take, index), service);
+        if (definitions.empty()) continue;
+        Effect effect;
+        // REAPER preserves a Take FX GUID when splitting/duplicating an item.
+        // Ownership is therefore part of the identity, even within one project.
+        effect.id = (take ? take_text(take, "GUID") : guid(GetTrackGUID(track))) + "|" +
+                    guid(take ? TakeFX_GetFXGUID(take, index) : TrackFX_GetFXGUID(track, index));
+        effect.service = service;
+        effect.enabled = take ? (TakeFX_GetEnabled(take, index) && !TakeFX_GetOffline(take, index))
+                              : (TrackFX_GetEnabled(track, index) && !TrackFX_GetOffline(track, index));
+        for (int parameter = 0; parameter < static_cast<int>(definitions.size()); ++parameter) {
+            const auto definition = definitions[static_cast<std::size_t>(parameter)];
+            double minimum = 0, maximum = 1;
+            const double value = take ? TakeFX_GetParam(take, index, parameter, &minimum, &maximum)
+                                      : TrackFX_GetParam(track, index, parameter, &minimum, &maximum);
+            auto plain = [=](double native) {
+                if (maximum <= minimum) return definition.minimum;
+                return definition.minimum + (native - minimum) / (maximum - minimum) * (definition.maximum - definition.minimum);
+            };
+            effect.parameters[definition.key] = plain(value);
+            TrackEnvelope* envelope = take ? TakeFX_GetEnvelope(take, index, parameter, false)
+                                           : GetFXEnvelope(track, index, parameter, false);
+            if (!envelope || !effect.enabled) continue;
+            char active[32]{};
+            GetSetEnvelopeInfo_String(envelope, "ACTIVE", active, false);
+            if (std::atoi(active) == 0) continue;
+            SampledParameter curve;
+            curve.effect_id = effect.id;
+            curve.parameter_id = definition.key;
+            curve.first_frame = static_cast<std::int64_t>(std::floor(start * fps));
+            const auto last_frame = static_cast<std::int64_t>(std::ceil(end * fps));
+            if (last_frame - curve.first_frame > 2000000)
+                throw std::runtime_error("The automation preparation range exceeds two million frames");
+            const int scaling = GetEnvelopeScalingMode(envelope);
+            for (auto frame = curve.first_frame; frame <= last_frame; ++frame) {
+                const double time = frame_time(frame, prepared.scene.frame_rate).to_double();
+                const double local_time = take ? (time - start) * take_rate : time;
+                double evaluated = value;
+                Envelope_Evaluate(envelope, local_time, 48000, 1, &evaluated, nullptr, nullptr, nullptr);
+                curve.values.push_back(plain(ScaleFromEnvelopeMode(scaling, evaluated)));
+            }
+            prepared.automation.push_back(std::move(curve));
+        }
+        effects.push_back(std::move(effect));
+    }
+    return effects;
+}
+
+std::string source_path(PCM_source* source, double& offset, double& length, bool& reversed) {
+    if (auto* native = native_video_source(source)) source = native;
+    offset = 0; length = source->GetLength(); reversed = false;
+    // A native SECTION owns reverse and section offsets. Keep those distinct
+    // from the take offset, which is applied by capture_project below.
+    if (PCM_Source_GetSectionInfo(source, &offset, &length, &reversed)) {
+        if (source->GetSource()) source = source->GetSource();
+        double nested_offset = 0, nested_length = 0; bool nested_reverse = false;
+        if (PCM_Source_GetSectionInfo(source, &nested_offset, &nested_length, &nested_reverse))
+            throw std::runtime_error("Nested section sources need an explicit source time mapping");
+    }
+    const char* name = source->GetFileName();
+    if (!name || !*name) return {};
+    return name;
+}
+
+void capture_project(ReaProject* project, bool convert = true) {
+    auto prepared = std::make_shared<PreparedProject>();
+    prepared->revision = ++revision;
+    try {
+        prepared->scene.frame_rate = frame_rate(project);
+        char setting[256]{};
+        if (GetProjExtState(project, "ReaMier", "width", setting, sizeof(setting)) > 0)
+            prepared->scene.width = std::stoi(setting);
+        if (GetProjExtState(project, "ReaMier", "height", setting, sizeof(setting)) > 0)
+            prepared->scene.height = std::stoi(setting);
+        if (GetProjExtState(project, "ReaMier", "native_background", setting, sizeof(setting)) > 0)
+            prepared->native_background = std::strcmp(setting, "0") != 0;
+        const double project_end = GetProjectLength(project);
+        bool any_video = false;
+        for (int index = 0; index < CountTracks(project); ++index) {
+            auto* native_track = GetTrack(project, index);
+            const bool is_video = video_track(native_track);
+            if (convert) {
+                for (int j = 0; j < CountTrackMediaItems(native_track); ++j)
+                    convert_item(GetTrackMediaItem(native_track, j), is_video, prepared->scene.frame_rate);
+                if (is_video) { park_native_fx(native_track, nullptr, true); ensure_audio_gate(native_track); }
+            }
+            if (!is_video) continue;
+            any_video = true;
+            VideoTrack track;
+            track.id = guid(GetTrackGUID(native_track));
+            track.enabled = GetMediaTrackInfo_Value(native_track, "B_MUTE") == 0;
+            track.solo = track_text(native_track, "P_EXT:ReaMier.solo") == "1";
+            track.effects = capture_effects(native_track, nullptr, *prepared, 0, project_end);
+            std::map<std::string, std::string> item_states;
+            std::map<std::string, MediaItem*> native_items;
+            std::int64_t order = 0;
+            for (int j = 0; j < CountTrackMediaItems(native_track); ++j) {
+                auto* item = GetTrackMediaItem(native_track, j);
+                auto* take = GetActiveTake(item);
+                if (!take) continue;
+                auto* source = GetMediaItemTake_Source(take);
+                if (!source) continue;
+                Clip clip;
+                clip.id = item_text(item, "GUID");
+                item_states[clip.id] = item_text(item, "P_EXT:ReaMier.visual_state");
+                native_items[clip.id] = item;
+                clip.take_id = take_text(take, "GUID");
+                clip.participant_id = item_text(item, "P_EXT:ReaMier.participant");
+                if (clip.participant_id.empty()) clip.participant_id = clip.id;
+                const double start = GetMediaItemInfo_Value(item, "D_POSITION");
+                const double duration = GetMediaItemInfo_Value(item, "D_LENGTH");
+                if (duration <= 0) continue;
+                const double rate = GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
+                const double take_offset = GetMediaItemTakeInfo_Value(take, "D_STARTOFFS");
+                double section_offset = 0, section_length = 0;
+                bool reversed = false;
+                const auto filename = source_path(source, section_offset, section_length, reversed);
+                if (filename.empty()) throw std::runtime_error("Associate an original video file with this Video item");
+                const auto stored_fps = item_text(item, "P_EXT:ReaMier.normalization_fps");
+                auto result = preparation->request(filename, stored_fps.empty() ? prepared->scene.frame_rate : parse_rational(stored_fps));
+                if (!result.error.empty()) throw std::runtime_error(result.error);
+                clip.source_id = result.asset.id;
+                if (std::none_of(prepared->scene.media.begin(), prepared->scene.media.end(), [&](const MediaAsset& asset) { return asset.id == result.asset.id; }))
+                    prepared->scene.media.push_back(result.asset);
+                clip.range = {Time::from_seconds(start), Time::from_seconds(start + duration)};
+                clip.mapping.timeline_origin = clip.range.start;
+                clip.mapping.source_origin = Time::from_seconds(section_offset + (reversed ? section_length - take_offset : take_offset));
+                if (reversed) clip.mapping.source_origin = clip.mapping.source_origin - Time(1, 1000000000);
+                clip.mapping.rate = Rational::from_seconds(reversed ? -rate : rate);
+                if (GetMediaItemInfo_Value(item, "B_LOOPSRC") != 0 && section_length > 0)
+                    clip.mapping.loop_range = TimeRange{Time::from_seconds(section_offset), Time::from_seconds(section_offset + section_length)};
+                clip.effects = capture_effects(nullptr, take, *prepared, start, start + duration, rate);
+                clip.stack_order = order++;
+                clip.enabled = GetMediaItemInfo_Value(item, "B_MUTE") == 0;
+                clip.opacity = std::clamp(GetMediaItemInfo_Value(item, "D_VOL"), 0.0, 1.0);
+                const double fade_in = GetMediaItemInfo_Value(item, "D_FADEINLEN");
+                const double fade_out = GetMediaItemInfo_Value(item, "D_FADEOUTLEN");
+                if (fade_in > 0) clip.fade_in = TimeRange{clip.range.start, Time::from_seconds(start + fade_in)};
+                if (fade_out > 0) clip.fade_out = TimeRange{Time::from_seconds(start + duration - fade_out), clip.range.end};
+                track.clips.push_back(std::move(clip));
+            }
+            const auto track_state = track_text(native_track, "P_EXT:ReaMier.transitions");
+            const auto reconciled = reconcile_edits(track, item_states, track_state);
+            if (convert) {
+                for (const auto& state : reconciled.item_state)
+                    if (item_states[state.first] != state.second)
+                        set_item_text(native_items.at(state.first), "P_EXT:ReaMier.visual_state", state.second);
+                if (track_state != reconciled.track_state)
+                    set_track_text(native_track, "P_EXT:ReaMier.transitions", reconciled.track_state);
+            }
+            prepared->scene.tracks.push_back(std::move(track));
+        }
+        if (any_video && convert) ensure_master(project);
+        validate_scene(prepared->scene);
+    } catch (const std::exception& error) {
+        prepared->error = error.what();
+        worker->error(project, prepared->error);
+    }
+    worker->publish(project, prepared);
+    observed_changes[project] = GetProjectStateChangeCount(project);
+}
+
+void timer() {
+    if (in_update || !worker || !preparation) return;
+    in_update = true;
+    const auto generation = preparation->generation();
+    std::set<ReaProject*> live;
+    for (int index = 0;; ++index) {
+        auto* project = EnumProjects(index, nullptr, 0);
+        if (!project) break;
+        live.insert(project);
+        const int changed = GetProjectStateChangeCount(project);
+        if (observed_changes.find(project) == observed_changes.end() || observed_changes[project] != changed || generation != preparation_generation)
+            capture_project(project);
+    }
+    for (auto it = observed_changes.begin(); it != observed_changes.end();) {
+        if (!live.count(it->first)) { worker->forget(it->first); it = observed_changes.erase(it); }
+        else ++it;
+    }
+    preparation_generation = generation;
+    in_update = false;
+}
+
+int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV1* response) noexcept {
+    try {
+        if (!worker || !request || !response || request->struct_size < sizeof(*request) || response->struct_size < sizeof(*response))
+            return REAMIER_FRAME_ERROR;
+        const auto snapshot = worker->snapshot(request->project_context);
+        if (!snapshot) return REAMIER_FRAME_NOT_READY;
+        response->flags = snapshot->native_background ? REAMIER_FRAME_NATIVE_BACKGROUND : 0;
+        response->width = static_cast<uint32_t>(snapshot->scene.width);
+        response->height = static_cast<uint32_t>(snapshot->scene.height);
+        response->revision = snapshot->revision;
+        if (!snapshot->error.empty()) throw std::runtime_error(snapshot->error);
+        if (snapshot->scene.tracks.empty()) return REAMIER_FRAME_EMPTY;
+        auto frame = std::make_unique<Frame>(worker->render(request->project_context, request->project_time, request->frame_rate));
+        response->width = static_cast<uint32_t>(frame->width);
+        response->height = static_cast<uint32_t>(frame->height);
+        response->stride_bytes = static_cast<uint32_t>(frame->stride());
+        response->rgba = frame->rgba.data();
+        response->lease = frame.release();
+        return REAMIER_FRAME_OK;
+    } catch (const std::exception& error) {
+        if (worker && request) worker->error(request->project_context, error.what());
+        return REAMIER_FRAME_ERROR;
+    } catch (...) { return REAMIER_FRAME_ERROR; }
+}
+void release_frame(void*, ReaMierFrameV1* frame) noexcept {
+    if (!frame) return;
+    delete static_cast<Frame*>(frame->lease);
+    frame->lease = nullptr; frame->rgba = nullptr;
+}
+void report_error(void*, void* project, uint32_t, const char* message) noexcept {
+    try { if (worker) worker->error(project, message ? message : "Video Bridge failed"); } catch (...) {}
+}
+ReaMierBridgeApiV1 bridge_api{sizeof(ReaMierBridgeApiV1), REAMIER_BRIDGE_ABI_VERSION, nullptr,
+                             acquire_frame, release_frame, report_error};
+const ReaMierBridgeApiV1* get_bridge_api(uint32_t version) noexcept {
+    return version == REAMIER_BRIDGE_ABI_VERSION ? &bridge_api : nullptr;
+}
+
+const char* get_version() { return REAMIER_VERSION; }
+const char* get_last_error(ReaProject* project) {
+    static thread_local std::string error;
+    error = worker ? worker->last_error(project ? project : EnumProjects(-1, nullptr, 0)) : startup_error;
+    return error.c_str();
+}
+bool prepare_project(ReaProject* project) {
+    if (!project) project = EnumProjects(-1, nullptr, 0);
+    try {
+        worker->clear_error(project);
+        capture_project(project);
+        preparation->wait_until_idle();
+        capture_project(project);
+        const auto snapshot = worker->snapshot(project);
+        if (!snapshot || !snapshot->error.empty()) return false;
+        for (const auto& media : snapshot->scene.media)
+            if (media.state != MediaState::ready) return false;
+        worker->clear_error(project);
+        return true;
+    } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
+}
+bool render_frame_file(ReaProject* project, double time, const char* path) {
+    if (!project) project = EnumProjects(-1, nullptr, 0);
+    try {
+        if (!path || !*path) return false;
+        const auto snapshot = worker->snapshot(project);
+        if (!snapshot) return false;
+        const auto frame = worker->render(project, time, snapshot->scene.frame_rate.to_double());
+        std::ofstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(frame.rgba.data()), static_cast<std::streamsize>(frame.rgba.size()));
+        return file.good();
+    } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
+}
+
+enum class Command { create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects };
+struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
+Action actions[] = {
+    {"REAMIER_CREATE_VIDEO_TRACK", "ReaMier: Create Video track", Command::create_video},
+    {"REAMIER_MARK_VIDEO_TRACKS", "ReaMier: Set selected tracks to Video", Command::mark_video},
+    {"REAMIER_MARK_SOUND_TRACKS", "ReaMier: Return selected tracks to Sound", Command::mark_sound},
+    {"REAMIER_REFRESH", "ReaMier: Refresh video", Command::refresh},
+    {"REAMIER_PREPARE_RENDER", "ReaMier: Prepare video and open Render", Command::prepare_render},
+    {"REAMIER_ADD_OPACITY", "ReaMier: Add Opacity to selected items or tracks", Command::opacity},
+    {"REAMIER_ADD_TRANSFORM", "ReaMier: Add Transform to selected items or tracks", Command::transform},
+    {"REAMIER_ADD_BRIGHTNESS", "ReaMier: Add Brightness to selected items or tracks", Command::brightness},
+    {"REAMIER_SHOW_EFFECTS", "ReaMier: Show Effect Controls", Command::effects},
+};
+bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
+    Action* action = nullptr;
+    for (auto& candidate : actions) if (candidate.numeric == command) action = &candidate;
+    if (!action) return false;
+    auto* project = EnumProjects(-1, nullptr, 0);
+    bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::effects;
+    if (undo) { Undo_BeginBlock2(project); PreventUIRefresh(1); }
+    try {
+        if (action->command == Command::create_video) {
+            const int index = CountTracks(project);
+            InsertTrackAtIndex(index, true);
+            auto* track = GetTrack(project, index);
+            set_track_text(track, "P_EXT:ReaMier.kind", "video");
+            set_track_text(track, "P_NAME", "Video");
+        } else if (action->command == Command::mark_video || action->command == Command::mark_sound) {
+            const bool video = action->command == Command::mark_video;
+            for (int i = 0; i < CountSelectedTracks(project); ++i) {
+                auto* track = GetSelectedTrack(project, i);
+                set_track_text(track, "P_EXT:ReaMier.kind", video ? "video" : "sound");
+                if (!video) {
+                    park_native_fx(track, nullptr, false);
+                    for (int fx = TrackFX_GetCount(track) - 1; fx >= 0; --fx)
+                        if (is_plugin(fx_id(track, nullptr, fx), REAMIER_PLUGIN_AUDIO_GATE)) TrackFX_Delete(track, fx);
+                }
+            }
+        } else if (action->command == Command::prepare_render) {
+            if (!prepare_project(project)) throw std::runtime_error(get_last_error(project));
+            Main_OnCommandEx(40015, 0, project);
+        } else if (action->command == Command::effects) {
+            if (CountSelectedMediaItems(project) > 0) {
+                if (auto* take = GetActiveTake(GetSelectedMediaItem(project, 0))) TakeFX_Show(take, 0, 1);
+            } else if (CountSelectedTracks(project) > 0) TrackFX_Show(GetSelectedTrack(project, 0), 0, 1);
+        } else if (action->command == Command::opacity || action->command == Command::transform || action->command == Command::brightness) {
+            const char* plugin = action->command == Command::opacity ? REAMIER_PLUGIN_OPACITY : action->command == Command::transform ? REAMIER_PLUGIN_TRANSFORM : REAMIER_PLUGIN_BRIGHTNESS;
+            const char* name = action->command == Command::opacity ? "JS: ReaMier Opacity" : action->command == Command::transform ? "JS: ReaMier Transform" : "JS: ReaMier Brightness";
+            if (CountSelectedMediaItems(project) > 0) {
+                for (int i = 0; i < CountSelectedMediaItems(project); ++i) {
+                    auto* item = GetSelectedMediaItem(project, i);
+                    if (!video_track(GetMediaItemTrack(item))) continue;
+                    if (auto* take = GetActiveTake(item)) {
+                        int fx = TakeFX_AddByName(take, plugin, -1);
+                        if (fx < 0) fx = TakeFX_AddByName(take, name, -1);
+                        if (fx < 0) throw std::runtime_error(std::string("ReaMier effect unavailable: ") + name);
+                    }
+                }
+            } else {
+                for (int i = 0; i < CountSelectedTracks(project); ++i) {
+                    auto* track = GetSelectedTrack(project, i);
+                    if (video_track(track)) add_track_fx(track, plugin, name);
+                }
+            }
+        }
+        if (action->command != Command::prepare_render) capture_project(project);
+    } catch (const std::exception& error) {
+        worker->error(project, error.what());
+        ShowMessageBox(error.what(), "ReaMier", 0);
+    }
+    if (undo) { PreventUIRefresh(-1); Undo_EndBlock2(project, action->label, UNDO_STATE_ALL); }
+    TrackList_AdjustWindows(false); UpdateArrange();
+    return true;
+}
+
+void* version_vararg(void**, int) { return const_cast<char*>(get_version()); }
+void* error_vararg(void** args, int count) { return const_cast<char*>(get_last_error(count ? static_cast<ReaProject*>(args[0]) : nullptr)); }
+void* prepare_vararg(void** args, int count) { return reinterpret_cast<void*>(static_cast<intptr_t>(prepare_project(count ? static_cast<ReaProject*>(args[0]) : nullptr))); }
+void* render_vararg(void** args, int count) {
+    if (count != 3 || !args[1]) return nullptr;
+    return reinterpret_cast<void*>(static_cast<intptr_t>(render_frame_file(static_cast<ReaProject*>(args[0]), *static_cast<double*>(args[1]), static_cast<const char*>(args[2]))));
+}
+struct ApiRegistration { const char* name; void* pointer; void* wrapper; const char* definition; };
+ApiRegistration apis[] = {
+    {"ReaMier_GetVersion", reinterpret_cast<void*>(get_version), reinterpret_cast<void*>(version_vararg), "const char*\0\0\0ReaMier version."},
+    {"ReaMier_GetLastError", reinterpret_cast<void*>(get_last_error), reinterpret_cast<void*>(error_vararg), "const char*\0ReaProject*\0project\0Latest ReaMier preparation or video error."},
+    {"ReaMier_PrepareProject", reinterpret_cast<void*>(prepare_project), reinterpret_cast<void*>(prepare_vararg), "bool\0ReaProject*\0project\0Prepare media and video-time envelope samples. Main thread only."},
+    {"ReaMier_RenderFrame", reinterpret_cast<void*>(render_frame_file), reinterpret_cast<void*>(render_vararg), "bool\0ReaProject*,double,const char*\0project,time,path\0Write one prepared premultiplied RGBA frame. Main thread only."},
+};
+void register_apis(bool add) {
+    for (auto& api : apis) {
+        const std::string prefix = add ? "" : "-";
+        reaper_host->Register((prefix + "API_" + api.name).c_str(), api.pointer);
+        reaper_host->Register((prefix + "APIvararg_" + api.name).c_str(), api.wrapper);
+        reaper_host->Register((prefix + "APIdef_" + api.name).c_str(), const_cast<char*>(api.definition));
+    }
+}
+std::string environment_or(const char* name, const char* fallback) {
+    const char* value = std::getenv(name);
+    return value && *value ? value : fallback;
+}
+} // namespace
+
+extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_HINSTANCE, reaper_plugin_info_t* info) {
+    if (!info) {
+        if (reaper_host) {
+            reaper_host->Register("-timer", reinterpret_cast<void*>(timer));
+            reaper_host->Register("-hookcommand2", reinterpret_cast<void*>(on_action));
+            reaper_host->Register("-API_ReaMier_GetBridgeApi", reinterpret_cast<void*>(get_bridge_api));
+            register_apis(false);
+            for (auto& action : actions) reaper_host->Register("-gaccel", &action.accelerator);
+            unregister_video_source(reaper_host);
+        }
+        preparation.reset(); worker.reset(); reaper_host = nullptr;
+        return 0;
+    }
+    if (info->caller_version != REAPER_PLUGIN_VERSION || !info->GetFunc || REAPERAPI_LoadAPI(info->GetFunc)) return 0;
+    reaper_host = info;
+    try {
+        const auto resource = std::filesystem::u8path(GetResourcePath());
+        const auto script = resource / "UserPlugins" / "ReaMier" / "normalize_media.py";
+        const auto cache = resource / "ReaMier" / "media";
+        worker = std::make_unique<RenderWorker>();
+#ifdef _WIN32
+        const char* default_python = "python";
+#else
+        const char* default_python = "python3";
+#endif
+        preparation = std::make_unique<MediaPreparation>(script.u8string(), cache.u8string(),
+            environment_or("REAMIER_PYTHON", default_python), environment_or("REAMIER_FFMPEG", "ffmpeg"), environment_or("REAMIER_FFPROBE", "ffprobe"));
+        if (!register_video_source(reaper_host)) throw std::runtime_error("Cannot register Video media source");
+        reaper_host->Register("API_ReaMier_GetBridgeApi", reinterpret_cast<void*>(get_bridge_api));
+        register_apis(true);
+        for (auto& action : actions) {
+            action.numeric = reaper_host->Register("command_id", const_cast<char*>(action.id));
+            action.accelerator.accel.cmd = static_cast<WORD>(action.numeric);
+            action.accelerator.desc = action.label;
+            reaper_host->Register("gaccel", &action.accelerator);
+        }
+        reaper_host->Register("hookcommand2", reinterpret_cast<void*>(on_action));
+        reaper_host->Register("timer", reinterpret_cast<void*>(timer));
+        return 1;
+    } catch (const std::exception& error) {
+        startup_error = error.what();
+        ShowConsoleMsg(("ReaMier load failed: " + startup_error + "\n").c_str());
+        preparation.reset(); worker.reset(); reaper_host = nullptr;
+        return 0;
+    }
+}

@@ -1,0 +1,188 @@
+# SPDX-License-Identifier: Unlicense
+# Build the pinned MSVC x64 MLT/FFmpeg development and runtime prefix.
+# Run from an x64 VS 2022 developer environment with CMake, Ninja, Git and pwsh.
+# The source-level recipe is verified; a successful native Windows CI run is the
+# acceptance gate. It does not use MinGW DLLs or depend on a system FFmpeg install.
+[CmdletBinding()]
+param(
+    [string]$BuildRoot = (Join-Path $PSScriptRoot '../.deps/windows'),
+    [string]$InstallRoot = '',
+    [ValidateRange(1, 64)][int]$Jobs = 4
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows) { throw 'This dependency build requires native Windows x64.' }
+
+$MltRevision = '11e84ecf42e1a7bc885953afa58ba35d228a76ad' # MLT 7.42.0
+$VcpkgRevision = '3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6'
+$Triplet = 'reamier-x64-windows'
+$Configuration = 'RelWithDebInfo'
+$ProjectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$BuildRoot = [IO.Path]::GetFullPath($BuildRoot)
+if ($BuildRoot -match '\s') { throw 'FFmpeg vcpkg builds require a build path without whitespace.' }
+if (-not $InstallRoot) { $InstallRoot = Join-Path $BuildRoot 'mlt-runtime' }
+$InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
+if ($InstallRoot -match '[\r\n]') { throw 'Install path cannot contain a newline.' }
+foreach ($Tool in @('git', 'cmake', 'ninja', 'cl.exe')) { $null = Get-Command $Tool -ErrorAction Stop }
+if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
+    throw 'Activate the VS 2022 x64 developer environment before running this script.'
+}
+
+function Invoke-Checked {
+    param([string]$Program, [string[]]$Arguments)
+    & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Program exited with code $LASTEXITCODE" }
+}
+
+function Read-Command {
+    param([string]$Program, [string[]]$Arguments)
+    $Lines = & $Program @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "$Program exited with code ${LASTEXITCODE}: $Lines" }
+    return ($Lines | ForEach-Object { "$_" }) -join "`n"
+}
+
+function Get-PinnedSource {
+    param([string]$Directory, [string]$Repository, [string]$Revision)
+    if (-not (Test-Path (Join-Path $Directory '.git'))) {
+        New-Item -ItemType Directory -Force -Path $Directory | Out-Null
+        Invoke-Checked 'git' @('init', $Directory)
+        Invoke-Checked 'git' @('-C', $Directory, 'remote', 'add', 'origin', $Repository)
+    }
+    $Remote = Read-Command 'git' @('-C', $Directory, 'remote', 'get-url', 'origin')
+    if ($Remote.Trim() -ne $Repository) { throw "Unexpected source remote in $Directory" }
+    $Dirty = Read-Command 'git' @('-C', $Directory, 'status', '--porcelain', '--untracked-files=no')
+    if ($Dirty.Trim()) { throw "Refusing to overwrite modified dependency sources in $Directory" }
+    Invoke-Checked 'git' @('-C', $Directory, 'fetch', '--depth', '1', 'origin', $Revision)
+    Invoke-Checked 'git' @('-C', $Directory, 'checkout', '--detach', $Revision)
+    $Actual = Read-Command 'git' @('-C', $Directory, 'rev-parse', 'HEAD')
+    if ($Actual.Trim() -ne $Revision) { throw "Source revision mismatch in $Directory" }
+}
+
+New-Item -ItemType Directory -Force -Path $BuildRoot, $InstallRoot | Out-Null
+$VcpkgSource = Join-Path $BuildRoot 'vcpkg'
+$MltSource = Join-Path $BuildRoot 'mlt'
+$Installed = Join-Path $BuildRoot 'vcpkg_installed'
+$MltBuild = Join-Path $BuildRoot 'mlt-build'
+$ManifestRoot = Join-Path $ProjectRoot 'cmake/mlt-runtime'
+$OverlayTriplets = Join-Path $ManifestRoot 'triplets'
+$Manifest = Get-Content -Raw (Join-Path $ManifestRoot 'vcpkg.json') | ConvertFrom-Json
+if ($Manifest.'builtin-baseline' -ne $VcpkgRevision) { throw 'The script and vcpkg manifest pins disagree.' }
+Get-PinnedSource $VcpkgSource 'https://github.com/microsoft/vcpkg.git' $VcpkgRevision
+Get-PinnedSource $MltSource 'https://github.com/mltframework/mlt.git' $MltRevision
+$env:VCPKG_ROOT = $VcpkgSource
+
+Invoke-Checked (Join-Path $VcpkgSource 'bootstrap-vcpkg.bat') @('-disableMetrics')
+$Vcpkg = Join-Path $VcpkgSource 'vcpkg.exe'
+$BinaryCache = Join-Path $BuildRoot 'binary-cache'
+New-Item -ItemType Directory -Force -Path $BinaryCache | Out-Null
+if (-not $env:VCPKG_BINARY_SOURCES) { $env:VCPKG_BINARY_SOURCES = "clear;files,$BinaryCache,readwrite" }
+Invoke-Checked $Vcpkg @(
+    'install', "--x-manifest-root=$ManifestRoot", "--x-install-root=$Installed",
+    "--triplet=$Triplet", '--host-triplet=x64-windows', "--overlay-triplets=$OverlayTriplets", '--clean-after-build'
+)
+$DependencyPrefix = Join-Path $Installed $Triplet
+$Pkgconf = Join-Path $Installed 'x64-windows/tools/pkgconf/pkgconf.exe'
+if (-not (Test-Path $Pkgconf)) { throw 'The pinned host pkgconf executable was not installed.' }
+
+$Options = @(
+    '-S', $MltSource, '-B', $MltBuild, '-G', 'Ninja',
+    "-DCMAKE_TOOLCHAIN_FILE=$VcpkgSource/scripts/buildsystems/vcpkg.cmake",
+    '-DVCPKG_MANIFEST_MODE=OFF', "-DVCPKG_INSTALLED_DIR=$Installed",
+    "-DVCPKG_TARGET_TRIPLET=$Triplet", "-DVCPKG_OVERLAY_TRIPLETS=$OverlayTriplets",
+    "-DCMAKE_BUILD_TYPE=$Configuration", "-DCMAKE_INSTALL_PREFIX=$InstallRoot",
+    '-DCMAKE_C_COMPILER=cl', '-DCMAKE_CXX_COMPILER=cl', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL',
+    # MLT's public Windows headers need pthread.h even in the melt diagnostic
+    # target, whose private MLT dependency does not propagate that include path.
+    "-DCMAKE_C_FLAGS=/I$DependencyPrefix/include", "-DCMAKE_CXX_FLAGS=/I$DependencyPrefix/include",
+    "-DPKG_CONFIG_EXECUTABLE=$Pkgconf", '-DWINDOWS_DEPLOY=OFF',
+    '-DGPL=OFF', '-DGPL3=OFF', '-DBUILD_TESTING=OFF', '-DBUILD_DOCS=OFF', '-DCLANG_FORMAT=OFF',
+    '-DMOD_AVFORMAT=ON', '-DUSE_AVDEVICE=OFF', '-DUSE_LADSPA=OFF', '-DUSE_LV2=OFF', '-DUSE_VST2=OFF'
+)
+foreach ($Module in @(
+    'DECKLINK', 'FREI0R', 'GDK', 'GLAXNIMATE_QT6', 'JACKRACK', 'KDENLIVE', 'MOVIT', 'NDI',
+    'NORMALIZE', 'OLDFILM', 'OPENCV', 'OPENFX', 'PLACEBO', 'PLUS', 'PLUSGPL', 'QT6', 'RESAMPLE',
+    'RTAUDIO', 'RUBBERBAND', 'RNNOISE', 'SDL1', 'SDL2', 'SOX', 'SPATIALAUDIO', 'VIDSTAB', 'VORBIS', 'XINE', 'XML'
+)) { $Options += "-DMOD_$Module=OFF" }
+foreach ($Binding in @('CSHARP', 'JAVA', 'LUA', 'NODEJS', 'PERL', 'PHP', 'PYTHON', 'RUBY', 'TCL')) {
+    $Options += "-DSWIG_$Binding=OFF"
+}
+Invoke-Checked 'cmake' $Options
+Invoke-Checked 'cmake' @('--build', $MltBuild, '--config', $Configuration, '--parallel', "$Jobs")
+Invoke-Checked 'cmake' @('--install', $MltBuild, '--config', $Configuration)
+
+$RuntimeBin = Join-Path $InstallRoot 'bin'
+New-Item -ItemType Directory -Force -Path $RuntimeBin | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $DependencyPrefix 'bin') -Filter '*.dll' -File |
+    Copy-Item -Destination $RuntimeBin -Force
+foreach ($Tool in @('ffmpeg.exe', 'ffprobe.exe')) {
+    Copy-Item -LiteralPath (Join-Path $DependencyPrefix "tools/ffmpeg/$Tool") -Destination $RuntimeBin -Force
+}
+# MLT public Windows headers include pthread.h. Keep these dependency headers
+# in this SDK prefix; the application target adds both include roots.
+Copy-Item -Path (Join-Path $DependencyPrefix 'include/*') -Destination (Join-Path $InstallRoot 'include') -Recurse -Force
+
+$Licenses = Join-Path $InstallRoot 'licenses'
+New-Item -ItemType Directory -Force -Path $Licenses | Out-Null
+Copy-Item -LiteralPath (Join-Path $MltSource 'COPYING') -Destination (Join-Path $Licenses 'mlt-LGPL.txt') -Force
+foreach ($Port in (Get-ChildItem -LiteralPath (Join-Path $DependencyPrefix 'share') -Directory)) {
+    $Copyright = Join-Path $Port.FullName 'copyright'
+    if (Test-Path $Copyright) { Copy-Item -LiteralPath $Copyright -Destination (Join-Path $Licenses "$($Port.Name).txt") -Force }
+}
+
+$env:PATH = "$RuntimeBin;$env:PATH"
+$env:MLT_REPOSITORY = Join-Path $InstallRoot 'lib/mlt'
+$env:MLT_DATA = Join-Path $InstallRoot 'share/mlt'
+$env:MLT_ROOT = $InstallRoot
+$env:MLT_DEPENDENCY_INCLUDE_DIR = Join-Path $InstallRoot 'include'
+foreach ($Required in @('bin/mlt-7.dll', 'lib/mlt-7.lib', 'include/mlt-7/framework/mlt_export.h', 'lib/mlt/mltavformat.dll')) {
+    if (-not (Test-Path (Join-Path $InstallRoot $Required))) { throw "Expected MSVC MLT artifact is missing: $Required" }
+}
+$Ffmpeg = Join-Path $RuntimeBin 'ffmpeg.exe'
+$BuildConf = Read-Command $Ffmpeg @('-hide_banner', '-buildconf')
+if ($BuildConf -match '--enable-(gpl|nonfree|version3)\b') { throw 'Unexpected FFmpeg license-altering feature in the minimal build.' }
+$Encoders = Read-Command $Ffmpeg @('-hide_banner', '-encoders')
+if ($Encoders -notmatch '\bffv1\b' -or $Encoders -notmatch '\bpng\b') { throw 'Required FFV1/PNG fixture encoders are absent.' }
+$Producers = Read-Command (Join-Path $RuntimeBin 'melt.exe') @('-query', 'producers')
+if ($Producers -notmatch '\bavformat\b') { throw 'The installed MLT avformat module could not load.' }
+# melt itself is GPL even when MLT's optional GPL modules are disabled. Keep the
+# build diagnostic outside the application runtime prefix and preserve its license.
+$Diagnostics = Join-Path $BuildRoot 'diagnostics'
+New-Item -ItemType Directory -Force -Path $Diagnostics | Out-Null
+Move-Item -LiteralPath (Join-Path $RuntimeBin 'melt.exe') -Destination (Join-Path $Diagnostics 'melt.exe') -Force
+Copy-Item -LiteralPath (Join-Path $MltSource 'GPL') -Destination (Join-Path $Diagnostics 'melt-GPL.txt') -Force
+
+$Files = Get-ChildItem -LiteralPath $RuntimeBin -File |
+    Where-Object { $_.Extension -in @('.dll', '.exe') } |
+    ForEach-Object { @{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } }
+$BuildRecord = [ordered]@{
+    schema_version = 1
+    architecture = 'x64'
+    compiler = 'MSVC v143'
+    compiler_file_version = (Get-Item (Get-Command 'cl.exe').Source).VersionInfo.FileVersion
+    mlt_revision = $MltRevision
+    mlt_version = '7.42.0'
+    mlt_modules = @('core', 'avformat')
+    mlt_gpl = $false
+    vcpkg_revision = $VcpkgRevision
+    vcpkg_tool_version = Read-Command $Vcpkg @('--version')
+    triplet = $Triplet
+    crt = 'dynamic /MD'
+    ffmpeg_version = Read-Command $Ffmpeg @('-version')
+    ffmpeg_build_configuration = $BuildConf
+    cmake_version = Read-Command 'cmake' @('--version')
+    ninja_version = Read-Command 'ninja' @('--version')
+    mlt_configure_argv = $Options
+    runtime_files = @($Files)
+    upstream_mlt = "https://github.com/mltframework/mlt/tree/$MltRevision"
+    upstream_vcpkg = "https://github.com/microsoft/vcpkg/tree/$VcpkgRevision"
+}
+$BuildRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $InstallRoot 'dependency-manifest.json') -Encoding utf8
+if ($env:GITHUB_ENV) {
+    foreach ($Name in @('MLT_ROOT', 'MLT_REPOSITORY', 'MLT_DATA', 'MLT_DEPENDENCY_INCLUDE_DIR')) {
+        $Value = [Environment]::GetEnvironmentVariable($Name)
+        Add-Content -LiteralPath $env:GITHUB_ENV -Value "$Name=$Value" -Encoding utf8
+    }
+    Add-Content -LiteralPath $env:GITHUB_PATH -Value $RuntimeBin -Encoding utf8
+}
+Write-Host "MSVC MLT runtime is ready at $InstallRoot"

@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+# This is free and unencumbered software released into the public domain.
+
+from fractions import Fraction
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+MODULE_PATH = Path(__file__).resolve().parents[2] / "tools" / "normalize_media.py"
+SPEC = importlib.util.spec_from_file_location("normalize_media", MODULE_PATH)
+normalizer = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(normalizer)
+
+COLORS = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (255, 0, 255), (0, 255, 255)]
+
+
+def run(*argv, cwd=None):
+    return subprocess.run(argv, cwd=cwd, check=True, capture_output=True, timeout=60).stdout
+
+
+def decode(path):
+    return run("ffmpeg", "-v", "error", "-i", str(path), "-fps_mode", "passthrough",
+               "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg and ffprobe required")
+class NormalizationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="reamier-normalize-")
+        self.root = Path(self.temp.name)
+        self.cache = self.root / "prepared"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def vfr_fixture(self):
+        durations = ["0.04", "0.28", "0.08", "0.36", "0.20", "0.04"]
+        lines = ["ffconcat version 1.0"]
+        for index, (color, duration) in enumerate(zip(COLORS, durations)):
+            (self.root / f"{index}.ppm").write_bytes(b"P6\n16 16\n255\n" + bytes(color) * 256)
+            lines += [f"file '{index}.ppm'", f"duration {duration}"]
+        (self.root / "input.ffconcat").write_text("\n".join(lines) + "\n", encoding="ascii")
+        source = self.root / "source ; spaces.mov"
+        run("ffmpeg", "-v", "error", "-f", "concat", "-i", "input.ffconcat",
+            "-fps_mode", "vfr", "-c:v", "png", "-pix_fmt", "rgb24", str(source), cwd=self.root)
+        return source
+
+    def rgba_fixture(self, rate="4", name="alpha.mkv"):
+        pixels = bytes(channel for i in range(256) for channel in (200, 80, 20, i))
+        raw = self.root / "alpha.rgba"
+        raw.write_bytes(pixels)
+        source = self.root / name
+        run("ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgba",
+            "-video_size", "16x16", "-framerate", rate, "-i", str(raw),
+            "-c:v", "ffv1", "-pix_fmt", "bgra", str(source))
+        return source, pixels
+
+    def test_vfr_hold_and_atomic_idempotent_output(self):
+        source = self.vfr_fixture()
+        before = hashlib.sha256(source.read_bytes()).hexdigest()
+        path = normalizer.normalize(source, self.cache, "25/1")
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        frames = decode(path.parent / manifest["output_file"])
+        expected = [0] + [1] * 7 + [2] * 2 + [3] * 9 + [4] * 5 + [5]
+        self.assertEqual(len(frames), 25 * 16 * 16 * 4)
+        self.assertEqual(frames, b"".join(bytes((*COLORS[i], 255)) * 256 for i in expected))
+        self.assertEqual(manifest["status"], "ready")
+        self.assertEqual(manifest["original_timing"]["logical_duration_seconds"], "1/1")
+        self.assertEqual(manifest["normalized_frame_count"], 25)
+        self.assertEqual(manifest["original_timing"]["input_frame_count"], 6)
+        self.assertEqual(normalizer.normalize(source, self.cache, "25"), path)
+        self.assertEqual(before, hashlib.sha256(source.read_bytes()).hexdigest())
+        self.assertFalse(list(self.cache.glob(".*.incomplete-*")))
+
+    def test_alpha_is_preserved_and_padding_is_not_logical_duration(self):
+        source, pixels = self.rgba_fixture()
+        path = normalizer.normalize(source, self.cache, "25")
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(decode(path.parent / "media.mkv"), pixels * 7)
+        self.assertEqual(manifest["original_timing"]["logical_duration_seconds"], "1/4")
+        self.assertEqual(manifest["stored_duration_seconds"], "7/25")
+        self.assertEqual(manifest["alpha_mode"], "straight")
+
+    def test_video_pts_offset_relative_to_original_audio_epoch(self):
+        raw = self.root / "six.rgba"
+        raw.write_bytes(b"".join(bytes((*color, 255)) * 256 for color in COLORS))
+        silence = self.root / "silence.s16le"
+        silence.write_bytes(bytes(48000 * 2))
+        source = self.root / "offset.mkv"
+        run("ffmpeg", "-v", "error", "-itsoffset", "0.32", "-f", "rawvideo",
+            "-pixel_format", "rgba", "-video_size", "16x16", "-framerate", "25", "-i", str(raw),
+            "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", str(silence), "-map", "0:v", "-map", "1:a",
+            "-t", "1", "-c:v", "ffv1", "-pix_fmt", "bgra", "-c:a", "pcm_s16le", str(source))
+        original = source.read_bytes()
+        path = normalizer.normalize(source, self.cache, "25")
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        timing = manifest["original_timing"]
+        self.assertEqual(Fraction(timing["container_epoch_seconds"]), 0)
+        self.assertEqual(Fraction(timing["normalization_start_seconds"]), Fraction(8, 25))
+        self.assertEqual(Fraction(timing["logical_duration_seconds"]), Fraction(6, 25))
+        self.assertEqual(decode(path.parent / "media.mkv"), raw.read_bytes())
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_unsupported_input_leaves_failed_job_without_ready_asset(self):
+        source, _ = self.rgba_fixture()
+        ten_bit = self.root / "ten-bit.mkv"
+        run("ffmpeg", "-v", "error", "-i", str(source), "-pix_fmt", "yuv444p10le", "-c:v", "ffv1", str(ten_bit))
+        with self.assertRaisesRegex(normalizer.NormalizationError, "8-bit"):
+            normalizer.normalize(ten_bit, self.cache)
+        jobs = list(self.cache.glob(".*.incomplete-*/job.json"))
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(json.loads(jobs[0].read_text())["status"], "failed")
+        self.assertEqual(list(self.cache.glob("*/manifest.json")), [])
+
+    def test_cache_corruption_is_reported_without_replacing_source(self):
+        source, _ = self.rgba_fixture()
+        path = normalizer.normalize(source, self.cache)
+        with (path.parent / "media.mkv").open("ab") as stream:
+            stream.write(b"unexpected modification")
+        with self.assertRaisesRegex(normalizer.NormalizationError, "integrity"):
+            normalizer.normalize(source, self.cache)
+
+
+if __name__ == "__main__":
+    unittest.main()

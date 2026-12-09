@@ -1,0 +1,12 @@
+/build*/
+/.deps/
+/.cache/
+/out/
+/.yomiyasu-check/
+*.user
+*.swp
+__pycache__/
+*.py[cod]
+*.reapeaks
+*.RPP-bak
+

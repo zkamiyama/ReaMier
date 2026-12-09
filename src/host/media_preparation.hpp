@@ -1,0 +1,57 @@
+#pragma once
+// SPDX-License-Identifier: Unlicense
+
+#include "reamier/model.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace reamier::host {
+
+struct PreparationResult {
+    MediaAsset asset;
+    std::string original_path;
+    std::string original_content_hash;
+    std::string manifest_path;
+    std::string error;
+    Time original_common_epoch;
+    Time original_first_presentation;
+    std::int64_t original_first_pts = 0;
+    Rational original_time_base{1};
+};
+
+// Nonblocking, single-worker Video preparation. The worker never calls REAPER.
+// Sound keeps original_path. Prepared files and these derived states are not RPP
+// authority. A repeated request returns the existing state; failures do not
+// retry automatically. Call retry after an explicit user retry or source change.
+class MediaPreparation {
+public:
+    MediaPreparation(std::string script, std::string cache_root,
+                     std::string python = "python3", std::string ffmpeg = "ffmpeg",
+                     std::string ffprobe = "ffprobe",
+                     std::chrono::seconds timeout = std::chrono::seconds(3600));
+    ~MediaPreparation();
+    MediaPreparation(const MediaPreparation&) = delete;
+    MediaPreparation& operator=(const MediaPreparation&) = delete;
+
+    PreparationResult request(const std::string& original_path, Rational stored_fps,
+                              int video_ordinal = 0);
+    std::optional<PreparationResult> query(const std::string& original_path, Rational stored_fps,
+                                         int video_ordinal = 0) const;
+    PreparationResult retry(const std::string& original_path, Rational stored_fps,
+                            int video_ordinal = 0);
+    std::uint64_t generation() const noexcept;
+
+    // Only for explicit blocking preparation/actions/tests. Normal host capture
+    // uses request/query and observes generation; it does not wait on the worker.
+    void wait_until_idle();
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace reamier::host

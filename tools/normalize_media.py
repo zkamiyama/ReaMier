@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Prepare an immutable, video-only CFR derivative of a local SDR source.
+
+The original is never replaced. A completed content-addressed directory contains
+media.mkv and manifest.json; an interrupted/failed job stays in an .incomplete
+directory and cannot be mistaken for a ready asset. Sound continues using the
+original file. This initial implementation accepts progressive, square-pixel,
+8-bit SDR sources and stores FFV1 BGRA so alpha is retained.
+
+This is free and unencumbered software released into the public domain.
+"""
+
+from __future__ import annotations
+
+import argparse
+import errno
+from fractions import Fraction
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+PIPELINE_VERSION = "reamier-cfr-bgra-v1"
+PIXEL_FORMATS = {
+    "rgb24", "bgr24", "rgba", "bgra", "argb", "abgr", "rgb0", "bgr0",
+    "0rgb", "0bgr", "gbrp", "gbrap", "gray", "ya8", "pal8",
+    "yuv420p", "yuv422p", "yuv444p", "yuv440p", "yuv411p", "yuv410p",
+    "yuvj420p", "yuvj422p", "yuvj444p", "yuvj440p", "nv12", "nv21",
+    "yuyv422", "uyvy422", "yuva420p", "yuva422p", "yuva444p",
+}
+
+
+class NormalizationError(RuntimeError):
+    pass
+
+
+def _run(argv: list[str]) -> bytes:
+    try:
+        return subprocess.run(argv, check=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE).stdout
+    except FileNotFoundError as exc:
+        raise NormalizationError(f"Executable not found: {argv[0]}") from exc
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.decode("utf-8", errors="replace")[-8192:]
+        raise NormalizationError(f"{argv[0]} exited {exc.returncode}: {detail}") from exc
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _json_bytes(value: Any) -> bytes:
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+
+
+def _atomic_json(path: Path, value: Any) -> None:
+    temp = path.with_name(path.name + ".tmp")
+    with temp.open("wb") as stream:
+        stream.write(_json_bytes(value))
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp, path)
+
+
+def _ratio(value: Fraction) -> str:
+    return f"{value.numerator}/{value.denominator}"
+
+
+def _fraction(value: Any, label: str) -> Fraction:
+    try:
+        return Fraction(str(value))
+    except (ValueError, ZeroDivisionError) as exc:
+        raise NormalizationError(f"Missing or invalid {label}: {value!r}") from exc
+
+
+def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
+    data = json.loads(_run([
+        ffprobe, "-v", "error", "-select_streams", f"v:{video_stream}",
+        "-show_streams", "-show_format", "-show_frames",
+        "-show_entries", "frame=pts,best_effort_timestamp,duration,pkt_duration,interlaced_frame",
+        "-of", "json", str(path),
+    ]))
+    streams = data.get("streams", [])
+    if len(streams) != 1:
+        raise NormalizationError("The selected video stream does not exist")
+    stream = streams[0]
+    if stream.get("pix_fmt") not in PIXEL_FORMATS:
+        raise NormalizationError("Only supported 8-bit SDR pixel formats can be normalized")
+    declared_alpha = str(stream.get("tags", {}).get("alpha_mode", "0")) == "1"
+    alpha_formats = {"rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "pal8", "yuva420p", "yuva422p", "yuva444p"}
+    if declared_alpha and stream.get("pix_fmt") not in alpha_formats:
+        raise NormalizationError("The selected decoder does not expose the stream's declared alpha channel")
+    if stream.get("color_primaries", "unknown") not in ("unknown", "bt709"):
+        raise NormalizationError("Wide-gamut/unsupported color primaries require an explicit color pipeline")
+    if stream.get("color_transfer", "unknown") not in ("unknown", "bt709", "iec61966-2-1", "smpte170m"):
+        raise NormalizationError("HDR/unsupported transfer characteristics are not supported")
+    if stream.get("sample_aspect_ratio", "1:1") not in ("1:1", "0:1", "N/A"):
+        raise NormalizationError("Non-square pixels require explicit preparation support")
+    if stream.get("field_order", "unknown") not in ("unknown", "progressive"):
+        raise NormalizationError("Interlaced video requires explicit deinterlacing support")
+    if any(abs(float(item.get("rotation", 0))) > 0.00001 for item in stream.get("side_data_list", [])):
+        raise NormalizationError("Rotated video requires explicit orientation preparation support")
+    frames = data.get("frames", [])
+    if not frames:
+        raise NormalizationError("The selected video stream has no decoded frames")
+    if any(frame.get("interlaced_frame", 0) for frame in frames):
+        raise NormalizationError("Interlaced frames are not supported")
+    base = _fraction(stream.get("time_base"), "video time_base")
+    pts = []
+    for frame in frames:
+        timestamp = frame.get("pts", frame.get("best_effort_timestamp"))
+        if timestamp is None:
+            raise NormalizationError("A decoded frame lacks a usable presentation timestamp")
+        pts.append(int(timestamp))
+    if any(a >= b for a, b in zip(pts, pts[1:])):
+        raise NormalizationError("Video presentation timestamps must be strictly increasing")
+    first = pts[0] * base
+    last = pts[-1] * base
+    duration_ticks = frames[-1].get("duration", frames[-1].get("pkt_duration"))
+    if duration_ticks is not None and int(duration_ticks) > 0:
+        end = last + int(duration_ticks) * base
+        duration_method = "last_frame_pts_plus_duration"
+    elif stream.get("duration_ts") is not None:
+        start_ticks = int(stream.get("start_pts", pts[0]))
+        end = (start_ticks + int(stream["duration_ts"])) * base
+        duration_method = "stream_start_plus_duration"
+    else:
+        raise NormalizationError("Cannot determine the logical end without guessing the final frame duration")
+    if end <= last:
+        raise NormalizationError("Logical media end does not follow the final frame")
+    format_start = data.get("format", {}).get("start_time")
+    epoch = _fraction(format_start, "container start time") if format_start is not None else Fraction(0)
+    duration = end - first
+    normalization_start = first - epoch
+    return {
+        "stream": stream,
+        "original_timing": {
+            "time_base": _ratio(base), "first_pts": pts[0], "last_pts": pts[-1],
+            "container_epoch_seconds": _ratio(epoch),
+            "container_epoch_rule": "format_start_time" if format_start is not None else "zero_no_format_start_time",
+            "first_presentation_seconds": _ratio(first),
+            "normalization_start_seconds": _ratio(normalization_start),
+            "logical_duration_seconds": _ratio(duration),
+            "logical_original_start_seconds": _ratio(normalization_start),
+            "logical_original_end_seconds": _ratio(end - epoch),
+            "duration_method": duration_method,
+            "input_frame_count": len(pts),
+            "avg_frame_rate": stream.get("avg_frame_rate"),
+            "r_frame_rate": stream.get("r_frame_rate"),
+        },
+    }
+
+
+def _read_ready(directory: Path, key: str) -> dict[str, Any]:
+    try:
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        if (manifest.get("status") != "ready" or manifest.get("cache_key") != key
+                or _sha256(directory / "media.mkv") != manifest.get("output_sha256")):
+            raise NormalizationError("Existing derivative failed integrity verification")
+        return manifest
+    except (OSError, ValueError) as exc:
+        raise NormalizationError(f"Existing derivative is incomplete/corrupt: {directory}") from exc
+
+
+def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str = "25/1",
+              video_stream: int = 0, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe") -> Path:
+    source = Path(source).resolve(strict=True)
+    if not source.is_file():
+        raise NormalizationError("Source must be a regular local file")
+    fps = _fraction(fps, "normalization frame rate")
+    if fps <= 0 or fps > 240 or fps.numerator > 2**31 - 1 or fps.denominator > 2**31 - 1:
+        raise NormalizationError("Normalization frame rate must be positive, at most 240, and fit 32-bit components")
+    if video_stream < 0:
+        raise NormalizationError("Video stream ordinal must be non-negative")
+    version = _run([ffmpeg, "-version"]).decode("utf-8", errors="replace")
+    probe_version = _run([ffprobe, "-version"]).decode("utf-8", errors="replace")
+    source_hash = _sha256(source)
+    key_data = {
+        "pipeline": PIPELINE_VERSION, "source_sha256": source_hash,
+        "video_stream_ordinal": video_stream, "fps": _ratio(fps),
+        "ffmpeg_build_sha256": hashlib.sha256(version.encode("utf-8")).hexdigest(),
+        "ffprobe_build_sha256": hashlib.sha256(probe_version.encode("utf-8")).hexdigest(),
+        "normalizer_sha256": _sha256(Path(__file__).resolve()),
+    }
+    key = hashlib.sha256(_json_bytes(key_data)).hexdigest()
+    output_root = Path(output_root).resolve()
+    output_root.mkdir(parents=True, exist_ok=True)
+    final = output_root / key
+    if final.exists():
+        _read_ready(final, key)
+        return final / "manifest.json"
+    staging = Path(tempfile.mkdtemp(prefix=f".{key}.incomplete-", dir=output_root))
+    _atomic_json(staging / "job.json", {"status": "running", "cache_key": key, "source": str(source)})
+    try:
+        metadata = probe_source(source, ffprobe, video_stream)
+        stream = metadata["stream"]
+        timing = metadata["original_timing"]
+        duration = Fraction(timing["logical_duration_seconds"])
+        expected_frames = math.ceil(duration * fps)
+        output = staging / "media.mkv"
+        # copyts retains the original timestamp differences; setpts changes only
+        # the origin. The fps filter duplicates/drops by PTS, never reinterprets
+        # input fps. round=up implements preceding-frame hold on the CFR grid.
+        argv = [
+            ffmpeg, "-nostdin", "-v", "error", "-n", "-copyts", "-noautorotate",
+            "-i", str(source), "-map", f"0:v:{video_stream}", "-an", "-sn", "-dn",
+            "-map_metadata", "-1", "-filter_threads", "1",
+            "-vf", f"setpts=PTS-STARTPTS,fps=fps={_ratio(fps)}:start_time=0:round=up:eof_action=pass",
+            "-fps_mode", "passthrough", "-sws_flags", "accurate_rnd+bitexact",
+            "-c:v", "ffv1", "-level", "3", "-threads", "1", "-pix_fmt", "bgra",
+            "-color_range", "pc", "-colorspace", "rgb", "-fflags", "+bitexact", "-flags:v", "+bitexact",
+        ]
+        for field, option in (("color_primaries", "-color_primaries"), ("color_transfer", "-color_trc")):
+            if stream.get(field, "unknown") != "unknown":
+                argv += [option, stream[field]]
+        argv.append(str(output))
+        _run(argv)
+        check = json.loads(_run([
+            ffprobe, "-v", "error", "-count_frames", "-show_streams", "-show_packets",
+            "-show_entries", "packet=pts,duration", "-of", "json", str(output),
+        ]))
+        output_streams = check.get("streams", [])
+        if len(output_streams) != 1 or output_streams[0].get("codec_type") != "video":
+            raise NormalizationError("Prepared derivative must contain exactly one video stream and no audio")
+        prepared = output_streams[0]
+        if int(prepared.get("nb_read_frames", -1)) != expected_frames:
+            raise NormalizationError("CFR frame count disagrees with the logical input duration")
+        if _fraction(prepared.get("avg_frame_rate"), "prepared frame rate") != fps:
+            raise NormalizationError("Prepared video does not report the requested CFR rate")
+        time_base = _fraction(prepared.get("time_base"), "prepared time base")
+        packets = check.get("packets", [])
+        if len(packets) != expected_frames:
+            raise NormalizationError("Prepared video packet count is inconsistent")
+        # Matroska quantizes timestamps (often to milliseconds). Accept one
+        # output time-base tick, but never drift of a whole frame.
+        for index, packet in enumerate(packets):
+            if abs(int(packet["pts"]) * time_base - Fraction(index, 1) / fps) > time_base:
+                raise NormalizationError("Prepared timestamps do not follow the requested CFR grid")
+        if _sha256(source) != source_hash:
+            raise NormalizationError("Source changed during preparation; derivative was not published")
+        output_hash = _sha256(output)
+        manifest = {
+            "schema_version": 1, "status": "ready", "cache_key": key, **key_data,
+            "source_path_at_preparation": str(source), "original_stream_index": stream["index"],
+            "original_timing": timing,
+            "original_color": {field: stream.get(field) for field in (
+                "pix_fmt", "color_range", "color_space", "color_transfer", "color_primaries")},
+            "color_policy": "8-bit decoded SDR RGB; untagged SDR assumed; no tone mapping",
+            "alpha_mode": "straight", "pixel_format": "bgra", "width": int(stream["width"]),
+            "height": int(stream["height"]), "sample_aspect_ratio": "1/1",
+            "normalized_first_time_seconds": "0/1", "normalized_stream_index": 0,
+            "normalized_frame_count": expected_frames,
+            "stored_duration_seconds": _ratio(Fraction(expected_frames, 1) / fps),
+            "output_file": "media.mkv", "output_sha256": output_hash,
+            "ffmpeg_version": version.splitlines()[0], "ffprobe_version": probe_version.splitlines()[0], "command": argv,
+        }
+        _atomic_json(staging / "manifest.json", manifest)
+        _atomic_json(staging / "job.json", {"status": "ready", "cache_key": key})
+        try:
+            os.rename(staging, final)
+        except OSError as exc:
+            if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                raise
+            _read_ready(final, key)
+            shutil.rmtree(staging)
+        return final / "manifest.json"
+    except BaseException as exc:
+        if staging.exists():
+            _atomic_json(staging / "job.json", {"status": "failed", "cache_key": key, "error": str(exc)})
+        raise
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("output_root", type=Path)
+    parser.add_argument("--fps", default="25/1", help="CFR preparation rate as an exact rational")
+    parser.add_argument("--video-stream", type=int, default=0, help="Input video stream ordinal (v:N)")
+    parser.add_argument("--ffmpeg", default="ffmpeg")
+    parser.add_argument("--ffprobe", default="ffprobe")
+    parser.add_argument("--json", action="store_true", help="Print a machine-readable manifest path")
+    args = parser.parse_args()
+    try:
+        manifest = normalize(args.source, args.output_root, args.fps, args.video_stream, args.ffmpeg, args.ffprobe)
+        print(json.dumps({"manifest_path": str(manifest)}) if args.json else manifest)
+        return 0
+    except (NormalizationError, OSError, ValueError) as exc:
+        print(f"Normalization failed: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
