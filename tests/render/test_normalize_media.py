@@ -95,10 +95,15 @@ class NormalizationTests(unittest.TestCase):
         silence = self.root / "silence.s16le"
         silence.write_bytes(bytes(48000 * 2))
         source = self.root / "offset.mkv"
+        # Align PCM packets to Matroska's 1ms time base. FFmpeg 6's default
+        # 1024-sample packets end at 981+18 ticks, while FFmpeg 7's defaults
+        # end at 939+61; both contain 48000 samples. Explicit 480-sample
+        # packets make this fixture's exact presentation end 990+10 ticks.
         run("ffmpeg", "-v", "error", "-itsoffset", "0.32", "-f", "rawvideo",
             "-pixel_format", "rgba", "-video_size", "16x16", "-framerate", "25", "-i", str(raw),
             "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", str(silence), "-map", "0:v", "-map", "1:a",
-            "-t", "1", "-c:v", "ffv1", "-pix_fmt", "bgra", "-c:a", "pcm_s16le", str(source))
+            "-t", "1", "-c:v", "ffv1", "-pix_fmt", "bgra", "-c:a", "pcm_s16le",
+            "-af", "asetnsamples=n=480:p=0", str(source))
         original = source.read_bytes()
         path = normalizer.normalize(source, self.cache, "25")
         manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -136,6 +141,18 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual(audio_end["method"], "final_audio_packet_pts_plus_duration")
         self.assertEqual(shifted_manifest["normalized_frame_count"], 6)
         self.assertEqual(decode(shifted_path.parent / "media.mkv"), raw.read_bytes())
+
+    def test_audio_packet_end_retains_exact_quantized_ticks(self):
+        # Observed with FFmpeg 6's default PCM packetization. A format-level
+        # duration of one second must not round this packet extent up to one.
+        probe = {"streams": [{"index": 1, "time_base": "1/1000"}],
+                 "packets": [{"stream_index": 1, "pts": 981, "duration": 18}],
+                 "format": {"start_time": "0.000000", "duration": "1.000000"}}
+        with mock.patch.object(normalizer, "_run", return_value=json.dumps(probe).encode()):
+            audio_end = normalizer.probe_audio_ends(self.root / "quantized.mkv", "ffprobe")[0]
+        self.assertEqual(Fraction(audio_end["end_presentation_seconds"]), Fraction(999, 1000))
+        self.assertEqual(audio_end["final_packet_pts"], 981)
+        self.assertEqual(audio_end["final_packet_duration"], 18)
 
     def test_unknown_final_audio_duration_is_rejected(self):
         probe = {"streams": [{"index": 1, "time_base": "1/48000"}],

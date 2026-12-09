@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import wave
 
 from run_render_tests import encode
 
@@ -16,8 +17,16 @@ def main():
         root = Path(directory)
         encode(root, "red", [(255, 0, 0, 255)] * 25)
         encode(root, "blue", [(0, 0, 255, 255)] * 25)
+        # The packaged FFmpeg intentionally has no avdevice/lavfi input. Keep
+        # this finite audio fixture independent of optional capture devices.
+        silence = root / "silence.wav"
+        with wave.open(str(silence), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(48000)
+            audio.writeframes(bytes(48000 * 2 * 2))
         subprocess.run(["ffmpeg", "-v", "error", "-itsoffset", "0.5", "-i", str(root / "red.mkv"),
-                        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-map", "0:v:0", "-map", "1:a:0",
+                        "-i", str(silence), "-map", "0:v:0", "-map", "1:a:0",
                         "-c:v", "copy", "-c:a", "pcm_s16le", "-t", "2", str(root / "audio-tail.mkv")],
                        check=True, timeout=30)
         subprocess.run(["ffmpeg", "-v", "error", "-i", str(root / "red.mkv"),
