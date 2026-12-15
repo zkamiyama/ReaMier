@@ -5,6 +5,16 @@
 #include <stdexcept>
 
 namespace reamier::host {
+std::optional<double> SampledParameter::sample(double frame) const {
+    if (!values || values->empty() || !std::isfinite(frame)) return std::nullopt;
+    const double local = frame - static_cast<double>(first_frame);
+    if (local < 0 || local > static_cast<double>(values->size() - 1)) return std::nullopt;
+    const auto i = static_cast<std::size_t>(local);
+    const double a = (*values)[i];
+    if (i + 1 == values->size() || local == i) return a;
+    return a + ((*values)[i + 1] - a) * (local - i);
+}
+
 // Run once after edit reconciliation. Keep participants and dissolve phases
 // intact while a source is offline. Both compositors use the enabled member
 // at full strength when the other side of a dissolve is absent.
@@ -60,13 +70,18 @@ std::shared_ptr<const PreparedProject> RenderWorker::snapshot(void* project) {
 Frame RenderWorker::render(void* project, double time, double fps) {
     return render(snapshot(project), time, fps);
 }
-Frame RenderWorker::render(std::shared_ptr<const PreparedProject> project, double time, double fps) {
+Frame RenderWorker::render(std::shared_ptr<const PreparedProject> project, double time, double fps,
+                           bool offline, std::string* warning) {
     if (!std::isfinite(time) || !std::isfinite(fps) || fps <= 0)
         throw std::invalid_argument("Invalid host video timestamp or frame rate");
     if (!project) throw std::runtime_error("Project snapshot is not ready");
     auto job = std::make_unique<Job>();
     job->time = time;
-    job->fps = fps;
+    if (offline && !project->ready()) {
+        if (!project->error.empty()) throw std::runtime_error(project->error);
+        throw std::runtime_error(project->export_error.empty() ? "Video preparation is still in progress" : project->export_error);
+    }
+    job->preview = !offline && warning;
     auto result = job->result.get_future();
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -78,7 +93,9 @@ Frame RenderWorker::render(std::shared_ptr<const PreparedProject> project, doubl
         jobs_.push_back(std::move(job));
     }
     wake_.notify_one();
-    return result.get();
+    auto completed = result.get();
+    if (warning) *warning = std::move(completed.second);
+    return std::move(completed.first);
 }
 void RenderWorker::error(void* project, const std::string& message) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -92,6 +109,10 @@ std::string RenderWorker::last_error(void* project) {
 void RenderWorker::clear_error(void* project) {
     std::lock_guard<std::mutex> lock(mutex_);
     errors_.erase(project);
+}
+void RenderWorker::reset_renderer() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++configuration_generation_;
 }
 void RenderWorker::configure(RendererOptions options) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -124,23 +145,18 @@ void RenderWorker::run() {
             if (!prepared.error.empty()) throw std::runtime_error(prepared.error);
             Scene scene = prepared.scene;
             const auto fps = scene.frame_rate.to_double();
-            if (std::abs(job->fps - fps) > 1e-5)
-                throw std::runtime_error("Render FPS changed; prepare the project at the requested FPS");
             const double grid = job->time * fps;
             if (std::abs(grid) > 1e12)
                 throw std::runtime_error("Host video timestamp is outside the supported frame range");
             const auto index = static_cast<std::int64_t>(std::llround(grid));
             const bool on_grid = std::abs(grid - static_cast<double>(index)) <= 1e-5;
-            if (!prepared.automation.empty() && !on_grid)
-                throw std::runtime_error("Host requested a time outside the prepared automation frame grid");
             const auto render_time = on_grid ? frame_time(index, scene.frame_rate) : Time::from_seconds(job->time);
             auto apply = [&](std::vector<Effect>& effects) {
                 for (auto& effect : effects) {
                     for (const auto& curve : prepared.automation) {
                         if (curve.effect_id != effect.id) continue;
-                        const auto offset = index - curve.first_frame;
-                        if (curve.values && offset >= 0 && static_cast<std::size_t>(offset) < curve.values->size())
-                            effect.parameters[curve.parameter_id] = (*curve.values)[static_cast<std::size_t>(offset)];
+                        if (const auto value = curve.sample(on_grid ? static_cast<double>(index) : grid))
+                            effect.parameters[curve.parameter_id] = *value;
                     }
                 }
             };
@@ -154,12 +170,14 @@ void RenderWorker::run() {
                 renderer = std::make_unique<Renderer>(job->options);
                 renderer_generation = job->configuration_generation;
             }
-            auto frame = renderer->render(scene, render_time);
+            std::string warning;
+            auto frame = job->preview ? renderer->preview(scene, render_time, warning)
+                                      : renderer->render(scene, render_time);
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 diagnostics_ = renderer->diagnostics();
             }
-            job->result.set_value(std::move(frame));
+            job->result.set_value({std::move(frame), std::move(warning)});
         } catch (...) {
             if (renderer) {
                 std::lock_guard<std::mutex> lock(mutex_);

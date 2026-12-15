@@ -2,7 +2,7 @@ add_library(reamier_bridge_objects OBJECT clap_plugin.cpp video_bridge.cpp)
 target_link_libraries(reamier_bridge_objects PUBLIC reamier_sdk reamier_clap)
 target_include_directories(reamier_bridge_objects PUBLIC "${PROJECT_SOURCE_DIR}/include")
 target_include_directories(reamier_bridge_objects SYSTEM PUBLIC "${REAMIER_SDK_STAGE}/WDL")
-target_compile_definitions(reamier_bridge_objects PUBLIC NOMINMAX)
+target_compile_definitions(reamier_bridge_objects PUBLIC NOMINMAX PRIVATE REAMIER_CLAP_VERSION="${PROJECT_VERSION}")
 set_target_properties(reamier_bridge_objects PROPERTIES
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 

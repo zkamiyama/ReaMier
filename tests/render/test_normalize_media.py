@@ -154,6 +154,15 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual(audio_end["final_packet_pts"], 981)
         self.assertEqual(audio_end["final_packet_duration"], 18)
 
+    def test_exact_audio_extent_fallback_ignores_empty_stream(self):
+        probe = {"streams": [{"index": 1, "time_base": "1/48000", "start_pts": 480, "duration_ts": 960},
+                             {"index": 2, "time_base": "1/48000"}],
+                 "packets": [{"stream_index": 1, "pts": 480}]}
+        with mock.patch.object(normalizer, "_run", return_value=json.dumps(probe).encode()):
+            ends = normalizer.probe_audio_ends(self.root / "audio.mkv", "ffprobe")
+            self.assertEqual(len(ends), 1)
+            self.assertEqual(Fraction(ends[0]["end_presentation_seconds"]), Fraction(3, 100))
+
     def test_unknown_final_audio_duration_is_rejected(self):
         probe = {"streams": [{"index": 1, "time_base": "1/48000"}],
                  "packets": [{"stream_index": 1, "pts": 0}]}
@@ -183,6 +192,19 @@ class NormalizationTests(unittest.TestCase):
                 info = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json",
                                       str(path.parent / "media.mkv")))["streams"][0]
                 self.assertEqual((info["pix_fmt"], info["color_transfer"]), ("bgra", "bt709"))
+
+    def test_color_conversion_preserves_alpha(self):
+        original, rgba = self.rgba_fixture()
+        for trc, primaries in (("smpte170m", "smpte170m"), ("smpte2084", "bt2020")):
+            with self.subTest(trc=trc):
+                source = self.root / f"透過 {trc}.mkv"
+                run("ffmpeg", "-v", "error", "-i", str(original), "-vf",
+                    f"setparams=color_primaries={primaries}:color_trc={trc}:colorspace=smpte170m",
+                    "-c:v", "ffv1", "-pix_fmt", "yuva444p10le", str(source))
+                path = normalizer.normalize(source, self.cache)
+                alpha = decode(path.parent / "media.mkv")[3::4]
+                self.assertEqual(len(alpha), 7 * 256)
+                self.assertLessEqual(max(abs(a-b) for a,b in zip(alpha, rgba[3::4]*7)), 2)
 
     def test_deinterlace_and_square_pixels(self):
         source = self.vfr_fixture()
@@ -226,6 +248,18 @@ class NormalizationTests(unittest.TestCase):
             stream.write(b"unexpected modification")
         with self.assertRaisesRegex(normalizer.NormalizationError, "integrity"):
             normalizer.normalize(source, self.cache)
+
+    def test_repair_recovers_missing_video_and_invalid_manifest(self):
+        source, pixels = self.rgba_fixture()
+        initial = source.read_bytes()
+        path = normalizer.normalize(source, self.cache)
+        (path.parent / "media.mkv").unlink()
+        self.assertEqual(normalizer.normalize(source, self.cache, repair_cache=True), path)
+        path.write_text("[]", encoding="utf-8")
+        self.assertEqual(normalizer.normalize(source, self.cache, repair_cache=True), path)
+        self.assertEqual(decode(path.parent / "media.mkv"), pixels * 7)
+        self.assertEqual(source.read_bytes(), initial)
+        self.assertEqual(len(list(self.cache.glob(".*.damaged-*"))), 2)
 
     def test_ntsc_cfr_quantization_preserves_every_original_frame(self):
         for count, expected_count in ((6, 6), (8, 9)):

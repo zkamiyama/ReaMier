@@ -278,6 +278,12 @@ void lifetime_and_failure_tests(Renderer& renderer, const std::filesystem::path&
     scene.media[0].state = MediaState::ready;
     scene.media[0].path = (root / "not-present.mkv").string();
     expect_error(renderer, scene, RenderErrorCode::missing_media, "missing media cannot export stale frame");
+    auto preview = scene;
+    preview.tracks[0].clips.push_back(clip("other", "blue"));
+    std::string warning;
+    solid(renderer.preview(preview, 0, warning), {0, 0, 255, 255}, "late file loss leaves other video visible");
+    if (warning.find("not-present.mkv") == std::string::npos) throw std::runtime_error("missing path in preview warning");
+    expect_error(renderer, scene, RenderErrorCode::missing_media, "preview changed export validation");
     scene.tracks[0].clips[0].source_id = "broken";
     expect_error(renderer, scene, RenderErrorCode::decode_failed, "broken media cannot export test card");
     scene.tracks[0].clips[0].source_id = "blue";

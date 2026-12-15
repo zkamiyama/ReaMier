@@ -9,6 +9,10 @@ using namespace reamier::host;
 void check(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
 int main() {
     try {
+        SampledParameter envelope{"opacity", "value", -1,
+            std::make_shared<const std::vector<double>>(std::initializer_list<double>{0., .5, 1.})};
+        check(envelope.sample(-.5) == .25 && envelope.sample(.25) == .625 &&
+              envelope.sample(1) == 1 && !envelope.sample(1.1), "Subframe interpolation or endpoint failed");
         RenderWorker worker;
         int project_identity = 0;
         auto first = std::make_shared<PreparedProject>();
@@ -44,6 +48,9 @@ int main() {
                 check(mixed->export_error == "Explicit FFmpeg selection failed", "Preserve backend diagnostics verbatim");
             check(!mixed->ready() && mixed->pending == (state == MediaState::preparing) &&
                   mixed->export_error.empty() == mixed->pending, "Export must distinguish pending and failed video");
+            bool refused = false;
+            try { worker.render(mixed, 0, 30, true); } catch (const std::runtime_error&) { refused = true; }
+            check(refused, "Offline render silently omitted unavailable video");
             check(worker.render(mixed, 0, first->scene.frame_rate.to_double()).rgba == retained.rgba,
                   "An unavailable item must leave preview transparent");
         }
@@ -56,6 +63,10 @@ int main() {
         check(failed, "A new request for a closed project must fail");
         check(worker.diagnostics().cpu_frames == 5 && worker.diagnostics().gpu_frames == 0,
               "Completed render diagnostics must be visible when its future completes");
+        auto subframe = std::make_shared<PreparedProject>(*first);
+        subframe->automation.push_back(envelope);
+        check(worker.render(subframe, .011, 60, true).rgba == retained.rgba,
+              "Different render FPS or off-grid timestamp rejected");
         worker.configure({RenderBackend::automatic, false});
         check(worker.configuration().backend == RenderBackend::automatic, "Backend configuration was not stored");
         check(worker.render(acquired, 0, first->scene.frame_rate.to_double()).width == 8,

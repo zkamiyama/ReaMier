@@ -2,6 +2,7 @@
 
 #include "media_preparation.hpp"
 #include "process.hpp"
+#include "reamier/renderer.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -143,7 +144,9 @@ PreparationResult load_manifest(const RequestKey& key, const std::string& proces
     result.asset.video_stream_index = 0;
     result.asset.width = manifest.at("width").get<int>();
     result.asset.height = manifest.at("height").get<int>();
-    if (result.asset.width <= 0 || result.asset.height <= 0 || result.asset.width > 16384 || result.asset.height > 16384
+    if (result.asset.width <= 0 || result.asset.height <= 0 ||
+        result.asset.width > RendererLimits::max_source_dimension || result.asset.height > RendererLimits::max_source_dimension
+        || static_cast<std::uint64_t>(result.asset.width) * result.asset.height > RendererLimits::max_source_pixels
         || !fs::is_regular_file(fs::u8path(result.asset.path)))
         throw std::runtime_error("Prepared media file or dimensions are invalid");
     const auto& timing = manifest.at("original_timing");
@@ -166,6 +169,7 @@ PreparationResult load_manifest(const RequestKey& key, const std::string& proces
         || result.original_first_presentation - result.original_common_epoch != result.asset.normalization_start
         || Rational(result.original_first_pts) * result.original_time_base != result.original_first_presentation)
         throw std::runtime_error("Prepared media timing metadata is inconsistent");
+    result.asset.verified_mtime = fs::last_write_time(fs::u8path(result.asset.path)).time_since_epoch().count();
     result.asset.state = MediaState::ready;
     return result;
 }
@@ -217,6 +221,18 @@ public:
         return found->second;
     }
 
+    void retain(const std::set<std::string>& live) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        for (auto it = results_.begin(); it != results_.end();) {
+            if (live.count(it->second.asset.id)) { ++it; continue; }
+            stamps_.erase(it->first);
+            it = results_.erase(it);
+        }
+        jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
+            [&](const auto& key) { return !live.count(key.id()); }), jobs_.end());
+        idle_.notify_all();
+    }
+
     void wait_until_idle() {
         std::unique_lock<std::mutex> lock(mutex_);
         idle_.wait(lock, [&] { return jobs_.empty() && !active_; });
@@ -226,7 +242,8 @@ public:
         for (;;) {
             RequestKey key;
             bool have_job = false;
-            std::vector<std::pair<RequestKey, SourceStamp>> watches;
+            struct Watch { RequestKey key; SourceStamp original; std::string cache; std::optional<std::int64_t> mtime; };
+            std::vector<Watch> watches;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 wake_.wait_for(lock, std::chrono::milliseconds(500), [&] { return stopping_ || !jobs_.empty(); });
@@ -237,23 +254,29 @@ public:
                     for (const auto& stamp : stamps_) {
                         const auto result = results_.find(stamp.first);
                         if (result != results_.end() && result->second.asset.state != MediaState::preparing)
-                            watches.push_back(stamp);
+                            watches.push_back({stamp.first, stamp.second, result->second.asset.path,
+                                               result->second.asset.verified_mtime});
                     }
                 }
             }
             if (!have_job) {
                 for (const auto& watch : watches) {
                     if (cancel_.load(std::memory_order_acquire)) return;
-                    const auto now = source_stamp(watch.first.path); // No host-thread filesystem I/O.
-                    if (now == watch.second) continue;
+                    const auto now = source_stamp(watch.key.path); // No host-thread filesystem I/O.
+                    if (now == watch.original) {
+                        if (!watch.mtime) continue;
+                        const auto cache = source_stamp(watch.cache);
+                        if (cache.exists && !cache.error && cache.modified.time_since_epoch().count() == *watch.mtime)
+                            continue;
+                    }
                     std::lock_guard<std::mutex> lock(mutex_);
-                    const auto state = results_.find(watch.first);
-                    const auto old_stamp = stamps_.find(watch.first);
+                    const auto state = results_.find(watch.key);
+                    const auto old_stamp = stamps_.find(watch.key);
                     if (state == results_.end() || old_stamp == stamps_.end()
-                        || state->second.asset.state == MediaState::preparing || old_stamp->second != watch.second) continue;
-                    state->second = pending(watch.first); // Immediately discard the old ready derivative.
+                        || state->second.asset.state == MediaState::preparing || old_stamp->second != watch.original) continue;
+                    state->second = pending(watch.key); // Immediately discard the old ready derivative.
                     old_stamp->second = now;
-                    jobs_.push_back(watch.first);
+                    jobs_.push_back(watch.key);
                     generation_.fetch_add(1, std::memory_order_release);
                 }
                 continue;
@@ -264,28 +287,35 @@ public:
                 const auto process = run_process({
                     python_, "-X", "utf8", "-I", script_, key.path, cache_root_,
                     "--fps", rate_string(key.fps), "--video-stream", std::to_string(key.stream),
-                    "--ffmpeg", ffmpeg_, "--ffprobe", ffprobe_, "--json",
+                    "--ffmpeg", ffmpeg_, "--ffprobe", ffprobe_, "--repair-cache", "--json",
                 }, timeout_, &cancel_);
+                if (process.exit_code == 124)
+                    throw std::runtime_error("Video preparation timed out. Check the source drive and retry with Refresh video.");
                 if (process.exit_code != 0)
                     throw std::runtime_error("Media preparation exited " + std::to_string(process.exit_code) + ": " + process.output);
                 result = load_manifest(key, process.output, cache_root_);
             } catch (const std::exception& error) {
                 result.asset.state = MediaState::failed;
                 result.error = error.what();
+                if (result.error == "Cannot start " + python_)
+                    result.error += ". Install Python 3.10+ or set REAMIER_PYTHON to its executable and restart REAPER.";
             } catch (...) {
                 result.asset.state = MediaState::failed;
                 result.error = "Unknown media preparation failure";
             }
             const auto after = source_stamp(key.path);
-            if (before != after && result.asset.state == MediaState::ready) {
+            if (before != after) {
                 result.asset = pending(key).asset;
                 result.error = "Original media changed during preparation; retry to confirm its new contents";
                 result.asset.state = MediaState::failed;
             }
             {
                 std::lock_guard<std::mutex> guard(mutex_);
-                results_[key] = std::move(result);
-                stamps_[key] = after;
+                // A project may have closed while the subprocess was running.
+                if (results_.count(key)) {
+                    results_[key] = std::move(result);
+                    stamps_[key] = before; // Requeue a source that changed during the conversion.
+                }
                 active_ = false;
                 generation_.fetch_add(1, std::memory_order_release);
             }
@@ -324,6 +354,7 @@ PreparationResult MediaPreparation::retry(const std::string& path, Rational fps,
     return impl_->request(make_key(path, fps, ordinal), true);
 }
 std::uint64_t MediaPreparation::generation() const noexcept { return impl_->generation_.load(std::memory_order_acquire); }
+void MediaPreparation::retain(const std::set<std::string>& live) { impl_->retain(live); }
 void MediaPreparation::wait_until_idle() { impl_->wait_until_idle(); }
 
 } // namespace reamier::host

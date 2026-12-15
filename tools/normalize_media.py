@@ -25,9 +25,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from typing import Any
 
-PIPELINE_VERSION = "reamier-cfr-bgra-v2"
+PIPELINE_VERSION = "reamier-cfr-bgra-v3"
 
 
 class NoVideoStream(RuntimeError):
@@ -85,7 +86,7 @@ def probe_audio_ends(path: Path, ffprobe: str) -> list[dict[str, Any]]:
     """Read finite audio presentation ends without interpreting format.duration."""
     data = json.loads(_run([
         ffprobe, "-v", "error", "-select_streams", "a", "-show_streams", "-show_packets",
-        "-show_entries", "stream=index,time_base:packet=stream_index,pts,duration",
+        "-show_entries", "stream=index,time_base,start_pts,duration_ts:packet=stream_index,pts,duration",
         "-of", "json", str(path),
     ]))
     results = []
@@ -93,11 +94,22 @@ def probe_audio_ends(path: Path, ffprobe: str) -> list[dict[str, Any]]:
         index = int(stream["index"])
         base = _fraction(stream.get("time_base"), "audio time_base")
         packets = [packet for packet in data.get("packets", []) if packet.get("stream_index") == index]
-        if base <= 0 or not packets or any(packet.get("pts") is None for packet in packets):
+        if not packets:
+            continue  # An empty audio stream contributes no tail to hold.
+        if base <= 0 or any(packet.get("pts") is None for packet in packets):
             raise NormalizationError("Cannot determine an audio stream's presentation end from timestamped packets")
         final = max(packets, key=lambda packet: int(packet["pts"]))
         duration = final.get("duration")
         if duration is None or int(duration) <= 0:
+            # Some demuxers omit the last duration but report an exact stream
+            # extent in the same time base. Never substitute container length.
+            if stream.get("start_pts") is not None and int(stream.get("duration_ts", 0)) > 0:
+                end = int(stream["start_pts"]) + int(stream["duration_ts"])
+                if end > int(final["pts"]):
+                    results.append({"stream_index": index, "time_base": _ratio(base),
+                                    "method": "stream_start_plus_duration",
+                                    "end_presentation_seconds": _ratio(end * base)})
+                    continue
             raise NormalizationError("Cannot determine the audio end without a positive final packet duration")
         pts, ticks = int(final["pts"]), int(duration)
         results.append({
@@ -125,9 +137,11 @@ def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
     if len(streams) != 1:
         raise NormalizationError("The selected video stream does not exist")
     stream = streams[0]
-    declared_alpha = str(stream.get("tags", {}).get("alpha_mode", "0")) == "1"
+    declared_alpha = any(k.lower() == "alpha_mode" and str(v) == "1" for k, v in stream.get("tags", {}).items())
     alpha_formats = {"rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "pal8", "yuva420p", "yuva422p", "yuva444p"}
-    if declared_alpha and stream.get("pix_fmt") not in alpha_formats:
+    fmt = stream.get("pix_fmt", "")
+    has_alpha = fmt in alpha_formats or fmt.startswith(("yuva", "gbrap", "rgba", "bgra", "ya16", "ayuv"))
+    if declared_alpha and not has_alpha:
         raise NormalizationError("The selected decoder does not expose the stream's declared alpha channel")
     frames = data.get("frames", [])
     if not frames:
@@ -200,7 +214,7 @@ def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
     except (ValueError, ZeroDivisionError):
         pass
     return {
-        "stream": stream, "interlaced": interlaced,
+        "stream": stream, "interlaced": interlaced, "has_alpha": has_alpha,
         "source_format": source_format,
         "is_still_image": is_still_image,
         "cfr_grid": verified_grid,
@@ -229,7 +243,10 @@ def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
 def _read_ready(directory: Path, key: str) -> dict[str, Any]:
     try:
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-        if (manifest.get("status") != "ready" or manifest.get("cache_key") != key
+        receipt = json.loads((directory / "job.json").read_text(encoding="utf-8"))
+        if (not isinstance(receipt, dict) or not isinstance(manifest, dict)
+                or receipt.get("manifest_sha256") != _sha256(directory / "manifest.json")
+                or manifest.get("status") != "ready" or manifest.get("cache_key") != key
                 or _sha256(directory / "media.mkv") != manifest.get("output_sha256")):
             raise NormalizationError("Existing derivative failed integrity verification")
         return manifest
@@ -281,6 +298,7 @@ def _picture_filters(metadata: dict[str, Any], staging: Path) -> list[str]:
             raise NormalizationError("Invalid or excessive display dimensions")
         filters.append("scale=w='max(1,round(iw*sar))':h=ih:flags=lanczos")
     filters.append("setsar=1")
+    color_start = len(filters)
     transfer = stream.get("color_transfer", "unknown")
     primaries = stream.get("color_primaries", "unknown")
     if transfer in ("smpte2084", "arib-std-b67"):
@@ -302,12 +320,18 @@ def _picture_filters(metadata: dict[str, Any], staging: Path) -> list[str]:
             options += ":itrc=bt709"
         filters.append(options)
     if transfer in ("smpte2084", "arib-std-b67") or primaries not in ("unknown", "bt709"):
+        if metadata["has_alpha"]:
+            # colorspace and lut3d can negotiate a non-alpha pixel format.
+            # Split after geometry conversion so alpha stays pixel-aligned.
+            color = ",".join(filters[color_start:])
+            filters[color_start:] = [
+                f"split=2[c][a];[a]alphaextract,format=gray[mask];[c]{color},format=bgra[rgb];[rgb][mask]alphamerge"]
         filters.append("setparams=color_primaries=bt709:color_trc=bt709")
     return filters
 
 
 def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str = "25/1",
-              video_stream: int = 0, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe") -> Path:
+              video_stream: int = 0, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe", *, repair_cache: bool = False) -> Path:
     source = Path(source).resolve(strict=True)
     if not source.is_file():
         raise NormalizationError("Source must be a regular local file")
@@ -334,8 +358,18 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
     output_root.mkdir(parents=True, exist_ok=True)
     final = output_root / key
     if final.exists():
-        _read_ready(final, key)
-        return final / "manifest.json"
+        try:
+            _read_ready(final, key)
+            return final / "manifest.json"
+        except NormalizationError:
+            if not repair_cache or not final.is_dir() or final.is_symlink() or final in source.parents:
+                raise
+            # Only quarantine this recipe. Keep the original and the previous
+            # cache for diagnosis, even if the new conversion later fails.
+            try:
+                final.rename(output_root / f".{key}.damaged-{uuid.uuid4().hex}")
+            except FileNotFoundError:
+                pass  # Another preparer already moved it.
     staging = Path(tempfile.mkdtemp(prefix=f".{key}.incomplete-", dir=output_root))
     _atomic_json(staging / "job.json", {"status": "running", "cache_key": key, "source": str(source)})
     try:
@@ -428,11 +462,12 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
             "ffmpeg_version": version.splitlines()[0], "ffprobe_version": probe_version.splitlines()[0], "command": argv,
         }
         _atomic_json(staging / "manifest.json", manifest)
-        _atomic_json(staging / "job.json", {"status": "ready", "cache_key": key})
+        _atomic_json(staging / "job.json", {"status": "ready", "cache_key": key,
+                                           "manifest_sha256": _sha256(staging / "manifest.json")})
         try:
             os.rename(staging, final)
         except OSError as exc:
-            if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+            if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY, errno.EACCES) or not final.is_dir():
                 raise
             _read_ready(final, key)
             shutil.rmtree(staging)
@@ -454,10 +489,11 @@ def main() -> int:
     parser.add_argument("--video-stream", type=int, default=0, help="Input video stream ordinal (v:N)")
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--ffprobe", default="ffprobe")
+    parser.add_argument("--repair-cache", action="store_true", help="Quarantine damaged cache entries and rebuild")
     parser.add_argument("--json", action="store_true", help="Print a machine-readable manifest path")
     args = parser.parse_args()
     try:
-        manifest = normalize(args.source, args.output_root, args.fps, args.video_stream, args.ffmpeg, args.ffprobe)
+        manifest = normalize(args.source, args.output_root, args.fps, args.video_stream, args.ffmpeg, args.ffprobe, repair_cache=args.repair_cache)
         print(json.dumps({"manifest_path": str(manifest)}) if args.json else manifest)
         return 0
     except NoVideoStream as exc:

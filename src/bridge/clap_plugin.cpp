@@ -21,9 +21,9 @@ constexpr const char *features[]{CLAP_PLUGIN_FEATURE_AUDIO_EFFECT,
                                 CLAP_PLUGIN_FEATURE_UTILITY, nullptr};
 constexpr clap_plugin_descriptor_t descriptors[]{
     {CLAP_VERSION, REAMIER_PLUGIN_VIDEO, "ReaMier Video Bridge", "ReaMier",
-     "", "", "", "0.1.0", "Master video output from ReaMier", features},
+     "", "", "", REAMIER_CLAP_VERSION, "Master video output from ReaMier", features},
     {CLAP_VERSION, REAMIER_PLUGIN_AUDIO_GATE, "ReaMier Native Audio Gate", "ReaMier",
-     "", "", "", "0.1.0", "Internal 64-channel Video track audio suppression", features}};
+     "", "", "", REAMIER_CLAP_VERSION, "Internal 64-channel Video track audio suppression", features}};
 
 class Plugin final {
 public:

@@ -154,6 +154,14 @@ local function test()
   check(solo == "1", "Independent Video Solo is enabled")
   check_isolation(video, true)
   render("independent_video_solo")
+  reaper.Main_OnCommand(reaper.NamedCommandLookup("_REAMIER_CLEAR_VIDEO_SOLO"),0)
+  local _, cleared = reaper.GetSetMediaTrackInfo_String(video,"P_EXT:ReaMier.solo","",false)
+  check(cleared ~= "1", "Clear all solos restores the other Video tracks")
+  for _, expected in ipairs({"0","1"}) do
+    reaper.Main_OnCommand(reaper.NamedCommandLookup("_REAMIER_TOGGLE_BACKGROUND"),0)
+    local _, background = reaper.GetProjExtState(0,"ReaMier","native_background")
+    check(background == expected, "Toggle background persists per project")
+  end
   report.passed = true
 end
 local ok, err = xpcall(test, debug.traceback)

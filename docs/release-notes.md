@@ -1,13 +1,19 @@
-# ReaMier v0.1.0
+# ReaMier v0.1.1
 
-Videoトラックに音声やMIDIが混ざっていても、ほかの映像をプレビューできます。読み込めない動画は状態画面に表示し、必要な映像が欠けたまま書き出さないように準備段階でお知らせします。
+再生中に一部の動画が読めなくなっても、ほかの映像をプレビューできます。書き出しの準備では欠損をエラーとして知らせます。レンダー開始後のデコード失敗ではREAPERがファイルを残すことがあります。エラーが出た場合は素材を復旧し、再度書き出してください。
 
-ストレッチマーカーと曲線フェードに対応しました。フェードの形状は近似です。10bit、PQ／HLG、インターレース、非正方画素、回転情報付きの素材を8bit SDRに変換します。HDR出力には対応していません。
+## 編集と書き出し
 
-REAPERのnative Item、Take、FX、Envelopeを使う映像編集の初期実装です。Videoトラックの独立編集、固定スキーマのJSFX、MLTによるデコード、CPU／OpenGL合成、CFR素材準備、MasterのVideo Bridgeを含みます。
+- プロジェクトと異なるFPSの書き出しやフレーム間のスクラブに対応しました。Envelope値は線形補間します。
+- Soundアイテムが選択されていても、選択中のVideoトラックに映像FXを追加できます。
+- 入れ子のSection Sourceの開始位置と逆再生を反映します。
+- 色変換時に透過を保持します。出力は引き続き8bit SDRです。
+- キャッシュの破損を検出すると、退避して再生成します。退避分はディスクに残ります。
 
-REAPERの関連フォルダーからFFmpeg／ffprobeを探し、Windowsでは互換なFFmpegのDLL群を共有します。CLIが利用できない場合もSoundへの復帰とnative素材の診断を利用できます。独立VideoのデコードをREAPERへ切り替える機能は含みません。
+## REAPERのAction Listに追加した操作
 
-OpenGL合成にはCPUへのfallbackと実行経路の診断を備えます。通常CIはMesaでシェーダーを試験し、物理GPU用の手動workflowを別に用意しています。物理GPUでの動作・速度はまだ実測していません。
+- `ReaMier: Clear original video association for selected items` で元映像の指定を解除できます。
+- `ReaMier: Clear all Video solos` で映像Soloを一括解除できます。
+- `ReaMier: Toggle Sound video background` でSound側の映像の表示を切り替えられます。
 
-対応範囲、インストール手順、未対応の機能はREADMEに記載しています。独自コードはUnlicense、依存ライブラリは同梱の各ライセンスに従います。
+WindowsまたはLinux用のZIPを選び、同梱のREADMEに従って拡張本体・CLAP・JSFX・素材変換ツールを一緒に更新してください。

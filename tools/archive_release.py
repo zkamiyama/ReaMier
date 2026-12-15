@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import shutil
+import zipfile
 from dependency_sources import verify_bundle
 
 def main() -> None:
@@ -27,12 +28,19 @@ def main() -> None:
                          'DependencySources/mlt-source.tar.gz', 'DependencySources/vcpkg-source.tar.gz',
                          'DependencySources/source-manifest.json']
         for name in required:
-            if not (package / name).is_file():
+            if not (package / name).is_file() or not (package / name).stat().st_size:
                 raise SystemExit(f'Incomplete {platform} package: {name}')
         if platform == 'windows':
             verify_bundle(package / 'DependencySources',
                           package / 'UserPlugins/ReaMier/runtime/dependency-manifest.json')
-        shutil.make_archive(str(args.output / f'ReaMier-{platform}-x64'), 'zip', package)
+        archive = shutil.make_archive(str(args.output / f'ReaMier-{platform}-x64'), 'zip', package)
+        with zipfile.ZipFile(archive) as bundle:
+            damaged = bundle.testzip()
+            if damaged is not None:
+                raise SystemExit(f'Corrupt {platform} archive: {damaged}')
+            for name in required:
+                if bundle.getinfo(name).file_size != (package / name).stat().st_size:
+                    raise SystemExit(f'Incomplete {platform} archive: {name}')
 
 if __name__ == '__main__':
     main()

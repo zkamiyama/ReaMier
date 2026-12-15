@@ -123,6 +123,18 @@ int main(int argc, char** argv) {
         const auto audio = queue.query(audio_path, Rational(25));
         require(audio && audio->audio_only && audio->error.empty() && !failure->audio_only,
                 "Readable audio must be distinguished from missing or corrupt video");
+        const auto stamp = queue.generation();
+        fs::remove(fs::u8path(still->asset.path));
+        const auto repair_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        while (queue.generation() < stamp + 2 && std::chrono::steady_clock::now() < repair_deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        queue.wait_until_idle();
+        const auto repaired = queue.query(still_path, Rational(25));
+        require(repaired && repaired->asset.state == MediaState::ready && fs::exists(fs::u8path(repaired->asset.path))
+                && repaired->asset.content_hash == still->asset.content_hash, "Removed cache did not self-heal");
+        queue.retain({repaired->asset.id});
+        require(!queue.query(audio_path, Rational(25)) && queue.query(still_path, Rational(25)),
+                "Closing a project must release unused watches and keep shared assets");
         const auto slow_cache = root / "slow-cache";
         auto slow = std::make_unique<MediaPreparation>((root / "slow_normalizer.py").u8string(),
             slow_cache.u8string(), argv[3], "ffmpeg", "ffprobe", std::chrono::seconds(60));

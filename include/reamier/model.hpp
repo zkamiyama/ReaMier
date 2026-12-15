@@ -89,6 +89,7 @@ struct MediaAsset {
     bool hold_first_frame_before_start = false; // Hold frame zero only for original source time [0, normalization_start).
     std::optional<Time> hold_last_frame_until = std::nullopt; // Exclusive original source end for a finite post-video hold.
     std::int64_t normalized_frame_count = 0; // Stored CFR frame count; required for a finite last-frame hold.
+    std::optional<std::int64_t> verified_mtime = std::nullopt; // Ephemeral cache stamp, not persisted in RPP.
 };
 
 Time normalized_source_time(const MediaAsset& asset, const SourceMapping& mapping, Time time);

@@ -189,6 +189,14 @@ struct FrameGuard {
 RenderError::RenderError(RenderErrorCode code, std::string message)
     : std::runtime_error(std::move(message)), code_(code) {}
 
+namespace {
+struct SourceError : RenderError {
+    std::string source;
+    SourceError(const MediaAsset& asset, const RenderError& cause)
+        : RenderError(cause.code(), asset.id + ": " + cause.what()), source(asset.id) {}
+};
+}
+
 class Renderer::Impl {
 public:
     explicit Impl(std::string repository, RendererOptions selected) : options(selected) {
@@ -225,11 +233,13 @@ public:
             throw RenderError(RenderErrorCode::missing_media, "Media file is missing: " + asset.path);
         const auto modified = std::filesystem::last_write_time(media_path, error);
         if (error) throw RenderError(RenderErrorCode::missing_media, "Cannot stat media: " + asset.path);
+        if (asset.verified_mtime && *asset.verified_mtime != modified.time_since_epoch().count())
+            throw RenderError(RenderErrorCode::media_changed, "Prepared media changed: " + asset.path);
         const auto size = std::filesystem::file_size(media_path, error);
         if (error) throw RenderError(RenderErrorCode::missing_media, "Cannot stat media: " + asset.path);
         const std::string signature = asset.path + "\n" + std::to_string(asset.width) + ":" + std::to_string(asset.height)
             + ":" + std::to_string(asset.video_stream_index) + ":" + std::to_string(asset.frame_rate.numerator())
-            + "/" + std::to_string(asset.frame_rate.denominator()) + ":" + asset.content_hash;
+            + "/" + std::to_string(asset.frame_rate.denominator()) + ":" + asset.content_hash + ":" + std::to_string(asset.verified_mtime.value_or(0));
         auto found = std::find_if(decoders.begin(), decoders.end(), [&](const auto& value) {
             return value->asset_id == asset.id;
         });
@@ -342,7 +352,8 @@ public:
                 index = (local * asset.frame_rate).floor();
             }
         }
-        return decode(asset, index);
+        try { return decode(asset, index); }
+        catch (const RenderError& error) { throw SourceError(asset, error); }
     }
 
     Surface clip_image(const Scene& scene, const Clip& clip, Time time) {
@@ -461,6 +472,24 @@ Frame Renderer::render(const Scene& scene, Time time) {
     try { return impl_->render(scene, time); }
     catch (const RenderError&) { throw; }
     catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
+}
+Frame Renderer::preview(Scene& scene, Time time, std::string& warning) {
+    warning.clear();
+    for (;;) {
+        try { return render(scene, time); }
+        catch (const SourceError& error) {
+            // Rebuild layers so the remaining side of a dissolve stays opaque.
+            bool changed = false;
+            for (auto& track : scene.tracks) for (auto& clip : track.clips) {
+                if (clip.enabled && clip.source_id == error.source) {
+                    clip.enabled = false;
+                    changed = true;
+                }
+            }
+            if (!changed) throw;
+            if (warning.empty()) warning = error.what();
+        }
+    }
 }
 Frame Renderer::render_frame(const Scene& scene, std::int64_t index) {
     try { return render(scene, frame_time(index, scene.frame_rate)); }
