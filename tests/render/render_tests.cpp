@@ -390,11 +390,84 @@ void bounded_resource_tests(const std::filesystem::path& root) {
 }
 } // namespace
 
+void adjustment_tests(Renderer& renderer, const std::filesystem::path& root) {
+    auto scene = scene_for(root);
+    auto base = clip("base","solid",0,4);
+    base.kind = LayerKind::solid;
+    auto adjustment = clip("adjust","adjustment",1,3);
+    adjustment.kind = LayerKind::adjustment;
+    adjustment.effects = {effect("dark","reamier.brightness",{{"gain",0}})};
+    adjustment.fade_in = TimeRange{1,2};
+    scene.tracks[0].clips = {adjustment};
+    VideoTrack lower;
+    lower.id = "lower";
+    lower.clips = {base};
+    scene.tracks.push_back(lower);
+    solid(renderer.render(scene,0), {255,255,255,255}, "before adjustment");
+    solid(renderer.render(scene,Time(3,2)), {128,128,128,255}, "adjustment fade");
+    solid(renderer.render(scene,2), {0,0,0,255}, "adjustment full");
+    solid(renderer.render(scene,3), {255,255,255,255}, "exclusive adjustment end");
+    scene.tracks[0].clips[0].opacity = .25;
+    solid(renderer.render(scene,2), {191,191,191,255}, "adjustment volume");
+    VideoTrack folder;
+    folder.id = "folder";
+    scene.tracks[0].folder = folder.id;
+    scene.tracks.insert(scene.tracks.begin(),folder);
+    solid(renderer.render(scene,2), {255,255,255,255}, "folder isolates adjustment");
+    scene.tracks.back().folder = folder.id;
+    solid(renderer.render(scene,2), {191,191,191,255}, "adjust inside folder");
+    auto control = clip("control","null");
+    control.kind = LayerKind::controller;
+    control.effects = {effect("offset","reamier.transform",{{"translate_x",8}})};
+    scene.tracks[0].clips.push_back(control);
+    scene.tracks[1].clips[0].parent = control.id;
+    auto masked = renderer.render(scene,2);
+    pixel(masked,0,0,{255,255,255,255},"parent moves mask outside null lifetime");
+    pixel(masked,9,0,{191,191,191,255},"mask covers right side");
+    scene.tracks[0].clips[0].parent = adjustment.id;
+    expect_error(renderer,scene,RenderErrorCode::invalid_scene,"parent cycle");
+    scene.tracks[0].clips.clear();
+    scene.tracks[1].clips.clear();
+    scene.tracks[2].clips[0].owner = "nested";
+    auto comp = clip("comp","nested",5,9);
+    comp.kind = LayerKind::composition;
+    comp.mapping.timeline_origin = 5;
+    scene.tracks[0].clips.push_back(comp);
+    solid(renderer.render(scene,2),{0,0,0,0},"composition members hidden");
+    solid(renderer.render(scene,6),{255,255,255,255},"composition local time");
+    scene.tracks[2].clips[0].owner.clear();
+    scene.tracks[0].clips.clear();
+    scene.tracks[1].clips = {adjustment};
+    auto second = adjustment;
+    second.id = second.participant_id = "adj2";
+    second.effects.front().id = "second";
+    second.opacity = .5;
+    scene.tracks[1].clips[0].opacity = .5;
+    scene.tracks[1].clips.push_back(second);
+    solid(renderer.render(scene,2),{64,64,64,255},"overlapping adjustments stack independently");
+    scene.tracks[1].enabled = false;
+    solid(renderer.render(scene,2),{255,255,255,255},"track mute bypasses adjustments");
+    scene.tracks[1].enabled = true;
+    scene.tracks[0].enabled = false;
+    solid(renderer.render(scene,2),{0,0,0,0},"folder mute hides subtree");
+    scene.tracks[0].enabled = true;
+    scene.tracks[0].solo = true;
+    solid(renderer.render(scene,2),{64,64,64,255},"folder solo includes descendants");
+    scene.tracks[1].clips.clear();
+    scene.tracks[0].effects = {effect("group","reamier.opacity",{{"value",.25}})};
+    solid(renderer.render(scene,2),{64,64,64,64},"folder FX applied once");
+    comp.owner = comp.source_id;
+    scene.tracks[0].clips.push_back(comp);
+    expect_error(renderer,scene,RenderErrorCode::invalid_scene,"composition cycle");
+
+}
+
 int main(int argc, char** argv) {
     try {
         if (argc != 2) throw std::runtime_error("Fixture directory argument is required");
         const std::filesystem::path root(argv[1]);
         Renderer renderer;
+        adjustment_tests(renderer, root);
         time_and_decode_tests(renderer, root);
         leading_hold_tests(renderer, root);
         trailing_hold_tests(renderer, root);

@@ -501,6 +501,107 @@ bool set_video_size(ReaProject* project, int width, int height) {
     return true;
 }
 
+constexpr auto layer_key = "P_EXT:ReaMier.layer";
+constexpr auto owner_key = "P_EXT:ReaMier.composition";
+constexpr auto parent_key = "P_EXT:ReaMier.parent";
+
+void read_layer(Clip& clip, const Json& data) {
+    const auto kind = data.at("kind").get<std::string>();
+    if (kind == "solid") clip.kind = LayerKind::solid;
+    else if (kind == "null") clip.kind = LayerKind::controller;
+    else if (kind == "adjustment") clip.kind = LayerKind::adjustment;
+    else if (kind == "composition") clip.kind = LayerKind::composition;
+    else throw std::runtime_error("Unknown generated layer type");
+    clip.source_id = "generated:" + kind;
+    clip.rgb = data.value("rgb",0xffffffu);
+
+    clip.bypass = data.value("bypass",false);
+    if (clip.kind == LayerKind::composition) {
+        clip.source_id = data.at("source").get<std::string>();
+        clip.composition_start = Time::from_seconds(data.at("start").get<double>());
+        clip.composition_length = Time::from_seconds(data.at("duration").get<double>());
+        clip.reverse_composition = data.value("reverse",false);
+    }
+}
+
+std::vector<MediaItem*> video_selection(ReaProject* project) {
+    std::vector<MediaItem*> items;
+    for (int i = 0; i < CountSelectedMediaItems(project); ++i) {
+        auto* item = GetSelectedMediaItem(project,i);
+        if (video_track(GetMediaItemTrack(item)) && GetActiveTake(item)) items.push_back(item);
+    }
+    return items;
+}
+
+void create_layer(ReaProject* project, const std::string& kind, bool parent_selected) {
+    const auto items = video_selection(project);
+    const bool composition = kind == "composition";
+    if ((composition || parent_selected) && items.empty()) throw std::runtime_error("Select Video items first");
+    double start = 0, end = 0;
+    GetSet_LoopTimeRange2(project,false,false,&start,&end,false);
+    MediaTrack* track = nullptr;
+    std::string owner;
+    if (!items.empty()) {
+        owner = item_text(items.front(),owner_key);
+        double left = GetMediaItemInfo_Value(items.front(),"D_POSITION"), right = left;
+        for (auto* item : items) {
+            if (item_text(item,owner_key) != owner) throw std::runtime_error("Select items in one composition");
+            const auto pos = GetMediaItemInfo_Value(item,"D_POSITION");
+            left = std::min(left,pos);
+            right = std::max(right,pos + GetMediaItemInfo_Value(item,"D_LENGTH"));
+            auto* candidate = GetMediaItemTrack(item);
+            if (!track || GetMediaTrackInfo_Value(candidate,"IP_TRACKNUMBER") < GetMediaTrackInfo_Value(track,"IP_TRACKNUMBER"))
+                track = candidate;
+        }
+        if (composition || parent_selected || end <= start) { start = left; end = right; }
+    }
+    if (end <= start) { start = GetCursorPositionEx(project); end = start + 5; }
+    if (!track && CountSelectedTracks(project) == 1 && video_track(GetSelectedTrack(project,0)))
+        track = GetSelectedTrack(project,0);
+    const bool insert = !track || (kind == "adjustment" && !items.empty());
+    if (insert) {
+        const int index = track ? static_cast<int>(GetMediaTrackInfo_Value(track,"IP_TRACKNUMBER")) - 1 : 0;
+        InsertTrackAtIndex(index,true);
+        track = GetTrack(project,index);
+        if (!track) throw std::runtime_error("Cannot create layer track");
+        set_track_text(track,"P_EXT:ReaMier.kind","video");
+        set_track_text(track,"P_NAME","Video");
+    }
+    auto* item = CreateNewMIDIItemInProj(track,start,end,nullptr);
+    auto* take = item ? GetActiveTake(item) : nullptr;
+    if (!take) {
+        if (item) DeleteTrackMediaItem(track,item);
+        if (insert) DeleteTrack(track);
+        throw std::runtime_error("Cannot create layer take");
+    }
+    SetMediaItemInfo_Value(item,"B_LOOPSRC",0);
+    SetMediaItemInfo_Value(item,"C_BEATATTACHMODE",0);
+    Json data{{"kind",kind}};
+    const auto id = item_text(item,"GUID");
+    if (composition) {
+        data["source"] = id;
+        data["start"] = start;
+        data["duration"] = end - start;
+    }
+    if (kind == "null" && TakeFX_AddByName(take,REAMIER_PLUGIN_TRANSFORM,-1) < 0 &&
+        TakeFX_AddByName(take,"JS: ReaMier Transform",-1) < 0) {
+        DeleteTrackMediaItem(track,item);
+        if (insert) DeleteTrack(track);
+        throw std::runtime_error("Install ReaMier Transform to create a Null");
+    }
+    set_take_text(take,"P_NAME",kind == "null" ? "Null" : composition ? "Composition" :
+        kind == "solid" ? "Solid" : "Adjustment");
+    set_take_text(take,layer_key,data.dump());
+    set_item_text(item,owner_key,owner);
+    for (auto* child : items) {
+        if (composition) set_item_text(child,owner_key,id);
+        if (parent_selected) set_item_text(child,parent_key,id);
+    }
+    SelectAllMediaItems(project,false);
+    SetOnlyTrackSelected(track);
+    SetMediaItemSelected(item,true);
+}
+
 void capture_project(ReaProject* project, bool convert = true, bool refresh_media = false) {
     auto prepared = std::make_shared<PreparedProject>();
     prepared->revision = ++revision;
@@ -534,6 +635,8 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
             any_video = true;
             VideoTrack track;
             track.id = guid(GetTrackGUID(native_track));
+            if (auto* parent = GetParentTrack(native_track); parent && video_track(parent))
+                track.folder = guid(GetTrackGUID(parent));
             track.enabled = GetMediaTrackInfo_Value(native_track, "B_MUTE") == 0;
             track.solo = track_text(native_track, "P_EXT:ReaMier.solo") == "1";
             if (track.enabled) {
@@ -572,52 +675,64 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
                 PreparationResult result;
                 double reference_origin = 0;
                 const auto reference = take_text(take, "P_EXT:ReaMier.video_reference");
-                try {
-                    filename = source_path(source, section_offset, section_length, reversed);
-                    if (!reference.empty()) {
-                        const auto saved = read_json(reference);
-                        if (saved.at("schema").get<int>() != 1)
-                            throw std::runtime_error("This associated video reference requires a newer ReaMier version");
-                        filename = saved.at("path").get<std::string>();
-                        reference_origin = saved.at("source_origin").get<double>();
-                        if (!std::isfinite(reference_origin) || std::abs(reference_origin) > 1e9) throw std::runtime_error("Invalid associated video source origin");
+                clip.parent = item_text(item,parent_key);
+                clip.owner = item_text(item,owner_key);
+                const auto layer = take_text(take,layer_key);
+                if (!layer.empty()) {
+                    try { read_layer(clip,read_json(layer)); }
+                    catch (const std::exception& error) {
+                        clip.kind = LayerKind::controller;
+                        clip.source_id = "invalid:" + clip.id;
+                        clip_errors[clip.id] = "Invalid layer at " + std::to_string(start) + " s: " + error.what();
                     }
-                    auto* native = native_video_source(source);
-                    const char* type = (native ? native : source)->GetType();
-                    if (reference.empty() && (filename.empty() || (type && std::strncmp(type, "MIDI", 4) == 0))) {
+                } else {
+                    try {
+                        filename = source_path(source, section_offset, section_length, reversed);
+                        if (!reference.empty()) {
+                            const auto saved = read_json(reference);
+                            if (saved.at("schema").get<int>() != 1)
+                                throw std::runtime_error("This associated video reference requires a newer ReaMier version");
+                            filename = saved.at("path").get<std::string>();
+                            reference_origin = saved.at("source_origin").get<double>();
+                            if (!std::isfinite(reference_origin) || std::abs(reference_origin) > 1e9) throw std::runtime_error("Invalid associated video source origin");
+                        }
+                        auto* native = native_video_source(source);
+                        const char* type = (native ? native : source)->GetType();
+                        if (reference.empty() && (filename.empty() || (type && std::strncmp(type, "MIDI", 4) == 0))) {
+                            ++prepared->non_visual_items;
+                            continue;
+                        }
+                        if (filename.empty()) throw std::runtime_error("The associated video path is empty");
+                        const auto stored_fps = item_text(item, "P_EXT:ReaMier.normalization_fps");
+                        const auto normalization_fps = stored_fps.empty() ? prepared->scene.frame_rate : parse_rational(stored_fps);
+                        const auto preparation_key = filename + "|" + ratio_string(normalization_fps);
+                        auto [entry, inserted] = sources.try_emplace(preparation_key);
+                        if (inserted) entry->second = refresh_media ? preparation->retry(filename, normalization_fps)
+                                                                   : preparation->request(filename, normalization_fps);
+                        result = entry->second;
+                        prepared->watched_sources.insert(result.asset.id);
+                    } catch (const std::exception& error) {
+                        result.asset.id = "unavailable:" + clip.id;
+                        result.asset.state = MediaState::failed;
+                        result.error = std::string(error.what()) + (reference.empty() ? "" :
+                            ". Use Clear original video association or select the original again.");
+                        filename = "Item at " + std::to_string(start) + " s";
+                        reference_origin = section_offset = section_length = 0;
+                        reversed = false;
+                    }
+                    if (result.audio_only && reference.empty()) {
                         ++prepared->non_visual_items;
                         continue;
                     }
-                    if (filename.empty()) throw std::runtime_error("The associated video path is empty");
-                    const auto stored_fps = item_text(item, "P_EXT:ReaMier.normalization_fps");
-                    const auto normalization_fps = stored_fps.empty() ? prepared->scene.frame_rate : parse_rational(stored_fps);
-                    const auto preparation_key = filename + "|" + ratio_string(normalization_fps);
-                    auto [entry, inserted] = sources.try_emplace(preparation_key);
-                    if (inserted) entry->second = refresh_media ? preparation->retry(filename, normalization_fps)
-                                                               : preparation->request(filename, normalization_fps);
-                    result = entry->second;
-                    prepared->watched_sources.insert(result.asset.id);
-                } catch (const std::exception& error) {
-                    result.asset.id = "unavailable:" + clip.id;
-                    result.asset.state = MediaState::failed;
-                    result.error = std::string(error.what()) + (reference.empty() ? "" :
-                        ". Use Clear original video association or select the original again.");
-                    filename = "Item at " + std::to_string(start) + " s";
-                    reference_origin = section_offset = section_length = 0;
-                    reversed = false;
+                    if (result.audio_only) result.error = "Associated file contains no video";
+                    if (!result.error.empty())
+                        prepared->media_errors[result.asset.id] = ffmpeg_tools.available
+                            ? "Unavailable video: " + filename + ": " + result.error.substr(0, 1024)
+                            : result.error;
+                    clip.source_id = result.asset.id;
+                    if (added_sources.insert(clip.source_id).second)
+                        prepared->scene.media.push_back(result.asset);
                 }
-                if (result.audio_only && reference.empty()) {
-                    ++prepared->non_visual_items;
-                    continue;
-                }
-                if (result.audio_only) result.error = "Associated file contains no video";
-                if (!result.error.empty())
-                    prepared->media_errors[result.asset.id] = ffmpeg_tools.available
-                        ? "Unavailable video: " + filename + ": " + result.error.substr(0, 1024)
-                        : result.error;
-                clip.source_id = result.asset.id;
-                if (added_sources.insert(clip.source_id).second)
-                    prepared->scene.media.push_back(result.asset);
                 clip.range = {Time::from_seconds(start), Time::from_seconds(start + duration)};
                 clip.mapping.timeline_origin = clip.range.start;
                 clip.mapping.source_origin = Time::from_seconds(reference_origin + section_offset + (reversed ? section_length - take_offset : take_offset));
@@ -666,9 +781,24 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
                 const auto start = GetMediaItemInfo_Value(item, "D_POSITION");
                 const auto duration = GetMediaItemInfo_Value(item, "D_LENGTH");
                 const auto rate = GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
-                if (!clip.enabled || !track.enabled) continue;
+                if ((!clip.enabled || !track.enabled) && clip.kind != LayerKind::controller) continue;
                 const auto count = prepared->automation.size();
-                try { clip.effects = capture_effects(nullptr, take, *prepared, start, start + duration, rate); }
+                try {
+                    clip.effects = capture_effects(nullptr, take, *prepared, start, start + duration, rate);
+                    if (clip.kind == LayerKind::adjustment) {
+                        const auto data = read_json(take_text(take,layer_key));
+                        const auto mask = data.value("mask_fx",std::string{});
+                        if (!mask.empty()) {
+                            auto fx = std::find_if(clip.effects.begin(),clip.effects.end(),[&](const auto& entry) {
+                                return entry.id == clip.take_id + "|" + mask && entry.service == "reamier.transform";
+                            });
+                            if (fx != clip.effects.end()) {
+                                std::rotate(clip.effects.begin(),fx,fx+1);
+                                clip.mask_transform = true;
+                            }
+                        }
+                    }
+                }
                 catch (const std::exception& error) {
                     prepared->automation.resize(count);
                     clip_errors[clip.id] = "Item at " + std::to_string(start) + " s: " + error.what();
@@ -687,10 +817,8 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
         if (any_video && convert) ensure_master(project);
         if (!any_video) prepared->native_background = true;
         validate_scene(prepared->scene);
-        const bool solo = std::any_of(prepared->scene.tracks.begin(), prepared->scene.tracks.end(),
-            [](const auto& track) { return track.enabled && track.solo; });
         for (auto& track : prepared->scene.tracks) {
-            if (!track.enabled || (solo && !track.solo)) continue;
+            if (!visible_track(prepared->scene,track)) continue;
             if (track_errors.count(track.id)) {
                 if (prepared->export_error.empty()) prepared->export_error = track_errors.at(track.id);
                 for (auto& clip : track.clips) clip.enabled = false;
@@ -946,9 +1074,24 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
+enum class Command { create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
+    {"REAMIER_CREATE_ADJUSTMENT", "ReaMier: Create Adjustment Layer", Command::create_adjustment},
+    {"REAMIER_CREATE_SOLID", "ReaMier: Create Solid", Command::create_solid},
+    {"REAMIER_CREATE_NULL", "ReaMier: Create Null", Command::create_null},
+    {"REAMIER_PARENT_NULL", "ReaMier: Create Null and parent selected items", Command::parent_null},
+    {"REAMIER_PRECOMPOSE", "ReaMier: Pre-compose selected items", Command::precompose},
+    {"REAMIER_TOGGLE_ADJUSTMENT", "ReaMier: Toggle Adjustment Layer", Command::toggle_adjustment},
+    {"REAMIER_SET_SOLID_COLOR", "ReaMier: Set Solid color", Command::set_solid_color},
+    {"REAMIER_ADD_MASK_TRANSFORM", "ReaMier: Add Adjustment mask Transform", Command::add_mask_transform},
+    {"REAMIER_CLEAR_PARENT", "ReaMier: Clear parent", Command::clear_parent},
+    {"REAMIER_SET_PARENT", "ReaMier: Set parent to first selected Video item in track order", Command::set_parent},
+    {"REAMIER_SELECT_CHILDREN", "ReaMier: Select children", Command::select_children},
+    {"REAMIER_SELECT_MEMBERS", "ReaMier: Select composition contents", Command::select_members},
+    {"REAMIER_REVERSE_COMP", "ReaMier: Reverse composition", Command::reverse_comp},
+    {"REAMIER_UNCOMPOSE", "ReaMier: Uncompose selected item", Command::uncompose},
+
     {"REAMIER_CREATE_VIDEO_TRACK", "ReaMier: Create Video track", Command::create_video},
     {"REAMIER_MARK_VIDEO_TRACKS", "ReaMier: Set selected tracks to Video", Command::mark_video},
     {"REAMIER_MARK_SOUND_TRACKS", "ReaMier: Return selected tracks to Sound", Command::mark_sound},
@@ -976,7 +1119,105 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::effects && action->command != Command::status && action->command != Command::cancel_render && action->command != Command::render_backend;
     if (undo) { Undo_BeginBlock2(project); PreventUIRefresh(1); }
     try {
-        if (action->command == Command::create_video) {
+        const auto op = action->command;
+        if (op == Command::create_adjustment) create_layer(project,"adjustment",false);
+        else if (op == Command::create_solid) create_layer(project,"solid",false);
+        else if (op == Command::create_null || op == Command::parent_null) create_layer(project,"null",op == Command::parent_null);
+        else if (op == Command::precompose) create_layer(project,"composition",false);
+        else if (op == Command::set_parent || op == Command::clear_parent) {
+            const auto items = video_selection(project);
+            const bool attach = op == Command::set_parent;
+            if (items.size() < (attach ? 2u : 1u)) throw std::runtime_error("Select the parent first in track order, then its children");
+            const auto id = attach ? item_text(items[0],"GUID") : "";
+            if (attach) {
+                std::set<std::string> children;
+                for (std::size_t i=1; i<items.size(); ++i) children.insert(item_text(items[i],"GUID"));
+                std::map<std::string,std::string> links;
+                for (int i=0; i<CountTracks(project); ++i) {
+                    auto* track = GetTrack(project,i);
+                    for (int j=0; j<CountTrackMediaItems(track); ++j) {
+                        auto* item = GetTrackMediaItem(track,j);
+                        links[item_text(item,"GUID")] = item_text(item,parent_key);
+                    }
+                }
+                std::set<std::string> visited;
+                for (auto key = id; !key.empty(); key = links[key])
+                    if (!visited.insert(key).second || children.count(key)) throw std::runtime_error("This parent would create a cycle");
+            }
+            for (std::size_t i=attach ? 1 : 0; i<items.size(); ++i) set_item_text(items[i],parent_key,id);
+        } else if (op == Command::select_members || op == Command::select_children || op == Command::uncompose) {
+            const auto items = video_selection(project);
+            if (items.size()!=1) throw std::runtime_error("Select one Video item");
+            auto* item = items.front();
+            const auto data = read_json(take_text(GetActiveTake(item),layer_key));
+            const bool children = op == Command::select_children;
+            const auto id = children ? item_text(item,"GUID") : data.value("source",std::string{});
+            if (id.empty()) throw std::runtime_error("Select a composition");
+            std::vector<MediaItem*> members;
+            for (int i=0; i<CountTracks(project); ++i) {
+                auto* track = GetTrack(project,i);
+                for (int j=0; j<CountTrackMediaItems(track); ++j) {
+                    auto* candidate = GetTrackMediaItem(track,j);
+                    if (item_text(candidate,children ? parent_key : owner_key)==id) members.push_back(candidate);
+                    if (op == Command::uncompose && candidate != item && GetActiveTake(candidate) &&
+                        read_json(take_text(GetActiveTake(candidate),layer_key)).value("source",std::string{})==id)
+                        throw std::runtime_error("Remove shared composition copies before uncomposing");
+                }
+            }
+            if (op == Command::uncompose) {
+                auto* take = GetActiveTake(item);
+                if (std::abs(GetMediaItemInfo_Value(item,"D_POSITION") - data.at("start").get<double>()) > 1e-8 ||
+                    std::abs(GetMediaItemInfo_Value(item,"D_LENGTH") - data.at("duration").get<double>()) > 1e-8 ||
+                    std::abs(GetMediaItemTakeInfo_Value(take,"D_PLAYRATE") - 1) > 1e-8 ||
+                    std::abs(GetMediaItemTakeInfo_Value(take,"D_STARTOFFS")) > 1e-8 ||
+                    data.value("reverse",false) || TakeFX_GetCount(take) != 0)
+                    throw std::runtime_error("Restore the original composition timing and remove its Take FX before uncomposing");
+            }
+            if (members.empty()) throw std::runtime_error("No linked items");
+            SelectAllMediaItems(project,false);
+            for (auto* member : members) {
+                SetMediaItemSelected(member,true);
+                if (op==Command::uncompose) set_item_text(member,owner_key,item_text(item,owner_key));
+            }
+            if (op == Command::uncompose && !DeleteTrackMediaItem(GetMediaItemTrack(item),item)) {
+                for (auto* member : members) set_item_text(member,owner_key,id);
+                throw std::runtime_error("Cannot remove composition item");
+            }
+        } else if (op == Command::toggle_adjustment || op == Command::set_solid_color ||
+                   op == Command::add_mask_transform || op == Command::reverse_comp) {
+            const auto items = video_selection(project);
+            if (items.size()!=1) throw std::runtime_error("Select one Video item");
+            auto* take = GetActiveTake(items.front());
+            auto data = read_json(take_text(take,layer_key));
+            const auto kind = data.value("kind",std::string{});
+            if (op == Command::toggle_adjustment) {
+                if (kind=="adjustment" && data.value("converted",false)) data = nullptr;
+                else if (kind=="adjustment") data["bypass"] = !data.value("bypass",false);
+                else if (kind.empty()) data = Json{{"kind","adjustment"},{"converted",true}};
+                else throw std::runtime_error("Select a media or adjustment item");
+            } else if (op == Command::set_solid_color && kind=="solid") {
+                char color[64]="FFFFFF";
+                if (GetUserInputs("Solid color",1,"RGB hex",color,sizeof(color))) {
+                    if (std::strlen(color)!=6 || std::strspn(color,"0123456789abcdefABCDEF")!=6)
+                        throw std::runtime_error("Use six hex digits, for example FF8040");
+                    data["rgb"]=std::stoul(color,nullptr,16);
+                }
+            } else if (op == Command::add_mask_transform && kind=="adjustment") {
+                const auto mask = data.value("mask_fx",std::string{});
+                bool found = false;
+                for (int index=0; index<TakeFX_GetCount(take); ++index)
+                    if (!mask.empty() && guid(TakeFX_GetFXGUID(take,index)) == mask) found = true;
+                if (!found) {
+                    int fx=TakeFX_AddByName(take,REAMIER_PLUGIN_TRANSFORM,-1);
+                    if (fx<0) fx=TakeFX_AddByName(take,"JS: ReaMier Transform",-1);
+                    if (fx<0) throw std::runtime_error("Install ReaMier Transform first");
+                    if (fx>0) TakeFX_CopyToTake(take,fx,take,0,true);
+                    data["mask_fx"]=guid(TakeFX_GetFXGUID(take,0));
+                }
+            } else if (op == Command::reverse_comp && kind=="composition") data["reverse"]=!data.value("reverse",false);
+            else throw std::runtime_error("Select the corresponding layer type");
+            set_take_text(take,layer_key,data.is_null() ? "" : data.dump());
+        } else if (action->command == Command::create_video) {
             const int index = CountTracks(project);
             InsertTrackAtIndex(index, true);
             auto* track = GetTrack(project, index);

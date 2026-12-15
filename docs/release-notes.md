@@ -1,19 +1,17 @@
-# ReaMier v0.1.1
+# ReaMier v0.2.0
 
-再生中に一部の動画が読めなくなっても、ほかの映像をプレビューできます。書き出しの準備では欠損をエラーとして知らせます。レンダー開始後のデコード失敗ではREAPERがファイルを残すことがあります。エラーが出た場合は素材を復旧し、再度書き出してください。
+## 調整レイヤー
 
-## 編集と書き出し
+Videoアイテムを選び、Action Listで `ReaMier: Create Adjustment Layer` を実行します。選択した映像の上に調整用のトラックとアイテムができます。続けて `Add Brightness to selected items or tracks` を実行し、Take FXで明るさを変更してください。
 
-- プロジェクトと異なるFPSの書き出しやフレーム間のスクラブに対応しました。Envelope値は線形補間します。
-- Soundアイテムが選択されていても、選択中のVideoトラックに映像FXを追加できます。
-- 入れ子のSection Sourceの開始位置と逆再生を反映します。
-- 色変換時に透過を保持します。出力は引き続き8bit SDRです。
-- キャッシュの破損を検出すると、退避して再生成します。退避分はディスクに残ります。
+- アイテムの位置と長さで適用時間を、音量とフェードで適用強度を調整できます。
+- `Add Adjustment mask Transform` で効果の範囲を移動・拡縮できます。通常のTransformは下層の映像を変形します。
+- Videoフォルダー内に置くと、同じフォルダー内の下層だけに作用します。Sound側の背景はVideoの合成後に重なります。
 
-## REAPERのAction Listに追加した操作
+## SolidとNullとプリコンポーズ
 
-- `ReaMier: Clear original video association for selected items` で元映像の指定を解除できます。
-- `ReaMier: Clear all Video solos` で映像Soloを一括解除できます。
-- `ReaMier: Toggle Sound video background` でSound側の映像の表示を切り替えられます。
+`Create Solid` で単色のアイテムを作成し、`Set Solid color` で色を指定できます。`Create Null and parent selected items` は選択した子に共通のTransformを追加します。
 
-WindowsまたはLinux用のZIPを選び、同梱のREADMEに従って拡張本体・CLAP・JSFX・素材変換ツールを一緒に更新してください。
+`Pre-compose selected items` は同じプロジェクト内に参照用のアイテムを作成します。元のアイテムはタイムライン上に残り、参照先として描画されます。`Select composition contents` で元のアイテムを選択できます。
+
+新しいレイヤーとVideoフォルダーを含むシーンはCPUで合成します。既存のVideoフォルダーにもグループ合成が適用されるので、親のFXやMuteを使っている場合は更新後に映像をご確認ください。
