@@ -389,7 +389,10 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
         # At an independently verified identical CFR rate, round=near preserves
         # frame indices despite representable timestamp quantization noise.
         filters = _picture_filters(metadata, staging)
-        filters += ["setpts=PTS-STARTPTS", f"fps=fps={_ratio(fps)}:start_time=0:round={rounding}:eof_action=pass"]
+        # On FFmpeg 6 alphamerge can lose the final frame duration. Sample
+        # before splitting alpha so even a one-frame clip has a valid end PTS.
+        split = next((i for i, f in enumerate(filters) if f.startswith("split=")), len(filters))
+        filters[split:split] = ["setpts=PTS-STARTPTS", f"fps=fps={_ratio(fps)}:start_time=0:round={rounding}:eof_action=pass"]
         argv = [
             ffmpeg, "-nostdin", "-v", "error", "-n", "-copyts",
             "-i", str(source), "-map", f"0:V:{video_stream}", "-an", "-sn", "-dn",
