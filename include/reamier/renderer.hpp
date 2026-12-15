@@ -103,6 +103,9 @@ public:
     Renderer& operator=(Renderer&&) = delete;
 
     Frame render(const Scene& scene, Time absolute_project_time);
+    // A preview may omit unavailable sources. The supplied scene is a private
+    // per-frame copy. Export and callers of render() remain strict.
+    Frame preview(Scene& scene, Time time, std::string& warning);
     Frame render_frame(const Scene& scene, std::int64_t frame_index);
     void clear_cache();
     DecoderCacheStats decoder_cache_stats() const;

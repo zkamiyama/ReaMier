@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -19,6 +20,7 @@ struct SampledParameter {
     std::string parameter_id;
     std::int64_t first_frame = 0;
     std::shared_ptr<const std::vector<double>> values;
+    std::optional<double> sample(double frame) const;
 };
 
 struct PreparedProject {
@@ -27,6 +29,7 @@ struct PreparedProject {
     std::uint64_t revision = 0;
     std::string error;
     bool native_background = true;
+    std::set<std::string> watched_sources;
     std::map<std::string, std::string> media_errors;
     std::string export_error;
     std::size_t non_visual_items = 0;
@@ -47,7 +50,9 @@ public:
     void forget(void* project);
     std::shared_ptr<const PreparedProject> snapshot(void* project);
     Frame render(void* project, double time, double fps);
-    Frame render(std::shared_ptr<const PreparedProject> project, double time, double fps);
+    Frame render(std::shared_ptr<const PreparedProject> project, double time, double fps,
+                 bool offline = false, std::string* warning = nullptr);
+    void reset_renderer();
     void error(void* project, const std::string& message);
     std::string last_error(void* project);
     void clear_error(void* project);
@@ -58,10 +63,10 @@ private:
     struct Job {
         std::shared_ptr<const PreparedProject> project;
         double time;
-        double fps;
+        bool preview;
         RendererOptions options;
         std::uint64_t configuration_generation = 0;
-        std::promise<Frame> result;
+        std::promise<std::pair<Frame, std::string>> result;
     };
     void run();
     std::mutex mutex_;

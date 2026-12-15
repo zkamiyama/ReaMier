@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <set>
 
 namespace reamier::host {
 
@@ -51,6 +52,8 @@ public:
 
     // Only for explicit blocking preparation/actions/tests. Normal host capture
     // uses request/query and observes generation; it does not wait on the worker.
+    // Drop queued jobs and file watches no longer referenced by any open project.
+    void retain(const std::set<std::string>& live);
     void wait_until_idle();
 
 private:

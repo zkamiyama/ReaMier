@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <cctype>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
@@ -38,6 +39,7 @@ FfmpegTools ffmpeg_tools;
 std::atomic<std::uint64_t> revision{0};
 std::map<ReaProject*, int> observed_changes;
 std::uint64_t preparation_generation = 0;
+bool watches_dirty = false; // Main thread, including captures initiated by Actions.
 bool in_update = false;
 bool in_native_render_command = false;
 bool in_native_split_command = false;
@@ -368,6 +370,10 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         effect.service = service;
         effect.enabled = take ? (TakeFX_GetEnabled(take, index) && !TakeFX_GetOffline(take, index))
                               : (TrackFX_GetEnabled(track, index) && !TrackFX_GetOffline(track, index));
+        if (!effect.enabled) {
+            effects.push_back(std::move(effect));
+            continue;
+        }
         for (const char* extra : {":wet", ":bypass", ":delta"}) {
             const int native = take ? TakeFX_GetParamFromIdent(take, index, extra) : TrackFX_GetParamFromIdent(track, index, extra);
             if (native < 0) continue;
@@ -452,10 +458,18 @@ std::string source_path(PCM_source* source, double& offset, double& length, bool
     // A native SECTION owns reverse and section offsets. Keep those distinct
     // from the take offset, which is applied by capture_project below.
     if (PCM_Source_GetSectionInfo(source, &offset, &length, &reversed)) {
-        if (source->GetSource()) source = source->GetSource();
-        double nested_offset = 0, nested_length = 0; bool nested_reverse = false;
-        if (PCM_Source_GetSectionInfo(source, &nested_offset, &nested_length, &nested_reverse))
-            throw std::runtime_error("Nested section sources need an explicit source time mapping");
+        std::set<PCM_source*> seen{source};
+        while (auto* parent = source->GetSource()) {
+            if (!seen.insert(parent).second) throw std::runtime_error("Circular media section");
+            source = parent;
+            double inner_offset = 0, inner_length = 0;
+            bool inner_reverse = false;
+            if (!PCM_Source_GetSectionInfo(source, &inner_offset, &inner_length, &inner_reverse)) break;
+            // The outer section determines the loop length. Map both of its
+            // endpoints into the parent, composing nested reversals by parity.
+            offset = inner_offset + (inner_reverse ? inner_length - offset - length : offset);
+            reversed = reversed != inner_reverse;
+        }
     }
     const char* name = source->GetFileName();
     if (!name || !*name) return {};
@@ -503,7 +517,9 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
         if (GetProjExtState(project, "ReaMier", "native_background", setting, sizeof(setting)) > 0)
             prepared->native_background = std::strcmp(setting, "0") != 0;
         const double project_end = GetProjectLength(project);
-        std::set<std::string> refreshed_sources;
+        std::map<std::string, PreparationResult> sources;
+        std::set<std::string> added_sources;
+        std::map<std::string, std::string> track_errors, clip_errors;
         bool any_video = false;
         for (int index = 0; index < CountTracks(project); ++index) {
             auto* native_track = GetTrack(project, index);
@@ -520,7 +536,14 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
             track.id = guid(GetTrackGUID(native_track));
             track.enabled = GetMediaTrackInfo_Value(native_track, "B_MUTE") == 0;
             track.solo = track_text(native_track, "P_EXT:ReaMier.solo") == "1";
-            track.effects = capture_effects(native_track, nullptr, *prepared, 0, project_end);
+            if (track.enabled) {
+                const auto count = prepared->automation.size();
+                try { track.effects = capture_effects(native_track, nullptr, *prepared, 0, project_end); }
+                catch (const std::exception& error) {
+                    prepared->automation.resize(count);
+                    track_errors[track.id] = "Track " + std::to_string(index + 1) + ": " + error.what();
+                }
+            }
             std::map<std::string, std::string> item_states;
             std::map<std::string, MediaItem*> native_items;
             std::map<std::string, SourceMapping> stretched;
@@ -545,30 +568,44 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
                 const double take_offset = GetMediaItemTakeInfo_Value(take, "D_STARTOFFS");
                 double section_offset = 0, section_length = 0;
                 bool reversed = false;
-                auto filename = source_path(source, section_offset, section_length, reversed);
+                std::string filename;
+                PreparationResult result;
                 double reference_origin = 0;
                 const auto reference = take_text(take, "P_EXT:ReaMier.video_reference");
-                if (!reference.empty()) {
-                    const auto saved = read_json(reference);
-                    if (saved.at("schema").get<int>() != 1)
-                        throw std::runtime_error("This associated video reference requires a newer ReaMier version");
-                    filename = saved.at("path").get<std::string>();
-                    reference_origin = saved.at("source_origin").get<double>();
-                    if (!std::isfinite(reference_origin)) throw std::runtime_error("Invalid associated video source origin");
+                try {
+                    filename = source_path(source, section_offset, section_length, reversed);
+                    if (!reference.empty()) {
+                        const auto saved = read_json(reference);
+                        if (saved.at("schema").get<int>() != 1)
+                            throw std::runtime_error("This associated video reference requires a newer ReaMier version");
+                        filename = saved.at("path").get<std::string>();
+                        reference_origin = saved.at("source_origin").get<double>();
+                        if (!std::isfinite(reference_origin) || std::abs(reference_origin) > 1e9) throw std::runtime_error("Invalid associated video source origin");
+                    }
+                    auto* native = native_video_source(source);
+                    const char* type = (native ? native : source)->GetType();
+                    if (reference.empty() && (filename.empty() || (type && std::strncmp(type, "MIDI", 4) == 0))) {
+                        ++prepared->non_visual_items;
+                        continue;
+                    }
+                    if (filename.empty()) throw std::runtime_error("The associated video path is empty");
+                    const auto stored_fps = item_text(item, "P_EXT:ReaMier.normalization_fps");
+                    const auto normalization_fps = stored_fps.empty() ? prepared->scene.frame_rate : parse_rational(stored_fps);
+                    const auto preparation_key = filename + "|" + ratio_string(normalization_fps);
+                    auto [entry, inserted] = sources.try_emplace(preparation_key);
+                    if (inserted) entry->second = refresh_media ? preparation->retry(filename, normalization_fps)
+                                                               : preparation->request(filename, normalization_fps);
+                    result = entry->second;
+                    prepared->watched_sources.insert(result.asset.id);
+                } catch (const std::exception& error) {
+                    result.asset.id = "unavailable:" + clip.id;
+                    result.asset.state = MediaState::failed;
+                    result.error = std::string(error.what()) + (reference.empty() ? "" :
+                        ". Use Clear original video association or select the original again.");
+                    filename = "Item at " + std::to_string(start) + " s";
+                    reference_origin = section_offset = section_length = 0;
+                    reversed = false;
                 }
-                auto* native = native_video_source(source);
-                const char* type = (native ? native : source)->GetType();
-                if (reference.empty() && (filename.empty() || (type && std::strncmp(type, "MIDI", 4) == 0))) {
-                    ++prepared->non_visual_items;
-                    continue;
-                }
-                if (filename.empty()) throw std::runtime_error("The associated video path is empty");
-                const auto stored_fps = item_text(item, "P_EXT:ReaMier.normalization_fps");
-                const auto normalization_fps = stored_fps.empty() ? prepared->scene.frame_rate : parse_rational(stored_fps);
-                const auto preparation_key = filename + "|" + ratio_string(normalization_fps);
-                if (refresh_media && refreshed_sources.insert(preparation_key).second)
-                    preparation->retry(filename, normalization_fps);
-                auto result = preparation->request(filename, normalization_fps);
                 if (result.audio_only && reference.empty()) {
                     ++prepared->non_visual_items;
                     continue;
@@ -579,7 +616,7 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
                         ? "Unavailable video: " + filename + ": " + result.error.substr(0, 1024)
                         : result.error;
                 clip.source_id = result.asset.id;
-                if (std::none_of(prepared->scene.media.begin(), prepared->scene.media.end(), [&](const MediaAsset& asset) { return asset.id == result.asset.id; }))
+                if (added_sources.insert(clip.source_id).second)
                     prepared->scene.media.push_back(result.asset);
                 clip.range = {Time::from_seconds(start), Time::from_seconds(start + duration)};
                 clip.mapping.timeline_origin = clip.range.start;
@@ -629,7 +666,13 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
                 const auto start = GetMediaItemInfo_Value(item, "D_POSITION");
                 const auto duration = GetMediaItemInfo_Value(item, "D_LENGTH");
                 const auto rate = GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
-                clip.effects = capture_effects(nullptr, take, *prepared, start, start + duration, rate);
+                if (!clip.enabled || !track.enabled) continue;
+                const auto count = prepared->automation.size();
+                try { clip.effects = capture_effects(nullptr, take, *prepared, start, start + duration, rate); }
+                catch (const std::exception& error) {
+                    prepared->automation.resize(count);
+                    clip_errors[clip.id] = "Item at " + std::to_string(start) + " s: " + error.what();
+                }
             }
             if (convert) {
                 remember_take_fx(native_items);
@@ -642,7 +685,21 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
             prepared->scene.tracks.push_back(std::move(track));
         }
         if (any_video && convert) ensure_master(project);
+        if (!any_video) prepared->native_background = true;
         validate_scene(prepared->scene);
+        const bool solo = std::any_of(prepared->scene.tracks.begin(), prepared->scene.tracks.end(),
+            [](const auto& track) { return track.enabled && track.solo; });
+        for (auto& track : prepared->scene.tracks) {
+            if (!track.enabled || (solo && !track.solo)) continue;
+            if (track_errors.count(track.id)) {
+                if (prepared->export_error.empty()) prepared->export_error = track_errors.at(track.id);
+                for (auto& clip : track.clips) clip.enabled = false;
+            }
+            for (auto& clip : track.clips) if (clip_errors.count(clip.id)) {
+                if (prepared->export_error.empty()) prepared->export_error = clip_errors.at(clip.id);
+                clip.enabled = false;
+            }
+        }
         prepared->isolate_unavailable_media();
         if (!prepared->export_error.empty()) worker->error(project, prepared->export_error);
     } catch (const std::exception& error) {
@@ -650,6 +707,7 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
         worker->error(project, prepared->error);
     }
     worker->publish(project, prepared);
+    watches_dirty = true;
     observed_changes[project] = GetProjectStateChangeCount(project);
 }
 
@@ -673,12 +731,20 @@ void timer() {
         if (!project) break;
         live.insert(project);
         const int changed = GetProjectStateChangeCount(project);
-        if (observed_changes.find(project) == observed_changes.end() || observed_changes[project] != changed || generation != preparation_generation)
+        if (observed_changes.find(project) == observed_changes.end() || observed_changes[project] != changed || generation != preparation_generation) {
             capture_project(project);
+        }
     }
     for (auto it = observed_changes.begin(); it != observed_changes.end();) {
-        if (!live.count(it->first)) { worker->forget(it->first); it = observed_changes.erase(it); }
+        if (!live.count(it->first)) { watches_dirty = true; worker->forget(it->first); it = observed_changes.erase(it); }
         else ++it;
+    }
+    if (watches_dirty) {
+        watches_dirty = false;
+        std::set<std::string> sources;
+        for (auto* project : live) if (const auto snapshot = worker->snapshot(project))
+            sources.insert(snapshot->watched_sources.begin(), snapshot->watched_sources.end());
+        preparation->retain(sources);
     }
     if (pending_render) {
         const auto request = *pending_render;
@@ -726,7 +792,11 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
         response->revision = snapshot->revision;
         if (!snapshot->error.empty()) throw std::runtime_error(snapshot->error);
         if (snapshot->scene.tracks.empty() && snapshot->native_background) return REAMIER_FRAME_EMPTY;
-        auto frame = std::make_unique<Frame>(frame_worker->render(snapshot, request->project_time, request->frame_rate));
+        std::string warning;
+        const bool offline = (request->flags & REAMIER_REQUEST_OFFLINE) != 0;
+        auto frame = std::make_unique<Frame>(frame_worker->render(snapshot, request->project_time,
+            request->frame_rate, offline, &warning));
+        if (!warning.empty()) frame_worker->error(request->project_context, warning);
         response->width = static_cast<uint32_t>(frame->width);
         response->height = static_cast<uint32_t>(frame->height);
         response->stride_bytes = static_cast<uint32_t>(frame->stride());
@@ -743,7 +813,9 @@ void release_frame(void*, ReaMierFrameV1* frame) noexcept {
     delete static_cast<Frame*>(frame->lease);
     frame->lease = nullptr; frame->rgba = nullptr;
 }
-void report_error(void*, void* project, uint32_t, const char* message) noexcept {
+void report_error(void*, void* project, uint32_t code, const char* message) noexcept {
+    // acquire_frame has already recorded a detailed failure for this request.
+    if (code == REAMIER_ERROR_FRAME_RENDER && message && !std::strcmp(message, "Requested video frame failed")) return;
     try { BridgeCall call; if (auto* instance = call.get()) instance->error(project, message ? message : "Video Bridge failed"); } catch (...) {}
 }
 ReaMierBridgeApiV1 bridge_api{sizeof(ReaMierBridgeApiV1), REAMIER_BRIDGE_ABI_VERSION, nullptr,
@@ -761,6 +833,12 @@ const char* backend_name(RenderBackend value) {
 }
 std::optional<RenderBackend> parse_backend(const char* value) {
     if (!value) return std::nullopt;
+    std::string normalized(value);
+    const auto first = normalized.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return std::nullopt;
+    normalized = normalized.substr(first, normalized.find_last_not_of(" \t\r\n") - first + 1);
+    for (char& c : normalized) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    value = normalized.c_str();
     if (std::strcmp(value, "auto") == 0) return RenderBackend::automatic;
     if (std::strcmp(value, "cpu") == 0) return RenderBackend::cpu;
     if (std::strcmp(value, "gpu") == 0) return RenderBackend::gpu;
@@ -856,17 +934,19 @@ bool prepare_project(ReaProject* project) {
 bool render_frame_file(ReaProject* project, double time, const char* path) {
     if (!project) project = EnumProjects(-1, nullptr, 0);
     try {
-        if (!path || !*path) return false;
+        if (!path || !*path) throw std::runtime_error("Choose a frame output file");
         const auto snapshot = worker->snapshot(project);
-        if (!snapshot) return false;
+        if (!snapshot) throw std::runtime_error("Prepare the project before writing a frame");
         const auto frame = worker->render(snapshot, time, snapshot->scene.frame_rate.to_double());
         std::ofstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
         file.write(reinterpret_cast<const char*>(frame.rgba.data()), static_cast<std::streamsize>(frame.rgba.size()));
-        return file.good();
+        file.close();
+        if (!file) throw std::runtime_error(std::string("Cannot write RGBA frame: ") + path);
+        return true;
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, associate_video, status, cancel_render, video_size, render_backend };
+enum class Command { create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CREATE_VIDEO_TRACK", "ReaMier: Create Video track", Command::create_video},
@@ -879,6 +959,9 @@ Action actions[] = {
     {"REAMIER_ADD_BRIGHTNESS", "ReaMier: Add Brightness to selected items or tracks", Command::brightness},
     {"REAMIER_SHOW_EFFECTS", "ReaMier: Show Effect Controls", Command::effects},
     {"REAMIER_TOGGLE_VIDEO_SOLO", "ReaMier: Toggle independent Video solo on selected tracks", Command::solo},
+    {"REAMIER_CLEAR_VIDEO_SOLO", "ReaMier: Clear all Video solos", Command::clear_solo},
+    {"REAMIER_TOGGLE_BACKGROUND", "ReaMier: Toggle Sound video background", Command::background},
+    {"REAMIER_CLEAR_VIDEO_REFERENCE", "ReaMier: Clear original video association for selected items", Command::detach},
     {"REAMIER_ASSOCIATE_VIDEO", "ReaMier: Associate original video with selected items", Command::associate_video},
     {"REAMIER_STATUS", "ReaMier: Show video preparation status", Command::status},
     {"REAMIER_CANCEL_RENDER_PREPARATION", "ReaMier: Cancel pending render preparation", Command::cancel_render},
@@ -899,12 +982,32 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             auto* track = GetTrack(project, index);
             set_track_text(track, "P_EXT:ReaMier.kind", "video");
             set_track_text(track, "P_NAME", "Video");
+            SetOnlyTrackSelected(track);
         } else if (action->command == Command::mark_video || action->command == Command::mark_sound) {
             const bool video = action->command == Command::mark_video;
+            if (!CountSelectedTracks(project)) throw std::runtime_error("Select one or more tracks first");
+            if (video) {
+                // Validate the entire selection before parking any audio.
+                std::set<MediaTrack*> selected;
+                for (int i = 0; i < CountSelectedTracks(project); ++i) {
+                    auto* track = GetSelectedTrack(project, i);
+                    selected.insert(track);
+                    if (GetMediaTrackInfo_Value(track, "I_NCHAN") > 64)
+                        throw std::runtime_error("Video tracks support at most 64 native audio channels");
+                }
+                for (int i = 0; i < CountTracks(project); ++i) {
+                    auto* child = GetTrack(project, i);
+                    if (selected.count(child) || video_track(child)) continue;
+                    for (auto* parent = GetParentTrack(child); parent; parent = GetParentTrack(parent))
+                        if (selected.count(parent))
+                            throw std::runtime_error("Move Sound children outside this folder or select them for Video too");
+                }
+            }
             for (int i = 0; i < CountSelectedTracks(project); ++i) {
                 auto* track = GetSelectedTrack(project, i);
                 set_track_text(track, "P_EXT:ReaMier.kind", video ? "video" : "sound");
                 if (!video) {
+                    set_track_text(track, "P_EXT:ReaMier.solo", "");
                     park_native_fx(track, nullptr, false);
                     for (int fx = TrackFX_GetCount(track) - 1; fx >= 0; --fx)
                         if (is_plugin(fx_id(track, nullptr, fx), REAMIER_PLUGIN_AUDIO_GATE)) TrackFX_Delete(track, fx);
@@ -942,10 +1045,20 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 for (const auto& asset : snapshot->scene.media) if (asset.state == MediaState::ready) ++ready;
             }
             std::string message = "Prepared video sources: " + std::to_string(ready) + " / " + std::to_string(total);
+            if (snapshot) {
+                message += snapshot->native_background ? "\nSound video background: on" : "\nSound video background: off";
+                for (const auto& track : snapshot->scene.tracks) if (track.solo) {
+                    message += "\nVideo solo active. Use Clear all Video solos to restore other tracks.";
+                    break;
+                }
+                if (!snapshot->export_error.empty())
+                    message += "\n" + snapshot->export_error;
+            }
             if (snapshot && snapshot->non_visual_items)
                 message += "\nSkipped non-visual items: " + std::to_string(snapshot->non_visual_items)
                     + ". Use Associate original video for extracted audio, or move to Sound for playback.";
             if (snapshot && ffmpeg_tools.available) for (const auto& entry : snapshot->media_errors) {
+                if (entry.second == snapshot->export_error) continue;
                 if (message.size() > 4096) { message += "\n…"; break; }
                 message += "\n" + entry.second;
             }
@@ -969,6 +1082,24 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             const auto error = worker->last_error(project);
             if (!error.empty() && (!snapshot || error != snapshot->export_error)) message += "\n\n" + error;
             ShowMessageBox(message.c_str(), "ReaMier", 0);
+        } else if (action->command == Command::background) {
+            char state[8]{};
+            GetProjExtState(project, "ReaMier", "native_background", state, sizeof(state));
+            SetProjExtState(project, "ReaMier", "native_background", !std::strcmp(state, "0") ? "1" : "0");
+            MarkProjectDirty(project);
+        } else if (action->command == Command::clear_solo) {
+            for (int i = 0; i < CountTracks(project); ++i) {
+                auto* track = GetTrack(project, i);
+                if (video_track(track)) {
+                    set_track_text(track, "P_EXT:ReaMier.solo", "");
+                    SetMediaTrackInfo_Value(track, "I_SOLO", 0);
+                }
+            }
+        } else if (action->command == Command::detach) {
+            if (!CountSelectedMediaItems(project)) throw std::runtime_error("Select items to clear their video association");
+            for (int i = 0; i < CountSelectedMediaItems(project); ++i)
+                if (auto* take = GetActiveTake(GetSelectedMediaItem(project, i)))
+                    set_take_text(take, "P_EXT:ReaMier.video_reference", "");
         } else if (action->command == Command::solo) {
             for (int i = 0; i < CountSelectedTracks(project); ++i) {
                 auto* track = GetSelectedTrack(project, i);
@@ -991,31 +1122,38 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                     if (auto* take = GetActiveTake(GetSelectedMediaItem(project, i)))
                         set_take_text(take, "P_EXT:ReaMier.video_reference", reference);
             }
-        } else if (action->command == Command::effects) {
-            if (CountSelectedMediaItems(project) > 0) {
-                if (auto* take = GetActiveTake(GetSelectedMediaItem(project, 0))) TakeFX_Show(take, 0, 1);
-            } else if (CountSelectedTracks(project) > 0) TrackFX_Show(GetSelectedTrack(project, 0), 0, 1);
-        } else if (action->command == Command::opacity || action->command == Command::transform || action->command == Command::brightness) {
+        } else if (action->command == Command::effects || action->command == Command::opacity ||
+                   action->command == Command::transform || action->command == Command::brightness) {
+            const bool show = action->command == Command::effects;
             const char* plugin = action->command == Command::opacity ? REAMIER_PLUGIN_OPACITY : action->command == Command::transform ? REAMIER_PLUGIN_TRANSFORM : REAMIER_PLUGIN_BRIGHTNESS;
             const char* name = action->command == Command::opacity ? "JS: ReaMier Opacity" : action->command == Command::transform ? "JS: ReaMier Transform" : "JS: ReaMier Brightness";
-            if (CountSelectedMediaItems(project) > 0) {
-                for (int i = 0; i < CountSelectedMediaItems(project); ++i) {
-                    auto* item = GetSelectedMediaItem(project, i);
-                    if (!video_track(GetMediaItemTrack(item))) continue;
-                    if (auto* take = GetActiveTake(item)) {
-                        int fx = TakeFX_AddByName(take, plugin, -1);
-                        if (fx < 0) fx = TakeFX_AddByName(take, name, -1);
-                        if (fx < 0) throw std::runtime_error(std::string("ReaMier effect unavailable: ") + name);
-                    }
-                }
-            } else {
-                for (int i = 0; i < CountSelectedTracks(project); ++i) {
-                    auto* track = GetSelectedTrack(project, i);
-                    if (video_track(track)) add_track_fx(track, plugin, name);
-                }
+            bool handled = false;
+            for (int i = 0; i < CountSelectedMediaItems(project); ++i) {
+                auto* item = GetSelectedMediaItem(project, i);
+                auto* take = GetActiveTake(item);
+                if (!take || !video_track(GetMediaItemTrack(item))) continue;
+                handled = true;
+                if (show) { TakeFX_Show(take, 0, 1); break; }
+                int fx = TakeFX_AddByName(take, plugin, -1);
+                if (fx < 0) fx = TakeFX_AddByName(take, name, -1);
+                if (fx < 0) throw std::runtime_error(std::string("ReaMier effect unavailable: ") + name);
             }
+            if (!handled) for (int i = 0; i < CountSelectedTracks(project); ++i) {
+                auto* track = GetSelectedTrack(project, i);
+                if (!video_track(track)) continue;
+                handled = true;
+                if (show) { TrackFX_Show(track, 0, 1); break; }
+                add_track_fx(track, plugin, name);
+            }
+            if (!handled) throw std::runtime_error("Select a Video item or Video track first");
         }
-        if (action->command != Command::prepare_render)
+        if (action->command == Command::refresh) {
+            worker->clear_error(project);
+            worker->reset_renderer();
+        }
+        if (action->command != Command::prepare_render && action->command != Command::status &&
+            action->command != Command::cancel_render && action->command != Command::effects &&
+            action->command != Command::render_backend)
             capture_project(project, true, action->command == Command::refresh);
     } catch (const std::exception& error) {
         worker->error(project, error.what());

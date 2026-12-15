@@ -36,6 +36,9 @@ jobs:
       - name: Native FX identity and idle parameter persistence
         shell: pwsh
         run: python tests/host/run_host_tests.py --reaper "$env:REAMIER_REAPER" --bridge build/src/bridge/ReaMier.clap --extension build/src/host/reaper_reamier.dll --work-dir "$env:REAMIER_HOST_TEST_ROOT"
+      - name: Native source capabilities and media tool discovery
+        shell: pwsh
+        run: python tests/host/run_decoder_capabilities.py --reaper "$env:REAMIER_REAPER" --bridge build/src/bridge/ReaMier.clap --extension build/src/host/reaper_reamier.dll --work-dir "$env:REAMIER_HOST_TEST_ROOT"
       - name: Native MP4 render and Sound background comparison
         shell: pwsh
         run: python tests/host/run_video_bridge_render.py --reaper "$env:REAMIER_REAPER" --bridge build/src/bridge/ReaMier.clap --extension build/src/host/reaper_reamier.dll --work-dir "$env:REAMIER_HOST_TEST_ROOT" --sink ffmpeg --timeout 600

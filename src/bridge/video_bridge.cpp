@@ -158,7 +158,8 @@ IVideoFrame *VideoBridge::diagnostic(uint32_t code, const char *message,
   if (!dimensions(width, height)) { width = 640; height = 360; }
   HostFrame result(processor_->newVideoFrame(static_cast<int>(width),
                                              static_cast<int>(height), rgba_format));
-  if (!host_layout(result.get())) return nullptr;
+  if (!host_layout(result.get()) || result->get_w() != static_cast<int>(width) ||
+      result->get_h() != static_cast<int>(height)) return nullptr;
   for (uint32_t y = 0; y < height; ++y) {
     auto *row = reinterpret_cast<uint8_t *>(result->get_bits()) +
                 static_cast<size_t>(y) * result->get_rowspan();

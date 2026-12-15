@@ -2,7 +2,7 @@
 
 ReaMierはREAPERのArrangeとEnvelopeを使って映像を編集する拡張です。映像を独立して編集するVideoトラックと、REAPER標準の音声・映像を扱うSoundトラックを組み合わせます。Sound側の映像はVideo側の透明な部分を通して最背面に表示できます。
 
-v0.1.0は初期リリースです。独自のタイムラインやグラフエディターは持たず、アイテムの移動・トリム・分割、FXの並べ替え、Envelopeの編集にはREAPERの操作を使います。独自コードのライセンスは[Unlicense](LICENSE)です。依存ライブラリにはそれぞれのライセンスが適用されます。
+独自のタイムラインやグラフエディターは持たず、アイテムの移動・トリム・分割、FXの並べ替え、Envelopeの編集にはREAPERの操作を使います。独自コードのライセンスは[Unlicense](LICENSE)です。依存ライブラリにはそれぞれのライセンスが適用されます。
 
 ## できること
 
@@ -84,11 +84,13 @@ GPUが担当するのはOpacity、Brightness、Transform、レイヤー合成、
 4. アイテムまたはVideoトラックを選択し、`Add Opacity`、`Add Transform`、`Add Brightness`を実行します。`Show Effect Controls`でREAPERのFXチェーンを開き、パラメータのEnvelopeを編集します。
 5. 書き出しには`ReaMier: Prepare video and open Render`を使います。通常のRenderを開く操作でも準備処理が入ります。準備中は編集を続けられ、`Cancel pending render preparation`でダイアログを開く予約を取り消せます。
 
-VideoのSoloは`Toggle independent Video solo on selected tracks`で切り替えます。Videoトラックでnative Soloを押した場合も映像側のSoloへ反映し、音声グラフのSoloは解除します。そのためnativeのSoloボタンは点灯を保持しません。
+VideoのSoloは`Toggle independent Video solo on selected tracks`で切り替えます。Videoトラックでnative Soloを押した場合も映像側のSoloへ反映し、音声グラフのSoloは解除します。そのためnativeのSoloボタンは点灯を保持しません。全トラックの映像Soloを解除するには`Clear all Video solos`を使います。
 
 抽出した音声ファイルには元映像への参照が残っていない場合があります。その場合は`Associate original video with selected items`で元映像を選び、「音声ソースの0秒が元映像の何秒に対応するか」を入力します。全体を抽出した場合の既定値は0秒です。部分抽出した素材では対応する元映像の時刻を指定してください。
 
-Video用の派生素材はFFV1/BGRAで保存し、REAPERのリソースフォルダー内の`ReaMier/media`へキャッシュします。元ファイルとは別のディスク容量を使います。キャッシュを手動で削除するときはREAPERを終了してください。次回の準備時に原本から再生成します。
+元映像の指定を取り消すには、対象アイテムを選択して`Clear original video association for selected items`を実行します。アクティブなTakeの関連付けを解除します。Sound側の映像を背景に重ねるかどうかは`Toggle Sound video background`でプロジェクトごとに切り替えます。VideoトラックがなくなるとSound側の映像を表示します。
+
+Video用の派生素材はFFV1/BGRAで保存し、REAPERのリソースフォルダー内の`ReaMier/media`へキャッシュします。元ファイルとは別のディスク容量を使います。キャッシュを手動で削除するときはREAPERを終了してください。次回の準備時に原本から再生成します。破損を検出したキャッシュは名前に`.damaged-`を付けて退避し、再生成します。退避分は自動削除しません。原本や動作環境を直した後は`Refresh video`で素材の読み込みとGPUの初期化をやり直せます。
 
 ## 現在の範囲と制約
 
@@ -100,13 +102,13 @@ Videoトラック上で元映像を指定していない音声ファイルとMID
 
 キャンバスは各辺4,096ピクセル以下、合計4,096×2,304ピクセル以下です。CPU合成の作業バッファ、GPUの作業用テクスチャ、保持するデコーダー数に上限を設けています。4Kでのリアルタイム再生速度を保証するものではありません。プロキシ、完成フレームのキャッシュ、GPUとCPUの間の画素転送の削減は今後の最適化対象です。物理GPUでの動作と速度の測定は、ソフトウェアOpenGLでの画素比較とは別に行う必要があります。
 
-書き出しのFPSはプロジェクトFPSに合わせてください。Envelopeの評価表と異なるFPS、または評価表にない時刻をレンダーが要求すると、診断フレームとエラーを返します。レンダー中に発生したデコードエラーをREAPERの出力ファイル作成そのものへ取り消しとして伝えるAPIは、この実装では使用していません。書き出し後にエラーが報告された出力は完成品として扱わないでください。
+プロジェクトと異なるFPSでも書き出せます。フレームの間にある時刻のEnvelope値は線形補間します。出力FPSを上げても、変換済み素材のコマ数は増えません。レンダー中に発生したデコードエラーをREAPERの出力ファイル作成そのものへ取り消しとして伝えるAPIは、この実装では使用していません。書き出し後にエラーが報告された出力は完成品として扱わないでください。
 
 Videoトラックは音声を出さない構成になるため、Soundトラックの親フォルダーには使用しないでください。Video用として退避する音声ルーティングには、通常出力、Send、録音監視、Soloが含まれます。
 
 Track FXはそのトラック内の映像に作用します。フォルダー単位の映像グループ合成は含めていません。アイテム端のFadeはREAPER 7.81以降の曲率とS字の設定から近似します。形を細かく調整する場合はOpacityのEnvelopeを使ってください。
 
-初版のパラメータ制御はReaMierの固定パラメータとnative Envelopeを対象とします。音声依存のLFO・Audio Control Signal・パラメータリンク、native FXのWet／Delta、BypassのEnvelope、FX Container内の映像エフェクト、入れ子のSection Sourceは未対応です。独自のQMLパネルもまだ含めていません。
+初版のパラメータ制御はReaMierの固定パラメータとnative Envelopeを対象とします。音声依存のLFO・Audio Control Signal・パラメータリンク、native FXのWet／Delta、BypassのEnvelope、FX Container内の映像エフェクトは未対応です。独自のQMLパネルもまだ含めていません。
 
 MasterのVideo BridgeとVideoトラック末尾のAudio Gateは内部処理用です。書き出し時のVideo BridgeはMasterの末尾に一つ、直列、Wet 100%、オンラインの状態を使います。重複、誤った配置、未対応のContainer構成は準備時に検出します。
 

@@ -97,6 +97,7 @@ struct Host {
   Processor *processor = nullptr;
   Frame *native = nullptr;
   bool reaper_available = true, api_available = true, allocation_failure = false;
+  bool wrong_dimensions = false;
   int project_token = 0;
   unsigned processors_created = 0, processors_destroyed = 0, native_reads = 0, rescans = 0;
   int last_create_version = 0;
@@ -153,6 +154,7 @@ struct Host {
 Host *Host::api_owner = nullptr;
 Processor::~Processor() { ++owner.processors_destroyed; owner.processor = nullptr; }
 IVideoFrame *Processor::newVideoFrame(int w, int h, int fmt) {
+  if (owner.wrong_dimensions) return new Frame(1, 1, fmt);
   return owner.allocation_failure ? nullptr : new Frame(w, h, fmt);
 }
 int Processor::getNumInputs() { return owner.native ? 1 : 0; }
@@ -348,6 +350,10 @@ void video_tests() {
     frame = render(host, 1, std::numeric_limits<double>::quiet_NaN());
     pixel(frame, {255, 0, 255, 255}); frame->Release();
     CHECK(host.backend.errors.back() == REAMIER_ERROR_BAD_REQUEST);
+    host.wrong_dimensions = true;
+    CHECK(!render(host, 1, std::numeric_limits<double>::quiet_NaN()));
+    CHECK(host.backend.errors.back() == REAMIER_ERROR_BAD_REQUEST);
+    host.wrong_dimensions = false;
     host.allocation_failure = true;
     CHECK(!render(host));
     CHECK(host.backend.errors.back() == REAMIER_ERROR_HOST_FRAME);

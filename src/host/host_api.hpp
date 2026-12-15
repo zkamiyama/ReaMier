@@ -19,6 +19,7 @@
 #define REAPERAPI_WANT_GetParentTrack
 #define REAPERAPI_WANT_InsertTrackAtIndex
 #define REAPERAPI_WANT_CountSelectedTracks
+#define REAPERAPI_WANT_SetOnlyTrackSelected
 #define REAPERAPI_WANT_GetSelectedTrack
 #define REAPERAPI_WANT_GetSetMediaTrackInfo_String
 #define REAPERAPI_WANT_GetSetMediaTrackInfo
