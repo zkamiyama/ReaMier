@@ -221,6 +221,32 @@ void effect_identity_survives_edits() {
     }, "split reused the original owner-scoped effect identity");
 }
 
+void stretch_and_curves() {
+    auto c = clip("a", 0, 10, 0);
+    c.mapping.markers = {{0, 1, .5}, {2, 5, 0}, {6, 7, 0}};
+    check(c.mapping.source_time(1) == Time{5,2}, "stretch slope was ignored");
+    check(c.mapping.source_time(2) == 5 && c.mapping.source_time(4) == 6, "marker boundary or interpolation");
+    check(c.mapping.source_time(7) == 8, "stretch tail lost native rate");
+    c.mapping.loop_range = TimeRange{1,5};
+    check(c.mapping.source_time(2) == 1, "loop did not wrap after stretching");
+    c.fade_in = TimeRange{0,10};
+    c.in_curve = {.7, -.3};
+    check(clip_opacity_at(c, 5) > .5, "curved fade remained linear");
+    const auto split = split_clip(c, 3, {"child","take-child",{}});
+    for (int i = 0; i < 250; ++i) {
+        const auto t = frame_time(i, 25);
+        const auto& part = t < Time{3} ? split.left : split.right;
+        check(part.mapping.source_time(t) == c.mapping.source_time(t) &&
+              clip_opacity_at(c,t) == clip_opacity_at(part,t), "split changed stretch or fade");
+    }
+    for (double d : {-1., 0., 1.}) for (double s : {-1., 0., 1.}) {
+        const FadeCurve curve{d,s};
+        check(curve.evaluate(0) == 0 && curve.evaluate(1) == 1, "fade endpoint");
+        for (int n = 1; n <= 100; ++n)
+            check(curve.evaluate(n*.01) >= curve.evaluate((n-1)*.01), "fade must be monotone");
+    }
+}
+
 void overlap_and_validation_rules() {
     VideoTrack track;
     track.id = "video";
@@ -261,6 +287,7 @@ int main() {
         loop_and_fade_phase_survive_split();
         alpha_crossfade_is_a_single_group();
         effect_identity_survives_edits();
+        stretch_and_curves();
         overlap_and_validation_rules();
         std::cout << "core invariants passed\n";
         return 0;

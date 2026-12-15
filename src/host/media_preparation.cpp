@@ -102,6 +102,12 @@ PreparationResult pending(const RequestKey& key) {
 PreparationResult load_manifest(const RequestKey& key, const std::string& process_output,
                                 const std::string& cache_root) {
     const auto envelope = Json::parse(process_output);
+    if (envelope.value("status", "") == "audio_only") {
+        auto result = pending(key);
+        result.asset.state = MediaState::unsupported;
+        result.audio_only = true;
+        return result;
+    }
     const auto path = fs::weakly_canonical(fs::u8path(envelope.at("manifest_path").get<std::string>()));
     const auto root = fs::weakly_canonical(fs::u8path(cache_root));
     if (path.filename() != "manifest.json" || path.parent_path().parent_path() != root)

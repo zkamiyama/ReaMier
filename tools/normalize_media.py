@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Prepare an immutable, video-only CFR derivative of a local SDR source.
+"""Prepare an immutable, video-only CFR derivative of a local video source.
 
 The original is never replaced. A completed content-addressed directory contains
 media.mkv and manifest.json; an interrupted/failed job stays in an .incomplete
 directory and cannot be mistaken for a ready asset. Sound continues using the
-original file. This initial implementation accepts progressive, square-pixel,
-8-bit SDR sources and stores FFV1 BGRA so alpha is retained. A verified single
+original file. The working format is progressive square-pixel
+8-bit SDR FFV1 BGRA. A verified single
 image stores one frame and is explicitly marked for holding over its Clip range.
 
 This is free and unencumbered software released into the public domain.
@@ -27,23 +27,20 @@ import sys
 import tempfile
 from typing import Any
 
-PIPELINE_VERSION = "reamier-cfr-bgra-v1"
-PIXEL_FORMATS = {
-    "rgb24", "bgr24", "rgba", "bgra", "argb", "abgr", "rgb0", "bgr0",
-    "0rgb", "0bgr", "gbrp", "gbrap", "gray", "ya8", "pal8",
-    "yuv420p", "yuv422p", "yuv444p", "yuv440p", "yuv411p", "yuv410p",
-    "yuvj420p", "yuvj422p", "yuvj444p", "yuvj440p", "nv12", "nv21",
-    "yuyv422", "uyvy422", "yuva420p", "yuva422p", "yuva444p",
-}
+PIPELINE_VERSION = "reamier-cfr-bgra-v2"
+
+
+class NoVideoStream(RuntimeError):
+    """A readable input with audio but no moving picture or still image."""
 
 
 class NormalizationError(RuntimeError):
     pass
 
 
-def _run(argv: list[str]) -> bytes:
+def _run(argv: list[str], *, cwd: Path | None = None) -> bytes:
     try:
-        return subprocess.run(argv, check=True, stdout=subprocess.PIPE,
+        return subprocess.run(argv, cwd=cwd, check=True, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE).stdout
     except FileNotFoundError as exc:
         raise NormalizationError(f"Executable not found: {argv[0]}") from exc
@@ -114,36 +111,29 @@ def probe_audio_ends(path: Path, ffprobe: str) -> list[dict[str, Any]]:
 
 def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
     data = json.loads(_run([
-        ffprobe, "-v", "error", "-select_streams", f"v:{video_stream}",
+        ffprobe, "-v", "error", "-select_streams", f"V:{video_stream}",
         "-show_streams", "-show_format", "-show_frames",
         "-show_entries", "frame=pts,best_effort_timestamp,duration,pkt_duration,interlaced_frame",
         "-of", "json", str(path),
     ]))
     streams = data.get("streams", [])
+    if not streams and video_stream == 0:
+        audio = _run([ffprobe, "-v", "error", "-select_streams", "a:0",
+                      "-show_entries", "stream=index", "-of", "json", str(path)])
+        if json.loads(audio).get("streams"):
+            raise NoVideoStream("Audio only. Associate an original video to display this item.")
     if len(streams) != 1:
         raise NormalizationError("The selected video stream does not exist")
     stream = streams[0]
-    if stream.get("pix_fmt") not in PIXEL_FORMATS:
-        raise NormalizationError("Only supported 8-bit SDR pixel formats can be normalized")
     declared_alpha = str(stream.get("tags", {}).get("alpha_mode", "0")) == "1"
     alpha_formats = {"rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "pal8", "yuva420p", "yuva422p", "yuva444p"}
     if declared_alpha and stream.get("pix_fmt") not in alpha_formats:
         raise NormalizationError("The selected decoder does not expose the stream's declared alpha channel")
-    if stream.get("color_primaries", "unknown") not in ("unknown", "bt709"):
-        raise NormalizationError("Wide-gamut/unsupported color primaries require an explicit color pipeline")
-    if stream.get("color_transfer", "unknown") not in ("unknown", "bt709", "iec61966-2-1", "smpte170m"):
-        raise NormalizationError("HDR/unsupported transfer characteristics are not supported")
-    if stream.get("sample_aspect_ratio", "1:1") not in ("1:1", "0:1", "N/A"):
-        raise NormalizationError("Non-square pixels require explicit preparation support")
-    if stream.get("field_order", "unknown") not in ("unknown", "progressive"):
-        raise NormalizationError("Interlaced video requires explicit deinterlacing support")
-    if any(abs(float(item.get("rotation", 0))) > 0.00001 for item in stream.get("side_data_list", [])):
-        raise NormalizationError("Rotated video requires explicit orientation preparation support")
     frames = data.get("frames", [])
     if not frames:
         raise NormalizationError("The selected video stream has no decoded frames")
-    if any(frame.get("interlaced_frame", 0) for frame in frames):
-        raise NormalizationError("Interlaced frames are not supported")
+    interlaced = stream.get("field_order", "unknown") not in ("unknown", "progressive") or any(
+        frame.get("interlaced_frame", 0) for frame in frames)
     source_format = data.get("format", {}).get("format_name", "")
     # FFmpeg's *_pipe demuxers are image sequences. A single decoded picture
     # from one of these image formats has no intrinsic timeline duration. Do
@@ -210,7 +200,7 @@ def probe_source(path: Path, ffprobe: str, video_stream: int) -> dict[str, Any]:
     except (ValueError, ZeroDivisionError):
         pass
     return {
-        "stream": stream,
+        "stream": stream, "interlaced": interlaced,
         "source_format": source_format,
         "is_still_image": is_still_image,
         "cfr_grid": verified_grid,
@@ -247,6 +237,75 @@ def _read_ready(directory: Path, key: str) -> dict[str, Any]:
         raise NormalizationError(f"Existing derivative is incomplete/corrupt: {directory}") from exc
 
 
+def _hdr_cube(path: Path, transfer: str, primaries: str) -> None:
+    # Use the standard lut3d filter even on builds without libzimg. Decode
+    # PQ (ST 2084) or HLG, convert linear BT.2020 to BT.709, then compress
+    # highlights with one common gain to preserve RGB ratios.
+    def linear(v: float) -> float:
+        if transfer == "smpte2084":
+            p = v ** (32 / 2523)
+            return 100 * (max(p - 3424 / 4096, 0) / (2413 / 128 - 2392 / 128 * p)) ** (16384 / 2610)
+        return v * v / 3 if v <= .5 else (math.exp((v - .55991073) / .17883277) + .28466892) / 12
+
+    def encode(v: float) -> float:
+        v = max(0., v)
+        return 4.5 * v if v < .018 else 1.099 * v ** .45 - .099
+
+    levels = [linear(i / 32) for i in range(33)]
+    with path.open("w", encoding="ascii") as out:
+        print("LUT_3D_SIZE 33", file=out)
+        for b in levels:
+            for g in levels:
+                for r in levels:
+                    rgb = (r, g, b)
+                    if primaries == "bt2020":
+                        rgb = (1.66049*r - .58764*g - .07285*b, -.12455*r + 1.1329*g - .00835*b,
+                               -.01815*r - .10058*g + 1.11873*b)
+                    # HLG reference display at 1000 nits, system gamma 1.2.
+                    gain = 10 * (.2627*r + .678*g + .0593*b) ** .2 if transfer == "arib-std-b67" else 1.
+                    gain /= 1 + gain * max(rgb)
+                    print(*(f"{encode(c * gain):.7f}" for c in rgb), file=out)
+
+
+def _picture_filters(metadata: dict[str, Any], staging: Path) -> list[str]:
+    stream = metadata["stream"]
+    filters = []
+    if metadata["interlaced"]:
+        filters.append("bwdif=mode=send_frame:parity=auto:deint=all")
+    sar = stream.get("sample_aspect_ratio", "1:1")
+    if sar not in ("1:1", "0:1", "N/A"):
+        # FFmpeg autorotation precedes the user filter and inverts SAR on
+        # quarter turns. Use the resulting dimensions and SAR, not coded width.
+        ratio = Fraction(sar.replace(":", "/"))
+        if ratio <= 0 or max(int(stream["width"]) * ratio, int(stream["height"]) / ratio) > 16384:
+            raise NormalizationError("Invalid or excessive display dimensions")
+        filters.append("scale=w='max(1,round(iw*sar))':h=ih:flags=lanczos")
+    filters.append("setsar=1")
+    transfer = stream.get("color_transfer", "unknown")
+    primaries = stream.get("color_primaries", "unknown")
+    if transfer in ("smpte2084", "arib-std-b67"):
+        if primaries == "unknown":
+            primaries = "bt2020"
+        if primaries not in ("bt709", "bt2020"):
+            raise NormalizationError(f"Unsupported HDR primaries: {primaries}")
+        _hdr_cube(staging / "hdr.cube", transfer, primaries)
+        if stream.get("color_space", "unknown") == "unknown":
+            filters.append("setparams=colorspace=" + ("bt2020nc" if primaries == "bt2020" else "bt709"))
+        filters += ["format=gbrp16le", "lut3d=file=hdr.cube:interp=tetrahedral"]
+    elif primaries not in ("unknown", "bt709"):
+        if primaries not in {"bt2020", "bt470bg", "smpte170m", "smpte240m", "bt470m", "smpte431", "smpte432"}:
+            raise NormalizationError(f"Unsupported SDR primaries: {primaries}")
+        options = "colorspace=all=bt709"
+        if stream.get("color_space", "unknown") == "unknown":
+            options += ":ispace=" + ("bt2020nc" if primaries == "bt2020" else "smpte170m")
+        if transfer == "unknown":
+            options += ":itrc=bt709"
+        filters.append(options)
+    if transfer in ("smpte2084", "arib-std-b67") or primaries not in ("unknown", "bt709"):
+        filters.append("setparams=color_primaries=bt709:color_trc=bt709")
+    return filters
+
+
 def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str = "25/1",
               video_stream: int = 0, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe") -> Path:
     source = Path(source).resolve(strict=True)
@@ -257,6 +316,9 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
         raise NormalizationError("Normalization frame rate must be positive, at most 240, and fit 32-bit components")
     if video_stream < 0:
         raise NormalizationError("Video stream ordinal must be non-negative")
+    # The HDR LUT is addressed relative to the private job directory.
+    if os.path.dirname(ffmpeg):
+        ffmpeg = str(Path(ffmpeg).resolve())
     version = _run([ffmpeg, "-version"]).decode("utf-8", errors="replace")
     probe_version = _run([ffprobe, "-version"]).decode("utf-8", errors="replace")
     source_hash = _sha256(source)
@@ -292,22 +354,27 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
         # input fps. round=up implements preceding-frame hold on the CFR grid.
         # At an independently verified identical CFR rate, round=near preserves
         # frame indices despite representable timestamp quantization noise.
+        filters = _picture_filters(metadata, staging)
+        filters += ["setpts=PTS-STARTPTS", f"fps=fps={_ratio(fps)}:start_time=0:round={rounding}:eof_action=pass"]
         argv = [
-            ffmpeg, "-nostdin", "-v", "error", "-n", "-copyts", "-noautorotate",
-            "-i", str(source), "-map", f"0:v:{video_stream}", "-an", "-sn", "-dn",
+            ffmpeg, "-nostdin", "-v", "error", "-n", "-copyts",
+            "-i", str(source), "-map", f"0:V:{video_stream}", "-an", "-sn", "-dn",
             "-map_metadata", "-1", "-filter_threads", "1",
-            "-vf", f"setpts=PTS-STARTPTS,fps=fps={_ratio(fps)}:start_time=0:round={rounding}:eof_action=pass",
+            "-vf", ",".join(filters),
             "-fps_mode", "passthrough", "-sws_flags", "accurate_rnd+bitexact",
             "-c:v", "ffv1", "-level", "3", "-threads", "1", "-pix_fmt", "bgra",
             "-color_range", "pc", "-colorspace", "rgb", "-fflags", "+bitexact", "-flags:v", "+bitexact",
         ]
         for field, option in (("color_primaries", "-color_primaries"), ("color_transfer", "-color_trc")):
-            if stream.get(field, "unknown") != "unknown":
+            if "setparams=color_primaries=bt709:color_trc=bt709" in filters:
+                argv += [option, "bt709"]
+            elif stream.get(field, "unknown") != "unknown":
                 argv += [option, stream[field]]
         if is_still_image:
             argv += ["-frames:v", "1"]
         argv.append(str(output))
-        _run(argv)
+        _run(argv, cwd=staging)
+        (staging / "hdr.cube").unlink(missing_ok=True)
         check = json.loads(_run([
             ffprobe, "-v", "error", "-count_frames", "-show_streams", "-show_packets",
             "-show_entries", "packet=pts,duration", "-of", "json", str(output),
@@ -316,6 +383,11 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
         if len(output_streams) != 1 or output_streams[0].get("codec_type") != "video":
             raise NormalizationError("Prepared derivative must contain exactly one video stream and no audio")
         prepared = output_streams[0]
+        if prepared.get("sample_aspect_ratio", "1:1") not in ("1:1", "0:1", "N/A") or any(
+                abs(float(side.get("rotation", 0))) > 1e-5 for side in prepared.get("side_data_list", [])):
+            raise NormalizationError("Prepared video retained a display transform")
+        if prepared.get("color_transfer") in ("smpte2084", "arib-std-b67"):
+            raise NormalizationError("Prepared SDR video retained an HDR transfer tag")
         if int(prepared.get("nb_read_frames", -1)) != expected_frames:
             raise NormalizationError("CFR frame count disagrees with the logical input duration")
         if _fraction(prepared.get("avg_frame_rate"), "prepared frame rate") != fps:
@@ -346,9 +418,9 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
                 "nearest_for_verified_identical_cfr" if matching_cfr else "preceding_frame_pts_hold"),
             "original_color": {field: stream.get(field) for field in (
                 "pix_fmt", "color_range", "color_space", "color_transfer", "color_primaries")},
-            "color_policy": "8-bit decoded SDR RGB; untagged SDR assumed; no tone mapping",
-            "alpha_mode": "straight", "pixel_format": "bgra", "width": int(stream["width"]),
-            "height": int(stream["height"]), "sample_aspect_ratio": "1/1",
+            "color_policy": "8-bit SDR RGB; untagged SDR assumed", "picture_filters": filters[:-2],
+            "alpha_mode": "straight", "pixel_format": "bgra", "width": int(prepared["width"]),
+            "height": int(prepared["height"]), "sample_aspect_ratio": "1/1",
             "normalized_first_time_seconds": "0/1", "normalized_stream_index": 0,
             "normalized_frame_count": expected_frames,
             "stored_duration_seconds": _ratio(Fraction(expected_frames, 1) / fps),
@@ -365,6 +437,9 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
             _read_ready(final, key)
             shutil.rmtree(staging)
         return final / "manifest.json"
+    except NoVideoStream:
+        shutil.rmtree(staging)
+        raise
     except BaseException as exc:
         if staging.exists():
             _atomic_json(staging / "job.json", {"status": "failed", "cache_key": key, "error": str(exc)})
@@ -385,6 +460,12 @@ def main() -> int:
         manifest = normalize(args.source, args.output_root, args.fps, args.video_stream, args.ffmpeg, args.ffprobe)
         print(json.dumps({"manifest_path": str(manifest)}) if args.json else manifest)
         return 0
+    except NoVideoStream as exc:
+        if args.json:
+            print(json.dumps({"status": "audio_only"}))
+            return 0
+        print(str(exc), file=sys.stderr)
+        return 3
     except (NormalizationError, OSError, ValueError) as exc:
         print(f"Normalization failed: {exc}", file=sys.stderr)
         return 1

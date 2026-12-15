@@ -25,6 +25,25 @@ int main() {
             return worker.render(worker.snapshot(&project_identity), 0, second->scene.frame_rate.to_double());
         });
         check(queued.get().width == 16, "New render must use the newly acquired scene");
+        for (auto state : {MediaState::preparing, MediaState::failed}) {
+            auto mixed = std::make_shared<PreparedProject>(*first);
+            MediaAsset unavailable;
+            unavailable.id = "broken";
+            unavailable.state = state;
+            mixed->scene.media.push_back(unavailable);
+            VideoTrack track;
+            track.id = "track";
+            Clip clip;
+            clip.id = clip.take_id = clip.participant_id = clip.source_id = "broken";
+            clip.range = {0, 1};
+            track.clips.push_back(clip);
+            mixed->scene.tracks.push_back(track);
+            mixed->isolate_unavailable_media();
+            check(!mixed->ready() && mixed->pending == (state == MediaState::preparing) &&
+                  mixed->export_error.empty() == mixed->pending, "Export must distinguish pending and failed video");
+            check(worker.render(mixed, 0, first->scene.frame_rate.to_double()).rgba == retained.rgba,
+                  "An unavailable item must leave preview transparent");
+        }
         worker.forget(&project_identity);
         check(!worker.snapshot(&project_identity), "Closed project must no longer be discoverable");
         check(worker.render(acquired, 0, first->scene.frame_rate.to_double()).width == 8,
@@ -32,7 +51,7 @@ int main() {
         bool failed = false;
         try { worker.render(&project_identity, 0, 30); } catch (const std::exception&) { failed = true; }
         check(failed, "A new request for a closed project must fail");
-        check(worker.diagnostics().cpu_frames == 3 && worker.diagnostics().gpu_frames == 0,
+        check(worker.diagnostics().cpu_frames == 5 && worker.diagnostics().gpu_frames == 0,
               "Completed render diagnostics must be visible when its future completes");
         worker.configure({RenderBackend::automatic, false});
         check(worker.configuration().backend == RenderBackend::automatic, "Backend configuration was not stored");

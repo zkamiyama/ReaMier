@@ -45,6 +45,8 @@
 #define REAPERAPI_WANT_GetMediaItemTake_Source
 #define REAPERAPI_WANT_GetSetMediaItemTakeInfo
 #define REAPERAPI_WANT_GetTakeNumStretchMarkers
+#define REAPERAPI_WANT_GetTakeStretchMarker
+#define REAPERAPI_WANT_GetTakeStretchMarkerSlope
 #define REAPERAPI_WANT_GetMediaSourceFileName
 #define REAPERAPI_WANT_GetMediaSourceParent
 #define REAPERAPI_WANT_PCM_Source_GetSectionInfo
