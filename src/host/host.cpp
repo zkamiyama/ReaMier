@@ -575,7 +575,9 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
                 }
                 if (result.audio_only) result.error = "Associated file contains no video";
                 if (!result.error.empty())
-                    prepared->media_errors[result.asset.id] = filename + ": " + result.error.substr(0, 1024);
+                    prepared->media_errors[result.asset.id] = ffmpeg_tools.available
+                        ? "Unavailable video: " + filename + ": " + result.error.substr(0, 1024)
+                        : result.error;
                 clip.source_id = result.asset.id;
                 if (std::none_of(prepared->scene.media.begin(), prepared->scene.media.end(), [&](const MediaAsset& asset) { return asset.id == result.asset.id; }))
                     prepared->scene.media.push_back(result.asset);
@@ -943,7 +945,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             if (snapshot && snapshot->non_visual_items)
                 message += "\nSkipped non-visual items: " + std::to_string(snapshot->non_visual_items)
                     + ". Use Associate original video for extracted audio, or move to Sound for playback.";
-            if (snapshot) for (const auto& entry : snapshot->media_errors) {
+            if (snapshot && ffmpeg_tools.available) for (const auto& entry : snapshot->media_errors) {
                 if (message.size() > 4096) { message += "\n…"; break; }
                 message += "\n" + entry.second;
             }

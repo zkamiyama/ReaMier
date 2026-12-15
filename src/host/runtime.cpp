@@ -21,7 +21,7 @@ void PreparedProject::isolate_unavailable_media() {
             if (asset.state == MediaState::preparing) pending = true;
             else if (export_error.empty()) {
                 const auto detail = media_errors.find(asset.id);
-                export_error = "Unavailable video: " + (detail == media_errors.end() ? asset.id : detail->second);
+                export_error = detail == media_errors.end() ? "Unavailable video: " + asset.id : detail->second;
             }
         }
     }

@@ -38,7 +38,10 @@ int main() {
             clip.range = {0, 1};
             track.clips.push_back(clip);
             mixed->scene.tracks.push_back(track);
+            if (state == MediaState::failed) mixed->media_errors["broken"] = "Explicit FFmpeg selection failed";
             mixed->isolate_unavailable_media();
+            if (state == MediaState::failed)
+                check(mixed->export_error == "Explicit FFmpeg selection failed", "Preserve backend diagnostics verbatim");
             check(!mixed->ready() && mixed->pending == (state == MediaState::preparing) &&
                   mixed->export_error.empty() == mixed->pending, "Export must distinguish pending and failed video");
             check(worker.render(mixed, 0, first->scene.frame_rate.to_double()).rgba == retained.rgba,
