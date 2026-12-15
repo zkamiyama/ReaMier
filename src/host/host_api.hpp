@@ -13,6 +13,13 @@
 #define REAPERAPI_WANT_PCM_Source_Destroy
 #define REAPERAPI_WANT_GetProjectPathEx
 #define REAPERAPI_WANT_EnumProjects
+#define REAPERAPI_WANT_CreateNewMIDIItemInProj
+#define REAPERAPI_WANT_DeleteTrackMediaItem
+#define REAPERAPI_WANT_DeleteTrack
+#define REAPERAPI_WANT_SelectAllMediaItems
+#define REAPERAPI_WANT_SetMediaItemSelected
+#define REAPERAPI_WANT_GetSet_LoopTimeRange2
+#define REAPERAPI_WANT_GetCursorPositionEx
 #define REAPERAPI_WANT_CountTracks
 #define REAPERAPI_WANT_GetTrack
 #define REAPERAPI_WANT_GetMasterTrack

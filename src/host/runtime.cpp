@@ -19,12 +19,10 @@ std::optional<double> SampledParameter::sample(double frame) const {
 // intact while a source is offline. Both compositors use the enabled member
 // at full strength when the other side of a dissolve is absent.
 void PreparedProject::isolate_unavailable_media() {
-    const bool solo = std::any_of(scene.tracks.begin(), scene.tracks.end(),
-        [](const VideoTrack& t) { return t.enabled && t.solo; });
     for (auto& track : scene.tracks) {
-        if (!track.enabled || (solo && !track.solo)) continue;
+        if (!visible_track(scene,track)) continue;
         for (auto& clip : track.clips) {
-            if (!clip.enabled) continue;
+            if (!clip.enabled || clip.kind != LayerKind::media) continue;
             const auto& asset = find_media(scene, clip.source_id);
             if (asset.state == MediaState::ready) continue;
             clip.enabled = false;
@@ -151,6 +149,12 @@ void RenderWorker::run() {
             const auto index = static_cast<std::int64_t>(std::llround(grid));
             const bool on_grid = std::abs(grid - static_cast<double>(index)) <= 1e-5;
             const auto render_time = on_grid ? frame_time(index, scene.frame_rate) : Time::from_seconds(job->time);
+            scene.animation = [&](const std::string& id, const std::string& param, Time time) -> std::optional<double> {
+                for (const auto& curve : prepared.automation)
+                    if (curve.effect_id == id && curve.parameter_id == param)
+                        return curve.sample(time.to_double() * fps);
+                return std::nullopt;
+            };
             auto apply = [&](std::vector<Effect>& effects) {
                 for (auto& effect : effects) {
                     for (const auto& curve : prepared.automation) {
@@ -162,7 +166,7 @@ void RenderWorker::run() {
             };
             for (auto& track : scene.tracks) {
                 apply(track.effects);
-                for (auto& clip : track.clips) if (clip.range.contains(render_time))
+                for (auto& clip : track.clips) if (clip.owner.empty() && clip.range.contains(render_time))
                     apply(clip.effects);
             }
             if (!renderer || renderer_generation != job->configuration_generation) {

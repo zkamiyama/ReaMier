@@ -113,6 +113,8 @@ struct FadeCurve {
     double evaluate(double phase) const;
 };
 
+enum class LayerKind { media, solid, adjustment, controller, composition };
+
 struct Clip {
     std::string id;
     std::string take_id;
@@ -128,6 +130,13 @@ struct Clip {
     bool enabled = true;
     FitMode fit = FitMode::contain;
     FadeCurve in_curve{}, out_curve{};
+    LayerKind kind = LayerKind::media;
+    std::uint32_t rgb = 0xffffff;
+    std::string parent{}, owner{};
+    bool mask_transform = false;
+    bool bypass = false;
+    bool reverse_composition = false;
+    Time composition_start{}, composition_length{};
 };
 
 double clip_opacity_at(const Clip& clip, Time time);
@@ -153,6 +162,7 @@ struct VideoTrack {
     double opacity = 1.0;
     bool enabled = true;
     bool solo = false; // Applies only to Video tracks.
+    std::string folder{};
 };
 
 struct Scene {
@@ -161,9 +171,11 @@ struct Scene {
     Rational frame_rate{25};
     std::vector<MediaAsset> media;
     std::vector<VideoTrack> tracks; // Front to back, matching Arrange order.
+    ParameterEvaluator animation{};
 };
 
 // Throws std::invalid_argument for an inconsistent snapshot. Does not access files.
+bool visible_track(const Scene& scene, const VideoTrack& track);
 void validate_scene(const Scene& scene);
 const MediaAsset& find_media(const Scene& scene, const std::string& source_id);
 

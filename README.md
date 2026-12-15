@@ -92,6 +92,22 @@ VideoのSoloは`Toggle independent Video solo on selected tracks`で切り替え
 
 Video用の派生素材はFFV1/BGRAで保存し、REAPERのリソースフォルダー内の`ReaMier/media`へキャッシュします。元ファイルとは別のディスク容量を使います。キャッシュを手動で削除するときはREAPERを終了してください。次回の準備時に原本から再生成します。破損を検出したキャッシュは名前に`.damaged-`を付けて退避し、再生成します。退避分は自動削除しません。原本や動作環境を直した後は`Refresh video`で素材の読み込みとGPUの初期化をやり直せます。
 
+## 調整レイヤーの使い方
+
+1. 対象のVideoアイテムを選択して `ReaMier: Create Adjustment Layer` を実行します。選択した最上段のVideoトラックの上に調整アイテムができます。時間選択があればその範囲を使います。選択アイテムがなければ選択中のVideoトラックを使い、時間指定もなければ編集カーソルから5秒間に設定します。
+2. 調整アイテムを選択した状態で `Add Brightness to selected items or tracks` を実行し、Take FXのGainを変更します。フォルダー内の下層と同一トラックで背面にある映像に作用します。Soundの背景は処理対象外です。
+3. アイテムの音量を0〜100%の適用強度として使います。フェードと掛け合わせて調整し、Muteで効果を止められます。調整アイテム同士が重なる場合は背面から順に処理します。
+4. `Add Adjustment mask Transform` を実行すると、画面サイズの長方形を移動、回転、拡縮して適用範囲を指定できます。`Add Transform` は映像自体を変形します。
+5. `Toggle Adjustment Layer` で生成した調整アイテムの処理を一時停止できます。既存の動画では、元のTakeを保持したまま調整用に切り替え、もう一度実行すると動画に戻ります。
+
+## レイヤーの管理
+
+- `Create Solid` で白い平面を追加し、`Set Solid color` でRGBの16進数6桁を指定します。
+- `Create Null and parent selected items` で共通のTransformを作成します。`Set parent` はトラック順で最初の選択アイテムを親にします。親のTransformを子に適用するため、変形済みの親を設定したり解除したりすると表示位置が変わります。
+- `Pre-compose selected items` は同一プロジェクト内の選択アイテムをまとめ、元の範囲に参照アイテムを追加します。元のアイテムはその位置で編集できます。`Select composition contents` で選択し、`Reverse composition` で参照側の再生方向を切り替えます。参照を複製すると内容を共有します。
+- 展開には `Uncompose selected item` を使います。参照が1個で、元の位置・長さ・速度・順方向かつTake FXがない状態で実行します。参照アイテムを削除した場合はUndoで復元してください。
+- 生成アイテムは空のMIDI Takeに種類を保存します。合成はCPUで行います。深い入れ子は作業メモリーの上限に達するとエラーになります。
+
 ## 現在の範囲と制約
 
 Videoトラック上で元映像を指定していない音声ファイルとMIDIは、映像の合成から外します。音を鳴らす場合はSoundへ移してください。準備中の素材や読み込めない動画があっても、ほかの映像はプレビューできます。必要な動画が見つからないときは書き出し準備を止めます。`Show video preparation status`でファイル名を確認し、参照先を直すか、不要なアイテムをミュートしてください。
@@ -106,7 +122,7 @@ Videoトラック上で元映像を指定していない音声ファイルとMID
 
 Videoトラックは音声を出さない構成になるため、Soundトラックの親フォルダーには使用しないでください。Video用として退避する音声ルーティングには、通常出力、Send、録音監視、Soloが含まれます。
 
-Track FXはそのトラック内の映像に作用します。フォルダー単位の映像グループ合成は含めていません。アイテム端のFadeはREAPER 7.81以降の曲率とS字の設定から近似します。形を細かく調整する場合はOpacityのEnvelopeを使ってください。
+Track FXはそのトラック内の映像に作用します。Videoフォルダーの親のFXは子の合成結果に作用します。アイテム端のFadeはREAPER 7.81以降の曲率とS字の設定から近似します。形を細かく調整する場合はOpacityのEnvelopeを使ってください。
 
 初版のパラメータ制御はReaMierの固定パラメータとnative Envelopeを対象とします。音声依存のLFO・Audio Control Signal・パラメータリンク、native FXのWet／Delta、BypassのEnvelope、FX Container内の映像エフェクトは未対応です。独自のQMLパネルもまだ含めていません。
 

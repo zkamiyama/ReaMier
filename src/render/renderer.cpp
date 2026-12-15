@@ -365,12 +365,174 @@ public:
         return surface;
     }
 
+    static std::vector<Effect> evaluated(const Scene& scene, const std::vector<Effect>& effects, Time time) {
+        auto result = effects;
+        for (auto& effect : result) effect = evaluate_effect(effect,time,scene.animation);
+        return result;
+    }
+
+    static std::vector<Effect> inherited(const Scene& scene, const Clip& clip, Time time) {
+        std::vector<Effect> result;
+        auto id = clip.parent;
+        while (!id.empty()) {
+            const Clip* parent = nullptr;
+            for (const auto& track : scene.tracks)
+                for (const auto& candidate : track.clips)
+                    if (candidate.id == id) parent = &candidate;
+            if (!parent) break;
+            const auto sample = std::clamp(time,parent->range.start,parent->range.end);
+            for (const auto& fx : parent->effects)
+                if (fx.enabled && fx.service == "reamier.transform")
+                    result.push_back(evaluate_effect(fx,sample,scene.animation));
+            id = parent->parent;
+        }
+        return result;
+    }
+
+    static void composite(Surface& result, const Surface& foreground) {
+        for (std::size_t i = 0; i < result.pixels.size(); ++i)
+            result.pixels[i] = over(foreground.pixels[i],result.pixels[i]);
+    }
+
+    static void adjust(const Scene& scene, Surface& output, const Clip& clip, Time time) {
+        const float weight = static_cast<float>(clip_opacity_at(clip,time));
+        if (clip.bypass || !weight || clip.effects.empty()) return;
+        auto effects = evaluated(scene,clip.effects,time);
+        auto mask_fx = inherited(scene,clip,time);
+        if (clip.mask_transform && !effects.empty() && effects.front().service == "reamier.transform") {
+            mask_fx.insert(mask_fx.begin(),effects.front());
+            effects.erase(effects.begin());
+        }
+        if (effects.empty()) return;
+        auto filtered = output;
+        apply_effects(filtered,effects);
+        std::optional<Surface> mask;
+        if (!mask_fx.empty()) {
+            mask.emplace(scene.width,scene.height);
+            for (auto& pixel : mask->pixels) pixel.a = 1;
+            apply_effects(*mask,mask_fx);
+        }
+        for (std::size_t i = 0; i < output.pixels.size(); ++i)
+            output.pixels[i] = mix(output.pixels[i],filtered.pixels[i],weight * (mask ? mask->pixels[i].a : 1));
+    }
+
+    Surface flat_scene(const Scene& scene, Time time) {
+        Surface output(scene.width, scene.height);
+        const bool solo = std::any_of(scene.tracks.begin(), scene.tracks.end(), [](const VideoTrack& t) { return t.enabled && t.solo; });
+        for (auto track = scene.tracks.rbegin(); track != scene.tracks.rend(); ++track) {
+            if (!track->enabled || (solo && !track->solo)) continue;
+            Surface composed(scene.width, scene.height);
+            for (const auto& layer : layers_at(*track, time)) {
+                const Clip* first = layer.outgoing ? layer.outgoing : layer.incoming;
+                if (!first) continue;
+                auto foreground = clip_image(scene, *first, time);
+                if (layer.outgoing && layer.incoming && layer.dissolve) {
+                    auto incoming = clip_image(scene, *layer.incoming, time);
+                    const auto progress = static_cast<float>(layer.dissolve->progress(time));
+                    for (std::size_t i = 0; i < foreground.pixels.size(); ++i)
+                        foreground.pixels[i] = mix(foreground.pixels[i], incoming.pixels[i], progress);
+                }
+                for (std::size_t i = 0; i < foreground.pixels.size(); ++i)
+                    composed.pixels[i] = over(foreground.pixels[i], composed.pixels[i]);
+            }
+            apply_effects(composed, track->effects);
+            opacity(composed, track->opacity);
+            for (std::size_t i = 0; i < output.pixels.size(); ++i)
+                output.pixels[i] = over(composed.pixels[i], output.pixels[i]);
+        }
+        return output;
+    }
+
+    Surface group(const Scene& scene, Time time, const std::string& owner,
+                  const std::string& folder, int depth, int& visits) {
+        if (depth > 48 || ++visits > 4096 || (depth + 5ULL) * sizeof(Pixel) * scene.width * scene.height >
+            RendererLimits::max_working_buffer_bytes)
+            throw RenderError(RenderErrorCode::invalid_scene,"Layer graph exceeds the rendering budget");
+        Surface output(scene.width,scene.height);
+        for (auto it = scene.tracks.rbegin(); it != scene.tracks.rend(); ++it) {
+            if (!it->enabled || it->folder != folder || !visible_track(scene,*it)) continue;
+            const bool children = std::any_of(scene.tracks.begin(),scene.tracks.end(),
+                [&](const auto& t){return t.folder == it->id;});
+            std::optional<Surface> local;
+            if (children) local = group(scene,time,owner,it->id,depth+1,visits);
+            auto track = *it;
+            auto& clips = track.clips;
+            clips.erase(std::remove_if(clips.begin(),clips.end(),[&](const Clip& c){
+                return c.owner != owner || c.kind == LayerKind::controller;
+            }),clips.end());
+            std::set<std::string> participants;
+            for (const auto& clip : clips)
+                if (clip.kind != LayerKind::adjustment) participants.insert(clip.participant_id);
+            auto& transitions = track.dissolves;
+            transitions.erase(std::remove_if(transitions.begin(),transitions.end(),[&](const Dissolve& d){
+                return !participants.count(d.incoming_participant_id) || !participants.count(d.outgoing_participant_id);
+            }),transitions.end());
+            const auto image = [&](const Clip& clip) {
+                if (clip.kind == LayerKind::media) {
+                    auto copy = clip;
+                    copy.effects = evaluated(scene,clip.effects,time);
+                    return clip_image(scene,copy,time);
+                }
+                auto generate = [&]() {
+                    if (clip.kind == LayerKind::composition) {
+                        auto offset = clip.mapping.source_time(time);
+                        if (clip.reverse_composition) offset = clip.composition_length - offset - Time(1,1000000000);
+                        return group(scene,clip.composition_start + offset,clip.source_id,"",depth+1,visits);
+                    }
+                    Surface fill(scene.width,scene.height);
+                    Pixel color{float(clip.rgb >> 16 & 255)/255,float(clip.rgb >> 8 & 255)/255,float(clip.rgb & 255)/255,1};
+                    std::fill(fill.pixels.begin(),fill.pixels.end(),color);
+                    return fill;
+                };
+                auto surface = generate();
+                apply_effects(surface,evaluated(scene,clip.effects,time));
+                opacity(surface,clip_opacity_at(clip,time));
+                return surface;
+            };
+            const auto flush = [&]() {
+                if (!local) return;
+                apply_effects(*local,evaluated(scene,it->effects,time));
+                opacity(*local,it->opacity);
+                composite(output,*local);
+                local.reset();
+            };
+            for (const auto& layer : layers_at(track,time)) {
+                const auto* first = layer.outgoing ? layer.outgoing : layer.incoming;
+                if (first->kind == LayerKind::adjustment) {
+                    flush();
+                    adjust(scene,output,*first,time);
+                    continue;
+                }
+                auto foreground = image(*first);
+                apply_effects(foreground,inherited(scene,*first,time));
+                if (layer.outgoing && layer.incoming && layer.dissolve) {
+                    auto incoming = image(*layer.incoming);
+                    apply_effects(incoming,inherited(scene,*layer.incoming,time));
+                    const float progress = static_cast<float>(layer.dissolve->progress(time));
+                    for (std::size_t i = 0; i < foreground.pixels.size(); ++i)
+                        foreground.pixels[i] = mix(foreground.pixels[i],incoming.pixels[i],progress);
+                }
+                if (!local) local.emplace(std::move(foreground));
+                else composite(*local,foreground);
+            }
+            flush();
+        }
+        return output;
+    }
+
     Frame render(const Scene& scene, Time time) {
         std::lock_guard<std::mutex> guard(mlt_mutex);
         const auto canvas_pixels = checked_canvas_pixels(scene.width, scene.height);
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
-        if (options.backend != RenderBackend::cpu && !gpu_disabled) {
+        const bool layered = std::any_of(scene.tracks.begin(),scene.tracks.end(),[](const auto& t) {
+            return !t.folder.empty() || std::any_of(t.clips.begin(),t.clips.end(),[](const auto& c) {
+                return c.kind != LayerKind::media || !c.parent.empty() || !c.owner.empty();
+            });
+        });
+        if (layered) diagnostic.fallback_reason = "Layer groups use the CPU compositor";
+        else if (diagnostic.fallback_reason == "Layer groups use the CPU compositor") diagnostic.fallback_reason.clear();
+        if (!layered && options.backend != RenderBackend::cpu && !gpu_disabled) {
 #if defined(REAMIER_BUILD_GPU)
             try {
                 if (!gpu) {
@@ -400,29 +562,8 @@ public:
         }
         // CPU fallback always resolves and renders this same immutable scene
         // at this same exact time. A previous frame is never substituted.
-        Surface output(scene.width, scene.height);
-        const bool solo = std::any_of(scene.tracks.begin(), scene.tracks.end(), [](const VideoTrack& t) { return t.enabled && t.solo; });
-        for (auto track = scene.tracks.rbegin(); track != scene.tracks.rend(); ++track) {
-            if (!track->enabled || (solo && !track->solo)) continue;
-            Surface composed(scene.width, scene.height);
-            for (const auto& layer : layers_at(*track, time)) {
-                const Clip* first = layer.outgoing ? layer.outgoing : layer.incoming;
-                if (!first) continue;
-                auto foreground = clip_image(scene, *first, time);
-                if (layer.outgoing && layer.incoming && layer.dissolve) {
-                    auto incoming = clip_image(scene, *layer.incoming, time);
-                    const auto progress = static_cast<float>(layer.dissolve->progress(time));
-                    for (std::size_t i = 0; i < foreground.pixels.size(); ++i)
-                        foreground.pixels[i] = mix(foreground.pixels[i], incoming.pixels[i], progress);
-                }
-                for (std::size_t i = 0; i < foreground.pixels.size(); ++i)
-                    composed.pixels[i] = over(foreground.pixels[i], composed.pixels[i]);
-            }
-            apply_effects(composed, track->effects);
-            opacity(composed, track->opacity);
-            for (std::size_t i = 0; i < output.pixels.size(); ++i)
-                output.pixels[i] = over(composed.pixels[i], output.pixels[i]);
-        }
+        int visits = 0;
+        auto output = layered ? group(scene,time,"","",0,visits) : flat_scene(scene,time);
         Frame result{scene.width, scene.height, std::vector<std::uint8_t>(canvas_pixels * 4)};
         const auto quantize = [](float value) {
             return static_cast<std::uint8_t>(std::floor(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f));

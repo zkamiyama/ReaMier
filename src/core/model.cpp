@@ -363,6 +363,27 @@ const MediaAsset& find_media(const Scene& scene, const std::string& source_id) {
     return *asset;
 }
 
+bool visible_track(const Scene& scene, const VideoTrack& track) {
+    auto ancestor = [&](const VideoTrack& child, const VideoTrack& parent) {
+        auto id = child.folder;
+        while (!id.empty()) {
+            if (id == parent.id) return true;
+            auto it = std::find_if(scene.tracks.begin(),scene.tracks.end(),[&](const auto& t){return t.id == id;});
+            if (it == scene.tracks.end()) break;
+            id = it->folder;
+        }
+        return false;
+    };
+    bool solo = false, selected = false;
+    for (const auto& t : scene.tracks) {
+        if (!t.enabled && ancestor(track,t)) return false;
+        if (!t.enabled || !t.solo) continue;
+        solo = true;
+        if (t.id == track.id || ancestor(t,track) || ancestor(track,t)) selected = true;
+    }
+    return track.enabled && (!solo || selected);
+}
+
 void validate_scene(const Scene& scene) {
     require(scene.width > 0 && scene.height > 0 && scene.frame_rate > Rational{0},
             "scene dimensions and frame rate must be positive");
@@ -398,7 +419,7 @@ void validate_scene(const Scene& scene) {
         for (const auto& clip : track.clips) {
             require(!clip.id.empty() && clip_ids.insert(clip.id).second,
                     "clip ids must be present and unique");
-            require(media_ids.count(clip.source_id) != 0, "clip refers to an unknown media asset");
+            require(clip.kind != LayerKind::media || media_ids.count(clip.source_id) != 0, "clip refers to an unknown media asset");
             require(clip.mapping.rate != Rational{0}, "zero-speed mapping is not supported");
             const auto& markers = clip.mapping.markers;
             for (std::size_t i = 0; i < markers.size(); ++i) {
@@ -433,6 +454,38 @@ void validate_scene(const Scene& scene) {
                     "dissolve must fit within both participants");
         }
     }
+    std::map<std::string,std::string> parents, folders;
+    std::map<std::string,std::vector<std::string>> children;
+    for (const auto& track : scene.tracks) {
+        if (!track.folder.empty()) {
+            require(folders.count(track.folder), "Video folder must precede its children");
+        }
+        folders[track.id] = track.folder;
+        for (const auto& clip : track.clips) {
+            parents[clip.id] = clip.parent;
+            if (clip.kind == LayerKind::composition) children[clip.owner].push_back(clip.source_id);
+        }
+    }
+    for (const auto& entry : parents) {
+        auto id = entry.second;
+        for (int depth = 0; !id.empty() && parents.count(id); ++depth) {
+            require(depth < 64, "Parent cycle or hierarchy deeper than 64");
+            id = parents.at(id);
+        }
+    }
+    std::map<std::string,int> heights;
+    std::function<int(const std::string&,int)> height = [&](const std::string& id, int depth) {
+        require(depth <= 32, "Composition nesting exceeds 32");
+        auto& value = heights[id];
+        require(value >= 0, "Composition cycle");
+        if (value) return value;
+        value = -1;
+        int result = 1;
+        for (const auto& child : children[id]) result = std::max(result, 1 + height(child, depth + 1));
+        require(result <= 33, "Composition nesting exceeds 32");
+        return value = result;
+    };
+    for (const auto& entry : children) height(entry.first, 0);
 }
 
 SplitResult split_clip(const Clip& clip, Time split_time, const SplitIdentity& right_identity) {
