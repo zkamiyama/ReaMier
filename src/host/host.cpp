@@ -279,13 +279,6 @@ void park_native_fx(MediaTrack* track, MediaItem_Take* take, bool video) {
 }
 
 void convert_item(MediaItem* item, bool video, Rational fps) {
-    if (video) {
-        for (int i = 0; i < CountTakes(item); ++i) {
-            auto* take = GetTake(item, i);
-            if (take && GetTakeNumStretchMarkers(take) > 0)
-                throw std::runtime_error("Stretch markers are not yet supported for Video; keep this item on Sound");
-        }
-    }
     const char* key = "P_EXT:ReaMier.sound_state";
     auto saved_text = item_text(item, key);
     if (video && saved_text.empty()) {
@@ -530,6 +523,7 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
             track.effects = capture_effects(native_track, nullptr, *prepared, 0, project_end);
             std::map<std::string, std::string> item_states;
             std::map<std::string, MediaItem*> native_items;
+            std::map<std::string, SourceMapping> stretched;
             std::int64_t order = 0;
             for (int j = 0; j < CountTrackMediaItems(native_track); ++j) {
                 auto* item = GetTrackMediaItem(native_track, j);
@@ -562,14 +556,28 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
                     reference_origin = saved.at("source_origin").get<double>();
                     if (!std::isfinite(reference_origin)) throw std::runtime_error("Invalid associated video source origin");
                 }
-                if (filename.empty()) throw std::runtime_error("Associate an original video file with this Video item");
+                auto* native = native_video_source(source);
+                const char* type = (native ? native : source)->GetType();
+                if (reference.empty() && (filename.empty() || (type && std::strncmp(type, "MIDI", 4) == 0))) {
+                    ++prepared->non_visual_items;
+                    continue;
+                }
+                if (filename.empty()) throw std::runtime_error("The associated video path is empty");
                 const auto stored_fps = item_text(item, "P_EXT:ReaMier.normalization_fps");
                 const auto normalization_fps = stored_fps.empty() ? prepared->scene.frame_rate : parse_rational(stored_fps);
                 const auto preparation_key = filename + "|" + ratio_string(normalization_fps);
                 if (refresh_media && refreshed_sources.insert(preparation_key).second)
                     preparation->retry(filename, normalization_fps);
                 auto result = preparation->request(filename, normalization_fps);
-                if (!result.error.empty()) throw std::runtime_error(result.error);
+                if (result.audio_only && reference.empty()) {
+                    ++prepared->non_visual_items;
+                    continue;
+                }
+                if (result.audio_only) result.error = "Associated file contains no video";
+                if (!result.error.empty())
+                    prepared->media_errors[result.asset.id] = ffmpeg_tools.available
+                        ? "Unavailable video: " + filename + ": " + result.error.substr(0, 1024)
+                        : result.error;
                 clip.source_id = result.asset.id;
                 if (std::none_of(prepared->scene.media.begin(), prepared->scene.media.end(), [&](const MediaAsset& asset) { return asset.id == result.asset.id; }))
                     prepared->scene.media.push_back(result.asset);
@@ -580,6 +588,25 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
                 clip.mapping.rate = Rational::from_seconds(reversed ? -rate : rate);
                 if (GetMediaItemInfo_Value(item, "B_LOOPSRC") != 0 && section_length > 0)
                     clip.mapping.loop_range = TimeRange{Time::from_seconds(reference_origin + section_offset), Time::from_seconds(reference_origin + section_offset + section_length)};
+                // Marker coordinates are take seconds (before project playrate)
+                // and absolute source seconds. Re-read them after native edits,
+                // independent of the persisted affine split reconciliation.
+                const int count = GetTakeNumStretchMarkers(take);
+                if (count > 0 && rate > 0) {
+                    auto& map = stretched[clip.id];
+                    map = clip.mapping;
+                    for (int k = 0; k < count; ++k) {
+                        double pos = 0, src = 0;
+                        if (GetTakeStretchMarker(take, k, &pos, &src) < 0) continue;
+                        const auto timeline = Time::from_seconds(start + pos / rate);
+                        const auto offset = Time::from_seconds(reversed ? take_offset - src : src - take_offset);
+                        const auto slope = std::clamp(GetTakeStretchMarkerSlope(take, k), -1., 1.);
+                        if (!map.markers.empty() && timeline <= map.markers.back().timeline) continue;
+                        map.markers.push_back({timeline, map.source_origin + offset, slope});
+                    }
+                    if (!map.markers.empty() && map.markers.front().timeline > clip.range.start)
+                        map.markers.insert(map.markers.begin(), {clip.range.start, map.source_origin, 0});
+                }
                 clip.stack_order = order++;
                 clip.enabled = GetMediaItemInfo_Value(item, "B_MUTE") == 0;
                 clip.opacity = std::clamp(GetMediaItemInfo_Value(item, "D_VOL"), 0.0, 1.0);
@@ -587,31 +614,17 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
                 const double fade_out = GetMediaItemInfo_Value(item, "D_FADEOUTLEN");
                 if (fade_in > 0) clip.fade_in = TimeRange{clip.range.start, Time::from_seconds(start + fade_in)};
                 if (fade_out > 0) clip.fade_out = TimeRange{Time::from_seconds(start + duration - fade_out), clip.range.end};
+                clip.in_curve = {GetMediaItemInfo_Value(item, "D_FADEINDIR_NEW"), GetMediaItemInfo_Value(item, "D_FADEINDIR2_NEW")};
+                clip.out_curve = {GetMediaItemInfo_Value(item, "D_FADEOUTDIR_NEW"), GetMediaItemInfo_Value(item, "D_FADEOUTDIR2_NEW")};
                 track.clips.push_back(std::move(clip));
             }
             const auto track_state = track_text(native_track, "P_EXT:ReaMier.transitions");
             const auto reconciled = reconcile_edits(track, item_states, track_state);
-            std::set<std::string> split_members;
-            for (const auto& split : reconciled.new_split_children) {
-                split_members.insert(split.parent_item_id);
-                split_members.insert(split.child_item_id);
-            }
             if (convert) repair_split_take_fx(reconciled.new_split_children, native_items);
             for (auto& clip : track.clips) {
                 auto* item = native_items.at(clip.id);
-                if (convert && split_members.count(clip.id)) {
-                    // Native Split may add a curved 10ms audio declick fade.
-                    // Reconciliation already retained the original visual phase.
-                    for (const char* property : {"D_FADEINDIR_NEW", "D_FADEOUTDIR_NEW", "D_FADEINDIR2_NEW", "D_FADEOUTDIR2_NEW"})
-                        if (GetMediaItemInfo_Value(item, property) != 0) SetMediaItemInfo_Value(item, property, 0);
-                }
-                if ((GetMediaItemInfo_Value(item, "D_FADEINLEN") > 0 &&
-                     (std::abs(GetMediaItemInfo_Value(item, "D_FADEINDIR_NEW")) > 1e-8 ||
-                      std::abs(GetMediaItemInfo_Value(item, "D_FADEINDIR2_NEW")) > 1e-8)) ||
-                    (GetMediaItemInfo_Value(item, "D_FADEOUTLEN") > 0 &&
-                     (std::abs(GetMediaItemInfo_Value(item, "D_FADEOUTDIR_NEW")) > 1e-8 ||
-                      std::abs(GetMediaItemInfo_Value(item, "D_FADEOUTDIR2_NEW")) > 1e-8)))
-                    throw std::runtime_error("Visual edge fades currently use a linear curve; use an Opacity envelope for a shaped fade");
+                if (auto it = stretched.find(clip.id); it != stretched.end())
+                    clip.mapping = std::move(it->second);
                 auto* take = GetActiveTake(item);
                 const auto start = GetMediaItemInfo_Value(item, "D_POSITION");
                 const auto duration = GetMediaItemInfo_Value(item, "D_LENGTH");
@@ -630,6 +643,8 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
         }
         if (any_video && convert) ensure_master(project);
         validate_scene(prepared->scene);
+        prepared->isolate_unavailable_media();
+        if (!prepared->export_error.empty()) worker->error(project, prepared->export_error);
     } catch (const std::exception& error) {
         prepared->error = error.what();
         worker->error(project, prepared->error);
@@ -639,10 +654,7 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
 }
 
 bool ready_for_render(const std::shared_ptr<const PreparedProject>& snapshot) {
-    return snapshot && snapshot->error.empty() &&
-        std::all_of(snapshot->scene.media.begin(), snapshot->scene.media.end(), [](const MediaAsset& asset) {
-            return asset.state == MediaState::ready;
-        });
+    return snapshot && snapshot->ready();
 }
 
 void begin_render_preparation(ReaProject* project, int command, int flag) {
@@ -674,9 +686,10 @@ void timer() {
             pending_render.reset();
         } else {
             const auto snapshot = worker->snapshot(request.project);
-            if (snapshot && !snapshot->error.empty()) {
+            if (snapshot && (!snapshot->error.empty() || !snapshot->export_error.empty())) {
                 pending_render.reset();
-                ShowMessageBox(snapshot->error.c_str(), "ReaMier: video preparation failed", 0);
+                const auto& message = snapshot->error.empty() ? snapshot->export_error : snapshot->error;
+                ShowMessageBox(message.c_str(), "ReaMier: video preparation failed", 0);
             } else if (ready_for_render(snapshot)) {
                 pending_render.reset();
                 worker->clear_error(request.project);
@@ -929,6 +942,13 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 for (const auto& asset : snapshot->scene.media) if (asset.state == MediaState::ready) ++ready;
             }
             std::string message = "Prepared video sources: " + std::to_string(ready) + " / " + std::to_string(total);
+            if (snapshot && snapshot->non_visual_items)
+                message += "\nSkipped non-visual items: " + std::to_string(snapshot->non_visual_items)
+                    + ". Use Associate original video for extracted audio, or move to Sound for playback.";
+            if (snapshot && ffmpeg_tools.available) for (const auto& entry : snapshot->media_errors) {
+                if (message.size() > 4096) { message += "\n…"; break; }
+                message += "\n" + entry.second;
+            }
             if (ffmpeg_tools.available) {
                 message += "\n\nVideo preparation tools: " + ffmpeg_tools.source + " (" + ffmpeg_tools.version + ")"
                     + "\nFFmpeg: " + ffmpeg_tools.ffmpeg + "\nffprobe: " + ffmpeg_tools.ffprobe;
@@ -947,7 +967,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             if (!render.fallback_reason.empty()) message += "\n" + render.fallback_reason;
             if (pending_render) message += "\nRender preparation is in progress. You can continue editing or cancel preparation from Actions.";
             const auto error = worker->last_error(project);
-            if (!error.empty()) message += "\n\n" + error;
+            if (!error.empty() && (!snapshot || error != snapshot->export_error)) message += "\n\n" + error;
             ShowMessageBox(message.c_str(), "ReaMier", 0);
         } else if (action->command == Command::solo) {
             for (int i = 0; i < CountSelectedTracks(project); ++i) {

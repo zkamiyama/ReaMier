@@ -281,7 +281,24 @@ Time frame_time(std::int64_t frame_index, Rational frame_rate, Time origin) {
 }
 
 Time SourceMapping::source_time(Time timeline_time) const {
-    const auto unwrapped = source_origin + (timeline_time - timeline_origin) * rate;
+    auto map_time = [&]() -> Time {
+        if (markers.empty()) return source_origin + (timeline_time - timeline_origin) * rate;
+        const auto next = std::upper_bound(markers.begin(), markers.end(), timeline_time,
+            [](Time t, const StretchMarker& m) { return t < m.timeline; });
+        if (next == markers.begin() || next == markers.end()) {
+            const auto& edge = next == markers.begin() ? markers.front() : markers.back();
+            return edge.source + (timeline_time - edge.timeline) * rate;
+        }
+        const auto& left = *(next - 1);
+        if (timeline_time == left.timeline) return left.source;
+        // Integrate a linear change of playback speed. Quantize only the
+        // interpolated offset, keeping exact endpoints and reverse epsilon.
+        const double u = (timeline_time - left.timeline).to_double() /
+                         (next->timeline - left.timeline).to_double();
+        const double phase = u + left.slope * u * (u - 1);
+        return left.source + Time::from_seconds((next->source - left.source).to_double() * phase);
+    };
+    const auto unwrapped = map_time();
     if (!loop_range) {
         return unwrapped;
     }
@@ -310,15 +327,23 @@ Effect evaluate_effect(const Effect& effect, Time time, const ParameterEvaluator
     return evaluated;
 }
 
+double FadeCurve::evaluate(double phase) const {
+    // Bounded, monotone visual approximation of REAPER's two shape controls.
+    const double u = std::clamp(phase, 0., 1.);
+    const double x = u + std::clamp(direction, -1., 1.) * u * (1 - u);
+    const double shape = std::clamp(s, -1., 1.);
+    return x + (shape < 0 ? shape * .5 : shape) * x * (1 - x) * (2 * x - 1);
+}
+
 double clip_opacity_at(const Clip& clip, Time time) {
     auto opacity = clip.opacity;
     if (clip.fade_in) {
         require(!clip.fade_in->empty(), "fade-in range must be nonempty");
-        opacity *= std::clamp(((time - clip.fade_in->start) / clip.fade_in->duration()).to_double(), 0.0, 1.0);
+        opacity *= clip.in_curve.evaluate(((time - clip.fade_in->start) / clip.fade_in->duration()).to_double());
     }
     if (clip.fade_out) {
         require(!clip.fade_out->empty(), "fade-out range must be nonempty");
-        opacity *= 1.0 - std::clamp(((time - clip.fade_out->start) / clip.fade_out->duration()).to_double(), 0.0, 1.0);
+        opacity *= 1.0 - clip.out_curve.evaluate(((time - clip.fade_out->start) / clip.fade_out->duration()).to_double());
     }
     return opacity;
 }
@@ -375,6 +400,11 @@ void validate_scene(const Scene& scene) {
                     "clip ids must be present and unique");
             require(media_ids.count(clip.source_id) != 0, "clip refers to an unknown media asset");
             require(clip.mapping.rate != Rational{0}, "zero-speed mapping is not supported");
+            const auto& markers = clip.mapping.markers;
+            for (std::size_t i = 0; i < markers.size(); ++i) {
+                require(i == 0 || markers[i-1].timeline < markers[i].timeline, "stretch markers are out of order");
+                require(std::abs(markers[i].slope) <= 1, "invalid stretch marker slope");
+            }
             if (clip.mapping.loop_range) {
                 require(!clip.mapping.loop_range->empty(), "source loop range must be nonempty");
             }

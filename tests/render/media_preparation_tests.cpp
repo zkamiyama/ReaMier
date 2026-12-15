@@ -117,6 +117,12 @@ int main(int argc, char** argv) {
         require(still->asset.normalized_frame_count == 1 && !still->asset.hold_last_frame_until,
                 "static image must retain its separate whole-Clip hold semantics");
         require(bytes(fs::u8path(still_path)) == still_before, "preparation changed the original still image");
+        const auto audio_path = (root / "silence.wav").u8string();
+        queue.request(audio_path, Rational(25));
+        queue.wait_until_idle();
+        const auto audio = queue.query(audio_path, Rational(25));
+        require(audio && audio->audio_only && audio->error.empty() && !failure->audio_only,
+                "Readable audio must be distinguished from missing or corrupt video");
         const auto slow_cache = root / "slow-cache";
         auto slow = std::make_unique<MediaPreparation>((root / "slow_normalizer.py").u8string(),
             slow_cache.u8string(), argv[3], "ffmpeg", "ffprobe", std::chrono::seconds(60));

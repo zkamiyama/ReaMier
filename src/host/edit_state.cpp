@@ -98,6 +98,7 @@ struct SavedItem {
     std::optional<Time> native_out;
     std::optional<TimeRange> fade_in;
     std::optional<TimeRange> fade_out;
+    FadeCurve in_curve, out_curve, native_in_curve, native_out_curve;
     std::int64_t order = 0;
 };
 
@@ -118,6 +119,15 @@ SavedItem read_item(const std::string& text) {
     item.native_out = read_optional_time(value.at("native_out"));
     item.fade_in = read_optional_range(value.at("fade_in"));
     item.fade_out = read_optional_range(value.at("fade_out"));
+    auto curve = [&](const char* key) {
+        if (!value.contains(key)) return FadeCurve{};
+        const auto& pair = value.at(key);
+        return FadeCurve{pair.at(0).get<double>(), pair.at(1).get<double>()};
+    };
+    item.in_curve = curve("in_curve");
+    item.out_curve = curve("out_curve");
+    item.native_in_curve = curve("native_in_curve");
+    item.native_out_curve = curve("native_out_curve");
     item.order = integer(value.at("order"));
     return item;
 }
@@ -451,6 +461,7 @@ ReconciledEditState reconcile_edits(
         std::vector<std::optional<Time>> native_in(working.clips.size()), native_out(working.clips.size());
         std::vector<TimeRange> native_ranges;
         std::vector<SourceMapping> native_mappings;
+        std::vector<FadeCurve> native_in_curves, native_out_curves;
         std::optional<SavedTrack> track_state;
         if (!track_saved_json.empty()) track_state = read_track(track_saved_json);
         std::set<std::string> ids;
@@ -465,6 +476,8 @@ ReconciledEditState reconcile_edits(
             native_out[index] = fade_length(clip.fade_out);
             native_ranges.push_back(clip.range);
             native_mappings.push_back(clip.mapping);
+            native_in_curves.push_back(clip.in_curve);
+            native_out_curves.push_back(clip.out_curve);
             const auto saved = item_saved_json.find(clip.id);
             if (saved == item_saved_json.end() || saved->second.empty()) continue;
             previous[index] = read_item(saved->second);
@@ -523,6 +536,12 @@ ReconciledEditState reconcile_edits(
                 clip.participant_id = same_owner || pure_split[index] ? saved.participant : clip.id;
                 clip.fade_in = reconcile_fade(clip.fade_in, saved.native_in, saved.fade_in, clip, saved, pure_split[index]);
                 clip.fade_out = reconcile_fade(clip.fade_out, saved.native_out, saved.fade_out, clip, saved, pure_split[index]);
+                auto restore_curve = [&](FadeCurve& current, FadeCurve observed, FadeCurve visual) {
+                    if (pure_split[index] || (current.direction == observed.direction && current.s == observed.s))
+                        current = visual;
+                };
+                restore_curve(clip.in_curve, saved.native_in_curve, saved.in_curve);
+                restore_curve(clip.out_curve, saved.native_out_curve, saved.out_curve);
                 if (rigid_copy_or_move(clip, saved)) movement[index] = clip.range.start - saved.range.start;
                 if (same_owner || pure_split[index]) {
                     clip.stack_order = saved.order;
@@ -550,6 +569,10 @@ ReconciledEditState reconcile_edits(
                         {"native_in", optional_time_json(native_in[index])},
                         {"native_out", optional_time_json(native_out[index])},
                         {"fade_in", optional_range_json(clip.fade_in)}, {"fade_out", optional_range_json(clip.fade_out)},
+                        {"in_curve", {clip.in_curve.direction, clip.in_curve.s}},
+                        {"out_curve", {clip.out_curve.direction, clip.out_curve.s}},
+                        {"native_in_curve", {native_in_curves[index].direction, native_in_curves[index].s}},
+                        {"native_out_curve", {native_out_curves[index].direction, native_out_curves[index].s}},
                         {"order", clip.stack_order} };
             result.item_state.emplace(clip.id, value.dump());
         }

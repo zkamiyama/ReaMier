@@ -54,13 +54,20 @@ bool operator!=(const TimeRange& lhs, const TimeRange& rhs) noexcept;
 bool overlaps(const TimeRange& lhs, const TimeRange& rhs) noexcept;
 Time frame_time(std::int64_t frame_index, Rational frame_rate, Time origin = {});
 
-// A global affine mapping survives an Item split without restarting source time.
+struct StretchMarker {
+    Time timeline;
+    Time source;
+    double slope = 0; // Relative rate change over the following segment.
+};
+
+// A global mapping survives an Item split without restarting source time.
 struct SourceMapping {
     Time timeline_origin;
     Time source_origin;
     Rational rate{1};
     std::optional<TimeRange> loop_range = std::nullopt;
 
+    std::vector<StretchMarker> markers{};
     Time source_time(Time timeline_time) const;
 };
 
@@ -99,6 +106,12 @@ using ParameterEvaluator = std::function<std::optional<double>(
     const std::string& effect_id, const std::string& parameter_id, Time time)>;
 Effect evaluate_effect(const Effect& effect, Time time, const ParameterEvaluator& evaluator);
 
+struct FadeCurve {
+    double direction = 0;
+    double s = 0;
+    double evaluate(double phase) const;
+};
+
 struct Clip {
     std::string id;
     std::string take_id;
@@ -113,6 +126,7 @@ struct Clip {
     std::int64_t stack_order = 0; // Higher values are in front.
     bool enabled = true;
     FitMode fit = FitMode::contain;
+    FadeCurve in_curve{}, out_curve{};
 };
 
 double clip_opacity_at(const Clip& clip, Time time);

@@ -5,6 +5,28 @@
 #include <stdexcept>
 
 namespace reamier::host {
+// Run once after edit reconciliation. Keep participants and dissolve phases
+// intact while a source is offline. Both compositors use the enabled member
+// at full strength when the other side of a dissolve is absent.
+void PreparedProject::isolate_unavailable_media() {
+    const bool solo = std::any_of(scene.tracks.begin(), scene.tracks.end(),
+        [](const VideoTrack& t) { return t.enabled && t.solo; });
+    for (auto& track : scene.tracks) {
+        if (!track.enabled || (solo && !track.solo)) continue;
+        for (auto& clip : track.clips) {
+            if (!clip.enabled) continue;
+            const auto& asset = find_media(scene, clip.source_id);
+            if (asset.state == MediaState::ready) continue;
+            clip.enabled = false;
+            if (asset.state == MediaState::preparing) pending = true;
+            else if (export_error.empty()) {
+                const auto detail = media_errors.find(asset.id);
+                export_error = detail == media_errors.end() ? "Unavailable video: " + asset.id : detail->second;
+            }
+        }
+    }
+}
+
 RenderWorker::RenderWorker(RendererOptions options) : options_(options), thread_([this] { run(); }) {
     diagnostics_.requested_backend = options.backend;
     diagnostics_.fallback_reason = "Renderer has not rendered a frame yet";
@@ -19,6 +41,10 @@ RenderWorker::~RenderWorker() {
 }
 void RenderWorker::publish(void* project, std::shared_ptr<const PreparedProject> state) {
     std::lock_guard<std::mutex> lock(mutex_);
+    const auto old = projects_.find(project);
+    const auto last = errors_.find(project);
+    if (old != projects_.end() && last != errors_.end() && state->export_error.empty() &&
+        last->second == old->second->export_error) errors_.erase(last);
     projects_[project] = std::move(state);
 }
 void RenderWorker::forget(void* project) {

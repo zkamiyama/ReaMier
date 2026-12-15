@@ -134,6 +134,17 @@ void split_phase_and_roundtrip() {
     check(reloaded.clips[1].fade_in == split.clips[1].fade_in,
           "save/reload lost a fade extending outside a child");
 
+    auto shaped = one_clip();
+    shaped.clips.front().in_curve = {.8, -.2};
+    const auto before = reconcile_edits(shaped, {}, {});
+    auto handles = native_split(shaped, Time{5});
+    handles.clips[1].in_curve = {-.9, .5};
+    auto observed = handles;
+    const auto after = reconcile_edits(handles, inherited_split_state(before), before.track_state);
+    reconcile_edits(observed, after.item_state, after.track_state);
+    check(clip_opacity_at(observed.clips[1], 6) == clip_opacity_at(shaped.clips[0], 6),
+          "Split declick curve overrode visual shape after reload");
+
     auto looped = one_clip();
     looped.clips[0].mapping = {Time{0}, Time{5}, Rational{-2}, TimeRange{Time{3}, Time{7}}};
     const auto loop_state = reconcile_edits(looped, {}, {});

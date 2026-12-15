@@ -161,12 +161,59 @@ class NormalizationTests(unittest.TestCase):
             with self.assertRaisesRegex(normalizer.NormalizationError, "positive final packet duration"):
                 normalizer.probe_audio_ends(self.root / "unknown-end.mkv", "ffprobe")
 
-    def test_unsupported_input_leaves_failed_job_without_ready_asset(self):
+    def test_high_depth_hdr_and_sd_color_are_converted_to_sdr(self):
         source, _ = self.rgba_fixture()
-        ten_bit = self.root / "ten-bit.mkv"
-        run("ffmpeg", "-v", "error", "-i", str(source), "-pix_fmt", "yuv444p10le", "-c:v", "ffv1", str(ten_bit))
-        with self.assertRaisesRegex(normalizer.NormalizationError, "8-bit"):
-            normalizer.normalize(ten_bit, self.cache)
+        for trc, primaries, matrix in (("bt709", "bt709", "bt709"),
+                                       ("smpte170m", "smpte170m", "smpte170m"),
+                                       ("smpte2084", "bt2020", "bt2020nc"),
+                                       ("arib-std-b67", "bt2020", "bt2020nc")):
+            with self.subTest(trc=trc):
+                video = self.root / f"{trc}.mkv"
+                run("ffmpeg", "-v", "error", "-i", str(source), "-pix_fmt", "yuv444p10le",
+                    "-vf", f"setparams=color_primaries={primaries}:color_trc={trc}:colorspace={matrix}",
+                    "-c:v", "ffv1", str(video))
+                original = video.read_bytes()
+                path = normalizer.normalize(video, self.cache)
+                pixels = decode(path.parent / "media.mkv")
+                self.assertEqual(len(pixels), 7 * 16 * 16 * 4)
+                self.assertGreater(pixels[0], pixels[1])
+                self.assertEqual(pixels[3], 255)
+                self.assertEqual(video.read_bytes(), original)
+                self.assertEqual(json.loads(path.read_text())["original_color"]["color_transfer"], trc)
+                info = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json",
+                                      str(path.parent / "media.mkv")))["streams"][0]
+                self.assertEqual((info["pix_fmt"], info["color_transfer"]), ("bgra", "bt709"))
+
+    def test_deinterlace_and_square_pixels(self):
+        source = self.vfr_fixture()
+        video = self.root / "fields.mkv"
+        run("ffmpeg", "-v", "error", "-i", str(source), "-vf", "fps=25,setsar=3/2,setfield=tff",
+            "-field_order", "tt", "-c:v", "ffv1", str(video))
+        path = normalizer.normalize(video, self.cache)
+        manifest = json.loads(path.read_text())
+        self.assertEqual((manifest["width"], manifest["height"]), (24, 16))
+        self.assertTrue(any("bwdif" in f for f in manifest["picture_filters"]))
+        self.assertEqual(len(decode(path.parent / "media.mkv")), 24 * 16 * 4 * manifest["normalized_frame_count"])
+
+    def test_rotation_changes_pixels_and_manifest_dimensions(self):
+        raw = self.root / "sides.rgb"
+        red, blue = bytes((255, 0, 0)), bytes((0, 0, 255))
+        raw.write_bytes((red * 16 + blue * 16) * 16)
+        plain, rotated = self.root / "plain.mov", self.root / "rotated.mov"
+        run("ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "32x16",
+            "-i", str(raw), "-c:v", "png", str(plain))
+        run("ffmpeg", "-v", "error", "-display_rotation", "90", "-i", str(plain), "-c", "copy", str(rotated))
+        path = normalizer.normalize(rotated, self.cache)
+        manifest = json.loads(path.read_text())
+        self.assertEqual((manifest["width"], manifest["height"]), (16, 32))
+        pixels = decode(path.parent / "media.mkv")
+        self.assertEqual((pixels[:3], pixels[-4:-1]), (blue, red))
+
+    def test_corrupt_input_leaves_failed_job_without_ready_asset(self):
+        broken = self.root / "broken.mkv"
+        broken.write_bytes(b"not media")
+        with self.assertRaises(normalizer.NormalizationError):
+            normalizer.normalize(broken, self.cache)
         jobs = list(self.cache.glob(".*.incomplete-*/job.json"))
         self.assertEqual(len(jobs), 1)
         self.assertEqual(json.loads(jobs[0].read_text())["status"], "failed")

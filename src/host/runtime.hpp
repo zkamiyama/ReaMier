@@ -27,6 +27,12 @@ struct PreparedProject {
     std::uint64_t revision = 0;
     std::string error;
     bool native_background = true;
+    std::map<std::string, std::string> media_errors;
+    std::string export_error;
+    std::size_t non_visual_items = 0;
+    bool pending = false;
+    void isolate_unavailable_media();
+    bool ready() const { return error.empty() && export_error.empty() && !pending; }
 };
 
 // The worker never calls REAPER APIs. All host state and automation are captured

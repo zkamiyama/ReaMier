@@ -13,6 +13,7 @@ namespace reamier::host {
 
 struct PreparationResult {
     MediaAsset asset;
+    bool audio_only = false;
     std::string original_path;
     std::string original_content_hash;
     std::string manifest_path;

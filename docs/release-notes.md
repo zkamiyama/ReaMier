@@ -1,4 +1,8 @@
-# ReaMier v0.1 development
+# ReaMier v0.1.0
+
+Videoトラックに音声やMIDIが混ざっていても、ほかの映像をプレビューできます。読み込めない動画は状態画面に表示し、必要な映像が欠けたまま書き出さないように準備段階でお知らせします。
+
+ストレッチマーカーと曲線フェードに対応しました。フェードの形状は近似です。10bit、PQ／HLG、インターレース、非正方画素、回転情報付きの素材を8bit SDRに変換します。HDR出力には対応していません。
 
 REAPERのnative Item、Take、FX、Envelopeを使う映像編集の初期実装です。Videoトラックの独立編集、固定スキーマのJSFX、MLTによるデコード、CPU／OpenGL合成、CFR素材準備、MasterのVideo Bridgeを含みます。
 
@@ -6,4 +10,4 @@ REAPERの関連フォルダーからFFmpeg／ffprobeを探し、Windowsでは互
 
 OpenGL合成にはCPUへのfallbackと実行経路の診断を備えます。通常CIはMesaでシェーダーを試験し、物理GPU用の手動workflowを別に用意しています。物理GPUでの動作・速度はまだ実測していません。
 
-配布前に、同じコミットのCI結果とREAPER実機試験を確認してください。対応範囲、インストール手順、未対応の機能はREADMEに記載しています。独自コードはUnlicense、依存ライブラリは同梱の各ライセンスに従います。
+対応範囲、インストール手順、未対応の機能はREADMEに記載しています。独自コードはUnlicense、依存ライブラリは同梱の各ライセンスに従います。
