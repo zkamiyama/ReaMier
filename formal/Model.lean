@@ -328,3 +328,23 @@ theorem remap_turn (a b : Int) (h : a < b) :
   omega
 
 end ReaMier
+
+namespace ReaMier
+
+-- Projected keys preserve the native sample whenever the interval cannot
+-- be represented by its linear endpoints on the render grid.
+def projectedSample (native linear : Nat → Int) (linearOK : Bool) (i : Nat) : Int :=
+  if linearOK then linear i else native i
+
+theorem projection_preserves_sample (native linear : Nat → Int) (linearOK : Bool)
+    (samples : List Nat) (valid : linearOK = true → ∀ i ∈ samples, linear i = native i)
+    (i : Nat) (member : i ∈ samples) :
+    projectedSample native linear linearOK i = native i := by
+  cases linearOK with
+  | false => simp [projectedSample]
+  | true => simpa [projectedSample] using valid rfl i member
+
+def projectSource (offset speed tick : Nat) (looping : Bool) : Nat :=
+  if looping then (offset + speed * tick) % 5 else offset + speed * tick
+
+end ReaMier

@@ -289,6 +289,20 @@ bool ordered_stretch_pair(Rational rate, Time left, Time right) {
     return rate < 0 ? right <= left : left <= right;
 }
 
+namespace {
+constexpr std::int64_t remap_ticks = 3000000000LL;
+Time remap_seconds(double seconds) {
+    return Time::from_seconds(seconds, remap_ticks);
+}
+}
+
+Time native_video_source_time(const Clip& clip, Time timeline) {
+    const auto native = clip.mapping.source_time(timeline);
+    if (clip.kind == LayerKind::composition && clip.reverse_composition)
+        return clip.composition_length - native - Time(1,1000000000);
+    return native;
+}
+
 // Absolute media seconds or child-composition local seconds. An enabled
 // remap replaces the entire native mapping, including reverse and looping.
 Time video_source_time(const Scene& scene, const Clip& clip, Time timeline) {
@@ -297,13 +311,69 @@ Time video_source_time(const Scene& scene, const Clip& clip, Time timeline) {
             const auto key = evaluate_effect(effect, timeline, scene.animation);
             // 3 GHz represents both nanoseconds and standard film/NTSC frame
             // boundaries exactly. A 1 GHz rounding can seek one frame early.
-            return Time::from_seconds(key.parameters.at("source_time"), 3000000000LL);
+            return remap_seconds(key.parameters.at("source_time"));
         }
     }
-    const auto native = clip.mapping.source_time(timeline);
-    if (clip.kind == LayerKind::composition && clip.reverse_composition)
-        return clip.composition_length - native - Time(1,1000000000);
-    return native;
+    return native_video_source_time(clip,timeline);
+}
+
+std::vector<TimeRemapKey> project_time_remap(const Clip& clip, Rational fps) {
+    require(clip.kind == LayerKind::media || clip.kind == LayerKind::composition,
+            "Time Remap requires video media or a composition");
+    require(!clip.range.empty() && fps > 0, "Time Remap requires a positive duration and frame rate");
+    constexpr std::size_t max_keys = 200002;
+    constexpr std::int64_t max_samples = 2000000;
+    std::set<Time> boundaries{clip.range.start,clip.range.end};
+    for (const auto& marker : clip.mapping.markers)
+        if (clip.range.contains(marker.timeline)) boundaries.insert(marker.timeline);
+    require(boundaries.size() <= max_keys, "Time Remap projection exceeds the key budget");
+    const auto source_at = [&](Time t) {
+        const auto source = native_video_source_time(clip,t);
+        // The exact reverse endpoint is exclusive and can be -1 ns.
+        if (t == clip.range.end && source < 0 && source >= Time(-1,1000000000)) return Time(0);
+        require(source >= 0 && source <= Time(time_remap_max_seconds),
+                "Native source time is outside the 0 to 86400 second Time Remap range");
+        return remap_seconds(source.to_double());
+    };
+    const auto first_frame = (clip.range.start * fps).floor();
+    const auto last_frame = (clip.range.end * fps).floor();
+    require(first_frame < integer_max && last_frame < integer_max &&
+            static_cast<long double>(last_frame)-first_frame <= max_samples,
+            "Time Remap projection exceeds the automation sample budget");
+    std::vector<TimeRemapKey> keys;
+    const auto append = [&](TimeRemapKey key) {
+        require(keys.size() < max_keys, "Time Remap projection exceeds the 200002 key budget");
+        keys.push_back(key);
+    };
+    append({clip.range.start,source_at(clip.range.start)});
+    for (auto it = std::next(boundaries.begin()); it != boundaries.end(); ++it) {
+        const auto left = keys.back();
+        const TimeRemapKey right{*it,source_at(*it)};
+        bool needs_samples = clip.mapping.loop_range.has_value();
+        const auto first = (left.timeline*fps).floor()+1;
+        const auto last = (right.timeline*fps).floor();
+        // A marker interval with zero slope can usually keep just its two
+        // endpoints. Verify in the same tick domain as the actual remap.
+        // Curves and wrapped intervals retain samples on the render grid.
+        for (auto i=first; !needs_samples && i<=last; ++i) {
+            const auto t = frame_time(i,fps);
+            if (t >= right.timeline) break;
+            const auto fraction = (t-left.timeline).to_double() /
+                                  (right.timeline-left.timeline).to_double();
+            const auto interpolated = left.source.to_double() +
+                (right.source.to_double()-left.source.to_double())*fraction;
+            needs_samples = remap_seconds(interpolated) != source_at(t);
+        }
+        if (needs_samples) {
+            for (auto i=first;i<=last;++i) {
+                const auto t=frame_time(i,fps);
+                if (t >= right.timeline) break;
+                append({t,source_at(t)});
+            }
+        }
+        append(right);
+    }
+    return keys;
 }
 
 Time SourceMapping::source_time(Time timeline_time) const {
@@ -701,3 +771,4 @@ PremultipliedRgba cross_dissolve(PremultipliedRgba outgoing, PremultipliedRgba i
 }
 
 } // namespace reamier
+

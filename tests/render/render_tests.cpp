@@ -111,6 +111,26 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
     scene.tracks[0].clips[0].range.end = Time(1);
     solid(renderer.render(scene, Time(7, 25)), {0, 255, 0, 255}, "loop uses original source interval");
     scene.tracks[0].clips[0].mapping.loop_range.reset();
+    // A projected curved and looped native take must render the same images
+    // at the current output frame grid before the first user edit.
+    auto projected = scene;
+    auto& projected_clip = projected.tracks[0].clips[0];
+    projected_clip.mapping.markers = {{0,0,.7},{Time(2,25),Time(3,25),0},
+                                      {Time(8,25),Time(7,25),0}};
+    projected_clip.mapping.loop_range=TimeRange{0,Time(6,25)};
+    const auto projected_keys=project_time_remap(projected_clip,projected.frame_rate);
+    auto native=projected;
+    projected_clip.effects={effect("projection","reamier.time_remap",{{"source_time",0}})};
+    projected.animation=[&](const auto&,const auto&,Time t)->std::optional<double>{
+        const auto key=std::find_if(projected_keys.begin(),projected_keys.end(),
+                                    [&](const auto& point){return point.timeline==t;});
+        require(key!=projected_keys.end(),"loop projection omitted render frame");
+        return key->source.to_double();
+    };
+    for (std::int64_t i=0;i<25;++i)
+        require(renderer.render_frame(native,i).rgba==renderer.render_frame(projected,i).rgba,
+                "projected native timing changed decoded pixels");
+
     auto& asset = scene.media[5];
     asset.normalization_start = Time(2);
     asset.logical_extent = TimeRange{Time(2), Time(2) + Time(6, 25)};
@@ -489,3 +509,4 @@ int main(int argc, char** argv) {
         return 1;
     }
 }
+

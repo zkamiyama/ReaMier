@@ -168,6 +168,21 @@ int main() {
             Effect fx; fx.service="reamier.time_remap"; fx.enabled=c;
             fx.parameters["source_time"]=b; item.effects.push_back(fx);
             ok=video_source_time(scene,item,0)==Time(v);
+        } else if (op=="project") {
+            std::cin>>a>>b>>c>>d>>v;
+            Clip item; item.range={0,4}; item.mapping.source_origin=a; item.mapping.rate=b;
+            if (c) item.mapping.loop_range=TimeRange{0,5};
+            const auto keys=project_time_remap(item,1);
+            Time actual=keys.front().source;
+            for (std::size_t i=1;i<keys.size();++i) {
+                const auto& left=keys[i-1]; const auto& right=keys[i];
+                if (Time(d)<=right.timeline) {
+                    actual=left.source+(right.source-left.source)*
+                        ((Time(d)-left.timeline)/(right.timeline-left.timeline));
+                    break;
+                }
+            }
+            ok=actual==Time(v);
         } else if (op=="blend") {
             std::cin>>a>>v;
             clips={layer(1),layer(2)};
@@ -183,5 +198,6 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2393;
+    return errors || cases!=2489;
 }
+
