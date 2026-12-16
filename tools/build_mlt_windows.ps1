@@ -106,6 +106,8 @@ static char *bundle_name(const char *src, size_t n) {
 }
 '@
 $Code = (Get-Content -Raw $Factory).Replace('#include <glib.h>', $Shim).Replace('g_strndup(', 'bundle_name(')
+# The extension must not override the host process color configuration.
+$Code = $Code.Replace('setenv("OCIO", "ocio://ocio://default", 1);', '/* preserve host OCIO */')
 Set-Content $Factory $Code -Encoding utf8
 $Module = Join-Path $Patched 'src/modules/openfx/CMakeLists.txt'
 $Code = (Get-Content -Raw $Module).Replace('GPL AND TARGET PkgConfig::glib','GPL').Replace('PkgConfig::glib','shell32')
@@ -220,6 +222,7 @@ $BuildRecord['source_manifest_sha256'] = (Get-FileHash -LiteralPath (Join-Path $
 $BuildRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $RuntimeManifest -Encoding utf8
 Invoke-Checked $Python @($SourceTool, 'verify', '--bundle', $SourceBundle, '--runtime-manifest', $RuntimeManifest)
 if ($env:GITHUB_ENV) {
+    Add-Content -LiteralPath $env:GITHUB_ENV -Value "REAMIER_OFX_HEADERS=$Patched/src/modules/openfx/openfx/include" -Encoding utf8
     foreach ($Name in @('MLT_ROOT', 'MLT_REPOSITORY', 'MLT_DATA', 'MLT_DEPENDENCY_INCLUDE_DIR')) {
         $Value = [Environment]::GetEnvironmentVariable($Name)
         Add-Content -LiteralPath $env:GITHUB_ENV -Value "$Name=$Value" -Encoding utf8

@@ -262,6 +262,15 @@ void still_image_tests(Renderer& renderer, const std::filesystem::path& root) {
 void effect_tests(Renderer& renderer, const std::filesystem::path& root) {
     auto scene = scene_for(root);
     auto red = clip("red", "red");
+#ifdef REAMIER_TEST_OPENFX
+    const auto catalog=renderer.openfx_filters();
+    const std::string service="openfx.org.reamier.Green";
+    require(std::find(catalog.begin(),catalog.end(),service)!=catalog.end(),"discover fixture OFX bundle");
+    red.effects={effect("fixture",service,{})};
+    scene.tracks[0].clips={red};
+    solid(renderer.render(scene,0),{0,255,0,255},"OpenFX renders green over red");
+    solid(renderer.render(scene,0),{0,255,0,255},"cached OpenFX renders green over red");
+#endif
     red.effects = {effect("brightness", "reamier.brightness", {{"gain", 0.5}}),
                    effect("opacity", "reamier.opacity", {{"value", 0.5}})};
     scene.tracks[0].clips = {red};
