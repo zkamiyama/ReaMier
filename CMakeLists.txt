@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ReaMier VERSION 0.6.1 LANGUAGES C CXX)
+project(ReaMier VERSION 0.7.0 LANGUAGES C CXX)
 
 option(REAMIER_BUILD_TESTS "Build deterministic unit and integration tests" ON)
 option(REAMIER_BUILD_RENDERER "Build the MLT-backed renderer" ON)
@@ -87,6 +87,14 @@ if(REAMIER_BUILD_TESTS)
       add_test(NAME render COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tests/render/run_render_tests.py"
         "$<TARGET_FILE:reamier_render_tests>" "${PROJECT_BINARY_DIR}/fixtures")
+      if(WIN32 AND DEFINED ENV{REAMIER_OFX_HEADERS})
+        add_library(Green MODULE tests/render/openfx_fixture.cpp)
+        target_include_directories(Green PRIVATE "$ENV{REAMIER_OFX_HEADERS}")
+        set_target_properties(Green PROPERTIES PREFIX "" SUFFIX ".ofx"
+          LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/ofx/Green.ofx.bundle/Contents/Win64")
+        set_tests_properties(render PROPERTIES ENVIRONMENT "OFX_PLUGIN_PATH=${PROJECT_BINARY_DIR}/ofx")
+        target_compile_definitions(reamier_render_tests PRIVATE REAMIER_TEST_OPENFX=1)
+      endif()
       add_test(NAME normalize COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tests/render/test_normalize_media.py")
     endif()

@@ -90,8 +90,31 @@ $DependencyPrefix = Join-Path $Installed $Triplet
 $Pkgconf = Join-Path $Installed 'x64-windows/tools/pkgconf/pkgconf.exe'
 if (-not (Test-Path $Pkgconf)) { throw 'The pinned host pkgconf executable was not installed.' }
 
+# Use a clean copy. The sole GLib call in this revision duplicates a
+# bounded bundle name and is paired with free(). Use the MSVC CRT instead.
+$Patched = Join-Path $BuildRoot 'mlt-msvc'
+New-Item -ItemType Directory -Force -Path $Patched | Out-Null
+Invoke-Checked 'git' @('-C',$MltSource,'archive','--format=tar',"--output=$BuildRoot/mlt.tar",'HEAD')
+Invoke-Checked 'tar' @('-xf',"$BuildRoot/mlt.tar",'-C',$Patched)
+$Factory = Join-Path $Patched 'src/modules/openfx/factory.c'
+$Shim = @'
+#include <string.h>
+static char *bundle_name(const char *src, size_t n) {
+    char *copy = malloc(n + 1);
+    if (copy) { memcpy(copy, src, n); copy[n] = 0; }
+    return copy;
+}
+'@
+$Code = (Get-Content -Raw $Factory).Replace('#include <glib.h>', $Shim).Replace('g_strndup(', 'bundle_name(')
+# The extension must not override the host process color configuration.
+$Code = $Code.Replace('setenv("OCIO", "ocio://ocio://default", 1);', '/* preserve host OCIO */')
+$Code = $Code.Replace('MLT_REPOSITORY', '__declspec(dllexport) MLT_REPOSITORY')
+Set-Content $Factory $Code -Encoding utf8
+$Module = Join-Path $Patched 'src/modules/openfx/CMakeLists.txt'
+$Code = (Get-Content -Raw $Module).Replace('GPL AND TARGET PkgConfig::glib','GPL').Replace('PkgConfig::glib','shell32')
+Set-Content $Module $Code -Encoding utf8
 $Options = @(
-    '-S', $MltSource, '-B', $MltBuild, '-G', 'Ninja',
+    '-S', $Patched, '-B', $MltBuild, '-G', 'Ninja',
     "-DCMAKE_TOOLCHAIN_FILE=$VcpkgSource/scripts/buildsystems/vcpkg.cmake",
     '-DVCPKG_MANIFEST_MODE=OFF', "-DVCPKG_INSTALLED_DIR=$Installed",
     "-DVCPKG_TARGET_TRIPLET=$Triplet", "-DVCPKG_OVERLAY_TRIPLETS=$OverlayTriplets",
@@ -103,12 +126,12 @@ $Options = @(
     # enabled. The diagnostic only queries services, so it needs no SDL runtime.
     "-DCMAKE_C_FLAGS=/I$DependencyPrefix/include /DMELT_NOSDL", "-DCMAKE_CXX_FLAGS=/I$DependencyPrefix/include",
     "-DPKG_CONFIG_EXECUTABLE=$Pkgconf", '-DWINDOWS_DEPLOY=OFF',
-    '-DGPL=OFF', '-DGPL3=OFF', '-DBUILD_TESTING=OFF', '-DBUILD_DOCS=OFF', '-DCLANG_FORMAT=OFF',
+    '-DGPL=ON', '-DMOD_OPENFX=ON', '-DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=TRUE', '-DGPL3=OFF', '-DBUILD_TESTING=OFF', '-DBUILD_DOCS=OFF', '-DCLANG_FORMAT=OFF',
     '-DMOD_AVFORMAT=ON', '-DUSE_AVDEVICE=OFF', '-DUSE_LADSPA=OFF', '-DUSE_LV2=OFF', '-DUSE_VST2=OFF'
 )
 foreach ($Module in @(
     'DECKLINK', 'FREI0R', 'GDK', 'GLAXNIMATE_QT6', 'JACKRACK', 'KDENLIVE', 'MOVIT', 'NDI',
-    'NORMALIZE', 'OLDFILM', 'OPENCV', 'OPENFX', 'PLACEBO', 'PLUS', 'PLUSGPL', 'QT6', 'RESAMPLE',
+    'NORMALIZE', 'OLDFILM', 'OPENCV', 'PLACEBO', 'PLUS', 'PLUSGPL', 'QT6', 'RESAMPLE',
     'RTAUDIO', 'RUBBERBAND', 'RNNOISE', 'SDL1', 'SDL2', 'SOX', 'SPATIALAUDIO', 'VIDSTAB', 'VORBIS', 'XINE', 'XML'
 )) { $Options += "-DMOD_$Module=OFF" }
 foreach ($Binding in @('CSHARP', 'JAVA', 'LUA', 'NODEJS', 'PERL', 'PHP', 'PYTHON', 'RUBY', 'TCL')) {
@@ -132,6 +155,7 @@ Copy-Item -Path (Join-Path $DependencyPrefix 'include/*') -Destination (Join-Pat
 $Licenses = Join-Path $InstallRoot 'licenses'
 New-Item -ItemType Directory -Force -Path $Licenses | Out-Null
 Copy-Item -LiteralPath (Join-Path $MltSource 'COPYING') -Destination (Join-Path $Licenses 'mlt-LGPL.txt') -Force
+Copy-Item (Join-Path $MltSource 'GPL') (Join-Path $Licenses 'mlt-openfx-GPL.txt') -Force
 foreach ($Port in (Get-ChildItem -LiteralPath (Join-Path $DependencyPrefix 'share') -Directory)) {
     $Copyright = Join-Path $Port.FullName 'copyright'
     if (Test-Path $Copyright) { Copy-Item -LiteralPath $Copyright -Destination (Join-Path $Licenses "$($Port.Name).txt") -Force }
@@ -142,7 +166,7 @@ $env:MLT_REPOSITORY = Join-Path $InstallRoot 'lib/mlt'
 $env:MLT_DATA = Join-Path $InstallRoot 'share/mlt'
 $env:MLT_ROOT = $InstallRoot
 $env:MLT_DEPENDENCY_INCLUDE_DIR = Join-Path $InstallRoot 'include'
-foreach ($Required in @('bin/mlt-7.dll', 'lib/mlt-7.lib', 'include/mlt-7/framework/mlt_export.h', 'lib/mlt/mltavformat.dll')) {
+foreach ($Required in @('bin/mlt-7.dll', 'lib/mlt-7.lib', 'include/mlt-7/framework/mlt_export.h', 'lib/mlt/mltavformat.dll', 'lib/mlt/mltopenfx.dll')) {
     if (-not (Test-Path (Join-Path $InstallRoot $Required))) { throw "Expected MSVC MLT artifact is missing: $Required" }
 }
 $Ffmpeg = Join-Path $RuntimeBin 'ffmpeg.exe'
@@ -169,8 +193,8 @@ $BuildRecord = [ordered]@{
     compiler_file_version = (Get-Item (Get-Command 'cl.exe').Source).VersionInfo.FileVersion
     mlt_revision = $MltRevision
     mlt_version = '7.42.0'
-    mlt_modules = @('core', 'avformat')
-    mlt_gpl = $false
+    mlt_modules = @('core', 'avformat', 'openfx')
+    mlt_gpl = $true
     vcpkg_revision = $VcpkgRevision
     vcpkg_tool_version = Read-Command $Vcpkg @('--version')
     triplet = $Triplet
@@ -199,6 +223,7 @@ $BuildRecord['source_manifest_sha256'] = (Get-FileHash -LiteralPath (Join-Path $
 $BuildRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $RuntimeManifest -Encoding utf8
 Invoke-Checked $Python @($SourceTool, 'verify', '--bundle', $SourceBundle, '--runtime-manifest', $RuntimeManifest)
 if ($env:GITHUB_ENV) {
+    Add-Content -LiteralPath $env:GITHUB_ENV -Value "REAMIER_OFX_HEADERS=$Patched/src/modules/openfx/openfx/include" -Encoding utf8
     foreach ($Name in @('MLT_ROOT', 'MLT_REPOSITORY', 'MLT_DATA', 'MLT_DEPENDENCY_INCLUDE_DIR')) {
         $Value = [Environment]::GetEnvironmentVariable($Name)
         Add-Content -LiteralPath $env:GITHUB_ENV -Value "$Name=$Value" -Encoding utf8
@@ -206,3 +231,4 @@ if ($env:GITHUB_ENV) {
     Add-Content -LiteralPath $env:GITHUB_PATH -Value $RuntimeBin -Encoding utf8
 }
 Write-Host "MSVC MLT runtime is ready at $InstallRoot"
+

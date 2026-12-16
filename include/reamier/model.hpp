@@ -10,6 +10,15 @@
 #include <vector>
 
 namespace reamier {
+inline double frame_center_seconds(std::int64_t index,double fps) {
+    return (static_cast<double>(index)+0.5)/fps;
+}
+inline bool reuse_graph(std::size_t old_count, std::size_t count, bool profile_matches) {
+    return profile_matches && old_count==count;
+}
+inline std::size_t select_plugin(std::size_t prior, std::size_t desired, bool registered) {
+    return !desired || registered ? desired : prior;
+}
 
 // Normalized exact fractions. Denominators are positive; overflowing arithmetic throws.
 class Rational {
@@ -197,6 +206,7 @@ struct TimeRemapKey {
 std::vector<TimeRemapKey> project_time_remap(const Clip& clip, Rational fps);
 
 // Throws std::invalid_argument for an inconsistent snapshot. Does not access files.
+std::vector<std::size_t> render_stack(const Scene&, const std::string& folder);
 bool visible_track(const Scene& scene, const VideoTrack& track);
 void validate_scene(const Scene& scene);
 const MediaAsset& find_media(const Scene& scene, const std::string& source_id);
@@ -229,7 +239,7 @@ struct Layer {
 
 // Returned pointers borrow track. The order is back to front.
 // A one-sided layer uses its surviving input at full weight.
-std::vector<Layer> layers_at(const VideoTrack& track, Time time);
+std::vector<Layer> layers_at(const VideoTrack& track, Time time, const std::string* owner=nullptr);
 
 struct PremultipliedRgba {
     double r = 0.0;

@@ -348,3 +348,32 @@ def projectSource (offset speed tick : Nat) (looping : Bool) : Nat :=
   if looping then (offset + speed * tick) % 5 else offset + speed * tick
 
 end ReaMier
+
+namespace ReaMier
+def renderOrder (tracks : List Nat) := tracks.reverse
+theorem render_stack_order (front : Nat) (rest : List Nat) :
+    renderOrder (front :: rest) = renderOrder rest ++ [front] := by
+  simp [renderOrder]
+theorem render_stack_complete (tracks : List Nat) :
+    (renderOrder tracks).length = tracks.length := by simp [renderOrder]
+end ReaMier
+
+namespace ReaMier
+def reuseGraph (oldCount newCount : Nat) (sameProfile : Bool) : Bool :=
+  sameProfile && oldCount == newCount
+theorem reuse_safe (a b : Nat) (p : Bool) (h : reuseGraph a b p = true) :
+    p = true ∧ a = b := by simpa [reuseGraph] using h
+def selectPlugin (prior desired : Nat) (registered : Bool) :=
+  if desired = 0 ∨ registered = true then desired else prior
+theorem missing_preserves (a b : Nat) (h : b ≠ 0) :
+    selectPlugin a b false = a := by simp [selectPlugin, h]
+theorem plugin_clear (a : Nat) (p : Bool) :
+    selectPlugin a 0 p = 0 := by simp [selectPlugin]
+end ReaMier
+
+namespace ReaMier
+def midpointTick (n : Nat) := 2*n+1
+theorem midpoint_frame (n : Nat) : midpointTick n / 2 = n := by
+  unfold midpointTick
+  omega
+end ReaMier

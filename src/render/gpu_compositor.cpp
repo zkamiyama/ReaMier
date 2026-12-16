@@ -2,6 +2,7 @@
 #include "gpu_compositor.hpp"
 #include "gl_context.hpp"
 #include "render_parameters.hpp"
+#include "mlt_scene.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -100,6 +101,7 @@ void main() {
 )GLSL";
 
 class Engine {
+    GraphPool graphs;
 public:
     GlContext context;
     GlApi& gl = context.gl;
@@ -362,13 +364,12 @@ public:
         auto& second = slot(base+3);
         auto& scratch = slot(base+4);
         clear(output);
-        for (auto it=scene.tracks.rbegin(); it!=scene.tracks.rend(); ++it) {
-            if (it->folder != folder || !visible_track(scene,*it)) continue;
-            const bool children = std::any_of(scene.tracks.begin(),scene.tracks.end(),
-                [&](const auto& t){return t.folder == it->id;});
-            if (children) group(scene,time,decode,owner,it->id,base+1,visits);
-            else clear(track);
-            auto item = scoped_track(*it,owner);
+        pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
+            const auto& item=*node.track;
+            node.begin=[&,children] {
+                if (children) group(scene,time,decode,owner,item.id,base+1,visits);
+                else clear(track);
+            };
             const auto flush = [&] {
                 effects(track,scratch,evaluated(scene,item.effects,time));
                 apply_opacity(track,scratch,item.opacity);
@@ -393,11 +394,11 @@ public:
                 apply_opacity(target,scratch,clip_opacity_at(c,time));
                 effects(target,scratch,inherited(scene,c,time));
             };
-            for (const auto& layer : layers_at(item,time)) {
+            node.draw=[&,image,flush](const Layer& layer) {
                 auto& c = *(layer.outgoing ? layer.outgoing : layer.incoming);
                 if (c.kind == LayerKind::adjustment) {
                     const auto weight = static_cast<float>(clip_opacity_at(c,time));
-                    if (!weight || c.bypass || c.effects.empty()) continue;
+                    if (!weight || c.bypass || c.effects.empty()) return;
                     flush();
                     auto mask = inherited(scene,c,time);
                     auto fx = evaluated(scene,c.effects,time);
@@ -420,24 +421,28 @@ public:
                     gl.ActiveTexture(0x84C2);
                     gl.BindTexture(texture_2d,0);
                     clear(track);
-                    continue;
+                    return;
                 }
                 image(c,2);
                 if (layer.outgoing && layer.incoming && layer.dissolve) {
                     image(*layer.incoming,3);
-                    pass(4,first,second,scratch,static_cast<float>(layer.dissolve->progress(time)));
-                    std::swap(first,scratch);
+                    transition(first,second,static_cast<float>(layer.dissolve->progress(time)),
+                               [&](GLuint& a,GLuint& b,float amount) {
+                        pass(4,a,b,scratch,amount);
+                        std::swap(a,scratch);
+                    });
                 }
                 pass(6,first,track,scratch);
                 std::swap(track,scratch);
-            }
-            flush();
-        }
+            };
+            node.finish=flush;
+        });
     }
 
     Frame render(const Scene& scene, Time time, const DecodeClip& decode) {
         prepare_canvas(scene.width, scene.height);
         int visits = 0;
+        graphs.begin_frame(scene);
         group(scene,time,decode,"","",0,visits);
         GLuint output = textures[0], scratch = textures[4];
         // Explicit half-up byte quantization and canonical transparent pixels.
@@ -524,3 +529,4 @@ GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
 Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode) { return impl_->render(scene, time, decode); }
 } // namespace reamier::detail
+

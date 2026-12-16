@@ -480,6 +480,15 @@ bool visible_track(const Scene& scene, const VideoTrack& track) {
     return track.enabled && (!solo || selected);
 }
 
+std::vector<std::size_t> render_stack(const Scene& scene, const std::string& folder) {
+    std::vector<std::size_t> tracks;
+    for (auto i=scene.tracks.size(); i>0; --i) {
+        const auto& track=scene.tracks[i-1];
+        if (track.folder==folder && visible_track(scene,track)) tracks.push_back(i-1);
+    }
+    return tracks;
+}
+
 VideoTrack scoped_track(const VideoTrack& original, const std::string& owner) {
     auto track = original;
     auto& clips = track.clips;
@@ -698,12 +707,18 @@ void reconcile_automatic_dissolves(VideoTrack& track) {
     track.dissolves = std::move(updated);
 }
 
-std::vector<Layer> layers_at(const VideoTrack& track, Time time) {
+std::vector<Layer> layers_at(const VideoTrack& track, Time time, const std::string* owner) {
     if (!track.enabled) {
         return {};
     }
+    std::set<std::string> participants;
     std::map<std::string, const Clip*> active;
     for (const auto& clip : track.clips) {
+        if (owner) {
+            if (clip.owner!=*owner || clip.kind==LayerKind::controller) continue;
+            if (!track.dissolves.empty() && clip.kind!=LayerKind::adjustment)
+                participants.insert(clip.participant_id);
+        }
         if (clip.enabled && clip.range.contains(time)) {
             require(active.emplace(clip.participant_id, &clip).second,
                     "multiple active clips share a participant id");
@@ -715,6 +730,8 @@ std::vector<Layer> layers_at(const VideoTrack& track, Time time) {
         if (!dissolve.enabled || !dissolve.range.contains(time)) {
             continue;
         }
+        if (owner && (!participants.count(dissolve.outgoing_participant_id) ||
+                      !participants.count(dissolve.incoming_participant_id))) continue;
         const auto outgoing = active.find(dissolve.outgoing_participant_id);
         const auto incoming = active.find(dissolve.incoming_participant_id);
         if (outgoing == active.end() && incoming == active.end()) {

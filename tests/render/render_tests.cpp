@@ -85,9 +85,11 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
     auto sequence = clip("sequence-clip", "sequence", 0, Time(6, 25));
     scene.tracks[0].clips = {sequence};
     solid(renderer.render_frame(scene, 0), {255, 0, 0, 255}, "first source frame");
+    const auto builds=renderer.diagnostics().cpu_tractor_builds;
     solid(renderer.render(scene, Time(1, 50)), {255, 0, 0, 255}, "subframe preceding-frame hold");
     solid(renderer.render_frame(scene, 2), {0, 0, 255, 255}, "nonsequential seek");
     solid(renderer.render_frame(scene, 1), {0, 255, 0, 255}, "backward seek");
+    require(builds>0 && renderer.diagnostics().cpu_tractor_builds==builds,"warm seeks reuse the CPU tractor");
     scene.tracks[0].clips[0].effects={effect("remap","reamier.time_remap",{{"source_time",0}})};
     scene.animation=[](const auto&,const auto&,Time t) { return t < Time(2,25) ? .08 : .04; };
     solid(renderer.render_frame(scene,0),{0,0,255,255},"remap before decode");
@@ -260,6 +262,15 @@ void still_image_tests(Renderer& renderer, const std::filesystem::path& root) {
 void effect_tests(Renderer& renderer, const std::filesystem::path& root) {
     auto scene = scene_for(root);
     auto red = clip("red", "red");
+#ifdef REAMIER_TEST_OPENFX
+    const auto catalog=renderer.openfx_filters();
+    const std::string service="openfx.org.reamier.Green";
+    require(std::find(catalog.begin(),catalog.end(),service)!=catalog.end(),"discover fixture OFX bundle");
+    red.effects={effect("fixture",service,{})};
+    scene.tracks[0].clips={red};
+    solid(renderer.render(scene,0),{0,255,0,255},"OpenFX renders green over red");
+    solid(renderer.render(scene,0),{0,255,0,255},"cached OpenFX renders green over red");
+#endif
     red.effects = {effect("brightness", "reamier.brightness", {{"gain", 0.5}}),
                    effect("opacity", "reamier.opacity", {{"value", 0.5}})};
     scene.tracks[0].clips = {red};
@@ -284,6 +295,10 @@ void effect_tests(Renderer& renderer, const std::filesystem::path& root) {
     pixel(fit, 8, 12, {0, 0, 0, 0}, "contain lower gap");
     scene.tracks[0].clips[0].fit = FitMode::cover;
     solid(renderer.render(scene, 0), {255, 0, 0, 255}, "cover has no gap");
+    scene.tracks[0].effects = {effect("missing","openfx.ReaMier.Nonexistent",{})};
+    expect_error(renderer,scene,RenderErrorCode::unsupported_effect,"missing OpenFX filter");
+    for (const auto& service:renderer.openfx_filters())
+        require(service.rfind("openfx.",0)==0,"only OpenFX services in picker");
     scene.tracks[0].effects = {effect("bad", "unknown.service", {})};
     expect_error(renderer, scene, RenderErrorCode::unsupported_effect, "unknown enabled service");
     scene.tracks[0].effects[0].enabled = false;
@@ -493,13 +508,13 @@ int main(int argc, char** argv) {
         if (argc != 2) throw std::runtime_error("Fixture directory argument is required");
         const std::filesystem::path root(argv[1]);
         Renderer renderer;
+        effect_tests(renderer, root);
         adjustment_tests(renderer, root);
         time_and_decode_tests(renderer, root);
         leading_hold_tests(renderer, root);
         trailing_hold_tests(renderer, root);
         composition_tests(renderer, root);
         still_image_tests(renderer, root);
-        effect_tests(renderer, root);
         lifetime_and_failure_tests(renderer, root);
         bounded_resource_tests(root);
         std::cout << "Renderer pixel/lifetime checks passed: " << checks << '\n';

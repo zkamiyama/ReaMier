@@ -47,6 +47,7 @@ struct RendererOptions {
 };
 
 struct RendererDiagnostics {
+    std::size_t cpu_tractor_builds = 0;
     RenderBackend requested_backend = RenderBackend::cpu;
     std::string active_backend = "cpu";
     bool gpu_available = false;
@@ -117,6 +118,7 @@ public:
     void clear_cache();
     DecoderCacheStats decoder_cache_stats() const;
     RendererDiagnostics diagnostics() const;
+    std::vector<std::string> openfx_filters() const;
 
 private:
     class Impl;
@@ -124,3 +126,4 @@ private:
 };
 
 } // namespace reamier
+
