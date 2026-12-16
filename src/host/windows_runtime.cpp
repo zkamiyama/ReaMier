@@ -207,7 +207,7 @@ public:
             // A shared FFmpeg may itself load dependencies. It must not replace
             // MLT's runtime or bind a different build of another bundled DLL.
             check_non_ffmpeg_conflicts(bin, modules);
-            for (const auto& dll : {bin / L"mlt-7.dll", modules / L"mltcore.dll", modules / L"mltavformat.dll"}) {
+            for (const auto& dll : {bin / L"mlt-7.dll", modules / L"mltcore.dll", modules / L"mltavformat.dll", modules / L"mltopenfx.dll"}) {
                 const auto module = LoadLibraryExW(dll.c_str(), nullptr,
                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
                 if (!module) throw std::runtime_error("Cannot load " + dll.u8string() + ": " + windows_error(GetLastError()));
@@ -407,3 +407,4 @@ WindowsRuntime::~WindowsRuntime() = default;
 WindowsRuntimeDiagnostics WindowsRuntime::diagnostics() const { return impl_->diagnostics; }
 
 } // namespace reamier::host
+
