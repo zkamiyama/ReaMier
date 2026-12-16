@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Unlicense
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -94,12 +95,16 @@ struct MediaAsset {
 
 Time normalized_source_time(const MediaAsset& asset, const SourceMapping& mapping, Time time);
 
+using Affine = std::array<double,6>;
+inline constexpr Affine identity_affine{1,0,0,0,1,0};
+
 struct Effect {
     std::string id; // Owner Take/Track GUID + FX GUID. Independent of stack position.
     std::string service;
     bool enabled = true;
     std::map<std::string, double> parameters;
     std::map<std::string, std::string> properties;
+    Affine affine = identity_affine;
 };
 
 // The host owns curves. A missing value uses the persisted static parameter value.
@@ -133,6 +138,7 @@ struct Clip {
     LayerKind kind = LayerKind::media;
     std::uint32_t rgb = 0xffffff;
     std::string parent{}, owner{};
+    std::map<double,Affine> parent_keys{};
     bool mask_transform = false;
     bool bypass = false;
     bool reverse_composition = false;

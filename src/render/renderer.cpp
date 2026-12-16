@@ -138,15 +138,17 @@ void apply_effects(Surface& surface, const std::vector<Effect>& effects) {
             for (auto& p : surface.pixels) {
                 p.r = std::min(p.r * gain, p.a); p.g = std::min(p.g * gain, p.a); p.b = std::min(p.b * gain, p.a);
             }
-        } else if (effect.service == "reamier.transform") {
+        } else if (effect.service == "reamier.transform" || effect.service == "reamier.parent") {
             check_parameters(effect, {"translate_x", "translate_y", "scale_x", "scale_y", "rotation_degrees"});
             const double tx = parameter(effect, "translate_x", 0, -16384, 16384);
             const double ty = parameter(effect, "translate_y", 0, -16384, 16384);
             const double sx = parameter(effect, "scale_x", 1, 0.01, 16);
             const double sy = parameter(effect, "scale_y", 1, 0.01, 16);
             const double radians = parameter(effect, "rotation_degrees", 0, -3600, 3600) * 3.14159265358979323846 / 180;
-            if (tx == 0 && ty == 0 && sx == 1 && sy == 1 && radians == 0) continue;
+            if (effect.service != "reamier.parent" && tx == 0 && ty == 0 && sx == 1 && sy == 1 && radians == 0) continue;
             const double cosine = std::cos(radians), sine = std::sin(radians);
+            const auto matrix = effect.service == "reamier.parent" ? effect.affine :
+                Affine{cosine/sx,sine/sx,0,-sine/sy,cosine/sy,0};
             Surface transformed(surface.width, surface.height);
             const auto fetch = [&](int x, int y) {
                 return x >= 0 && y >= 0 && x < surface.width && y < surface.height
@@ -156,8 +158,9 @@ void apply_effects(Surface& surface, const std::vector<Effect>& effects) {
                 for (int x = 0; x < surface.width; ++x) {
                     const double dx = x + 0.5 - surface.width * 0.5 - tx;
                     const double dy = y + 0.5 - surface.height * 0.5 - ty;
-                    const double ix = (cosine * dx + sine * dy) / sx + surface.width * 0.5 - 0.5;
-                    const double iy = (-sine * dx + cosine * dy) / sy + surface.height * 0.5 - 0.5;
+                    const double ix = matrix[0]*dx + matrix[1]*dy + matrix[2] + surface.width * 0.5 - 0.5;
+                    const double iy = matrix[3]*dx + matrix[4]*dy + matrix[5] + surface.height * 0.5 - 0.5;
+                    if (ix < -1 || iy < -1 || ix > surface.width || iy > surface.height) continue;
                     transformed.pixels[static_cast<std::size_t>(y) * surface.width + x] = bilinear(ix, iy, fetch);
                 }
             }
@@ -195,6 +198,102 @@ struct SourceError : RenderError {
     SourceError(const MediaAsset& asset, const RenderError& cause)
         : RenderError(cause.code(), asset.id + ": " + cause.what()), source(asset.id) {}
 };
+}
+
+std::vector<Effect> evaluated(const Scene& scene, const std::vector<Effect>& effects, Time time) {
+    auto result = effects;
+    for (auto& effect : result) effect = evaluate_effect(effect,time,scene.animation);
+    return result;
+}
+
+// Canvas-centred inverse affine transform, stored as two rows for sampling.
+Affine compose(const Affine& a, const Affine& b) {
+    return {a[0]*b[0]+a[1]*b[3],a[0]*b[1]+a[1]*b[4],a[0]*b[2]+a[1]*b[5]+a[2],
+            a[3]*b[0]+a[4]*b[3],a[3]*b[1]+a[4]*b[4],a[3]*b[2]+a[4]*b[5]+a[5]};
+}
+
+Affine inverse(const Affine& a) {
+    const double d = a[0]*a[4]-a[1]*a[3];
+    if (!std::isfinite(d) || std::abs(d)<1e-14) throw std::invalid_argument("Parent transform is singular");
+    return {a[4]/d,-a[1]/d,(a[1]*a[5]-a[4]*a[2])/d,
+            -a[3]/d,a[0]/d,(a[3]*a[2]-a[0]*a[5])/d};
+}
+
+double parent_key_time(const Clip& clip, Time time) {
+    // Take-local seconds stay monotone through loops and stretch markers.
+    return clip.mapping.source_origin.to_double() +
+        (time - clip.mapping.timeline_origin).to_double()*clip.mapping.rate.to_double();
+}
+
+static Affine offset_at(const Clip& clip, Time time) {
+    const auto& keys = clip.parent_keys;
+    if (keys.empty()) return identity_affine;
+    if (keys.size()==1) return keys.begin()->second;
+    const double t = parent_key_time(clip,time);
+    auto upper = keys.lower_bound(t);
+    if (upper == keys.begin()) return upper->second;
+    if (upper == keys.end()) return keys.rbegin()->second;
+    const auto lower = std::prev(upper);
+    const auto fraction = (t-lower->first)/(upper->first-lower->first);
+    auto value = lower->second;
+    for (std::size_t i=0; i<value.size(); ++i)
+        value[i] += fraction*(upper->second[i]-value[i]);
+    return value;
+}
+
+Affine parent_matrix(const Scene& scene, const Clip& clip, Time time) {
+    auto result = offset_at(clip,time);
+    auto id = clip.parent;
+    for (int depth=0; !id.empty(); ++depth) {
+        if (depth>=64) throw std::invalid_argument("Parent cycle or excessive depth");
+        const Clip* parent = nullptr;
+        for (const auto& track : scene.tracks)
+            for (const auto& candidate : track.clips)
+                if (candidate.id == id) parent = &candidate;
+        if (!parent) break;
+        const auto sample = std::clamp(time,parent->range.start,parent->range.end);
+        for (const auto& fx : parent->effects) {
+            if (!fx.enabled || fx.service != "reamier.transform") continue;
+            const auto e = evaluate_effect(fx,sample,scene.animation);
+            const auto angle = parameter(e,"rotation_degrees",0,-3600,3600)*3.14159265358979323846/180;
+            const auto x = parameter(e,"translate_x",0,-16384,16384);
+            const auto y = parameter(e,"translate_y",0,-16384,16384);
+            const auto sx = parameter(e,"scale_x",1,.01,16);
+            const auto sy = parameter(e,"scale_y",1,.01,16);
+            const auto c = std::cos(angle), s = std::sin(angle);
+            result = compose(result,{c/sx,s/sx,(-c*x-s*y)/sx,-s/sy,c/sy,(s*x-c*y)/sy});
+        }
+        result = compose(result,offset_at(*parent,sample));
+        id = parent->parent;
+    }
+    for (auto value : result)
+        if (!std::isfinite(value) || std::abs(value)>1e10) throw std::invalid_argument("Parent transform out of range");
+    return result;
+}
+
+std::vector<Effect> inherited(const Scene& scene, const Clip& clip, Time time) {
+    const auto matrix = parent_matrix(scene,clip,time);
+    if (matrix == identity_affine) return {};
+    Effect effect;
+    effect.service = "reamier.parent";
+    effect.affine = matrix;
+    return {effect};
+}
+
+VideoTrack scoped_track(const VideoTrack& original, const std::string& owner) {
+    auto track = original;
+    auto& clips = track.clips;
+    clips.erase(std::remove_if(clips.begin(),clips.end(),[&](const Clip& c){
+        return c.owner != owner || c.kind == LayerKind::controller;
+    }),clips.end());
+    std::set<std::string> participants;
+    for (const auto& clip : clips)
+        if (clip.kind != LayerKind::adjustment) participants.insert(clip.participant_id);
+    auto& transitions = track.dissolves;
+    transitions.erase(std::remove_if(transitions.begin(),transitions.end(),[&](const Dissolve& d){
+        return !participants.count(d.incoming_participant_id) || !participants.count(d.outgoing_participant_id);
+    }),transitions.end());
+    return track;
 }
 
 class Renderer::Impl {
@@ -365,30 +464,6 @@ public:
         return surface;
     }
 
-    static std::vector<Effect> evaluated(const Scene& scene, const std::vector<Effect>& effects, Time time) {
-        auto result = effects;
-        for (auto& effect : result) effect = evaluate_effect(effect,time,scene.animation);
-        return result;
-    }
-
-    static std::vector<Effect> inherited(const Scene& scene, const Clip& clip, Time time) {
-        std::vector<Effect> result;
-        auto id = clip.parent;
-        while (!id.empty()) {
-            const Clip* parent = nullptr;
-            for (const auto& track : scene.tracks)
-                for (const auto& candidate : track.clips)
-                    if (candidate.id == id) parent = &candidate;
-            if (!parent) break;
-            const auto sample = std::clamp(time,parent->range.start,parent->range.end);
-            for (const auto& fx : parent->effects)
-                if (fx.enabled && fx.service == "reamier.transform")
-                    result.push_back(evaluate_effect(fx,sample,scene.animation));
-            id = parent->parent;
-        }
-        return result;
-    }
-
     static void composite(Surface& result, const Surface& foreground) {
         for (std::size_t i = 0; i < result.pixels.size(); ++i)
             result.pixels[i] = over(foreground.pixels[i],result.pixels[i]);
@@ -455,18 +530,7 @@ public:
                 [&](const auto& t){return t.folder == it->id;});
             std::optional<Surface> local;
             if (children) local = group(scene,time,owner,it->id,depth+1,visits);
-            auto track = *it;
-            auto& clips = track.clips;
-            clips.erase(std::remove_if(clips.begin(),clips.end(),[&](const Clip& c){
-                return c.owner != owner || c.kind == LayerKind::controller;
-            }),clips.end());
-            std::set<std::string> participants;
-            for (const auto& clip : clips)
-                if (clip.kind != LayerKind::adjustment) participants.insert(clip.participant_id);
-            auto& transitions = track.dissolves;
-            transitions.erase(std::remove_if(transitions.begin(),transitions.end(),[&](const Dissolve& d){
-                return !participants.count(d.incoming_participant_id) || !participants.count(d.outgoing_participant_id);
-            }),transitions.end());
+            auto track = scoped_track(*it,owner);
             const auto image = [&](const Clip& clip) {
                 if (clip.kind == LayerKind::media) {
                     auto copy = clip;
@@ -527,12 +591,10 @@ public:
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
         const bool layered = std::any_of(scene.tracks.begin(),scene.tracks.end(),[](const auto& t) {
             return !t.folder.empty() || std::any_of(t.clips.begin(),t.clips.end(),[](const auto& c) {
-                return c.kind != LayerKind::media || !c.parent.empty() || !c.owner.empty();
+                return c.kind != LayerKind::media || !c.parent.empty() || !c.parent_keys.empty() || !c.owner.empty();
             });
         });
-        if (layered) diagnostic.fallback_reason = "Layer groups use the CPU compositor";
-        else if (diagnostic.fallback_reason == "Layer groups use the CPU compositor") diagnostic.fallback_reason.clear();
-        if (!layered && options.backend != RenderBackend::cpu && !gpu_disabled) {
+        if (options.backend != RenderBackend::cpu && !gpu_disabled) {
 #if defined(REAMIER_BUILD_GPU)
             try {
                 if (!gpu) {
@@ -548,7 +610,7 @@ public:
                 // This caller holds the sole MLT lock while synchronously
                 // waiting for the GL worker. decode_clip does not re-lock it;
                 // no other thread accesses the decoder cache until completion.
-                auto frame = gpu->render(scene, time, [&](const Clip& clip) { return decode_clip(scene, clip, time); });
+                auto frame = gpu->render(scene, time, [&](const Clip& clip, Time at) { return decode_clip(scene, clip, at); });
                 diagnostic.hardware_accelerated = gpu->info().hardware;
                 diagnostic.active_backend = diagnostic.hardware_accelerated ? "opengl-hardware" : "opengl-software";
                 ++diagnostic.gpu_frames;

@@ -104,6 +104,53 @@ int main(int argc, char** argv) {
                     "OpenGL device does not match the requested test category");
         }
 
+        {
+            auto nested = scene(root);
+            auto& base = nested.tracks.front();
+            base.clips.front().owner = "sub";
+            base.folder = "folder";
+            auto fill = clip("generated","solid");
+            fill.kind = LayerKind::solid;
+            fill.owner = "sub";
+            fill.rgb = 0x3366ff;
+            fill.stack_order = 1;
+            base.clips.push_back(fill);
+            auto adjustment = clip("generated","adjust");
+            adjustment.kind = LayerKind::adjustment;
+            adjustment.owner = "sub";
+            adjustment.stack_order = 2;
+            adjustment.parent = "null";
+            adjustment.opacity = .5;
+            adjustment.effects = {effect("reamier.brightness",{{"gain",0}})};
+            base.clips.push_back(adjustment);
+            VideoTrack group;
+            group.id = "folder";
+            auto control = clip("generated","null");
+            control.kind = LayerKind::controller;
+            control.effects = {effect("reamier.transform",{{"translate_x",8}})};
+            auto comp = clip("sub","reference");
+            comp.kind = LayerKind::composition;
+            group.clips = {control,comp};
+            nested.tracks.insert(nested.tracks.begin(),group);
+            auto actual = compare(cpu,*gpu,nested,0,"nested mask and folder");
+            require(actual.rgba[2] == 255 && actual.rgba[62] == 128,"mask regions");
+            auto& pivot = nested.tracks.front().clips.front();
+            pivot.effects.front().parameters={{"translate_x",2},{"rotation_degrees",32},{"scale_x",.5},{"scale_y",1.5}};
+            auto& mask = nested.tracks.back().clips.back();
+            auto matrix = parent_matrix(nested,mask,0);
+            const auto unity = compose(matrix,inverse(matrix));
+            for (std::size_t i=0; i<unity.size(); ++i)
+                require(std::abs(unity[i]-identity_affine[i])<1e-10,"parent inverse must cancel full transform");
+            auto transformed = compare(cpu,*gpu,nested,0,"rotated scaled adjustment mask");
+            mask.parent.clear();
+            mask.parent_keys[0] = matrix;
+            require(compare(cpu,*gpu,nested,0,"baked mask").rgba==transformed.rgba,"bake changed pixels");
+            nested.tracks.back().clips.resize(1);
+            nested.tracks.back().clips.front().source_id="sequence";
+            nested.tracks.front().clips.back().mapping.source_origin=Time(1,25);
+            uniform(compare(cpu,*gpu,nested,0,"nested media seek"),{0,255,0,255},"local time decode");
+            if (initial.gpu_frames) require(gpu->diagnostics().cpu_frames==0,"nested layers bypassed GPU");
+        }
         value.tracks.clear(); uniform(compare(cpu, *gpu, value, Time(0), "empty scene"), {0, 0, 0, 0}, "transparent gap");
         value = scene(root); value.tracks[0].clips[0].source_id = "clear";
         uniform(compare(cpu, *gpu, value, Time(0), "hidden straight RGB"), {0, 0, 0, 0}, "canonical transparent source");
