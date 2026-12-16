@@ -183,7 +183,18 @@ struct Scene {
 VideoTrack scoped_track(const VideoTrack&, const std::string&);
 
 bool ordered_stretch_pair(Rational rate, Time left, Time right);
+Time native_video_source_time(const Clip& clip, Time timeline);
 Time video_source_time(const Scene& scene, const Clip& clip, Time timeline);
+
+inline constexpr int time_remap_max_seconds = 86400;
+struct TimeRemapKey {
+    Time timeline;
+    Time source;
+};
+// Seed editable linear keys at the item boundaries and native markers.
+// Add frame-grid samples wherever a linear interval would change source time.
+// The native mapping is never modified.
+std::vector<TimeRemapKey> project_time_remap(const Clip& clip, Rational fps);
 
 // Throws std::invalid_argument for an inconsistent snapshot. Does not access files.
 bool visible_track(const Scene& scene, const VideoTrack& track);
@@ -234,3 +245,4 @@ PremultipliedRgba cross_dissolve(PremultipliedRgba outgoing, PremultipliedRgba i
                                double progress) noexcept;
 
 } // namespace reamier
+

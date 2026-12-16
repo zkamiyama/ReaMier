@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ReaMier VERSION 0.6.0 LANGUAGES C CXX)
+project(ReaMier VERSION 0.6.1 LANGUAGES C CXX)
 
 option(REAMIER_BUILD_TESTS "Build deterministic unit and integration tests" ON)
 option(REAMIER_BUILD_RENDERER "Build the MLT-backed renderer" ON)
@@ -114,3 +114,4 @@ set(CPACK_PACKAGE_NAME "ReaMier")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_GENERATOR ZIP)
 include(CPack)
+

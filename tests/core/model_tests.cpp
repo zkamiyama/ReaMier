@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Unlicense
 #include "reamier/model.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -324,6 +325,64 @@ void time_maps() {
     check(video_source_time(s,c,1)==Time(5)-Time(1,1000000000),"bypass restores native mapping");
 }
 
+// Mirrors the native linear envelope evaluation between inserted keys.
+Time sampled_projection(const std::vector<TimeRemapKey>& keys, Time time) {
+    const auto next = std::lower_bound(keys.begin(), keys.end(), time,
+        [](const auto& key, Time t) { return key.timeline < t; });
+    if (next == keys.begin()) return next->source;
+    if (next == keys.end()) return keys.back().source;
+    if (next->timeline == time) return next->source;
+    const auto& left = *(next-1);
+    const auto u = (time-left.timeline).to_double()/(next->timeline-left.timeline).to_double();
+    return Time::from_seconds(left.source.to_double() +
+        (next->source.to_double()-left.source.to_double())*u,3000000000LL);
+}
+
+void project_native_time() {
+    Scene scene;
+    auto c = clip("projection",Time(3,10),Time(43,10),0);
+    c.mapping = {c.range.start,Time(2),Rational(3,2)};
+    auto verify = [&](Rational fps) {
+        const auto original = c.mapping;
+        const auto keys = project_time_remap(c,fps);
+        check(keys.front().timeline==c.range.start && keys.back().timeline==c.range.end,
+              "projection endpoints omitted");
+        for (std::size_t i=1;i<keys.size();++i)
+            check(keys[i-1].timeline<keys[i].timeline,"projection keys not strictly ordered");
+        for (auto frame=(c.range.start*fps).floor();frame_time(frame,fps)<c.range.end;++frame) {
+            auto t=frame_time(frame,fps);
+            if (!c.range.contains(t)) continue;
+            auto expected=Time::from_seconds(video_source_time(scene,c,t).to_double(),3000000000LL);
+            check(sampled_projection(keys,t)==expected,"projection changed sampled native time");
+        }
+        check(c.mapping.rate==original.rate && c.mapping.markers.size()==original.markers.size()
+              && c.mapping.loop_range==original.loop_range,"projection mutated native mapping");
+        return keys;
+    };
+    check(verify(25).size()==2,"uniform playrate should remain a two-key ramp");
+    c.mapping.markers={{c.range.start,2,0},{Time(13,10),3,0},{Time(33,10),7,0}};
+    auto keys=verify(25);
+    for (const auto& marker:c.mapping.markers)
+        check(std::any_of(keys.begin(),keys.end(),[&](const auto& key){
+            return key.timeline==marker.timeline && key.source==marker.source;
+        }),"stretch marker not projected");
+    c.mapping.markers[1].slope=.75;
+    check(verify(25).size()>4,"curved stretch needs interior keys");
+    verify(24); verify(Rational(30000,1001));
+    c.mapping.loop_range=TimeRange{2,5};
+    verify(25);
+    c.mapping.loop_range.reset();
+    c.mapping.markers.clear(); c.mapping.rate=-1; c.mapping.source_origin=5;
+    verify(24);
+    c.kind=LayerKind::composition; c.reverse_composition=true;
+    c.mapping.rate=1; c.mapping.source_origin=0; c.composition_length=4;
+    verify(25);
+    c.kind=LayerKind::media; c.reverse_composition=false;
+    c.mapping.source_origin=-1;
+    rejects([&]{project_time_remap(c,25);},"unrepresentable source time must not be clipped silently");
+    rejects([&]{project_time_remap(c,0);},"invalid project frame rate");
+}
+
 int main() {
     try {
         rational_and_source_time();
@@ -333,6 +392,7 @@ int main() {
         effect_identity_survives_edits();
         stretch_and_curves();
         time_maps();
+        project_native_time();
         overlap_and_validation_rules();
         std::cout << "core invariants passed\n";
         return 0;
@@ -341,3 +401,4 @@ int main() {
         return 1;
     }
 }
+

@@ -347,7 +347,7 @@ struct ParameterDefinition { const char* key; double minimum; double maximum; };
 std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& service) {
     if (is_plugin(plugin, REAMIER_PLUGIN_TIME_REMAP)) {
         service = REAMIER_SERVICE_TIME_REMAP;
-        return {{"source_time", 0, 86400}};
+        return {{"source_time", 0, time_remap_max_seconds}};
     }
     if (is_plugin(plugin, REAMIER_PLUGIN_OPACITY)) { service = REAMIER_SERVICE_OPACITY; return {{"value", 0, 1}}; }
     if (is_plugin(plugin, REAMIER_PLUGIN_BRIGHTNESS)) { service = REAMIER_SERVICE_BRIGHTNESS; return {{"gain", 0, 4}}; }
@@ -940,6 +940,116 @@ const Clip& lookup_clip(const Scene& scene, const std::string& id) {
         for (const auto& clip : track.clips)
             if (clip.id == id) return clip;
     throw std::runtime_error("Select visible video sources or generated layers");
+}
+
+// Preflight against the same canonical mapping used by the renderer. This
+// includes native playrate, stretch markers, SECTION, reverse, association
+// offsets, source loops and the split/move reconciliation.
+void add_time_remap(ReaProject* project) {
+    std::vector<MediaItem*> items;
+    for (int i=0; i<CountSelectedMediaItems(project); ++i) {
+        auto* item = GetSelectedMediaItem(project,i);
+        auto* take = GetActiveTake(item);
+        if (!take || !video_track(GetMediaItemTrack(item))) continue;
+        const auto layer = take_text(take,layer_key);
+        if (!layer.empty() && read_json(layer).value("kind",std::string{}) != "composition") continue;
+        items.push_back(item);
+    }
+    if (items.empty()) throw std::runtime_error("Select video media or a composition first");
+
+    auto existing = [](MediaItem_Take* take) {
+        for (int fx=0; fx<TakeFX_GetCount(take); ++fx)
+            if (fx_id(nullptr,take,fx) == REAMIER_PLUGIN_TIME_REMAP) return fx;
+        return -1;
+    };
+    // Opening an existing control must never rewrite the user's keys.
+    if (std::all_of(items.begin(),items.end(),[&](auto* item) {
+            return existing(GetActiveTake(item)) >= 0;
+        })) {
+        for (auto* item : items) {
+            auto* take=GetActiveTake(item);
+            TakeFX_Show(take,existing(take),3);
+        }
+        return;
+    }
+    capture_project(project);
+    const auto prepared = worker->snapshot(project);
+    if (!prepared || !prepared->error.empty())
+        throw std::runtime_error("Cannot project native video timing: " +
+                                 (prepared ? prepared->error : std::string("project snapshot unavailable")));
+
+    struct Plan {
+        MediaItem_Take* take;
+        std::vector<std::pair<double,double>> points; // take-local seconds, source seconds
+    };
+    std::vector<Plan> plans;
+    std::size_t samples = 0;
+    for (const auto& curve : prepared->automation)
+        if (curve.values) samples += curve.values->size();
+    const auto fps = prepared->scene.frame_rate;
+    for (auto* item : items) {
+        auto* take = GetActiveTake(item);
+        if (!take) throw std::runtime_error("The selected take disappeared");
+        if (existing(take) >= 0) continue;
+        const auto& clip = lookup_clip(prepared->scene,item_text(item,"GUID"));
+        if (clip.source_id.rfind("unavailable:",0)==0)
+            throw std::runtime_error("Cannot project an invalid video reference");
+        const double start = GetMediaItemInfo_Value(item,"D_POSITION");
+        const double duration = GetMediaItemInfo_Value(item,"D_LENGTH");
+        const double rate = GetMediaItemTakeInfo_Value(take,"D_PLAYRATE");
+        const double span = duration * rate;
+        if (!(std::isfinite(span) && span > 0))
+            throw std::runtime_error("Time Remap requires a positive take duration");
+        const auto window = automation_window(start,start+duration,fps.to_double());
+        samples += static_cast<std::size_t>(window.second-window.first+1);
+        if (samples > maximum_automation_samples)
+            throw std::runtime_error("Time Remap would exceed the project automation sample budget");
+        const auto keys = project_time_remap(clip,fps);
+        Plan plan{take,{}};
+        plan.points.reserve(keys.size());
+        for (const auto& key : keys) {
+            const double local = key.timeline == clip.range.start ? 0. :
+                key.timeline == clip.range.end ? span : (key.timeline.to_double()-start)*rate;
+            if (!std::isfinite(local) || local < 0 || local > span ||
+                (!plan.points.empty() && local <= plan.points.back().first))
+                throw std::runtime_error("Cannot represent the projected key times in the native take envelope");
+            plan.points.emplace_back(local,key.source.to_double());
+        }
+        plans.push_back(std::move(plan));
+    }
+
+    std::vector<std::pair<MediaItem_Take*,int>> added;
+    added.reserve(plans.size());
+    try {
+        for (const auto& plan : plans) {
+            int fx = TakeFX_AddByName(plan.take,REAMIER_PLUGIN_TIME_REMAP,-1);
+            if (fx < 0) fx = TakeFX_AddByName(plan.take,"JS: ReaMier Time Remap",-1);
+            if (fx < 0) throw std::runtime_error("Install the ReaMier Time Remap JSFX");
+            added.emplace_back(plan.take,fx);
+            auto* env = TakeFX_GetEnvelope(plan.take,fx,0,true);
+            double low=0, high=0;
+            TakeFX_GetParam(plan.take,fx,0,&low,&high);
+            if (!env || !(high > low) ||
+                !DeleteEnvelopePointRange(env,-1.,plan.points.back().first+1.))
+                throw std::runtime_error("Could not initialize Time Remap envelope");
+            const int scaling = GetEnvelopeScalingMode(env);
+            bool no_sort = true;
+            for (const auto& point : plan.points) {
+                const double raw = low + (high-low)*(point.second/time_remap_max_seconds);
+                const double value = ScaleToEnvelopeMode(scaling,raw);
+                if (!InsertEnvelopePoint(env,point.first,value,0,0,false,&no_sort))
+                    throw std::runtime_error("Could not insert a projected Time Remap key");
+            }
+            if (!Envelope_SortPoints(env))
+                throw std::runtime_error("Could not sort projected Time Remap keys");
+        }
+    } catch (...) {
+        bool restored = true;
+        for (auto it=added.rbegin(); it!=added.rend(); ++it)
+            if (!TakeFX_Delete(it->first,it->second)) restored = false;
+        if (!restored) throw std::runtime_error("Time Remap rollback failed; undo the action");
+        throw;
+    }
 }
 
 void update_parent(ReaProject* project, bool attach, bool bake) {
@@ -1781,42 +1891,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                         set_take_text(take, "P_EXT:ReaMier.video_reference", reference);
             }
         } else if (action->command == Command::time_remap) {
-            bool handled = false;
-            for (int i=0; i<CountSelectedMediaItems(project); ++i) {
-                auto* item = GetSelectedMediaItem(project,i);
-                auto* take = GetActiveTake(item);
-                if (!take || !video_track(GetMediaItemTrack(item))) continue;
-                const auto layer = take_text(take,layer_key);
-                if (!layer.empty() && read_json(layer).value("kind",std::string{}) != "composition") continue;
-                handled = true;
-                int fx = 0;
-                while (fx < TakeFX_GetCount(take) &&
-                       fx_id(nullptr,take,fx) != REAMIER_PLUGIN_TIME_REMAP) ++fx;
-                if (fx < TakeFX_GetCount(take)) { TakeFX_Show(take,fx,3); continue; }
-                const double origin = GetMediaItemTakeInfo_Value(take,"D_STARTOFFS");
-                const double span = GetMediaItemInfo_Value(item,"D_LENGTH") *
-                                    GetMediaItemTakeInfo_Value(take,"D_PLAYRATE");
-                if (!(origin >= 0 && span > 0 && origin + span <= 86400))
-                    throw std::runtime_error("Time Remap requires a take within 0 to 86400 seconds");
-                fx = TakeFX_AddByName(take,REAMIER_PLUGIN_TIME_REMAP,-1);
-                if (fx < 0) fx = TakeFX_AddByName(take,"JS: ReaMier Time Remap",-1);
-                if (fx < 0) throw std::runtime_error("Install the ReaMier Time Remap JSFX");
-                // Seed a linear take-local ramp. Only edit the new FX envelope.
-                auto* env = TakeFX_GetEnvelope(take,fx,0,true);
-                double low=0, high=0;
-                TakeFX_GetParam(take,fx,0,&low,&high);
-                auto point = [&](double t) {
-                    const double raw = low + (high-low)*((origin+t)/86400.);
-                    const double value = ScaleToEnvelopeMode(GetEnvelopeScalingMode(env),raw);
-                    return InsertEnvelopePoint(env,t,value,0,0,false,nullptr);
-                };
-                if (!env || !(high > low) || !DeleteEnvelopePointRange(env,-1.,span+1.) ||
-                    !point(0) || !point(span) || !Envelope_SortPoints(env)) {
-                    TakeFX_Delete(take,fx);
-                    throw std::runtime_error("Could not initialize Time Remap keys");
-                }
-            }
-            if (!handled) throw std::runtime_error("Select video media or a composition first");
+            add_time_remap(project);
         } else if (action->command == Command::native_chain || action->command == Command::opacity ||
                    action->command == Command::transform || action->command == Command::brightness) {
             const bool show = action->command == Command::native_chain;
@@ -2053,3 +2128,4 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         return 0;
     }
 }
+

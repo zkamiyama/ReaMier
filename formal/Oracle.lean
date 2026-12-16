@@ -71,3 +71,8 @@ def main : IO Unit := do
         IO.println s!"stretch {a} {b} {flag} {bit (orderedPair rev a b)}"
         let key : Option Int := if rev then some b else none
         IO.println s!"remap {a} {b} {flag} {videoTick a key}"
+  for offset in [:4] do
+    for speed in [1,2,3] do
+      for looping in [false,true] do
+        for tick in [:4] do
+          IO.println s!"project {offset} {speed} {bit looping} {tick} {projectSource offset speed tick looping}"
