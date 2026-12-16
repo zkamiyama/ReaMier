@@ -299,11 +299,11 @@ public:
             :w(scene.width+((plane==1 || plane==2)?2:0)),h(scene.height+((plane==1 || plane==2)?2:0)),format(fmt) {
             data.resize(size_t(w)*h*4);
 
-            auto q=[](float f){return static_cast<Channel>(std::clamp(f,0.f,1.f)*std::numeric_limits<Channel>::max()+.5f);};
+            auto q=[plane](float f){return static_cast<Channel>(std::clamp(f,0.f,1.f)*(plane?65280.f:float(std::numeric_limits<Channel>::max()))+.5f);};
             auto dst=data.data();
             if (plane) {
                 // Opaque black border supplies transparent samples beyond the canvas.
-                for(size_t i=3;i<data.size();i+=4) data[i]=q(1);
+                for(size_t i=3;i<data.size();i+=4) data[i]=std::numeric_limits<Channel>::max();
                 if (plane>0) for(int y=0;y<surface.height;++y) {
                     auto row=data.data()+4*(plane>=3?y*w:(y+1)*w+1);
                     for(int x=0;x<surface.width;++x,row+=4) {
@@ -338,7 +338,7 @@ public:
             if (mlt_frame_set_image(frame,bytes,static_cast<int>(data.size()*sizeof(Channel)),nullptr))
                 throw std::bad_alloc();
         }
-        void read(Surface& surface,int plane=0) {
+        void read(Surface& surface,int plane=0,const Surface* foreground=nullptr) {
             constexpr float max_channel=std::numeric_limits<Channel>::max();
             auto requested=format;
             if (mlt_frame_get_image(frame,&bytes,&requested,&w,&h,1) || !bytes || requested!=format ||
@@ -346,11 +346,18 @@ public:
                 throw RenderError(RenderErrorCode::unsupported_effect,"MLT image processing failed");
             auto src=reinterpret_cast<const Channel*>(bytes);
             for (auto& p:surface.pixels) {
-                if (plane==2 || plane==4) p.a=src[0]/max_channel;
-                else {
+                // 256 integer steps per output code keep half-code ties exact.
+                if (plane==2 || plane==4) p.a=src[0]/65280.f;
+                else if (plane==1 || plane==3) {
+                    p.r=src[0]/65280.f; p.g=src[1]/65280.f; p.b=src[2]/65280.f;
+                } else {
                     const float a=src[3]/max_channel;
-                    if(plane==3) { p.r=src[0]/max_channel; p.g=src[1]/max_channel; p.b=src[2]/max_channel; src+=4; continue; }
-                    p={src[0]/max_channel*a,src[1]/max_channel*a,src[2]/max_channel*a,a};
+                    Pixel value{src[0]/max_channel*a,src[1]/max_channel*a,src[2]/max_channel*a,a};
+                    // Straight-alpha conversion can straddle an 8-bit rounding boundary.
+                    auto near=[](float x){return std::abs(x*255.f-std::floor(x*255.f)-.5f)<.009f;};
+                    if (foreground && (near(value.r)||near(value.g)||near(value.b)||near(a)))
+                        value=over(foreground->pixels[&p-surface.pixels.data()],p);
+                    p=value;
                 }
                 src+=4;
             }
@@ -389,7 +396,7 @@ public:
         mlt_properties_set(MLT_FRAME_PROPERTIES(left.frame),"consumer.rescale",plane?"bilinear":"nearest");
         if (mlt_transition_process(affine_service.get(),left.frame,right.frame)!=left.frame)
             throw RenderError(RenderErrorCode::unsupported_effect,"Invalid affine frame");
-        left.read(dst,plane);
+        left.read(dst,plane,plane?nullptr:&src);
     }
     void dissolve(Surface& a,Surface& b,const Scene& scene,Time time,float amount) {
         if (!luma_profile) luma_profile.reset(mlt_profile_init(nullptr));
@@ -748,6 +755,22 @@ public:
             for (auto& pixel : mask->pixels) pixel.a = 1;
             apply_effects(scene,time,*mask,mask_fx);
         }
+#if LIBMLT_VERSION_MINOR >= 42
+        if (!floating) {
+            if (!mask) { dissolve(output,filtered,scene,time,weight); return; }
+            // Solve source-over coverage for a spatially varying crossfade.
+            for (size_t i=0;i<output.pixels.size();++i) {
+                const float w=mask_weight(weight,mask->pixels[i].a);
+                auto& front=filtered.pixels[i];
+                auto& back=output.pixels[i];
+                front={front.r*w,front.g*w,front.b*w,front.a*w};
+                const float k=front.a<1 ? (1-w)/(1-front.a) : 0;
+                back={back.r*k,back.g*k,back.b*k,back.a*k};
+            }
+            affine_pass(output,filtered,scene,time,{1,0,0,0,1,0},0);
+            return;
+        }
+#endif
         for (std::size_t i = 0; i < output.pixels.size(); ++i)
             output.pixels[i] = mix(output.pixels[i],filtered.pixels[i],mask_weight(weight,mask ? mask->pixels[i].a : 1));
     }
