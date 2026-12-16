@@ -103,33 +103,33 @@ struct Graph {
             profile->frame_rate_den==scene.frame_rate.denominator());
     }
     Graph(const Scene& scene,std::size_t count) {
-    if (!profile || !tractor) throw std::runtime_error("Cannot create MLT composition");
-    profile->width=scene.width;
-    profile->height=scene.height;
-    profile->frame_rate_num=static_cast<int>(scene.frame_rate.numerator());
-    profile->frame_rate_den=static_cast<int>(scene.frame_rate.denominator());
-    mlt_service_set_profile(mlt_tractor_service(tractor.get()),profile.get());
-    while (nodes.size()<count) {
-        nodes.emplace_back(std::make_unique<MltTrack>());
-        auto& node=*nodes.back();
-        node.failure=&failure;
-        std::unique_ptr<mlt_producer_s,decltype(&mlt_producer_close)> source(&node.producer_storage,mlt_producer_close);
-        if (mlt_producer_init(source.get(),&node)) { source.release(); throw std::runtime_error("Cannot create MLT track"); }
-        mlt_service_set_profile(MLT_PRODUCER_SERVICE(source.get()),profile.get());
-        source->child=&node;
-        source->get_frame=MltTrack::produce;
-        mlt_producer_set_in_and_out(source.get(),0,0);
-        {
-            std::unique_ptr<mlt_filter_s,decltype(&mlt_filter_close)> fx(mlt_filter_new(),mlt_filter_close);
-            if (!fx) throw std::runtime_error("Cannot create MLT layer filter");
-            fx->child=&node;
-            fx->process=MltTrack::process;
-            if (mlt_producer_attach(source.get(),fx.get()))
-                throw std::runtime_error("Cannot attach MLT layer filter");
+        if (!profile || !tractor) throw std::runtime_error("Cannot create MLT composition");
+        profile->width=scene.width;
+        profile->height=scene.height;
+        profile->frame_rate_num=static_cast<int>(scene.frame_rate.numerator());
+        profile->frame_rate_den=static_cast<int>(scene.frame_rate.denominator());
+        mlt_service_set_profile(mlt_tractor_service(tractor.get()),profile.get());
+        while (nodes.size()<count) {
+            nodes.emplace_back(std::make_unique<MltTrack>());
+            auto& node=*nodes.back();
+            node.failure=&failure;
+            std::unique_ptr<mlt_producer_s,decltype(&mlt_producer_close)> source(&node.producer_storage,mlt_producer_close);
+            if (mlt_producer_init(source.get(),&node)) { source.release(); throw std::runtime_error("Cannot create MLT track"); }
+            mlt_service_set_profile(MLT_PRODUCER_SERVICE(source.get()),profile.get());
+            source->child=&node;
+            source->get_frame=MltTrack::produce;
+            mlt_producer_set_in_and_out(source.get(),0,0);
+            {
+                std::unique_ptr<mlt_filter_s,decltype(&mlt_filter_close)> fx(mlt_filter_new(),mlt_filter_close);
+                if (!fx) throw std::runtime_error("Cannot create MLT layer filter");
+                fx->child=&node;
+                fx->process=MltTrack::process;
+                if (mlt_producer_attach(source.get(),fx.get()))
+                    throw std::runtime_error("Cannot attach MLT layer filter");
+            }
+            if (mlt_tractor_set_track(tractor.get(),source.get(),static_cast<int>(nodes.size()-1)))
+                throw std::runtime_error("Cannot connect MLT track");
         }
-        if (mlt_tractor_set_track(tractor.get(),source.get(),static_cast<int>(nodes.size()-1)))
-            throw std::runtime_error("Cannot connect MLT track");
-    }
     }
 };
 struct GraphPool {

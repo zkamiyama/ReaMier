@@ -10,6 +10,7 @@
 extern "C" {
 #include <framework/mlt_factory.h>
 #include <framework/mlt_version.h>
+#include <framework/mlt_playlist.h>
 #if LIBMLT_VERSION_MINOR >= 42
 #include <framework/mlt_link.h>
 #endif
@@ -259,6 +260,21 @@ public:
         std::unique_ptr<mlt_profile_s,decltype(&mlt_profile_close)> profile{mlt_profile_init(nullptr),mlt_profile_close};
         using Filter=std::unique_ptr<mlt_filter_s,decltype(&mlt_filter_close)>;
         Filter convert{nullptr,mlt_filter_close}, filter{nullptr,mlt_filter_close};
+        std::unique_ptr<mlt_playlist_s,decltype(&mlt_playlist_close)> playlist{nullptr,mlt_playlist_close};
+        mlt_playlist fx_cut() {
+            if (playlist) return playlist.get();
+            decltype(playlist) list(mlt_playlist_init(),mlt_playlist_close);
+            std::unique_ptr<mlt_producer_s,decltype(&mlt_producer_close)> source(
+                mlt_factory_producer(profile.get(),"color","black"),mlt_producer_close);
+            if (!source || !list) throw std::runtime_error("Cannot create adjustment cut");
+            mlt_service_set_profile(mlt_playlist_service(list.get()),profile.get());
+            mlt_properties_set_int(MLT_PRODUCER_PROPERTIES(source.get()),"meta.fx_cut",1);
+            if (mlt_producer_attach(source.get(),filter.get()) ||
+                mlt_playlist_append_io(list.get(),source.get(),0,0))
+                throw std::runtime_error("Cannot attach adjustment filter");
+            playlist=std::move(list);
+            return playlist.get();
+        }
         Native(const Scene& scene,const Effect& fx,const std::string& name):id(fx.id),service(name) {
             if (!profile) throw std::bad_alloc();
             profile->width=scene.width; profile->height=scene.height;
@@ -279,7 +295,7 @@ public:
         int w,h;
         uint8_t* bytes=nullptr;
         mlt_image_format format;
-        Image(const Surface& surface,const Scene& scene,Time time,mlt_image_format fmt,mlt_service service)
+        Image(const Surface& surface,const Scene& scene,Time time,mlt_image_format fmt,mlt_service service,mlt_playlist cut=nullptr)
             :data(surface.pixels.size()*4),w(scene.width),h(scene.height),format(fmt) {
 
             auto q=[](float f){return static_cast<Channel>(std::clamp(f,0.f,1.f)*std::numeric_limits<Channel>::max()+.5f);};
@@ -288,7 +304,13 @@ public:
                 float inv=p.a>0 ? 1.f/p.a : 0.f;
                 *dst++=q(p.r*inv); *dst++=q(p.g*inv); *dst++=q(p.b*inv); *dst++=q(p.a);
             }
-            guard.frame=frame=mlt_frame_init(service);
+            if (cut) {
+                if (mlt_producer_seek(mlt_playlist_producer(cut),0) ||
+                    mlt_service_get_frame(mlt_playlist_service(cut),&guard.frame,0) || !guard.frame ||
+                    !mlt_properties_get_int(MLT_FRAME_PROPERTIES(guard.frame),"fx_cut"))
+                    throw std::runtime_error("Invalid MLT adjustment cut");
+                frame=guard.frame;
+            } else guard.frame=frame=mlt_frame_init(service);
             if (!frame) throw std::bad_alloc();
             auto fp=MLT_FRAME_PROPERTIES(frame);
 
@@ -301,7 +323,7 @@ public:
             if (mlt_frame_set_image(frame,bytes,static_cast<int>(data.size()*sizeof(Channel)),nullptr))
                 throw std::bad_alloc();
         }
-        void read(Surface& surface) {
+        void read(Surface& surface,const Surface* incoming=nullptr,float weight=0) {
             constexpr float max_channel=std::numeric_limits<Channel>::max();
             auto requested=format;
             if (mlt_frame_get_image(frame,&bytes,&requested,&w,&h,1) || !bytes || requested!=format ||
@@ -309,7 +331,11 @@ public:
                 throw RenderError(RenderErrorCode::unsupported_effect,"MLT image processing failed");
             auto src=reinterpret_cast<const Channel*>(bytes);
             for (auto& p:surface.pixels) {
-                const float a=src[3]/max_channel;
+                // luma truncates its RGBA64 alpha. Keep exact coverage so
+                // subsequent source-over and final rounding agree with GL.
+                const float a=incoming ? p.a*(1.f-weight)+
+                    incoming->pixels[static_cast<std::size_t>(&p-surface.pixels.data())].a*weight :
+                    src[3]/max_channel;
                 p={src[0]/max_channel*a,src[1]/max_channel*a,src[2]/max_channel*a,a};
                 src+=4;
             }
@@ -335,12 +361,12 @@ public:
         Image<uint16_t> left(a,scene,time,mlt_image_rgba64,service);
         if (mlt_transition_process(luma.get(),left.frame,right.frame)!=left.frame)
             throw RenderError(RenderErrorCode::unsupported_effect,"Invalid dissolve frame");
-        left.read(a);
+        left.read(a,&b,amount);
     }
 #endif
     template<class Channel>
     void native(Surface& surface,const Scene& scene,Time time,const Effect& fx,
-                const std::string& name,mlt_image_format format,double gain=1,double alpha=1) {
+                const std::string& name,mlt_image_format format,double gain=1,double alpha=1,bool adjustment=false) {
         auto it=std::find_if(filters.begin(),filters.end(),[&](const Native& f){
             return f.id==fx.id && f.service==name && f.profile->width==scene.width &&
                 f.profile->height==scene.height && f.profile->frame_rate_num==scene.frame_rate.numerator() &&
@@ -357,13 +383,16 @@ public:
             mlt_properties_set_double(props,"level",gain);
             mlt_properties_set_double(props,"alpha",alpha);
         }
-        Image<Channel> image(surface,scene,time,format,MLT_FILTER_SERVICE(filter));
+        // An fx_cut supplies the filter stack only. Bind the lower composite
+        // as its image, preserving the scene's independently evaluated mask.
+        auto cut=adjustment ? entry.fx_cut() : nullptr;
+        Image<Channel> image(surface,scene,time,format,MLT_FILTER_SERVICE(filter),cut);
         if (mlt_filter_process(entry.convert.get(),image.frame)!=image.frame ||
-            mlt_filter_process(filter,image.frame)!=image.frame)
+            (!cut && mlt_filter_process(filter,image.frame)!=image.frame))
             throw RenderError(RenderErrorCode::unsupported_effect,"Cannot attach "+name);
         image.read(surface);
     }
-    void apply_effects(const Scene& scene,Time time,Surface& surface, const std::vector<Effect>& effects) {
+    void apply_effects(const Scene& scene,Time time,Surface& surface, const std::vector<Effect>& effects, [[maybe_unused]] bool adjustment=false) {
         for (const auto& effect : effects) {
             if (!effect.enabled) continue;
             if (effect.service.rfind("openfx.",0)==0) {
@@ -371,21 +400,21 @@ public:
             } else if (effect.service == "reamier.opacity") {
                 check_parameters(effect, {"value"});
                 const auto value=parameter(effect,"value",1,0,1);
-    #if LIBMLT_VERSION_MINOR >= 42
-                if (value!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,1,value);
-    #else
+#if LIBMLT_VERSION_MINOR >= 42
+                if (value!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,1,value,adjustment);
+#else
                 opacity(surface,value);
-    #endif
+#endif
             } else if (effect.service == "reamier.brightness") {
                 check_parameters(effect, {"gain"});
                 const auto gain = static_cast<float>(parameter(effect, "gain", 1, 0, 4));
-    #if LIBMLT_VERSION_MINOR >= 42
-                if (gain!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,gain);
-    #else
+#if LIBMLT_VERSION_MINOR >= 42
+                if (gain!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,gain,1,adjustment);
+#else
                 for (auto& p : surface.pixels) {
                     p.r = std::min(p.r * gain, p.a); p.g = std::min(p.g * gain, p.a); p.b = std::min(p.b * gain, p.a);
                 }
-    #endif
+#endif
             } else if (effect.service == "reamier.transform" || effect.service == "reamier.parent") {
                 check_parameters(effect, {"translate_x", "translate_y", "scale_x", "scale_y", "rotation_degrees"});
                 const double tx = parameter(effect, "translate_x", 0, -16384, 16384);
@@ -420,7 +449,6 @@ public:
     }
 
     detail::GraphPool graphs;
-public:
     explicit Impl(std::string repository, RendererOptions selected) : options(selected) {
         diagnostic.requested_backend = options.backend;
         std::lock_guard<std::mutex> guard(mlt_mutex);
@@ -634,7 +662,7 @@ public:
         }
         if (effects.empty()) return;
         auto filtered = output;
-        apply_effects(scene,time,filtered,effects);
+        apply_effects(scene,time,filtered,effects,true);
         std::optional<Surface> mask;
         if (!mask_fx.empty()) {
             mask.emplace(scene.width,scene.height);
@@ -773,8 +801,13 @@ public:
         };
         const bool cpu_only=options.backend!=RenderBackend::cpu &&
             std::any_of(scene.tracks.begin(),scene.tracks.end(),[&](const auto& track){
+                if (!track.enabled) return false;
                 return ofx(track.effects) || std::any_of(track.clips.begin(),track.clips.end(),
-                    [&](const auto& clip){return ofx(clip.effects);});
+                    [&](const auto& clip){
+                        return clip.enabled && clip.kind!=LayerKind::controller &&
+                            (clip.kind!=LayerKind::adjustment || !clip.bypass) &&
+                            (!clip.owner.empty() || clip.range.contains(time)) && ofx(clip.effects);
+                    });
             });
         if (options.backend != RenderBackend::cpu && !gpu_disabled && !cpu_only) {
 #if defined(REAMIER_BUILD_GPU)
@@ -895,6 +928,8 @@ Frame Renderer::render_frame(const Scene& scene, std::int64_t index) {
 }
 void Renderer::clear_cache() {
     std::lock_guard<std::mutex> guard(mlt_mutex);
+    impl_->filters.clear();
+    impl_->graphs.entries.clear();
     impl_->decoders.clear();
     impl_->cached_source_pixels = 0;
 }

@@ -251,6 +251,12 @@ int main(int argc, char** argv) {
         }
 
         if (initial.gpu_frames > 0) {
+            auto inactive=scene(root);
+            auto later=clip("sequence","later");
+            later.range={10,11};
+            later.effects={effect("openfx.org.reamier.Missing",{})};
+            inactive.tracks[0].clips.push_back(later);
+            compare(cpu,*gpu,inactive,Time(0),"inactive OpenFX retains GPU");
             Renderer fault(options);
             value = scene(root); value.tracks[0].clips[0].source_id = "sequence";
             fault.render(value, Time(0));
@@ -286,3 +292,4 @@ int main(int argc, char** argv) {
         std::cerr << error.what() << '\n'; return 1;
     }
 }
+
