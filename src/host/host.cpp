@@ -6,6 +6,7 @@
 #include "video_source.hpp"
 #include "media_preparation.hpp"
 #include "edit_state.hpp"
+#include "edit_policy.hpp"
 #include "take_fx_state.hpp"
 #include "project_audit.hpp"
 #include "windows_runtime.hpp"
@@ -409,10 +410,9 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             SampledParameter curve;
             curve.effect_id = effect.id;
             curve.parameter_id = definition.key;
-            curve.first_frame = static_cast<std::int64_t>(std::floor(start * fps));
-            const auto last_frame = static_cast<std::int64_t>(std::ceil(end * fps));
-            if (last_frame - curve.first_frame > 2000000)
-                throw std::runtime_error("The automation preparation range exceeds two million frames");
+            const auto window = automation_window(start,end,fps);
+            curve.first_frame = window.first;
+            const auto last_frame = window.second;
             std::size_t samples = static_cast<std::size_t>(last_frame - curve.first_frame + 1);
             for (const auto& existing : prepared.automation) if (existing.values) samples += existing.values->size();
             if (samples > maximum_automation_samples)
@@ -427,6 +427,7 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
                 }
                 std::ostringstream key;
                 key << std::setprecision(17) << start << ':' << end << ':' << take_rate << ':' << fps
+                    << ':' << bool(take) << ':' << value << ':' << definition.minimum << ':' << definition.maximum
                     << ':' << minimum << ':' << maximum << ':' << scaling << ':' << state.data();
                 signature = key.str();
             }
@@ -520,6 +521,7 @@ void read_layer(Clip& clip, const Json& data) {
     clip.bypass = data.value("bypass",false);
     if (clip.kind == LayerKind::composition) {
         clip.source_id = data.at("source").get<std::string>();
+        if (clip.source_id.empty()) throw std::runtime_error("Root cannot be a composition source");
         clip.composition_start = Time::from_seconds(data.at("start").get<double>());
         clip.composition_length = Time::from_seconds(data.at("duration").get<double>());
         clip.reverse_composition = data.value("reverse",false);
@@ -540,6 +542,20 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
     const auto items = video_selection(project);
     const bool composition = kind == "composition";
     if ((composition || parent_selected) && items.empty()) throw std::runtime_error("Select Video items first");
+    if (composition) {
+        std::set<std::string> selected;
+        for (auto* item : items) selected.insert(item_text(item,"GUID"));
+        for (int i=0; i<CountTracks(project); ++i) {
+            auto* t=GetTrack(project,i);
+            if (!video_track(t)) continue;
+            for (int j=0; j<CountTrackMediaItems(t); ++j) {
+                auto* item=GetTrackMediaItem(t,j);
+                const auto parent=item_text(item,parent_key);
+                if (!parent.empty() && selected.count(parent)!=selected.count(item_text(item,"GUID")))
+                    throw std::runtime_error("Include the entire parent hierarchy or detach it before precomposing");
+            }
+        }
+    }
     double start = 0, end = 0;
     GetSet_LoopTimeRange2(project,false,false,&start,&end,false);
     MediaTrack* track = nullptr;
@@ -842,6 +858,19 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         }
         if (any_video && allow_conversion) ensure_master(project);
         if (!any_video) prepared->native_background = true;
+        // Native deletion and moving a parent to Sound can leave an orphan.
+        // Detach only in this preview. Undo can restore the original GUID.
+        std::map<std::string,std::string> owners;
+        for (const auto& track : prepared->scene.tracks)
+            for (const auto& clip : track.clips) owners.emplace(clip.id,clip.owner);
+        for (auto& track : prepared->scene.tracks) for (auto& clip : track.clips) {
+            if (clip.parent.empty()) continue;
+            const auto found = owners.find(clip.parent);
+            if (found != owners.end() && found->second == clip.owner) continue;
+            if (prepared->export_error.empty())
+                prepared->export_error = "Missing or out-of-scope parent on " + clip.id + ". Clear or repair the parent.";
+            clip.parent.clear();
+        }
         validate_scene(prepared->scene);
         for (auto& track : prepared->scene.tracks) {
             if (!visible_track(prepared->scene,track)) continue;
@@ -914,6 +943,8 @@ void update_parent(ReaProject* project, bool attach, bool bake) {
     std::vector<std::string> changes;
     for (auto* item : items) {
         auto clip = lookup_clip(scene,item_text(item,"GUID"));
+        if (attach && lookup_clip(scene,parent).owner != clip.owner)
+            throw std::runtime_error("Select items in one composition");
         for (auto id=parent; !id.empty(); id=lookup_clip(scene,id).parent)
             if (id==clip.id) throw std::runtime_error("Parent cycle");
         Json keys = Json::array();
@@ -1439,6 +1470,9 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             if (items.size() < (attach ? 2u : 1u)) throw std::runtime_error("Select the parent first in track order, then its children");
             const auto id = attach ? item_text(items[0],"GUID") : "";
             if (attach) {
+                for (auto* item : items)
+                    if (item_text(item,owner_key)!=item_text(items.front(),owner_key))
+                        throw std::runtime_error("Select items in one composition");
                 std::set<std::string> children;
                 for (std::size_t i=1; i<items.size(); ++i) children.insert(item_text(items[i],"GUID"));
                 std::map<std::string,std::string> links;
@@ -1468,9 +1502,18 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 for (int j=0; j<CountTrackMediaItems(track); ++j) {
                     auto* candidate = GetTrackMediaItem(track,j);
                     if (item_text(candidate,children ? parent_key : owner_key)==id) members.push_back(candidate);
-                    if (op == Command::uncompose && candidate != item && GetActiveTake(candidate) &&
-                        read_json(take_text(GetActiveTake(candidate),layer_key)).value("source",std::string{})==id)
-                        throw std::runtime_error("Remove shared composition copies before uncomposing");
+                    if (op != Command::uncompose) continue;
+                    if (item_text(candidate,parent_key)==item_text(item,"GUID"))
+                        throw std::runtime_error("Detach children before uncomposing");
+                    for (int k=0; k<CountTakes(candidate); ++k) {
+                        auto* take=GetTake(candidate,k);
+                        if (!take || (candidate==item && take==GetActiveTake(item))) continue;
+                        const auto raw=take_text(take,layer_key);
+                        if (raw.empty()) continue;
+                        const auto layer=read_json(raw);
+                        if (layer.is_object() && layer.value("source",std::string{})==id)
+                            throw std::runtime_error("Remove shared composition takes before uncomposing");
+                    }
                 }
             }
             if (op == Command::uncompose) {

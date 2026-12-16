@@ -18,6 +18,7 @@ class CompositionGraph {
         int result=0;
         auto it=edges.find(id);
         if (it!=edges.end()) for (const auto& child : it->second) {
+            if (child.empty()) return -1;
             int below=height(child,depth+1,memo);
             if (below<0 || below>=32) return -1;
             result=std::max(result,below+1);

@@ -280,22 +280,6 @@ std::vector<Effect> inherited(const Scene& scene, const Clip& clip, Time time) {
     return {effect};
 }
 
-VideoTrack scoped_track(const VideoTrack& original, const std::string& owner) {
-    auto track = original;
-    auto& clips = track.clips;
-    clips.erase(std::remove_if(clips.begin(),clips.end(),[&](const Clip& c){
-        return c.owner != owner || c.kind == LayerKind::controller;
-    }),clips.end());
-    std::set<std::string> participants;
-    for (const auto& clip : clips)
-        if (clip.kind != LayerKind::adjustment) participants.insert(clip.participant_id);
-    auto& transitions = track.dissolves;
-    transitions.erase(std::remove_if(transitions.begin(),transitions.end(),[&](const Dissolve& d){
-        return !participants.count(d.incoming_participant_id) || !participants.count(d.outgoing_participant_id);
-    }),transitions.end());
-    return track;
-}
-
 class Renderer::Impl {
 public:
     explicit Impl(std::string repository, RendererOptions selected) : options(selected) {

@@ -1,0 +1,49 @@
+import Model
+open ReaMier
+
+def bit (b : Bool) : Nat := if b then 1 else 0
+
+def main : IO Unit := do
+  let nodes := [1,2,3]
+  for mask in [:512] do
+    let g := fun i => nodes.filter fun j => mask.testBit ((i-1)*3+j-1)
+    IO.println s!"graph {mask} {bit (nodes.all (bounded g 32))}"
+  for n in [:67] do
+    let chain := fun i => if i < n then [i+1] else []
+    IO.println s!"chain {n} {bit (bounded chain 32 0)} {bit (bounded chain 64 0)}"
+  for i in [:5] do
+    for j in [:5] do
+      for k in [:5] do
+        for scope in [:2] do
+          let p : Project := ⟨nodes,fun _ => [],fun n =>
+            let x := if n == 1 then i else if n == 2 then j else k
+            if x == 0 then none else some x,fun n => if n == 3 then scope else 0⟩
+          IO.println s!"parents {i} {j} {k} {scope} {bit (valid p)}"
+  for i in [:9] do
+    for j in [:9] do
+      for t in [:11] do
+        let a := (i : Int)-4
+        let b := (j : Int)-4
+        let s := (t : Int)-5
+        IO.println s!"split {a} {b} {s} {bit (decide (a < s ∧ s < b))} {localTime a 3 (-2) s}"
+  IO.println s!"empty {bit (bounded (fun _ => [0]) 32 1)}"
+  for a in [(-1000000000001 : Int),-1000000000000,-1,0,1,1000000000000] do
+    for d in [(-1 : Int),0,1,1999999,2000000,2000001] do
+      IO.println s!"window {a} {a+d} {bit (window a (a+d))}"
+  for mask in [:8] do
+    let e := mask.testBit 0
+    let b := mask.testBit 1
+    let p := mask.testBit 2
+    IO.println s!"ready {mask} {bit (ready e b p)}"
+  for depth in [:65] do
+    for live in [[],[1],[2],[1,2]] do
+      let tab := (List.range depth).foldl child ⟨1,0⟩
+      IO.println s!"root {depth} {bit (live.contains 1)} {bit (live.contains 2)} {(save tab live).getD 0}"
+  for i in [:16] do
+    IO.println s!"adjust {i} {bit (applies (i%2) ((i/2)%2) ((i/4)%2) (i/8))}"
+  for i in [:32] do
+    let fx := if i%2 == 0 then [(1, (i : Int)), (2, -1)] else [(2, -1), (1, (i : Int))]
+    IO.println s!"fx {i} {((envelope fx 1).2).getD (-1)}"
+  for i in [1:20] do
+    let h := storeEdit (History.mk [] [20] []) [i,20]
+    IO.println s!"history {i} {(undo h).now.headD 0} {((redo (undo h)).now.headD 0)}"

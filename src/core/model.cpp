@@ -384,6 +384,22 @@ bool visible_track(const Scene& scene, const VideoTrack& track) {
     return track.enabled && (!solo || selected);
 }
 
+VideoTrack scoped_track(const VideoTrack& original, const std::string& owner) {
+    auto track = original;
+    auto& clips = track.clips;
+    clips.erase(std::remove_if(clips.begin(),clips.end(),[&](const Clip& c){
+        return c.owner != owner || c.kind == LayerKind::controller;
+    }),clips.end());
+    std::set<std::string> participants;
+    for (const auto& clip : clips)
+        if (clip.kind != LayerKind::adjustment) participants.insert(clip.participant_id);
+    auto& transitions = track.dissolves;
+    transitions.erase(std::remove_if(transitions.begin(),transitions.end(),[&](const Dissolve& d){
+        return !participants.count(d.incoming_participant_id) || !participants.count(d.outgoing_participant_id);
+    }),transitions.end());
+    return track;
+}
+
 void validate_scene(const Scene& scene) {
     require(scene.width > 0 && scene.height > 0 && scene.frame_rate > Rational{0},
             "scene dimensions and frame rate must be positive");
@@ -454,7 +470,7 @@ void validate_scene(const Scene& scene) {
                     "dissolve must fit within both participants");
         }
     }
-    std::map<std::string,std::string> parents, folders;
+    std::map<std::string,std::string> parents, folders, owners;
     std::map<std::string,std::vector<std::string>> children;
     for (const auto& track : scene.tracks) {
         if (!track.folder.empty()) {
@@ -462,13 +478,18 @@ void validate_scene(const Scene& scene) {
         }
         folders[track.id] = track.folder;
         for (const auto& clip : track.clips) {
+            owners[clip.id] = clip.owner;
             parents[clip.id] = clip.parent;
+            require(clip.kind != LayerKind::composition || !clip.source_id.empty(),
+                    "Root cannot be a composition source");
             if (clip.kind == LayerKind::composition) children[clip.owner].push_back(clip.source_id);
         }
     }
     for (const auto& entry : parents) {
         auto id = entry.second;
-        for (int depth = 0; !id.empty() && parents.count(id); ++depth) {
+        for (int depth = 0; !id.empty(); ++depth) {
+            require(parents.count(id), "Missing transform parent");
+            require(owners.at(id) == owners.at(entry.first), "Parent outside composition");
             require(depth < 64, "Parent cycle or hierarchy deeper than 64");
             id = parents.at(id);
         }

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export LEAN_PATH="$tmp"
+lean -DwarningAsError=true -o "$tmp/Model.olean" Model.lean
+python3 audit.py "$tmp"
+lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases"
+"${CXX:-c++}" -std=c++17 -I../include -I../src/host compare.cpp ../src/core/model.cpp ../src/host/edit_state.cpp -o "$tmp/compare"
+"$tmp/compare" < "$tmp/cases"

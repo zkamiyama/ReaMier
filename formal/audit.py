@@ -1,0 +1,24 @@
+"""Check the transitive axioms of every named model theorem using Lean."""
+import pathlib
+import re
+import subprocess
+import sys
+
+model = pathlib.Path("Model.lean").read_text()
+names = re.findall(r"^theorem (\w+)", model, re.M)
+required = set("""walk_bound no_cycle preserved no_dangling nested_save undo_redo
+partition trim stale reorder isolated allocation_safe undo_edit roundtrip conflict
+export_safe closed_root reject_external nested_time parent_scope""".split())
+if not required.issubset(names):
+    sys.exit(f"Missing proofs: {required.difference(names)}")
+for file in pathlib.Path(".").glob("*.lean"):
+    if re.search(r"\b(sorry|admit|axiom|native_decide)\b", file.read_text()):
+        sys.exit(f"Unverified declaration or tactic in {file}")
+path = pathlib.Path(sys.argv[1]) / "Audit.lean"
+path.write_text("import Model\n" + "".join(f"#print axioms ReaMier.{n}\n" for n in names))
+output = subprocess.check_output(["lean", str(path)], text=True)
+for n in names:
+    match = re.search(rf"'ReaMier\.{n}' (?:does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
+    if not match or set((match[1] or "").split(", ")) - {"", "propext", "Quot.sound", "Classical.choice"}:
+        sys.exit(f"Unexpected trust dependency for {n}\n{output}")
+print(f"{len(names)} proofs checked")

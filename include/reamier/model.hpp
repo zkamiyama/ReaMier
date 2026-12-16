@@ -180,6 +180,8 @@ struct Scene {
     ParameterEvaluator animation{};
 };
 
+VideoTrack scoped_track(const VideoTrack&, const std::string&);
+
 // Throws std::invalid_argument for an inconsistent snapshot. Does not access files.
 bool visible_track(const Scene& scene, const VideoTrack& track);
 void validate_scene(const Scene& scene);

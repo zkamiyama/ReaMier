@@ -179,13 +179,15 @@ void RenderWorker::run() {
                                       : renderer->render(scene, render_time);
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                diagnostics_ = renderer->diagnostics();
+                if (job->configuration_generation == configuration_generation_)
+                    diagnostics_ = renderer->diagnostics();
             }
             job->result.set_value({std::move(frame), std::move(warning)});
         } catch (...) {
             if (renderer) {
                 std::lock_guard<std::mutex> lock(mutex_);
-                diagnostics_ = renderer->diagnostics();
+                if (job->configuration_generation == configuration_generation_)
+                    diagnostics_ = renderer->diagnostics();
             }
             job->result.set_exception(std::current_exception());
         }

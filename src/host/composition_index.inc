@@ -16,8 +16,7 @@ std::string new_id();
 ReaProject* project_root(ReaProject* tab) {
     if (!tab) tab=EnumProjects(-1,nullptr,0);
     auto it=editing.find(tab);
-    auto* root=it==editing.end() ? tab : it->second.root;
-    return project_open(root) ? root : nullptr;
+    return live_root(tab,it!=editing.end(),it==editing.end() ? nullptr : it->second.root,project_open);
 }
 struct Definition {
     std::string name;

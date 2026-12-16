@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Unlicense
+#include "composition_graph.hpp"
+#include "edit_policy.hpp"
+#include "edit_state.hpp"
+#include "runtime.hpp"
+#include "reamier/model.hpp"
+#include <iostream>
+#include <stdexcept>
+using namespace reamier;
+using host::CompositionGraph;
+static std::string id(int n) { return n ? std::to_string(n) : ""; }
+static bool accepted(Scene& s) {
+    try { validate_scene(s); return true; }
+    catch (const std::invalid_argument&) { return false; }
+}
+static Clip layer(int n, int parent=0) {
+    Clip c;
+    c.id=c.participant_id=id(n);
+    c.parent=id(parent);
+    c.kind=LayerKind::controller;
+    c.range={0,1};
+    return c;
+}
+int main() {
+    std::string op;
+    int cases=0, errors=0;
+    while (std::cin>>op) {
+        Scene scene;
+        scene.tracks.resize(1);
+        scene.tracks.front().id="track";
+        auto& clips=scene.tracks.front().clips;
+        CompositionGraph graph;
+        auto edge=[&](int i,int j) {
+            graph.link(id(i),id(j));
+            auto c=layer(int(clips.size())+1);
+            c.kind=LayerKind::composition;
+            c.owner=id(i);
+            c.source_id=id(j);
+            clips.push_back(c);
+        };
+        int a=0,b=0,c=0,d=0,v=0,w=0;
+        bool ok=false;
+        if (op=="graph" || op=="empty") {
+            if (op=="empty") edge(1,0);
+            else {
+                std::cin>>a;
+                for (int i=0;i<9;++i) if (a&(1<<i)) edge(i/3+1,i%3+1);
+            }
+            std::cin>>v;
+            ok=graph.valid()==v && accepted(scene)==v;
+        } else if (op=="chain") {
+            std::cin>>a>>v>>w;
+            for (int i=0;i<a;++i) edge(i,i+1);
+            ok=graph.valid()==v && accepted(scene)==v;
+            clips.clear();
+            for (int i=0;i<=a;++i) clips.push_back(layer(i+1,i));
+            ok=ok && accepted(scene)==w;
+        } else if (op=="parents") {
+            std::cin>>a>>b>>c>>d>>v;
+            clips={layer(1,a),layer(2,b),layer(3,c)};
+            clips.back().owner=id(d);
+            ok=accepted(scene)==v;
+        } else if (op=="split") {
+            std::cin>>a>>b>>c>>v>>w;
+            auto item=layer(1);
+            item.range={a,b};
+            item.mapping.timeline_origin=a;
+            item.mapping.source_origin=3;
+            item.mapping.rate=-2;
+            item.effects.push_back(Effect{"original","reamier.opacity"});
+            try {
+                auto pair=split_clip(item,c,{"2","take",{"copy"}});
+                ok=v && pair.left.range==TimeRange{a,c} && pair.right.range==TimeRange{c,b}
+                    && pair.right.mapping.source_time(c)==Time(w)
+                    && pair.left.effects.front().id=="original" && pair.right.effects.front().id=="copy";
+            } catch (const std::invalid_argument&) { ok=!v; }
+        } else if (op=="root") {
+            std::cin>>a>>b>>c>>v;
+            int target=1;
+            for (int i=0;i<a;++i)
+                target=host::live_root(2,true,target,[](int){return true;});
+            ok=host::live_root(a ? 2 : 1,a!=0,target,[&](int n){return n==1 ? b : c;})==v;
+        } else if (op=="ready") {
+            std::cin>>a>>v;
+            host::PreparedProject state;
+            if (a&1) state.error="capture";
+            if (a&2) state.export_error="blocked";
+            state.pending=a&4;
+            ok=state.ready()==v;
+        } else if (op=="window") {
+            long long start=0,end=0;
+            std::cin>>start>>end>>v;
+            try {
+                auto bounds=host::automation_window(start,end,1);
+                ok=v && bounds.first==start && bounds.second==end;
+            } catch (const std::invalid_argument&) { ok=!v; }
+        } else if (op=="adjust") {
+            std::cin>>a>>v;
+            auto adjustment=layer(1);
+            adjustment.kind=LayerKind::adjustment;
+            adjustment.owner=id(a&1);
+            clips.push_back(adjustment);
+            auto& track=scene.tracks.front();
+            track.folder=id((a>>1)&1);
+            ok=(track.folder==id(a>>3) && !scoped_track(track,id((a>>2)&1)).clips.empty())==v;
+        } else if (op=="fx") {
+            std::cin>>a>>v;
+            std::vector<Effect> fx{{"1","reamier.brightness"},{"2","reamier.brightness"}};
+            if (a%2) std::swap(fx[0],fx[1]);
+            ok=true;
+            for (auto& effect : fx) {
+                effect.parameters["gain"]=0;
+                auto evaluated=evaluate_effect(effect,0,[&](auto key,auto,auto){return key=="1" ? a : -1;});
+                ok=ok && evaluated.parameters.at("gain")== (effect.id=="1" ? v : -1);
+            }
+        } else if (op=="history") {
+            std::cin>>a>>v>>w;
+            auto& track=scene.tracks.front();
+            auto original=layer(1);
+            original.take_id="take1";
+            original.source_id="asset";
+            original.kind=LayerKind::media;
+            original.range={0,20};
+            clips.push_back(original);
+            const auto before=host::reconcile_edits(track,{},{});
+            auto edited=track;
+            edited.clips.front().range.end=a;
+            auto right=original;
+            right.range.start=a;
+            right.mapping.timeline_origin=right.mapping.source_origin=a;
+            right.id="2";
+            right.take_id="take2";
+            right.stack_order=1;
+            edited.clips.push_back(right);
+            auto inherited=before.item_state;
+            inherited["2"]=inherited.at("1");
+            auto split=edited;
+            auto after=host::reconcile_edits(split,inherited,before.track_state);
+            auto undone=host::reconcile_edits(track,before.item_state,before.track_state);
+            auto redone=host::reconcile_edits(edited,after.item_state,after.track_state);
+            ok=after.new_split_children.size()==1 && redone.new_split_children.empty()
+                && track.clips[0].range.end==Time(v) && edited.clips[0].range.end==Time(w)
+                && before.item_state==undone.item_state && before.track_state==undone.track_state
+                && after.item_state==redone.item_state && after.track_state==redone.track_state;
+        } else return 2;
+        if (!std::cin) return 2;
+        ++cases;
+        if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
+    }
+    std::cout<<cases<<" cases, "<<errors<<" differences\n";
+    return errors || cases!=2092;
+}
