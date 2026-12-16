@@ -5,6 +5,7 @@ local function clamp(v,a,b) return math.max(a,math.min(v,b)) end
 local function localTime(cursor,start,rate) return (cursor-start)*rate end
 local function projectTime(t,start,rate) return start+t/rate end
 local function defaults(kind,p)
+  if kind=="Time Remap" then return 0 end
   return (kind=="Transform" and p~=2 and p~=3) and 0 or 1
 end
 if ...=="test" then return {defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime} end
@@ -72,15 +73,18 @@ local function loop()
   for i=0,count-1 do
     local _,label=fx("GetFXName",i,"")
     local kind=label:match("ReaMier%s+(%a+)")
-    if kind=="Transform" or kind=="Opacity" or kind=="Brightness" then
+    if take and label:find("ReaMier Time Remap",1,true) then kind="Time Remap" end
+    if kind=="Time Remap" or kind=="Transform" or kind=="Opacity" or kind=="Brightness" then
       found[kind]=true
       local guid=fx("GetFXGUID",i)
       entries[#entries+1]={index=i,key=guid,title=kind}
     end
   end
-  for j,cmd in ipairs({"TRANSFORM","OPACITY","BRIGHTNESS"}) do
-    local width=w/3
-    if row((j-1)*width,50,width,"+ "..cmd) then action("ADD_"..cmd) end
+  local buttons={"TRANSFORM","OPACITY","BRIGHTNESS"}
+  if take then buttons[4]="TIME_REMAP" end
+  for j,cmd in ipairs(buttons) do
+    local width=w/#buttons
+    if row((j-1)*width,50,width,"+ "..(cmd=="TIME_REMAP" and "Remap" or cmd)) then action("ADD_"..cmd) end
   end
   scroll=math.max(0,scroll-gfx.mouse_wheel//120*50) gfx.mouse_wheel=0
   local y=76-scroll
@@ -145,6 +149,7 @@ local function loop()
             end)
           else r.ShowMessageBox("Copy values from the same effect type first","Effect Controls",0) end
         end
+        if pick==2 and e.title=="Time Remap" then return end
         if pick==1 then fx("Show",i,3)
         elseif pick==3 then edit("Remove FX",function() fx("Delete",i) end) return true
         elseif pick==2 or pick==4 or pick==5 then

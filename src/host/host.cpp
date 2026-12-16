@@ -144,7 +144,7 @@ bool is_plugin(const std::string& identifier, const char* plugin) {
 bool parameter_plugin(const std::string& identifier) {
     return is_plugin(identifier, REAMIER_PLUGIN_OPACITY) ||
            is_plugin(identifier, REAMIER_PLUGIN_TRANSFORM) ||
-           is_plugin(identifier, REAMIER_PLUGIN_BRIGHTNESS);
+           is_plugin(identifier, REAMIER_PLUGIN_BRIGHTNESS) || is_plugin(identifier, REAMIER_PLUGIN_TIME_REMAP);
 }
 int find_fx(MediaTrack* track, const char* plugin) {
     for (int i = 0; i < TrackFX_GetCount(track); ++i)
@@ -345,6 +345,10 @@ void convert_item(MediaItem* item, bool video, Rational fps) {
 
 struct ParameterDefinition { const char* key; double minimum; double maximum; };
 std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& service) {
+    if (is_plugin(plugin, REAMIER_PLUGIN_TIME_REMAP)) {
+        service = REAMIER_SERVICE_TIME_REMAP;
+        return {{"source_time", 0, 86400}};
+    }
     if (is_plugin(plugin, REAMIER_PLUGIN_OPACITY)) { service = REAMIER_SERVICE_OPACITY; return {{"value", 0, 1}}; }
     if (is_plugin(plugin, REAMIER_PLUGIN_BRIGHTNESS)) { service = REAMIER_SERVICE_BRIGHTNESS; return {{"gain", 0, 4}}; }
     if (is_plugin(plugin, REAMIER_PLUGIN_TRANSFORM)) {
@@ -1403,7 +1407,7 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
+enum class Command { time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_TOGGLE_AUTO_DISSOLVE", "ReaMier: Toggle automatic dissolves in Root", Command::dissolve_mode},
@@ -1441,6 +1445,7 @@ Action actions[] = {
     {"REAMIER_MARK_SOUND_TRACKS", "ReaMier: Return selected tracks to Sound (restore audio routing)", Command::mark_sound},
     {"REAMIER_REFRESH", "ReaMier: Refresh video", Command::refresh},
     {"REAMIER_PREPARE_RENDER", "ReaMier: Prepare video and open Render", Command::prepare_render},
+    {"REAMIER_ADD_TIME_REMAP", "ReaMier: Add Time Remap to selected video items", Command::time_remap},
     {"REAMIER_ADD_OPACITY", "ReaMier: Add Opacity to selected items or tracks", Command::opacity},
     {"REAMIER_ADD_TRANSFORM", "ReaMier: Add Transform to selected items or tracks", Command::transform},
     {"REAMIER_ADD_BRIGHTNESS", "ReaMier: Add Brightness to selected items or tracks", Command::brightness},
@@ -1775,6 +1780,43 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                     if (auto* take = GetActiveTake(GetSelectedMediaItem(project, i)))
                         set_take_text(take, "P_EXT:ReaMier.video_reference", reference);
             }
+        } else if (action->command == Command::time_remap) {
+            bool handled = false;
+            for (int i=0; i<CountSelectedMediaItems(project); ++i) {
+                auto* item = GetSelectedMediaItem(project,i);
+                auto* take = GetActiveTake(item);
+                if (!take || !video_track(GetMediaItemTrack(item))) continue;
+                const auto layer = take_text(take,layer_key);
+                if (!layer.empty() && read_json(layer).value("kind",std::string{}) != "composition") continue;
+                handled = true;
+                int fx = 0;
+                while (fx < TakeFX_GetCount(take) &&
+                       fx_id(nullptr,take,fx) != REAMIER_PLUGIN_TIME_REMAP) ++fx;
+                if (fx < TakeFX_GetCount(take)) { TakeFX_Show(take,fx,3); continue; }
+                const double origin = GetMediaItemTakeInfo_Value(take,"D_STARTOFFS");
+                const double span = GetMediaItemInfo_Value(item,"D_LENGTH") *
+                                    GetMediaItemTakeInfo_Value(take,"D_PLAYRATE");
+                if (!(origin >= 0 && span > 0 && origin + span <= 86400))
+                    throw std::runtime_error("Time Remap requires a take within 0 to 86400 seconds");
+                fx = TakeFX_AddByName(take,REAMIER_PLUGIN_TIME_REMAP,-1);
+                if (fx < 0) fx = TakeFX_AddByName(take,"JS: ReaMier Time Remap",-1);
+                if (fx < 0) throw std::runtime_error("Install the ReaMier Time Remap JSFX");
+                // Seed a linear take-local ramp. Only edit the new FX envelope.
+                auto* env = TakeFX_GetEnvelope(take,fx,0,true);
+                double low=0, high=0;
+                TakeFX_GetParam(take,fx,0,&low,&high);
+                auto point = [&](double t) {
+                    const double raw = low + (high-low)*((origin+t)/86400.);
+                    const double value = ScaleToEnvelopeMode(GetEnvelopeScalingMode(env),raw);
+                    return InsertEnvelopePoint(env,t,value,0,0,false,nullptr);
+                };
+                if (!env || !(high > low) || !DeleteEnvelopePointRange(env,-1.,span+1.) ||
+                    !point(0) || !point(span) || !Envelope_SortPoints(env)) {
+                    TakeFX_Delete(take,fx);
+                    throw std::runtime_error("Could not initialize Time Remap keys");
+                }
+            }
+            if (!handled) throw std::runtime_error("Select video media or a composition first");
         } else if (action->command == Command::native_chain || action->command == Command::opacity ||
                    action->command == Command::transform || action->command == Command::brightness) {
             const bool show = action->command == Command::native_chain;

@@ -125,6 +125,9 @@
 #define REAPERAPI_WANT_GetSetEnvelopeInfo_String
 #define REAPERAPI_WANT_Envelope_Evaluate
 #define REAPERAPI_WANT_GetEnvelopeScalingMode
+#define REAPERAPI_WANT_ScaleToEnvelopeMode
+#define REAPERAPI_WANT_InsertEnvelopePoint
+#define REAPERAPI_WANT_DeleteEnvelopePointRange
 #define REAPERAPI_WANT_ScaleFromEnvelopeMode
 #define REAPERAPI_WANT_guidToString
 #define REAPERAPI_WANT_projectconfig_var_getoffs
@@ -147,4 +150,3 @@
 #define REAPERAPI_WANT_InsertTrackInProject
 #define REAPERAPI_WANT_SelectProjectInstance
 #include "reaper_plugin_functions.h"
-

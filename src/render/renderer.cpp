@@ -202,6 +202,9 @@ struct SourceError : RenderError {
 
 std::vector<Effect> evaluated(const Scene& scene, const std::vector<Effect>& effects, Time time) {
     auto result = effects;
+    result.erase(std::remove_if(result.begin(),result.end(),[](const Effect& fx) {
+        return fx.service == "reamier.time_remap";
+    }), result.end());
     for (auto& effect : result) effect = evaluate_effect(effect,time,scene.animation);
     return result;
 }
@@ -415,7 +418,7 @@ public:
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
         std::int64_t index = 0;
         if (!asset.is_still_image) {
-            const auto source_time = clip.mapping.source_time(time);
+            const auto source_time = video_source_time(scene, clip, time);
             // Explicit native-compatible leading hold. The normalization
             // origin remains unchanged, so all later frame times stay intact.
             const bool hold_first = asset.hold_first_frame_before_start &&
@@ -430,7 +433,7 @@ public:
             } else if (!hold_first) {
                 if (asset.logical_extent && !asset.logical_extent->contains(source_time))
                     return std::nullopt;
-                const auto local = normalized_source_time(asset, clip.mapping, time);
+                const auto local = source_time - asset.normalization_start;
                 if (local < Rational(0)) return std::nullopt;
                 index = (local * asset.frame_rate).floor();
             }
@@ -443,7 +446,7 @@ public:
         const auto image = decode_clip(scene, clip, time);
         if (!image) return Surface(scene.width, scene.height);
         auto surface = fit_image(*image, scene.width, scene.height, clip.fit);
-        apply_effects(surface, clip.effects);
+        apply_effects(surface, evaluated(scene,clip.effects,time));
         opacity(surface, clip_opacity_at(clip, time));
         return surface;
     }
@@ -517,14 +520,11 @@ public:
             auto track = scoped_track(*it,owner);
             const auto image = [&](const Clip& clip) {
                 if (clip.kind == LayerKind::media) {
-                    auto copy = clip;
-                    copy.effects = evaluated(scene,clip.effects,time);
-                    return clip_image(scene,copy,time);
+                    return clip_image(scene,clip,time);
                 }
                 auto generate = [&]() {
                     if (clip.kind == LayerKind::composition) {
-                        auto offset = clip.mapping.source_time(time);
-                        if (clip.reverse_composition) offset = clip.composition_length - offset - Time(1,1000000000);
+                        auto offset = video_source_time(scene, clip, time);
                         return group(scene,clip.composition_start + offset,clip.source_id,"",depth+1,visits);
                     }
                     Surface fill(scene.width,scene.height);
