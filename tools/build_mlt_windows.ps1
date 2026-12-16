@@ -113,6 +113,23 @@ Set-Content $Factory $Code -Encoding utf8
 $Module = Join-Path $Patched 'src/modules/openfx/CMakeLists.txt'
 $Code = (Get-Content -Raw $Module).Replace('GPL AND TARGET PkgConfig::glib','GPL').Replace('PkgConfig::glib','shell32')
 Set-Content $Module $Code -Encoding utf8
+# Build only the affine transition. The unrelated loudness module pulls
+# BSD sys/cdefs.h into MSVC via the vendored libebur128.
+$Plus = Join-Path $Patched 'src/modules/plus'
+$PlusBuild = Join-Path $Plus 'CMakeLists.txt'
+$Code = Get-Content -Raw $PlusBuild
+$Code = $Code.Substring(0,$Code.IndexOf('if(FFTW3_FOUND)')) + $Code.Substring($Code.IndexOf('set_target_properties(mltplus'))
+$Code = $Code.Replace('file(GLOB YML', 'set_property(TARGET mltplus PROPERTY SOURCES factory.c transition_affine.c)' + [Environment]::NewLine + 'file(GLOB YML')
+Set-Content $PlusBuild $Code -Encoding utf8
+Set-Content (Join-Path $Plus 'factory.c') @'
+#include "mltplus_export.h"
+#include <framework/mlt.h>
+extern mlt_transition transition_affine_init(mlt_profile, mlt_service_type, const char *, char *);
+MLTPLUS_EXPORT MLT_REPOSITORY
+{
+    MLT_REGISTER(mlt_service_transition_type, "affine", transition_affine_init);
+}
+'@ -Encoding utf8
 $Options = @(
     '-S', $Patched, '-B', $MltBuild, '-G', 'Ninja',
     "-DCMAKE_TOOLCHAIN_FILE=$VcpkgSource/scripts/buildsystems/vcpkg.cmake",
