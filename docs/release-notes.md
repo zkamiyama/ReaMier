@@ -1,17 +1,7 @@
-# ReaMier v0.3.0
+# ReaMier v0.4.0
 
-## コンポジションを別タブで編集
+Action Listで `ReaMier: Show Project panel` を実行すると、素材やコンポジションをフォルダとラベルで整理できます。パネルをドッキングするには `Dock` を押してください。Videoトラックにドラッグすると、ドロップした位置に素材やコンポジションを配置できます。
 
-参照アイテムを選択し、`ReaMier: Open composition in editing tab` を実行します。元のVideoトラックに対応する行でアイテムやTake FXを編集し、タブを閉じる前に `Apply composition and return to parent` で反映します。トラックFXやフォルダーは親側で編集します。
+同じコンポジションを複数の場所に配置しても、別タブでの編集後に共有が解除されなくなりました。パネルから配置するときは、循環参照が生じないか事前に確認します。
 
-複製した参照だけを変更したい場合は、先に `Make selected composition unique` を実行してください。入れ子の内容も独立します。
-
-## 親子付けとBake
-
-`Set parent and keep world transform` と `Clear parent and keep world transform` で、編集カーソルの位置で見た目を保ちながら親を変更できます。
-
-`Bake parent transform to frame keys` は親のアニメーションをフレームごとに子へ保存します。キーはReaMierがアイテム内で管理します。位置補正とキーを消す操作は `Reset parent offset and baked keys` です。
-
-## OpenGL合成
-
-Videoフォルダー、調整レイヤー、マスク、Solid、親子付け、入れ子のコンポジションに対応しました。テクスチャのメモリー上限に達した場合はCPUで同じフレームを再描画します。自動試験ではソフトウェアOpenGLとCPUの画素を比較しています。
+子タブでのアイテムやTake FXの編集は最上位のプロジェクト（Root）に自動で反映されます。標準の保存コマンドでRootのRPPにまとめて保存できます。トラックFXやトラックの順番、音声はRootで編集してください。競合で同期が止まった場合は、子タブを閉じずに変更内容を確認してください。
