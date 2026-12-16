@@ -35,6 +35,14 @@ struct PreparedProject {
     std::size_t non_visual_items = 0;
     bool pending = false;
     void isolate_unavailable_media();
+    std::map<std::string,std::string> proxies;
+    std::string video_source(const std::string& clip, const std::string& master, bool preview) const {
+        if (preview) {
+            auto found=proxies.find(clip);
+            if (found!=proxies.end()) return found->second;
+        }
+        return master;
+    }
     bool ready() const { return error.empty() && export_error.empty() && !pending; }
 };
 

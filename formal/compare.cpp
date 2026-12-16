@@ -150,11 +150,29 @@ int main() {
             std::cin>>a>>b>>v;
             SourceMapping mapping; mapping.timeline_origin=a;
             ok=Time(a)+mapping.source_time(b)==Time(v);
+        } else if (op=="transition") {
+            std::cin>>a>>v;
+            Dissolve transition; transition.enabled=a&2; transition.automatic=a&1;
+            ok=host::transition_enabled(transition.automatic,transition.enabled,a&4)==v;
+        } else if (op=="proxy") {
+            std::cin>>a>>v;
+            host::PreparedProject state;
+            if (a&2) state.proxies["clip"]="2";
+            ok=state.video_source("clip","1",a&1)==id(v);
+        } else if (op=="blend") {
+            std::cin>>a>>v;
+            clips={layer(1),layer(2)};
+            clips[0].range={0,2}; clips[1].range={1,3};
+            clips[0].owner=id(a&1); clips[1].owner=id((a>>1)&1);
+            if (a&4) clips[0].kind=LayerKind::solid;
+            clips[1].kind=(a&8) ? LayerKind::solid : LayerKind::adjustment;
+            reconcile_automatic_dissolves(scene.tracks.front());
+            ok=int(scene.tracks.front().dissolves.size())==v;
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2301;
+    return errors || cases!=2329;
 }

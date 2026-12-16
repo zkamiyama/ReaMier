@@ -57,3 +57,9 @@ def main : IO Unit := do
       let origin := (a : Int)-4
       let t := (b : Int)-4
       IO.println s!"wrap {origin} {t} {wrapTime origin t}"
+  for flags in [:8] do
+    IO.println s!"transition {flags} {bit (transition (flags.testBit 0) (flags.testBit 1) (flags.testBit 2))}"
+  for flags in [:4] do
+    IO.println s!"proxy {flags} {videoSource 1 2 (flags.testBit 0) (flags.testBit 1)}"
+  for flags in [:16] do
+    IO.println s!"blend {flags} {bit (canBlend (flags%2) (flags/2%2) (flags.testBit 2) (flags.testBit 3))}"

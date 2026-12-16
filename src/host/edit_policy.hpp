@@ -7,6 +7,10 @@
 #include <string>
 
 namespace reamier::host {
+inline bool transition_enabled(bool automatic, bool enabled, bool allow_auto) {
+    return enabled && (!automatic || allow_auto);
+}
+
 inline bool cache_hit(const std::string& saved, const std::string& current) {
     // Automation Items have no stable signature and always bypass this cache.
     return !current.empty() && saved == current;

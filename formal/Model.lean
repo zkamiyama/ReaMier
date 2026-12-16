@@ -268,3 +268,25 @@ def linkedMove (v a d : Int) := (v+d,a+d)
 theorem av_sync (v a d : Int) :
     (linkedMove v a d).1 - (linkedMove v a d).2 = v-a := by simp [linkedMove]; omega
 end ReaMier
+
+namespace ReaMier
+def transition (automatic enabled allowAuto : Bool) := enabled && (!automatic || allowAuto)
+theorem manual_transition (enabled allowAuto : Bool) :
+    transition false enabled allowAuto = enabled := by simp [transition]
+theorem disable_auto (enabled : Bool) : transition true enabled false = false := by simp [transition]
+end ReaMier
+
+namespace ReaMier
+def videoSource (master proxy : Nat) (preview ready : Bool) :=
+  if preview && ready then proxy else master
+theorem master_export (master proxy : Nat) (ready : Bool) :
+    videoSource master proxy false ready = master := rfl
+theorem proxy_fallback (master proxy : Nat) (preview : Bool) :
+    videoSource master proxy preview false = master := by simp [videoSource]
+end ReaMier
+
+namespace ReaMier
+def canBlend (a b : Nat) (left right : Bool) := a == b && left && right
+theorem separate_comps (a b : Nat) (left right : Bool) (h : a ≠ b) :
+    canBlend a b left right = false := by simp [canBlend,h]
+end ReaMier

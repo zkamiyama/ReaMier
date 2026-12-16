@@ -143,6 +143,10 @@ void RenderWorker::run() {
             const auto& prepared = *job->project;
             if (!prepared.error.empty()) throw std::runtime_error(prepared.error);
             Scene scene = prepared.scene;
+            if (job->preview && !prepared.proxies.empty())
+                for (auto& track : scene.tracks) for (auto& clip : track.clips)
+                    if (clip.kind==LayerKind::media)
+                        clip.source_id=prepared.video_source(clip.id,clip.source_id,job->preview);
             const auto fps = scene.frame_rate.to_double();
             const double grid = job->time * fps;
             if (std::abs(grid) > 1e12)

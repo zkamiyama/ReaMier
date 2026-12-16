@@ -4,7 +4,11 @@ local r=reaper
 local function clamp(v,a,b) return math.max(a,math.min(v,b)) end
 local function localTime(cursor,start,rate) return (cursor-start)*rate end
 local function projectTime(t,start,rate) return start+t/rate end
-if ...=="test" then return {clamp=clamp,localTime=localTime,projectTime=projectTime} end
+local function defaults(kind,p)
+  return (kind=="Transform" and p~=2 and p~=3) and 0 or 1
+end
+if ...=="test" then return {defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime} end
+local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
 local section="ReaMier.Controls"
 gfx.init("ReaMier Effect Controls",490,520,tonumber(r.GetExtState(section,"dock")) or 0)
@@ -64,11 +68,12 @@ local function loop()
   local rate=take and r.GetMediaItemTakeInfo_Value(take,"D_PLAYRATE") or 1
   local pos=localTime(r.GetCursorPosition(),start,rate)
   local count=fx("GetCount")
-  local entries={}
+  local entries,found={},{}
   for i=0,count-1 do
     local _,label=fx("GetFXName",i,"")
     local kind=label:match("ReaMier%s+(%a+)")
     if kind=="Transform" or kind=="Opacity" or kind=="Brightness" then
+      found[kind]=true
       local guid=fx("GetFXGUID",i)
       entries[#entries+1]={index=i,key=guid,title=kind}
     end
@@ -79,15 +84,67 @@ local function loop()
   end
   scroll=math.max(0,scroll-gfx.mouse_wheel//120*50) gfx.mouse_wheel=0
   local y=76-scroll
+  -- Unchanged defaults are virtual. Merely selecting a clip must not dirty the RPP.
+  local fields={Transform={"Position X","Position Y","Scale X","Scale Y","Rotation"},Opacity={"Opacity"}}
+  for _,kind in ipairs({"Transform","Opacity"}) do
+    if not found[kind] then
+      if y>=76 then row(0,y,w,kind.."   /   Default",true) end
+      y=y+25
+      for n,label in ipairs(fields[kind]) do
+        if (kind.." "..label):lower():find(filter,1,true) then
+          if y>=76 and y<h then
+            row(12,y,w-120,label)
+            local initial=defaults(kind,n-1)
+            if row(w-108,y,108,tostring(initial),true) then
+              local ok,value=r.GetUserInputs(label,1,"Value",tostring(initial))
+              if ok and tonumber(value) and tonumber(value)~=initial then
+                edit("Set "..label,function()
+                  local plugin="JS: ReaMier "..kind
+                  local i
+                  if take then i=fx("AddByName",plugin,-1)
+                  else i=fx("AddByName",plugin,false,-1) end
+                  assert(i>=0,"Install ReaMier "..kind)
+                  local _,lo,hi=fx("GetParam",i,n-1)
+                  fx("SetParam",i,n-1,clamp(tonumber(value),lo,hi))
+                  fx("EndParamEdit",i,n-1)
+                end)
+              end
+            end
+          end
+          y=y+25
+        end
+      end
+    end
+  end
   local function draw(e)
     local i=e.index
     local enabled=fx("GetEnabled",i)
     if y>=76 then
-      if row(0,y,w-130,(folded[e.key] and "+  " or "-  ")..e.title,true) then folded[e.key]=not folded[e.key] end
+      if row(0,y,28,"::",true) then drag={target=target,key=e.key,y=gfx.mouse_y} end
+      if drag and not down and gfx.mouse_y>=y and gfx.mouse_y<y+24 and drag.target==target then
+        for _,other in ipairs(entries) do
+          if other.key==drag.key and other.index~=i then
+            edit("Move FX",function() fx(take and "CopyToTake" or "CopyToTrack",other.index,target,i,true) end)
+            drag=nil
+            return true
+          end
+        end
+      end
+      if row(28,y,w-158,(folded[e.key] and "+  " or "-  ")..e.title,true) then folded[e.key]=not folded[e.key] end
       if row(w-130,y,58,enabled and "On" or "Off") then edit("Toggle FX",function() fx("SetEnabled",i,not enabled) end) end
       if row(w-72,y,72,"Options") then
         gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-        local pick=gfx.showmenu("Open|Duplicate|Remove|Move up|Move down")
+        local pick=gfx.showmenu("Open|Duplicate|Remove|Move up|Move down|Copy values|Paste values")
+        if pick==6 then
+          clipboard={kind=e.title}
+          for n=1,e.title=="Transform" and 5 or 1 do clipboard[n]=fx("GetParam",i,n-1) end
+        elseif pick==7 then
+          if clipboard and clipboard.kind==e.title then
+            edit("Paste values",function()
+              for n,val in ipairs(clipboard) do fx("SetParam",i,n-1,val) fx("EndParamEdit",i,n-1) end
+            end)
+          else r.ShowMessageBox("Copy values from the same effect type first","Effect Controls",0) end
+        end
         if pick==1 then fx("Show",i,3)
         elseif pick==3 then edit("Remove FX",function() fx("Delete",i) end) return true
         elseif pick==2 or pick==4 or pick==5 then
@@ -122,7 +179,7 @@ local function loop()
           row(12,y,w-254,label)
           local reset=row(w-242,y,44,"Reset")
           if reset or row(w-198,y,86,("%.5g"):format(value),true) then
-            local ok,v=true,(e.title=="Transform" and p~=2 and p~=3) and 0 or 1
+            local ok,v=true,defaults(e.title,p)
             if not reset then ok,v=r.GetUserInputs(label,1,"Value",tostring(value)) end
             if ok and tonumber(v) then edit("Set "..label,function()
               fx("SetParam",i,p,clamp(tonumber(v),lo,hi)) fx("EndParamEdit",i,p)
@@ -156,6 +213,7 @@ local function loop()
     end
   end
   for _,e in ipairs(entries) do if draw(e) then break end end
+  if not down then drag=nil end
   scroll=math.min(scroll,math.max(0,y+scroll-h+24))
   gfx.update() r.defer(loop)
 end
