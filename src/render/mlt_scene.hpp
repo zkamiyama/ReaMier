@@ -4,6 +4,7 @@
 extern "C" {
 #include <framework/mlt_tractor.h>
 #include <framework/mlt_filter.h>
+#include <framework/mlt_transition.h>
 #include <framework/mlt_frame.h>
 #include <framework/mlt_profile.h>
 }
@@ -14,6 +15,41 @@ extern "C" {
 #include <stdexcept>
 
 namespace reamier::detail {
+// A and B carry either CPU float buffers or GL texture handles. The MLT
+// transition mutates A in place; the graph never owns the backing storage.
+template<class Buffer, class Blend>
+void transition(Buffer& a, Buffer& b, float amount, Blend blend) {
+    struct Context {
+        Blend& kernel;
+        std::exception_ptr failure;
+        static mlt_frame process(mlt_transition service, mlt_frame left, mlt_frame right) noexcept {
+            auto& context=*static_cast<Context*>(service->child);
+            auto payload=[](mlt_frame f) {
+                return static_cast<Buffer*>(mlt_properties_get_data(MLT_FRAME_PROPERTIES(f),"reamier.surface",nullptr));
+            };
+            try {
+                auto* dst=payload(left);
+                auto* src=payload(right);
+                if (!dst || !src) throw std::runtime_error("Missing MLT transition input");
+                const auto progress=mlt_properties_get_double(MLT_TRANSITION_PROPERTIES(service),"progress");
+                context.kernel(*dst,*src,static_cast<float>(progress));
+            } catch (...) { context.failure=std::current_exception(); }
+            return left;
+        }
+    } context{blend,{}};
+    using FramePtr=std::unique_ptr<mlt_frame_s,decltype(&mlt_frame_close)>;
+    FramePtr left(mlt_frame_init(nullptr),mlt_frame_close),right(mlt_frame_init(nullptr),mlt_frame_close);
+    std::unique_ptr<mlt_transition_s,decltype(&mlt_transition_close)> service(mlt_transition_new(),mlt_transition_close);
+    if (!service || !left || !right) throw std::bad_alloc();
+    service->process=Context::process;
+    service->child=&context;
+    mlt_properties_set_double(MLT_TRANSITION_PROPERTIES(service.get()),"progress",amount);
+    mlt_properties_set_data(MLT_FRAME_PROPERTIES(left.get()),"reamier.surface",&a,0,nullptr,nullptr);
+    mlt_properties_set_data(MLT_FRAME_PROPERTIES(right.get()),"reamier.surface",&b,0,nullptr,nullptr);
+    mlt_transition_process(service.get(),left.get(),right.get());
+    if (context.failure) std::rethrow_exception(context.failure);
+}
+
 // A pull represents one exact project instant. The tractor works at position
 // zero so different instances can request independent fractional child times.
 // Frame payloads are the caller's float surfaces or GL texture slots. Keeping

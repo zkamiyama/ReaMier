@@ -530,8 +530,10 @@ public:
                     auto incoming = image(*layer.incoming);
                     apply_effects(incoming,inherited(scene,*layer.incoming,time));
                     const float progress = static_cast<float>(layer.dissolve->progress(time));
-                    for (std::size_t i = 0; i < foreground.pixels.size(); ++i)
-                        foreground.pixels[i] = mix(foreground.pixels[i],incoming.pixels[i],progress);
+                    detail::transition(foreground,incoming,progress,[](Surface& a,Surface& b,float amount) {
+                        for (std::size_t i=0; i<a.pixels.size(); ++i)
+                            a.pixels[i]=mix(a.pixels[i],b.pixels[i],amount);
+                    });
                 }
                 if (!local) local.emplace(std::move(foreground));
                 else composite(*local,foreground);
@@ -541,11 +543,59 @@ public:
         return output;
     }
 
+    // MLT owns the image request. The returned storage belongs to the
+    // request until the MLT frame is released, then moves into the host.
+    struct OutputRequest {
+        Impl& renderer;
+        const Scene& scene;
+        Time time;
+        std::size_t pixels;
+        Frame output;
+        std::exception_ptr failure;
+
+        static int image(mlt_frame frame, uint8_t** bytes, mlt_image_format* format,
+                         int* width, int* height, int) noexcept {
+            auto* request=static_cast<OutputRequest*>(mlt_frame_pop_service(frame));
+            if (!request) return 1;
+            try {
+                request->output=request->renderer.compose_frame(request->scene,request->time,request->pixels);
+                auto& result=request->output;
+                *format=mlt_image_rgba;
+                *width=result.width;
+                *height=result.height;
+                *bytes=result.rgba.data();
+                mlt_frame_set_image(frame,*bytes,static_cast<int>(result.rgba.size()),nullptr);
+                return 0;
+            } catch (...) {
+                request->failure=std::current_exception();
+                return 1;
+            }
+        }
+    };
+
     Frame render(const Scene& scene, Time time) {
         std::lock_guard<std::mutex> guard(mlt_mutex);
         const auto canvas_pixels = checked_canvas_pixels(scene.width, scene.height);
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
+        OutputRequest request{*this,scene,time,canvas_pixels,{},{}};
+        FrameGuard guard;
+        guard.frame=mlt_frame_init(nullptr);
+        if (!guard.frame) throw std::bad_alloc();
+        mlt_frame_push_service(guard.frame,&request);
+        mlt_frame_push_get_image(guard.frame,OutputRequest::image);
+        auto format=mlt_image_rgba;
+        int width=scene.width, height=scene.height;
+        uint8_t* bytes=nullptr;
+        const auto error=mlt_frame_get_image(guard.frame,&bytes,&format,&width,&height,0);
+        if (request.failure) std::rethrow_exception(request.failure);
+        if (error || !bytes || format!=mlt_image_rgba || width!=scene.width || height!=scene.height ||
+            bytes!=request.output.rgba.data() || request.output.rgba.size()!=canvas_pixels*4)
+            throw RenderError(RenderErrorCode::invalid_scene,"Invalid MLT composition output");
+        return std::move(request.output);
+    }
+
+    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels) {
         if (options.backend != RenderBackend::cpu && !gpu_disabled) {
 #if defined(REAMIER_BUILD_GPU)
             try {

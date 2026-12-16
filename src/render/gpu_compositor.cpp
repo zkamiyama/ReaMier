@@ -425,8 +425,11 @@ public:
                 image(c,2);
                 if (layer.outgoing && layer.incoming && layer.dissolve) {
                     image(*layer.incoming,3);
-                    pass(4,first,second,scratch,static_cast<float>(layer.dissolve->progress(time)));
-                    std::swap(first,scratch);
+                    transition(first,second,static_cast<float>(layer.dissolve->progress(time)),
+                               [&](GLuint& a,GLuint& b,float amount) {
+                        pass(4,a,b,scratch,amount);
+                        std::swap(a,scratch);
+                    });
                 }
                 pass(6,first,track,scratch);
                 std::swap(track,scratch);
