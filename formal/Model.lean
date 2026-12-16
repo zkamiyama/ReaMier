@@ -377,3 +377,23 @@ theorem midpoint_frame (n : Nat) : midpointTick n / 2 = n := by
   unfold midpointTick
   omega
 end ReaMier
+
+namespace ReaMier
+-- A coordinate-preserving adapter retains the two rows of the inverse map.
+def mapPoint (a b tx c d ty x y : Int) := (a*x+b*y+tx,c*x+d*y+ty)
+
+theorem affine_identity (x y : Int) : mapPoint 1 0 0 0 1 0 x y = (x,y) := by
+  simp [mapPoint]
+
+theorem affine_translation (x y tx ty : Int) :
+    mapPoint 1 0 tx 0 1 ty x y = (x+tx,y+ty) := by
+  simp [mapPoint]
+
+-- A mask is a weight on the effect, independent of original coverage.
+def maskWeight (opacity mask : Nat) := opacity * mask
+theorem mask_zero (opacity : Nat) : maskWeight opacity 0 = 0 := by simp [maskWeight]
+theorem mask_bounded (opacity mask limit : Nat) (h : mask ≤ limit) :
+    maskWeight opacity mask ≤ opacity * limit := by
+  unfold maskWeight
+  exact Nat.mul_le_mul_left opacity h
+end ReaMier

@@ -89,3 +89,12 @@ def main : IO Unit := do
   for n in [0,1,2,29,30,999,1000000,2147483646] do
     for fps in [24,25,30,60,240] do
       IO.println s!"mid {n} {fps} {midpointTick n / 2}"
+  for x in [0,1,17] do
+    for y in [0,1,19] do
+      for tx in [-9,0,7] do
+        for ty in [-8,0,6] do
+          let (u,v) := mapPoint 1 0 tx 0 1 ty x y
+          IO.println s!"point {x} {y} {tx} {ty} {u} {v}"
+  for o in [0,1,128,255] do
+    for m in [0,1,128,255] do
+      IO.println s!"mask {o} {m} {maskWeight o m}"

@@ -105,6 +105,12 @@ struct MediaAsset {
 Time normalized_source_time(const MediaAsset& asset, const SourceMapping& mapping, Time time);
 
 using Affine = std::array<double,6>;
+inline std::array<double,2> map_affine_point(const Affine& m,double x,double y) {
+    return {m[0]*x+m[1]*y+m[2],m[3]*x+m[4]*y+m[5]};
+}
+template<class T,class U> constexpr auto mask_weight(T opacity,U coverage) {
+    return opacity*coverage;
+}
 inline constexpr Affine identity_affine{1,0,0,0,1,0};
 
 struct Effect {

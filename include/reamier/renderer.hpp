@@ -110,6 +110,9 @@ public:
     Renderer(Renderer&&) = delete;
     Renderer& operator=(Renderer&&) = delete;
 
+    // Premultiplied CPU RGBA, encoded RGB. Media decoding remains 8-bit.
+    struct FloatFrame { int width,height; std::vector<float> rgba; };
+    FloatFrame render_float(const Scene&,Time);
     Frame render(const Scene& scene, Time absolute_project_time);
     // A preview may omit unavailable sources. The supplied scene is a private
     // per-frame copy. Export and callers of render() remain strict.

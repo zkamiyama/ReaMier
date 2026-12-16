@@ -41,7 +41,14 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="mid") {
+        if (op=="point") {
+            std::cin>>a>>b>>c>>d>>v>>w;
+            const auto p=map_affine_point({1,0,double(c),0,1,double(d)},a,b);
+            ok=p[0]==v && p[1]==w;
+        } else if (op=="mask") {
+            std::cin>>a>>b>>v;
+            ok=mask_weight(a,b)==v;
+        } else if (op=="mid") {
             std::cin>>a>>b>>v;
             ok=std::floor(frame_center_seconds(a,b)*b)==v;
         } else if (op=="reuse" || op=="plugin") {
@@ -210,6 +217,6 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2662;
+    return errors || cases!=2759;
 }
 

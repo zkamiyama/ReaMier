@@ -295,12 +295,24 @@ public:
         int w,h;
         uint8_t* bytes=nullptr;
         mlt_image_format format;
-        Image(const Surface& surface,const Scene& scene,Time time,mlt_image_format fmt,mlt_service service,mlt_playlist cut=nullptr)
-            :data(surface.pixels.size()*4),w(scene.width),h(scene.height),format(fmt) {
+        Image(const Surface& surface,const Scene& scene,Time time,mlt_image_format fmt,mlt_service service,mlt_playlist cut=nullptr,int plane=0)
+            :w(scene.width+((plane==1 || plane==2)?2:0)),h(scene.height+((plane==1 || plane==2)?2:0)),format(fmt) {
+            data.resize(size_t(w)*h*4);
 
             auto q=[](float f){return static_cast<Channel>(std::clamp(f,0.f,1.f)*std::numeric_limits<Channel>::max()+.5f);};
             auto dst=data.data();
-            for (auto p:surface.pixels) {
+            if (plane) {
+                // Opaque black border supplies transparent samples beyond the canvas.
+                for(size_t i=3;i<data.size();i+=4) data[i]=q(1);
+                if (plane>0) for(int y=0;y<surface.height;++y) {
+                    auto row=data.data()+4*(plane>=3?y*w:(y+1)*w+1);
+                    for(int x=0;x<surface.width;++x,row+=4) {
+                        auto p=surface.pixels[y*surface.width+x];
+                        row[0]=q((plane==2 || plane==4)?p.a:p.r);
+                        row[1]=q(p.g); row[2]=q(p.b);
+                    }
+                }
+            } else for (auto p:surface.pixels) {
                 float inv=p.a>0 ? 1.f/p.a : 0.f;
                 *dst++=q(p.r*inv); *dst++=q(p.g*inv); *dst++=q(p.b*inv); *dst++=q(p.a);
             }
@@ -314,6 +326,9 @@ public:
             if (!frame) throw std::bad_alloc();
             auto fp=MLT_FRAME_PROPERTIES(frame);
 
+            mlt_frame_set_aspect_ratio(frame,1);
+            mlt_properties_set_int(fp,"meta.media.width",w);
+            mlt_properties_set_int(fp,"meta.media.height",h);
             mlt_properties_set_int(fp,"width",w);
             mlt_properties_set_int(fp,"height",h);
             mlt_properties_set_int(fp,"format",format);
@@ -323,7 +338,7 @@ public:
             if (mlt_frame_set_image(frame,bytes,static_cast<int>(data.size()*sizeof(Channel)),nullptr))
                 throw std::bad_alloc();
         }
-        void read(Surface& surface,const Surface* incoming=nullptr,float weight=0) {
+        void read(Surface& surface,int plane=0) {
             constexpr float max_channel=std::numeric_limits<Channel>::max();
             auto requested=format;
             if (mlt_frame_get_image(frame,&bytes,&requested,&w,&h,1) || !bytes || requested!=format ||
@@ -331,14 +346,10 @@ public:
                 throw RenderError(RenderErrorCode::unsupported_effect,"MLT image processing failed");
             auto src=reinterpret_cast<const Channel*>(bytes);
             for (auto& p:surface.pixels) {
-                // luma quantizes both straight RGB and alpha. When coverage
-                // is partial, preserve the premultiplied result before it is
-                // composited over another layer (including sub-LSB ties).
-                const auto* other=incoming ? &incoming->pixels[static_cast<std::size_t>(&p-surface.pixels.data())] : nullptr;
-                if (other && (p.a!=1.f || other->a!=1.f)) {
-                    p=mix(p,*other,weight);
-                } else {
+                if (plane==2 || plane==4) p.a=src[0]/max_channel;
+                else {
                     const float a=src[3]/max_channel;
+                    if(plane==3) { p.r=src[0]/max_channel; p.g=src[1]/max_channel; p.b=src[2]/max_channel; src+=4; continue; }
                     p={src[0]/max_channel*a,src[1]/max_channel*a,src[2]/max_channel*a,a};
                 }
                 src+=4;
@@ -348,6 +359,38 @@ public:
 #if LIBMLT_VERSION_MINOR >= 42
     std::unique_ptr<mlt_profile_s,decltype(&mlt_profile_close)> luma_profile{nullptr,mlt_profile_close};
     std::unique_ptr<mlt_transition_s,decltype(&mlt_transition_close)> luma{nullptr,mlt_transition_close};
+    std::unique_ptr<mlt_transition_s,decltype(&mlt_transition_close)> affine_service{nullptr,mlt_transition_close};
+    void affine_pass(Surface& dst,const Surface& src,const Scene& scene,Time time,
+                     const Affine& m,int plane) {
+        if (!luma_profile) luma_profile.reset(mlt_profile_init(nullptr));
+        if (!luma_profile) throw std::bad_alloc();
+        auto profile=luma_profile.get();
+        profile->width=profile->display_aspect_num=scene.width;
+        profile->height=profile->display_aspect_den=scene.height;
+        profile->sample_aspect_num=profile->sample_aspect_den=1;
+        profile->progressive=1;
+        if (!affine_service) affine_service.reset(mlt_factory_transition(profile,"affine",nullptr));
+        if (!affine_service) throw RenderError(RenderErrorCode::unsupported_effect,"Missing MLT plus affine");
+        auto service=MLT_TRANSITION_SERVICE(affine_service.get());
+        Image<uint16_t> right(src,scene,time,mlt_image_rgba64,service,nullptr,plane);
+        Image<uint16_t> left(dst,scene,time,mlt_image_rgba64,service,nullptr,plane ? -1 : 0);
+        auto props=MLT_TRANSITION_PROPERTIES(affine_service.get());
+        mlt_properties_set_int(props,"distort",1);
+        // MLT multiplies by transposed rotation/shear matrices, then scales.
+        const double sx=std::hypot(m[0],m[3]), c=m[0]/sx, s=m[3]/sx;
+        const double sy=c*m[4]-s*m[1], degrees=180/std::acos(-1.);
+        mlt_properties_set_double(props,"fix_rotate_x",-std::atan2(s,c)*degrees);
+        mlt_properties_set_double(props,"fix_shear_y",std::atan((c*m[1]+s*m[4])/sy)*degrees);
+        mlt_properties_set_double(props,"scale_x",sx*scene.width/right.w);
+        mlt_properties_set_double(props,"scale_y",sy*scene.height/right.h);
+        const auto origin=map_affine_point(m,.5,.5);
+        mlt_properties_set_double(props,"ox",origin[0]-.5);
+        mlt_properties_set_double(props,"oy",origin[1]-.5);
+        mlt_properties_set(MLT_FRAME_PROPERTIES(left.frame),"consumer.rescale",plane?"bilinear":"nearest");
+        if (mlt_transition_process(affine_service.get(),left.frame,right.frame)!=left.frame)
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid affine frame");
+        left.read(dst,plane);
+    }
     void dissolve(Surface& a,Surface& b,const Scene& scene,Time time,float amount) {
         if (!luma_profile) luma_profile.reset(mlt_profile_init(nullptr));
         if (!luma_profile) throw std::bad_alloc();
@@ -361,11 +404,17 @@ public:
         mlt_properties_set_int(props,"alpha_over",1);
         mlt_properties_set_double(props,"fixed",amount);
         auto service=MLT_TRANSITION_SERVICE(luma.get());
-        Image<uint16_t> right(b,scene,time,mlt_image_rgba64,service);
-        Image<uint16_t> left(a,scene,time,mlt_image_rgba64,service);
-        if (mlt_transition_process(luma.get(),left.frame,right.frame)!=left.frame)
-            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid dissolve frame");
-        left.read(a,&b,amount);
+        // Carry alpha as an opaque color plane to interpolate premultiplied
+        // components with the same MLT kernel, including transparent inputs.
+        auto pass=[&](int plane) {
+            Image<uint16_t> right(b,scene,time,mlt_image_rgba64,service,nullptr,plane);
+            Image<uint16_t> left(a,scene,time,mlt_image_rgba64,service,nullptr,plane);
+            if (mlt_transition_process(luma.get(),left.frame,right.frame)!=left.frame)
+                throw RenderError(RenderErrorCode::unsupported_effect,"Invalid dissolve frame");
+            left.read(a,plane);
+        };
+        pass(4);
+        pass(3);
     }
 #endif
     template<class Channel>
@@ -400,12 +449,14 @@ public:
         for (const auto& effect : effects) {
             if (!effect.enabled) continue;
             if (effect.service.rfind("openfx.",0)==0) {
+                if (floating) throw RenderError(RenderErrorCode::unsupported_effect,"OpenFX adapter requires RGBA8");
                 native<uint8_t>(surface,scene,time,effect,effect.service,mlt_image_rgba);
             } else if (effect.service == "reamier.opacity") {
                 check_parameters(effect, {"value"});
                 const auto value=parameter(effect,"value",1,0,1);
 #if LIBMLT_VERSION_MINOR >= 42
-                if (value!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,1,value,adjustment);
+                if (floating) opacity(surface,value);
+                else if (value!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,1,value,adjustment);
 #else
                 opacity(surface,value);
 #endif
@@ -413,9 +464,11 @@ public:
                 check_parameters(effect, {"gain"});
                 const auto gain = static_cast<float>(parameter(effect, "gain", 1, 0, 4));
 #if LIBMLT_VERSION_MINOR >= 42
-                if (gain!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,gain,1,adjustment);
+                if (floating) { for(auto& p:surface.pixels) { p.r*=gain; p.g*=gain; p.b*=gain; } }
+                else if (gain!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,gain,1,adjustment);
 #else
                 for (auto& p : surface.pixels) {
+                    if (floating) { p.r*=gain; p.g*=gain; p.b*=gain; continue; }
                     p.r = std::min(p.r * gain, p.a); p.g = std::min(p.g * gain, p.a); p.b = std::min(p.b * gain, p.a);
                 }
 #endif
@@ -431,6 +484,17 @@ public:
                 const auto matrix = effect.service == "reamier.parent" ? effect.affine :
                     Affine{cosine/sx,sine/sx,0,-sine/sy,cosine/sy,0};
                 Surface transformed(surface.width, surface.height);
+#if LIBMLT_VERSION_MINOR >= 42
+                if (!floating) {
+                    auto m=matrix;
+                    const auto shift=map_affine_point(m,-tx,-ty);
+                    m[2]=shift[0]; m[5]=shift[1];
+                    affine_pass(transformed,surface,scene,time,m,1);
+                    affine_pass(transformed,surface,scene,time,m,2);
+                    surface=std::move(transformed);
+                    continue;
+                }
+#endif
                 const auto fetch = [&](int x, int y) {
                     return x >= 0 && y >= 0 && x < surface.width && y < surface.height
                         ? surface.pixels[static_cast<std::size_t>(y) * surface.width + x] : Pixel{};
@@ -439,8 +503,9 @@ public:
                     for (int x = 0; x < surface.width; ++x) {
                         const double dx = x + 0.5 - surface.width * 0.5 - tx;
                         const double dy = y + 0.5 - surface.height * 0.5 - ty;
-                        const double ix = matrix[0]*dx + matrix[1]*dy + matrix[2] + surface.width * 0.5 - 0.5;
-                        const double iy = matrix[3]*dx + matrix[4]*dy + matrix[5] + surface.height * 0.5 - 0.5;
+                        const auto point=map_affine_point(matrix,dx,dy);
+                        const double ix = point[0] + surface.width * 0.5 - 0.5;
+                        const double iy = point[1] + surface.height * 0.5 - 0.5;
                         if (ix < -1 || iy < -1 || ix > surface.width || iy > surface.height) continue;
                         transformed.pixels[static_cast<std::size_t>(y) * surface.width + x] = bilinear(ix, iy, fetch);
                     }
@@ -650,7 +715,17 @@ public:
         return surface;
     }
 
-    static void composite(Surface& result, const Surface& foreground) {
+    void composite(Surface& result, const Surface& foreground,[[maybe_unused]] const Scene& scene,[[maybe_unused]] Time time) {
+#if LIBMLT_VERSION_MINOR >= 42
+        if (!floating) {
+            if (std::all_of(result.pixels.begin(),result.pixels.end(),[](Pixel p){return p.a==0;})) {
+                result.pixels=foreground.pixels;
+                return;
+            }
+            affine_pass(result,foreground,scene,time,{1,0,0,0,1,0},0);
+            return;
+        }
+#endif
         for (std::size_t i = 0; i < result.pixels.size(); ++i)
             result.pixels[i] = over(foreground.pixels[i],result.pixels[i]);
     }
@@ -674,7 +749,7 @@ public:
             apply_effects(scene,time,*mask,mask_fx);
         }
         for (std::size_t i = 0; i < output.pixels.size(); ++i)
-            output.pixels[i] = mix(output.pixels[i],filtered.pixels[i],weight * (mask ? mask->pixels[i].a : 1));
+            output.pixels[i] = mix(output.pixels[i],filtered.pixels[i],mask_weight(weight,mask ? mask->pixels[i].a : 1));
     }
 
     Surface group(const Scene& scene, Time time, const std::string& owner,
@@ -712,7 +787,7 @@ public:
                 if (!local) return;
                 apply_effects(scene,time,*local,evaluated(scene,it->effects,time));
                 opacity(*local,it->opacity);
-                composite(output,*local);
+                composite(output,*local,scene,time);
                 local.reset();
             };
             node.draw=[&,image,flush](const Layer& layer) {
@@ -729,16 +804,16 @@ public:
                     apply_effects(scene,time,incoming,inherited(scene,*layer.incoming,time));
                     const float progress = static_cast<float>(layer.dissolve->progress(time));
 #if LIBMLT_VERSION_MINOR >= 42
-                    dissolve(foreground,incoming,scene,time,progress);
-#else
+                    if (!floating) dissolve(foreground,incoming,scene,time,progress);
+                    else
+#endif
                     detail::transition(foreground,incoming,progress,[](Surface& a,Surface& b,float amount) {
                         for (std::size_t i=0; i<a.pixels.size(); ++i)
                             a.pixels[i]=mix(a.pixels[i],b.pixels[i],amount);
                     });
-#endif
                 }
                 if (!local) local.emplace(std::move(foreground));
-                else composite(*local,foreground);
+                else composite(*local,foreground,scene,time);
             };
             node.finish=flush;
         });
@@ -775,6 +850,24 @@ public:
         }
     };
 
+    bool floating=false;
+    Renderer::FloatFrame render_float(const Scene& scene,Time time) {
+        std::lock_guard<std::mutex> guard(mlt_mutex);
+        const auto count=checked_canvas_pixels(scene.width,scene.height);
+        validate_scene(scene);
+        struct Reset { bool& flag; ~Reset(){flag=false;} } reset{floating};
+        floating=true;
+        graphs.begin_frame(scene);
+        int visits=0;
+        auto output=group(scene,time,"","",0,visits);
+        Renderer::FloatFrame result{scene.width,scene.height,{}};
+        result.rgba.reserve(count*4);
+        for (auto p:output.pixels) result.rgba.insert(result.rgba.end(),{p.r,p.g,p.b,p.a});
+        diagnostic.active_backend="cpu";
+        diagnostic.hardware_accelerated=false;
+        ++diagnostic.cpu_frames;
+        return result;
+    }
     Frame render(const Scene& scene, Time time) {
         std::lock_guard<std::mutex> guard(mlt_mutex);
         const auto canvas_pixels = checked_canvas_pixels(scene.width, scene.height);
@@ -901,6 +994,9 @@ std::vector<std::string> Renderer::openfx_filters() const {
     }
     std::sort(result.begin(),result.end());
     return result;
+}
+Renderer::FloatFrame Renderer::render_float(const Scene& scene,Time time) {
+    return impl_->render_float(scene,time);
 }
 Frame Renderer::render(const Scene& scene, Time time) {
     try { return impl_->render(scene, time); }

@@ -85,6 +85,9 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
     auto sequence = clip("sequence-clip", "sequence", 0, Time(6, 25));
     scene.tracks[0].clips = {sequence};
     solid(renderer.render_frame(scene, 0), {255, 0, 0, 255}, "first source frame");
+    { auto fine=scene; fine.tracks[0].clips[0].opacity=.123456;
+      const auto fp=renderer.render_float(fine,0);
+      require(fp.rgba.size()==size_t(scene.width*scene.height*4) && std::abs(fp.rgba[0]-.123456)<1e-7 && fp.rgba[3]==fp.rgba[0],"float output preserves fractional opacity"); }
     const auto builds=renderer.diagnostics().cpu_tractor_builds;
     solid(renderer.render(scene, Time(1, 50)), {255, 0, 0, 255}, "subframe preceding-frame hold");
     solid(renderer.render_frame(scene, 2), {0, 0, 255, 255}, "nonsequential seek");

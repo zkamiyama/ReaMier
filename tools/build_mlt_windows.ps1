@@ -126,12 +126,12 @@ $Options = @(
     # enabled. The diagnostic only queries services, so it needs no SDL runtime.
     "-DCMAKE_C_FLAGS=/I$DependencyPrefix/include /DMELT_NOSDL", "-DCMAKE_CXX_FLAGS=/I$DependencyPrefix/include",
     "-DPKG_CONFIG_EXECUTABLE=$Pkgconf", '-DWINDOWS_DEPLOY=OFF',
-    '-DGPL=ON', '-DMOD_OPENFX=ON', '-DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=TRUE', '-DGPL3=OFF', '-DBUILD_TESTING=OFF', '-DBUILD_DOCS=OFF', '-DCLANG_FORMAT=OFF',
+    '-DGPL=ON', '-DMOD_PLUS=ON', '-DMOD_OPENFX=ON', '-DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=TRUE', '-DGPL3=OFF', '-DBUILD_TESTING=OFF', '-DBUILD_DOCS=OFF', '-DCLANG_FORMAT=OFF',
     '-DMOD_AVFORMAT=ON', '-DUSE_AVDEVICE=OFF', '-DUSE_LADSPA=OFF', '-DUSE_LV2=OFF', '-DUSE_VST2=OFF'
 )
 foreach ($Module in @(
     'DECKLINK', 'FREI0R', 'GDK', 'GLAXNIMATE_QT6', 'JACKRACK', 'KDENLIVE', 'MOVIT', 'NDI',
-    'NORMALIZE', 'OLDFILM', 'OPENCV', 'PLACEBO', 'PLUS', 'PLUSGPL', 'QT6', 'RESAMPLE',
+    'NORMALIZE', 'OLDFILM', 'OPENCV', 'PLACEBO', 'PLUSGPL', 'QT6', 'RESAMPLE',
     'RTAUDIO', 'RUBBERBAND', 'RNNOISE', 'SDL1', 'SDL2', 'SOX', 'SPATIALAUDIO', 'VIDSTAB', 'VORBIS', 'XINE', 'XML'
 )) { $Options += "-DMOD_$Module=OFF" }
 foreach ($Binding in @('CSHARP', 'JAVA', 'LUA', 'NODEJS', 'PERL', 'PHP', 'PYTHON', 'RUBY', 'TCL')) {
@@ -166,7 +166,7 @@ $env:MLT_REPOSITORY = Join-Path $InstallRoot 'lib/mlt'
 $env:MLT_DATA = Join-Path $InstallRoot 'share/mlt'
 $env:MLT_ROOT = $InstallRoot
 $env:MLT_DEPENDENCY_INCLUDE_DIR = Join-Path $InstallRoot 'include'
-foreach ($Required in @('bin/mlt-7.dll', 'lib/mlt-7.lib', 'include/mlt-7/framework/mlt_export.h', 'lib/mlt/mltavformat.dll', 'lib/mlt/mltopenfx.dll')) {
+foreach ($Required in @('bin/mlt-7.dll', 'lib/mlt-7.lib', 'include/mlt-7/framework/mlt_export.h', 'lib/mlt/mltavformat.dll', 'lib/mlt/mltplus.dll', 'lib/mlt/mltopenfx.dll')) {
     if (-not (Test-Path (Join-Path $InstallRoot $Required))) { throw "Expected MSVC MLT artifact is missing: $Required" }
 }
 $Ffmpeg = Join-Path $RuntimeBin 'ffmpeg.exe'
@@ -193,7 +193,7 @@ $BuildRecord = [ordered]@{
     compiler_file_version = (Get-Item (Get-Command 'cl.exe').Source).VersionInfo.FileVersion
     mlt_revision = $MltRevision
     mlt_version = '7.42.0'
-    mlt_modules = @('core', 'avformat', 'openfx')
+    mlt_modules = @('core', 'avformat', 'plus', 'openfx')
     mlt_gpl = $true
     vcpkg_revision = $VcpkgRevision
     vcpkg_tool_version = Read-Command $Vcpkg @('--version')
