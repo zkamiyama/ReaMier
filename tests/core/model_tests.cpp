@@ -285,6 +285,13 @@ void overlap_and_validation_rules() {
     track.clips = {clip("a", Time{0}, Time{5}, 0)};
     scene.tracks.push_back(track);
     validate_scene(scene);
+    auto& native=scene.tracks[0].clips[0].mapping;
+    native.markers={{0,2,0},{1,1,0},{2,0,0}};
+    rejects([&] { validate_scene(scene); }, "forward mapping accepted backward keys");
+    native.rate=-1; validate_scene(scene);
+    native.markers.back().source=2;
+    rejects([&] { validate_scene(scene); }, "reverse mapping changed direction");
+    native.markers.clear(); native.rate=1;
     auto overlapping_piece = track.clips[0];
     overlapping_piece.id = "piece";
     overlapping_piece.range = {Time{1}, Time{2}};
@@ -294,6 +301,29 @@ void overlap_and_validation_rules() {
 
 } // namespace
 
+void time_maps() {
+    Scene s; auto c=clip("media",0,6,0);
+    c.mapping.markers={{0,2,0},{2,6,0}};
+    c.mapping.loop_range=TimeRange{0,3};
+    Effect fx; fx.id="time"; fx.service="reamier.time_remap";
+    fx.parameters["source_time"]=4; c.effects.push_back(fx);
+    check(video_source_time(s,c,1)==4,"remap must override stretch and loop");
+    MediaAsset asset; asset.id=c.source_id; asset.frame_rate=24; s.media.push_back(asset);
+    c.effects.front().parameters["source_time"]=2./24;
+    check(video_source_time(s,c,0)==Time(2,24),"24fps remap selected previous frame");
+    c.effects.front().parameters["source_time"]=2./24-1e-8;
+    check(video_source_time(s,c,0)<Time(2,24),"subframe remap rounded forward");
+    c.effects.front().parameters["source_time"]=1001./30000;
+    check(video_source_time(s,c,0)==Time(1001,30000),"fractional NTSC frame lost");
+    const int keys[]={0,2,2,1,3};
+    s.animation=[&](const auto&,const auto&,Time t){ return double(keys[t.floor()]); };
+    for (int i=0;i<5;++i) check(video_source_time(s,c,i)==keys[i],"nonmonotone video time");
+    c.kind=LayerKind::composition; c.reverse_composition=true; c.composition_length=6;
+    check(video_source_time(s,c,3)==1,"composition reversed twice");
+    c.effects.front().enabled=false;
+    check(video_source_time(s,c,1)==Time(5)-Time(1,1000000000),"bypass restores native mapping");
+}
+
 int main() {
     try {
         rational_and_source_time();
@@ -302,6 +332,7 @@ int main() {
         alpha_crossfade_is_a_single_group();
         effect_identity_survives_edits();
         stretch_and_curves();
+        time_maps();
         overlap_and_validation_rules();
         std::cout << "core invariants passed\n";
         return 0;

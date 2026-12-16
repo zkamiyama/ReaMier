@@ -16,6 +16,8 @@ extern "C" {
    active audio processing; CLAP parameter shells did not meet that host gate. */
 #define REAMIER_PLUGIN_OPACITY "ReaMier/opacity_v1.jsfx"
 #define REAMIER_PLUGIN_TRANSFORM "ReaMier/transform_v1.jsfx"
+#define REAMIER_PLUGIN_TIME_REMAP "ReaMier/time_remap_v1.jsfx"
+#define REAMIER_SERVICE_TIME_REMAP "reamier.time_remap"
 #define REAMIER_PLUGIN_BRIGHTNESS "ReaMier/brightness_v1.jsfx"
 #define REAMIER_PLUGIN_AUDIO_GATE "org.reamier.audio-gate.v1"
 #define REAMIER_SERVICE_OPACITY "reamier.opacity"

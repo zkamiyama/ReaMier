@@ -182,6 +182,9 @@ struct Scene {
 
 VideoTrack scoped_track(const VideoTrack&, const std::string&);
 
+bool ordered_stretch_pair(Rational rate, Time left, Time right);
+Time video_source_time(const Scene& scene, const Clip& clip, Time timeline);
+
 // Throws std::invalid_argument for an inconsistent snapshot. Does not access files.
 bool visible_track(const Scene& scene, const VideoTrack& track);
 void validate_scene(const Scene& scene);

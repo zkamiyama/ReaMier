@@ -88,6 +88,12 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
     solid(renderer.render(scene, Time(1, 50)), {255, 0, 0, 255}, "subframe preceding-frame hold");
     solid(renderer.render_frame(scene, 2), {0, 0, 255, 255}, "nonsequential seek");
     solid(renderer.render_frame(scene, 1), {0, 255, 0, 255}, "backward seek");
+    scene.tracks[0].clips[0].effects={effect("remap","reamier.time_remap",{{"source_time",0}})};
+    scene.animation=[](const auto&,const auto&,Time t) { return t < Time(2,25) ? .08 : .04; };
+    solid(renderer.render_frame(scene,0),{0,0,255,255},"remap before decode");
+    solid(renderer.render_frame(scene,1),{0,0,255,255},"remap freeze");
+    solid(renderer.render_frame(scene,2),{0,255,0,255},"remap reverse");
+    scene.animation={}; scene.tracks[0].clips[0].effects.clear();
     scene.frame_rate = Rational(50);
     solid(renderer.render_frame(scene, 1), {255, 0, 0, 255}, "output fps change preserves source rate");
     solid(renderer.render_frame(scene, 2), {0, 255, 0, 255}, "output fps change preserves source time");

@@ -386,8 +386,7 @@ public:
                     gl.ClearColor(float(c.rgb>>16 & 255)/255,float(c.rgb>>8 & 255)/255,float(c.rgb & 255)/255,1);
                     gl.Clear(0x4000);
                 } else {
-                    auto local = c.mapping.source_time(time);
-                    if (c.reverse_composition) local = c.composition_length - local - Time(1,1000000000);
+                    const auto local = video_source_time(scene,c,time);
                     group(scene,c.composition_start+local,decode,c.source_id,"",base+offset,visits);
                 }
                 effects(target,scratch,evaluated(scene,c.effects,time));

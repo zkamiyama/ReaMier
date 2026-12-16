@@ -290,3 +290,41 @@ def canBlend (a b : Nat) (left right : Bool) := a == b && left && right
 theorem separate_comps (a b : Nat) (left right : Bool) (h : a ≠ b) :
     canBlend a b left right = false := by simp [canBlend,h]
 end ReaMier
+
+namespace ReaMier
+
+-- Before looping, orient source ticks along the native take direction.
+def orderedPair (rev : Bool) (a b : Int) : Bool :=
+  if rev then decide (b ≤ a) else decide (a ≤ b)
+
+def stretchMap (rev : Bool) (f : Nat → Int) : Prop :=
+  ∀ i, orderedPair rev (f i) (f (i+1)) = true
+
+theorem stretch_order (rev : Bool) (f : Nat → Int) (h : stretchMap rev f)
+    (i j : Nat) (le : i ≤ j) : orderedPair rev (f i) (f j) = true := by
+  induction j with
+  | zero =>
+    have eq : i = 0 := by omega
+    subst i
+    cases rev <;> simp [orderedPair]
+  | succ j ih =>
+    by_cases eq : i = j + 1
+    · subst i
+      cases rev <;> simp [orderedPair]
+    have prev := ih (by omega)
+    have step := h j
+    cases rev <;> simp [orderedPair] at prev step ⊢ <;> omega
+
+def videoTick (native : Int) (remap : Option Int) := remap.getD native
+
+theorem remap_independent (native value : Int) :
+    videoTick native (some value) = value := rfl
+theorem bypass_native (native : Int) : videoTick native none = native := rfl
+theorem remap_turn (a b : Int) (h : a < b) :
+    ¬stretchMap false (fun i => if i = 1 then b else a) := by
+  intro bad
+  have step := bad 1
+  simp [orderedPair] at step
+  omega
+
+end ReaMier

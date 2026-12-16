@@ -63,3 +63,11 @@ def main : IO Unit := do
     IO.println s!"proxy {flags} {videoSource 1 2 (flags.testBit 0) (flags.testBit 1)}"
   for flags in [:16] do
     IO.println s!"blend {flags} {bit (canBlend (flags%2) (flags/2%2) (flags.testBit 2) (flags.testBit 3))}"
+
+  for a in [:4] do
+    for b in [:4] do
+      for flag in [:2] do
+        let rev := flag == 1
+        IO.println s!"stretch {a} {b} {flag} {bit (orderedPair rev a b)}"
+        let key : Option Int := if rev then some b else none
+        IO.println s!"remap {a} {b} {flag} {videoTick a key}"

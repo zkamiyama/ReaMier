@@ -159,6 +159,15 @@ int main() {
             host::PreparedProject state;
             if (a&2) state.proxies["clip"]="2";
             ok=state.video_source("clip","1",a&1)==id(v);
+        } else if (op=="stretch") {
+            std::cin>>a>>b>>c>>v;
+            ok=ordered_stretch_pair(c ? -1 : 1,a,b)==bool(v);
+        } else if (op=="remap") {
+            std::cin>>a>>b>>c>>v;
+            Clip item; item.mapping.source_origin=a;
+            Effect fx; fx.service="reamier.time_remap"; fx.enabled=c;
+            fx.parameters["source_time"]=b; item.effects.push_back(fx);
+            ok=video_source_time(scene,item,0)==Time(v);
         } else if (op=="blend") {
             std::cin>>a>>v;
             clips={layer(1),layer(2)};
@@ -174,5 +183,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2329;
+    return errors || cases!=2393;
 }

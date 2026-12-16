@@ -285,6 +285,27 @@ Time frame_time(std::int64_t frame_index, Rational frame_rate, Time origin) {
     return origin + Rational{frame_index} / frame_rate;
 }
 
+bool ordered_stretch_pair(Rational rate, Time left, Time right) {
+    return rate < 0 ? right <= left : left <= right;
+}
+
+// Absolute media seconds or child-composition local seconds. An enabled
+// remap replaces the entire native mapping, including reverse and looping.
+Time video_source_time(const Scene& scene, const Clip& clip, Time timeline) {
+    for (const auto& effect : clip.effects) {
+        if (effect.enabled && effect.service == "reamier.time_remap") {
+            const auto key = evaluate_effect(effect, timeline, scene.animation);
+            // 3 GHz represents both nanoseconds and standard film/NTSC frame
+            // boundaries exactly. A 1 GHz rounding can seek one frame early.
+            return Time::from_seconds(key.parameters.at("source_time"), 3000000000LL);
+        }
+    }
+    const auto native = clip.mapping.source_time(timeline);
+    if (clip.kind == LayerKind::composition && clip.reverse_composition)
+        return clip.composition_length - native - Time(1,1000000000);
+    return native;
+}
+
 Time SourceMapping::source_time(Time timeline_time) const {
     auto map_time = [&]() -> Time {
         if (markers.empty()) return source_origin + (timeline_time - timeline_origin) * rate;
@@ -432,6 +453,8 @@ void validate_scene(const Scene& scene) {
                 "track ids must be present and unique");
         validate_opacity(track.opacity);
         validate_effects(track.effects, effect_ids);
+        for (const auto& fx : track.effects)
+            require(fx.service != "reamier.time_remap", "Time Remap requires a video take");
         const auto members = participants(track);
         for (const auto& member : members) {
             require(participant_tracks.emplace(member.first, track.id).second,
@@ -442,9 +465,20 @@ void validate_scene(const Scene& scene) {
                     "clip ids must be present and unique");
             require(clip.kind != LayerKind::media || media_ids.count(clip.source_id) != 0, "clip refers to an unknown media asset");
             require(clip.mapping.rate != Rational{0}, "zero-speed mapping is not supported");
+            bool remapping = false;
+            for (const auto& fx : clip.effects) {
+                if (!fx.enabled || fx.service != "reamier.time_remap") continue;
+                require(!remapping, "Only one Time Remap can be active per take");
+                require(clip.kind == LayerKind::media || clip.kind == LayerKind::composition,
+                        "Time Remap requires media or a composition");
+                require(fx.parameters.count("source_time"), "Time Remap requires source seconds");
+                remapping = true;
+            }
             const auto& markers = clip.mapping.markers;
             for (std::size_t i = 0; i < markers.size(); ++i) {
                 require(i == 0 || markers[i-1].timeline < markers[i].timeline, "stretch markers are out of order");
+                require(i == 0 || ordered_stretch_pair(clip.mapping.rate, markers[i-1].source, markers[i].source),
+                        "stretch markers change source direction");
                 require(std::abs(markers[i].slope) <= 1, "invalid stretch marker slope");
             }
             if (clip.mapping.loop_range) {
