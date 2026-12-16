@@ -308,6 +308,13 @@ void time_maps() {
     Effect fx; fx.id="time"; fx.service="reamier.time_remap";
     fx.parameters["source_time"]=4; c.effects.push_back(fx);
     check(video_source_time(s,c,1)==4,"remap must override stretch and loop");
+    MediaAsset asset; asset.id=c.source_id; asset.frame_rate=24; s.media.push_back(asset);
+    c.effects.front().parameters["source_time"]=2./24;
+    check(video_source_time(s,c,0)==Time(2,24),"24fps remap selected previous frame");
+    c.effects.front().parameters["source_time"]=2./24-1e-8;
+    check(video_source_time(s,c,0)<Time(2,24),"subframe remap rounded forward");
+    c.effects.front().parameters["source_time"]=1001./30000;
+    check(video_source_time(s,c,0)==Time(1001,30000),"fractional NTSC frame lost");
     const int keys[]={0,2,2,1,3};
     s.animation=[&](const auto&,const auto&,Time t){ return double(keys[t.floor()]); };
     for (int i=0;i<5;++i) check(video_source_time(s,c,i)==keys[i],"nonmonotone video time");

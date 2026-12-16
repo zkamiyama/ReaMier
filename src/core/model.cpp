@@ -295,7 +295,9 @@ Time video_source_time(const Scene& scene, const Clip& clip, Time timeline) {
     for (const auto& effect : clip.effects) {
         if (effect.enabled && effect.service == "reamier.time_remap") {
             const auto key = evaluate_effect(effect, timeline, scene.animation);
-            return Time::from_seconds(key.parameters.at("source_time"));
+            // 3 GHz represents both nanoseconds and standard film/NTSC frame
+            // boundaries exactly. A 1 GHz rounding can seek one frame early.
+            return Time::from_seconds(key.parameters.at("source_time"), 3000000000LL);
         }
     }
     const auto native = clip.mapping.source_time(timeline);
