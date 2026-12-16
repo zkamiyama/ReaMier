@@ -113,6 +113,8 @@ struct Participant {
     std::int64_t stack_order = 0;
     bool any_enabled = false;
     std::vector<TimeRange> pieces;
+    std::string owner;
+    bool visual = true;
 };
 
 std::map<std::string, Participant> participants(const VideoTrack& track) {
@@ -121,8 +123,10 @@ std::map<std::string, Participant> participants(const VideoTrack& track) {
         require(!clip.participant_id.empty(), "clip participant id is empty");
         require(!clip.range.empty(), "clip range must have a positive duration");
         auto entry = result.emplace(clip.participant_id,
-            Participant{clip.participant_id, clip.range, clip.stack_order, clip.enabled, {}});
+            Participant{clip.participant_id, clip.range, clip.stack_order, clip.enabled, {}, clip.owner, true});
         auto& participant = entry.first->second;
+        participant.visual = participant.visual && participant.owner == clip.owner &&
+            clip.kind != LayerKind::controller && clip.kind != LayerKind::adjustment;
         participant.range.start = std::min(participant.range.start, clip.range.start);
         participant.range.end = std::max(participant.range.end, clip.range.end);
         participant.stack_order = std::max(participant.stack_order, clip.stack_order);
@@ -143,7 +147,8 @@ std::map<std::string, Participant> participants(const VideoTrack& track) {
 }
 
 bool ordinary_overlap(const Participant& outgoing, const Participant& incoming) {
-    return outgoing.range.start < incoming.range.start &&
+    return outgoing.visual && incoming.visual && outgoing.owner == incoming.owner &&
+           outgoing.range.start < incoming.range.start &&
            incoming.range.start < outgoing.range.end &&
            outgoing.range.end <= incoming.range.end;
 }
@@ -384,6 +389,22 @@ bool visible_track(const Scene& scene, const VideoTrack& track) {
     return track.enabled && (!solo || selected);
 }
 
+VideoTrack scoped_track(const VideoTrack& original, const std::string& owner) {
+    auto track = original;
+    auto& clips = track.clips;
+    clips.erase(std::remove_if(clips.begin(),clips.end(),[&](const Clip& c){
+        return c.owner != owner || c.kind == LayerKind::controller;
+    }),clips.end());
+    std::set<std::string> participants;
+    for (const auto& clip : clips)
+        if (clip.kind != LayerKind::adjustment) participants.insert(clip.participant_id);
+    auto& transitions = track.dissolves;
+    transitions.erase(std::remove_if(transitions.begin(),transitions.end(),[&](const Dissolve& d){
+        return !participants.count(d.incoming_participant_id) || !participants.count(d.outgoing_participant_id);
+    }),transitions.end());
+    return track;
+}
+
 void validate_scene(const Scene& scene) {
     require(scene.width > 0 && scene.height > 0 && scene.frame_rate > Rational{0},
             "scene dimensions and frame rate must be positive");
@@ -454,7 +475,7 @@ void validate_scene(const Scene& scene) {
                     "dissolve must fit within both participants");
         }
     }
-    std::map<std::string,std::string> parents, folders;
+    std::map<std::string,std::string> parents, folders, owners;
     std::map<std::string,std::vector<std::string>> children;
     for (const auto& track : scene.tracks) {
         if (!track.folder.empty()) {
@@ -462,13 +483,18 @@ void validate_scene(const Scene& scene) {
         }
         folders[track.id] = track.folder;
         for (const auto& clip : track.clips) {
+            owners[clip.id] = clip.owner;
             parents[clip.id] = clip.parent;
+            require(clip.kind != LayerKind::composition || !clip.source_id.empty(),
+                    "Root cannot be a composition source");
             if (clip.kind == LayerKind::composition) children[clip.owner].push_back(clip.source_id);
         }
     }
     for (const auto& entry : parents) {
         auto id = entry.second;
-        for (int depth = 0; !id.empty() && parents.count(id); ++depth) {
+        for (int depth = 0; !id.empty(); ++depth) {
+            require(parents.count(id), "Missing transform parent");
+            require(owners.at(id) == owners.at(entry.first), "Parent outside composition");
             require(depth < 64, "Parent cycle or hierarchy deeper than 64");
             id = parents.at(id);
         }
@@ -537,6 +563,8 @@ void reconcile_automatic_dissolves(VideoTrack& track) {
         }
         updated.push_back(std::move(dissolve));
     }
+    std::map<std::string,std::string> scopes;
+    for (const auto& member : members) scopes[member.first]=member.second.owner;
     for (auto left = members.begin(); left != members.end(); ++left) {
         auto right = left;
         for (++right; right != members.end(); ++right) {
@@ -550,11 +578,11 @@ void reconcile_automatic_dissolves(VideoTrack& track) {
             }
             const auto range = transition_range(*outgoing, *incoming);
             const auto has_transition = std::any_of(updated.begin(), updated.end(), [&](const Dissolve& value) {
-                return overlaps(range, value.range);
+                return scopes.at(value.outgoing_participant_id)==outgoing->owner && overlaps(range, value.range);
             });
             const auto has_third = std::any_of(members.begin(), members.end(), [&](const auto& value) {
                 const auto& other = value.second;
-                return other.id != outgoing->id && other.id != incoming->id && other.any_enabled &&
+                return other.visual && other.owner==outgoing->owner && other.id != outgoing->id && other.id != incoming->id && other.any_enabled &&
                     overlaps(range, other.range);
             });
             if (!has_transition && !has_third) {

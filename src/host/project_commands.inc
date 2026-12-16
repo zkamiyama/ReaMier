@@ -75,7 +75,20 @@ const char* project_command(const char* operation,const char* id,int index,doubl
         else {
             Catalog catalog;
             catalog.scan(root);
-            if (op=="list") {
+            if (op=="uses") {
+                for (const auto& [owner,items] : catalog.members) for (auto* item : items) {
+                    for (int k=0;k<CountTakes(item);++k) {
+                        auto* take=GetTake(item,k);
+                        if (!take) continue;
+                        auto data=Json::parse(take_text(take,layer_key),nullptr,false);
+                        if (!data.is_object() || data.value("kind","")!="composition" ||
+                            data.value("source","")!=id) continue;
+                        std::string name=owner.empty() ? "Root" : catalog.definitions.at(owner).name;
+                        result+=name+" / "+std::to_string(GetMediaItemInfo_Value(item,"D_POSITION"))+
+                            " s / Take "+std::to_string(k+1)+(take==GetActiveTake(item) ? " (active)" : "")+"\n";
+                    }
+                }
+            } else if (op=="list") {
                 for (auto& [key,def] : catalog.definitions) {
                     for (auto& ch : def.name) if (ch=='\t' || ch=='\n' || ch=='\r') ch=' ';
                     result+=key+"\t"+std::to_string(def.duration)+"\t"+std::to_string(def.uses)+"\t"+def.name+"\n";

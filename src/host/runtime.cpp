@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Unlicense
 #include "runtime.hpp"
+#include "edit_policy.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -142,6 +143,10 @@ void RenderWorker::run() {
             const auto& prepared = *job->project;
             if (!prepared.error.empty()) throw std::runtime_error(prepared.error);
             Scene scene = prepared.scene;
+            if (job->preview && !prepared.proxies.empty())
+                for (auto& track : scene.tracks) for (auto& clip : track.clips)
+                    if (clip.kind==LayerKind::media)
+                        clip.source_id=prepared.video_source(clip.id,clip.source_id,job->preview);
             const auto fps = scene.frame_rate.to_double();
             const double grid = job->time * fps;
             if (std::abs(grid) > 1e12)
@@ -179,13 +184,15 @@ void RenderWorker::run() {
                                       : renderer->render(scene, render_time);
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                diagnostics_ = renderer->diagnostics();
+                if (may_report(bool(renderer), job->configuration_generation, configuration_generation_))
+                    diagnostics_ = renderer->diagnostics();
             }
             job->result.set_value({std::move(frame), std::move(warning)});
         } catch (...) {
             if (renderer) {
                 std::lock_guard<std::mutex> lock(mutex_);
-                diagnostics_ = renderer->diagnostics();
+                if (may_report(bool(renderer), job->configuration_generation, configuration_generation_))
+                    diagnostics_ = renderer->diagnostics();
             }
             job->result.set_exception(std::current_exception());
         }

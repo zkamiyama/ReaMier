@@ -257,6 +257,20 @@ void overlap_and_validation_rules() {
     reconcile_automatic_dissolves(track);
     check(track.dissolves.empty(), "contained clips received an automatic dissolve");
     track.clips[1].range = {Time{4}, Time{8}};
+    {
+        auto nested = track;
+        nested.clips.back().owner = "sub";
+        reconcile_automatic_dissolves(nested);
+        check(nested.dissolves.empty(), "dissolve crossed a composition boundary");
+        nested.clips.push_back(clip("d", Time{4}, Time{8}, 2));
+        reconcile_automatic_dissolves(nested);
+        check(nested.dissolves.size()==1 && nested.dissolves.front().incoming_participant_id==nested.clips.back().participant_id,
+              "unrelated composition suppressed a dissolve");
+        nested.dissolves.clear();
+        nested.clips.back().kind=LayerKind::adjustment;
+        reconcile_automatic_dissolves(nested);
+        check(nested.dissolves.empty(), "adjustment participated in transition");
+    }
     track.clips.push_back(clip("c", Time{9, 2}, Time{9}, 2));
     reconcile_automatic_dissolves(track);
     check(track.dissolves.empty(), "three-way overlap received competing automatic dissolves");

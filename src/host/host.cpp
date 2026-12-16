@@ -6,6 +6,7 @@
 #include "video_source.hpp"
 #include "media_preparation.hpp"
 #include "edit_state.hpp"
+#include "edit_policy.hpp"
 #include "take_fx_state.hpp"
 #include "project_audit.hpp"
 #include "windows_runtime.hpp"
@@ -409,10 +410,9 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             SampledParameter curve;
             curve.effect_id = effect.id;
             curve.parameter_id = definition.key;
-            curve.first_frame = static_cast<std::int64_t>(std::floor(start * fps));
-            const auto last_frame = static_cast<std::int64_t>(std::ceil(end * fps));
-            if (last_frame - curve.first_frame > 2000000)
-                throw std::runtime_error("The automation preparation range exceeds two million frames");
+            const auto window = automation_window(start,end,fps);
+            curve.first_frame = window.first;
+            const auto last_frame = window.second;
             std::size_t samples = static_cast<std::size_t>(last_frame - curve.first_frame + 1);
             for (const auto& existing : prepared.automation) if (existing.values) samples += existing.values->size();
             if (samples > maximum_automation_samples)
@@ -427,12 +427,13 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
                 }
                 std::ostringstream key;
                 key << std::setprecision(17) << start << ':' << end << ':' << take_rate << ':' << fps
+                    << ':' << bool(take) << ':' << value << ':' << definition.minimum << ':' << definition.maximum
                     << ':' << minimum << ':' << maximum << ':' << scaling << ':' << state.data();
                 signature = key.str();
             }
             const auto cache_key = effect.id + ":" + definition.key;
             const auto cached = curve_cache.find(cache_key);
-            if (!signature.empty() && cached != curve_cache.end() && cached->second.signature == signature)
+            if (cached != curve_cache.end() && cache_hit(cached->second.signature,signature))
                 curve.values = cached->second.values.lock();
             if (curve.values) { prepared.automation.push_back(std::move(curve)); continue; }
             auto values = std::make_shared<std::vector<double>>();
@@ -520,6 +521,7 @@ void read_layer(Clip& clip, const Json& data) {
     clip.bypass = data.value("bypass",false);
     if (clip.kind == LayerKind::composition) {
         clip.source_id = data.at("source").get<std::string>();
+        if (clip.source_id.empty()) throw std::runtime_error("Root cannot be a composition source");
         clip.composition_start = Time::from_seconds(data.at("start").get<double>());
         clip.composition_length = Time::from_seconds(data.at("duration").get<double>());
         clip.reverse_composition = data.value("reverse",false);
@@ -536,10 +538,24 @@ std::vector<MediaItem*> video_selection(ReaProject* project) {
 }
 
 std::string new_id();
-void create_layer(ReaProject* project, const std::string& kind, bool parent_selected) {
+void create_layer(ReaProject* project, const std::string& kind, bool parent_selected, int rgb=0xffffff) {
     const auto items = video_selection(project);
     const bool composition = kind == "composition";
     if ((composition || parent_selected) && items.empty()) throw std::runtime_error("Select Video items first");
+    if (composition) {
+        std::set<std::string> selected;
+        for (auto* item : items) selected.insert(item_text(item,"GUID"));
+        for (int i=0; i<CountTracks(project); ++i) {
+            auto* t=GetTrack(project,i);
+            if (!video_track(t)) continue;
+            for (int j=0; j<CountTrackMediaItems(t); ++j) {
+                auto* item=GetTrackMediaItem(t,j);
+                const auto parent=item_text(item,parent_key);
+                if (!parent.empty() && selected.count(parent)!=selected.count(item_text(item,"GUID")))
+                    throw std::runtime_error("Include the entire parent hierarchy or detach it before precomposing");
+            }
+        }
+    }
     double start = 0, end = 0;
     GetSet_LoopTimeRange2(project,false,false,&start,&end,false);
     MediaTrack* track = nullptr;
@@ -580,6 +596,7 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
     SetMediaItemInfo_Value(item,"B_LOOPSRC",0);
     SetMediaItemInfo_Value(item,"C_BEATATTACHMODE",0);
     Json data{{"kind",kind}};
+    if (kind=="solid") data["rgb"]=rgb;
     const auto id = composition ? new_id() : item_text(item,"GUID");
     if (composition) {
         data["source"] = id;
@@ -622,6 +639,10 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
             prepared->scene.height = std::stoi(setting);
         if (GetProjExtState(project, "ReaMier", "native_background", setting, sizeof(setting)) > 0)
             prepared->native_background = std::strcmp(setting, "0") != 0;
+        auto* settings_root = project_root(project);
+        const bool allow_auto = !settings_root ||
+            GetProjExtState(settings_root,"ReaMier","auto_dissolve",setting,sizeof(setting))<=0 ||
+            std::strcmp(setting,"0")!=0;
         const double project_end = GetProjectLength(project);
         std::map<std::string, PreparationResult> sources;
         std::set<std::string> added_sources;
@@ -737,6 +758,25 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                                                                    : preparation->request(filename, normalization_fps);
                         result = entry->second;
                         prepared->watched_sources.insert(result.asset.id);
+                        const auto proxy=take_text(take,"P_EXT:ReaMier.preview_proxy");
+                        if (!proxy.empty() && proxy!=filename && result.asset.state==MediaState::ready) {
+                            try {
+                                const auto alt=preparation->request(proxy,normalization_fps);
+                                prepared->watched_sources.insert(alt.asset.id);
+                                const auto& a=alt.asset;
+                                const auto& m=result.asset;
+                                if (!alt.audio_only && a.state==MediaState::ready && !a.id.empty() &&
+                                    a.frame_rate==m.frame_rate && a.normalization_start==m.normalization_start &&
+                                    a.normalized_frame_count==m.normalized_frame_count &&
+                                    a.logical_extent==m.logical_extent && a.is_still_image==m.is_still_image &&
+                                    std::int64_t(a.width)*m.height==std::int64_t(m.width)*a.height) {
+                                    if (added_sources.insert(a.id).second) prepared->scene.media.push_back(a);
+                                    prepared->proxies[clip.id]=a.id;
+                                }
+                            } catch (const std::exception&) {
+                                // An optional preview file must never invalidate the master.
+                            }
+                        }
                     } catch (const std::exception& error) {
                         result.asset.id = "unavailable:" + clip.id;
                         result.asset.state = MediaState::failed;
@@ -798,6 +838,8 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
             }
             const auto track_state = track_text(native_track, "P_EXT:ReaMier.transitions");
             const auto reconciled = reconcile_edits(track, item_states, track_state);
+            for (auto& d : track.dissolves)
+                d.enabled = transition_enabled(d.automatic,d.enabled,allow_auto);
             if (convert) repair_split_take_fx(reconciled.new_split_children, native_items);
             for (auto& clip : track.clips) {
                 auto* item = native_items.at(clip.id);
@@ -842,6 +884,19 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         }
         if (any_video && allow_conversion) ensure_master(project);
         if (!any_video) prepared->native_background = true;
+        // Native deletion and moving a parent to Sound can leave an orphan.
+        // Detach only in this preview. Undo can restore the original GUID.
+        std::map<std::string,std::string> owners;
+        for (const auto& track : prepared->scene.tracks)
+            for (const auto& clip : track.clips) owners.emplace(clip.id,clip.owner);
+        for (auto& track : prepared->scene.tracks) for (auto& clip : track.clips) {
+            if (clip.parent.empty()) continue;
+            const auto found = owners.find(clip.parent);
+            if (found != owners.end() && found->second == clip.owner) continue;
+            if (prepared->export_error.empty())
+                prepared->export_error = "Missing or out-of-scope parent on " + clip.id + ". Clear or repair the parent.";
+            clip.parent.clear();
+        }
         validate_scene(prepared->scene);
         for (auto& track : prepared->scene.tracks) {
             if (!visible_track(prepared->scene,track)) continue;
@@ -914,6 +969,8 @@ void update_parent(ReaProject* project, bool attach, bool bake) {
     std::vector<std::string> changes;
     for (auto* item : items) {
         auto clip = lookup_clip(scene,item_text(item,"GUID"));
+        if (attach && lookup_clip(scene,parent).owner != clip.owner)
+            throw std::runtime_error("Select items in one composition");
         for (auto id=parent; !id.empty(); id=lookup_clip(scene,id).parent)
             if (id==clip.id) throw std::runtime_error("Parent cycle");
         Json keys = Json::array();
@@ -1346,19 +1403,25 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
+enum class Command { pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
+    {"REAMIER_TOGGLE_AUTO_DISSOLVE", "ReaMier: Toggle automatic dissolves in Root", Command::dissolve_mode},
+    {"REAMIER_SET_PARENT_RAW", "ReaMier: Set parent without compensation (track order)", Command::set_raw},
+    {"REAMIER_CLEAR_PARENT_RAW", "ReaMier: Clear parent without compensation", Command::clear_raw},
+    {"REAMIER_FX_CHAIN", "ReaMier: Show native FX Chain", Command::native_chain},
+    {"REAMIER_BYPASS_ADJUSTMENT", "ReaMier: Bypass or enable adjustment", Command::bypass_adjustment},
     {"REAMIER_PROJECT_PANEL", "ReaMier: Show Project panel", Command::project_panel},
     {"REAMIER_MAKE_UNIQUE", "ReaMier: Make selected composition unique", Command::make_unique},
     {"REAMIER_OPEN_COMPOSITION", "ReaMier: Open composition in editing tab", Command::open_composition},
-    {"REAMIER_APPLY_COMPOSITION", "ReaMier: Apply composition and return to parent", Command::apply_composition},
+    {"REAMIER_APPLY_COMPOSITION", "ReaMier: Return to parent (sync pending edits)", Command::apply_composition},
     {"REAMIER_SET_PARENT_KEEP_WORLD", "ReaMier: Set parent and keep world transform", Command::set_parent_keep_world},
     {"REAMIER_CLEAR_PARENT_KEEP_WORLD", "ReaMier: Clear parent and keep world transform", Command::clear_parent_keep_world},
     {"REAMIER_BAKE_PARENT", "ReaMier: Bake parent transform to frame keys", Command::bake_parent},
     {"REAMIER_RESET_PARENT_OFFSET", "ReaMier: Reset parent offset and baked keys", Command::reset_parent_offset},
 
     {"REAMIER_CREATE_ADJUSTMENT", "ReaMier: Create Adjustment Layer", Command::create_adjustment},
+    {"REAMIER_PICK_SOLID", "ReaMier: Create Solid with color picker", Command::pick_solid},
     {"REAMIER_CREATE_SOLID", "ReaMier: Create Solid", Command::create_solid},
     {"REAMIER_CREATE_NULL", "ReaMier: Create Null", Command::create_null},
     {"REAMIER_PARENT_NULL", "ReaMier: Create Null and parent selected items", Command::parent_null},
@@ -1366,16 +1429,16 @@ Action actions[] = {
     {"REAMIER_TOGGLE_ADJUSTMENT", "ReaMier: Toggle Adjustment Layer", Command::toggle_adjustment},
     {"REAMIER_SET_SOLID_COLOR", "ReaMier: Set Solid color", Command::set_solid_color},
     {"REAMIER_ADD_MASK_TRANSFORM", "ReaMier: Add Adjustment mask Transform", Command::add_mask_transform},
-    {"REAMIER_CLEAR_PARENT", "ReaMier: Clear parent", Command::clear_parent},
-    {"REAMIER_SET_PARENT", "ReaMier: Set parent to first selected Video item in track order", Command::set_parent},
+    {"REAMIER_CLEAR_PARENT", "ReaMier: Clear parent (keep appearance)", Command::clear_parent},
+    {"REAMIER_SET_PARENT", "ReaMier: Set parent (keep appearance, prefer single Null)", Command::set_parent},
     {"REAMIER_SELECT_CHILDREN", "ReaMier: Select children", Command::select_children},
     {"REAMIER_SELECT_MEMBERS", "ReaMier: Select composition contents", Command::select_members},
     {"REAMIER_REVERSE_COMP", "ReaMier: Reverse composition", Command::reverse_comp},
     {"REAMIER_UNCOMPOSE", "ReaMier: Uncompose selected item", Command::uncompose},
 
     {"REAMIER_CREATE_VIDEO_TRACK", "ReaMier: Create Video track", Command::create_video},
-    {"REAMIER_MARK_VIDEO_TRACKS", "ReaMier: Set selected tracks to Video", Command::mark_video},
-    {"REAMIER_MARK_SOUND_TRACKS", "ReaMier: Return selected tracks to Sound", Command::mark_sound},
+    {"REAMIER_MARK_VIDEO_TRACKS", "ReaMier: Set selected tracks to Video (park audio routing)", Command::mark_video},
+    {"REAMIER_MARK_SOUND_TRACKS", "ReaMier: Return selected tracks to Sound (restore audio routing)", Command::mark_sound},
     {"REAMIER_REFRESH", "ReaMier: Refresh video", Command::refresh},
     {"REAMIER_PREPARE_RENDER", "ReaMier: Prepare video and open Render", Command::prepare_render},
     {"REAMIER_ADD_OPACITY", "ReaMier: Add Opacity to selected items or tracks", Command::opacity},
@@ -1388,7 +1451,7 @@ Action actions[] = {
     {"REAMIER_CLEAR_VIDEO_REFERENCE", "ReaMier: Clear original video association for selected items", Command::detach},
     {"REAMIER_ASSOCIATE_VIDEO", "ReaMier: Associate original video with selected items", Command::associate_video},
     {"REAMIER_STATUS", "ReaMier: Show video preparation status", Command::status},
-    {"REAMIER_CANCEL_RENDER_PREPARATION", "ReaMier: Cancel pending render preparation", Command::cancel_render},
+    {"REAMIER_CANCEL_RENDER_PREPARATION", "ReaMier: Cancel opening Render after preparation", Command::cancel_render},
     {"REAMIER_VIDEO_SIZE", "ReaMier: Set project video dimensions", Command::video_size},
     {"REAMIER_RENDER_BACKEND", "ReaMier: Set rendering backend (auto, cpu, gpu)", Command::render_backend},
 };
@@ -1397,14 +1460,16 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     for (auto& candidate : actions) if (candidate.numeric == command) action = &candidate;
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
-    if (action->command==Command::project_panel) {
-        static int panel=0;
+    if (action->command==Command::project_panel || action->command==Command::effects) {
+        static int panels[2]{};
+        const bool controls=action->command==Command::effects;
+        int& panel=panels[controls ? 1 : 0];
         if (!panel) {
-            const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/"project_panel.lua";
+            const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/(controls ? "effect_controls.lua" : "project_panel.lua");
             panel=AddRemoveReaScript(true,0,path.u8string().c_str(),true);
         }
         if (panel) Main_OnCommandEx(panel,0,project);
-        else ShowMessageBox("Install UserPlugins/ReaMier/project_panel.lua","ReaMier",0);
+        else ShowMessageBox("Install the ReaMier panel scripts","ReaMier",0);
         return true;
     }
     if (action->command == Command::open_composition || action->command == Command::apply_composition) {
@@ -1419,26 +1484,45 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         }
         return true;
     }
-    bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::effects && action->command != Command::status && action->command != Command::cancel_render && action->command != Command::render_backend;
+    bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::native_chain && action->command != Command::status && action->command != Command::cancel_render && action->command != Command::render_backend;
     if (undo) { Undo_BeginBlock2(project); PreventUIRefresh(1); }
     try {
         const auto op = action->command;
-        if (op == Command::make_unique) composition_action(project,false);
-        else if (op == Command::set_parent_keep_world || op == Command::clear_parent_keep_world || op == Command::bake_parent)
-            update_parent(project,op==Command::set_parent_keep_world,op==Command::bake_parent);
+        if (op == Command::dissolve_mode) {
+            if (project_root(project)!=project) throw std::runtime_error("Change transition settings in Root");
+            char old[16]{};
+            GetProjExtState(project,"ReaMier","auto_dissolve",old,sizeof(old));
+            SetProjExtState(project,"ReaMier","auto_dissolve",std::strcmp(old,"0")==0 ? "1" : "0");
+            MarkProjectDirty(project);
+            for (const auto& editor : editing)
+                if (editor.second.root==project) observed_changes.erase(editor.first);
+        } else if (op == Command::make_unique) composition_action(project,false);
+        else if (op == Command::set_parent || op == Command::clear_parent || op == Command::set_parent_keep_world || op == Command::clear_parent_keep_world || op == Command::bake_parent)
+            update_parent(project,op==Command::set_parent || op==Command::set_parent_keep_world,op==Command::bake_parent);
         else if (op == Command::reset_parent_offset) {
             for (auto* item : video_selection(project)) set_item_text(item,keys_key,"");
         }
         else if (op == Command::create_adjustment) create_layer(project,"adjustment",false);
+        else if (op == Command::pick_solid) {
+            int native=0xffffff;
+            if (GR_SelectColor(nullptr,&native)) {
+                int red=0,green=0,blue=0;
+                ColorFromNative(native,&red,&green,&blue);
+                create_layer(project,"solid",false,(red<<16)|(green<<8)|blue);
+            }
+        }
         else if (op == Command::create_solid) create_layer(project,"solid",false);
         else if (op == Command::create_null || op == Command::parent_null) create_layer(project,"null",op == Command::parent_null);
         else if (op == Command::precompose) create_layer(project,"composition",false);
-        else if (op == Command::set_parent || op == Command::clear_parent) {
+        else if (op == Command::set_raw || op == Command::clear_raw) {
             const auto items = video_selection(project);
-            const bool attach = op == Command::set_parent;
+            const bool attach = op == Command::set_raw;
             if (items.size() < (attach ? 2u : 1u)) throw std::runtime_error("Select the parent first in track order, then its children");
             const auto id = attach ? item_text(items[0],"GUID") : "";
             if (attach) {
+                for (auto* item : items)
+                    if (item_text(item,owner_key)!=item_text(items.front(),owner_key))
+                        throw std::runtime_error("Select items in one composition");
                 std::set<std::string> children;
                 for (std::size_t i=1; i<items.size(); ++i) children.insert(item_text(items[i],"GUID"));
                 std::map<std::string,std::string> links;
@@ -1468,9 +1552,18 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 for (int j=0; j<CountTrackMediaItems(track); ++j) {
                     auto* candidate = GetTrackMediaItem(track,j);
                     if (item_text(candidate,children ? parent_key : owner_key)==id) members.push_back(candidate);
-                    if (op == Command::uncompose && candidate != item && GetActiveTake(candidate) &&
-                        read_json(take_text(GetActiveTake(candidate),layer_key)).value("source",std::string{})==id)
-                        throw std::runtime_error("Remove shared composition copies before uncomposing");
+                    if (op != Command::uncompose) continue;
+                    if (item_text(candidate,parent_key)==item_text(item,"GUID"))
+                        throw std::runtime_error("Detach children before uncomposing");
+                    for (int k=0; k<CountTakes(candidate); ++k) {
+                        auto* take=GetTake(candidate,k);
+                        if (!take || (candidate==item && take==GetActiveTake(item))) continue;
+                        const auto raw=take_text(take,layer_key);
+                        if (raw.empty()) continue;
+                        const auto layer=read_json(raw);
+                        if (layer.is_object() && layer.value("source",std::string{})==id)
+                            throw std::runtime_error("Remove shared composition takes before uncomposing");
+                    }
                 }
             }
             if (op == Command::uncompose) {
@@ -1482,6 +1575,8 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                     data.value("reverse",false) || TakeFX_GetCount(take) != 0)
                     throw std::runtime_error("Restore the original composition timing and remove its Take FX before uncomposing");
             }
+            if (op==Command::uncompose && CountTakes(item)>1)
+                throw std::runtime_error("Move alternate takes to another item before uncomposing");
             if (members.empty()) throw std::runtime_error("No linked items");
             SelectAllMediaItems(project,false);
             for (auto* member : members) {
@@ -1492,14 +1587,17 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 for (auto* member : members) set_item_text(member,owner_key,id);
                 throw std::runtime_error("Cannot remove composition item");
             }
-        } else if (op == Command::toggle_adjustment || op == Command::set_solid_color ||
+        } else if (op == Command::bypass_adjustment || op == Command::toggle_adjustment || op == Command::set_solid_color ||
                    op == Command::add_mask_transform || op == Command::reverse_comp) {
             const auto items = video_selection(project);
             if (items.size()!=1) throw std::runtime_error("Select one Video item");
             auto* take = GetActiveTake(items.front());
             auto data = read_json(take_text(take,layer_key));
             const auto kind = data.value("kind",std::string{});
-            if (op == Command::toggle_adjustment) {
+            if (op == Command::bypass_adjustment) {
+                if (kind!="adjustment") throw std::runtime_error("Select an adjustment layer");
+                data["bypass"] = !data.value("bypass",false);
+            } else if (op == Command::toggle_adjustment) {
                 if (kind=="adjustment" && data.value("converted",false)) data = nullptr;
                 else if (kind=="adjustment") data["bypass"] = !data.value("bypass",false);
                 else if (kind.empty()) data = Json{{"kind","adjustment"},{"converted",true}};
@@ -1595,7 +1693,12 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 for (const auto& asset : snapshot->scene.media) if (asset.state == MediaState::ready) ++ready;
             }
             std::string message = "Prepared video sources: " + std::to_string(ready) + " / " + std::to_string(total);
+            char auto_state[16]{};
+            if (auto* root=project_root(project)) GetProjExtState(root,"ReaMier","auto_dissolve",auto_state,sizeof(auto_state));
+            message += std::strcmp(auto_state,"0")==0 ? "\nAutomatic dissolves: off" : "\nAutomatic dissolves: on";
+            message += "\nVideo pipeline: 8-bit SDR, square pixels, progressive. HDR is tone mapped.";
             if (snapshot) {
+                message += "\nActive preview proxies: " + std::to_string(snapshot->proxies.size());
                 message += snapshot->native_background ? "\nSound video background: on" : "\nSound video background: off";
                 for (const auto& track : snapshot->scene.tracks) if (track.solo) {
                     message += "\nVideo solo active. Use Clear all Video solos to restore other tracks.";
@@ -1672,9 +1775,9 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                     if (auto* take = GetActiveTake(GetSelectedMediaItem(project, i)))
                         set_take_text(take, "P_EXT:ReaMier.video_reference", reference);
             }
-        } else if (action->command == Command::effects || action->command == Command::opacity ||
+        } else if (action->command == Command::native_chain || action->command == Command::opacity ||
                    action->command == Command::transform || action->command == Command::brightness) {
-            const bool show = action->command == Command::effects;
+            const bool show = action->command == Command::native_chain;
             const char* plugin = action->command == Command::opacity ? REAMIER_PLUGIN_OPACITY : action->command == Command::transform ? REAMIER_PLUGIN_TRANSFORM : REAMIER_PLUGIN_BRIGHTNESS;
             const char* name = action->command == Command::opacity ? "JS: ReaMier Opacity" : action->command == Command::transform ? "JS: ReaMier Transform" : "JS: ReaMier Brightness";
             bool handled = false;
@@ -1702,7 +1805,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             worker->reset_renderer();
         }
         if (action->command != Command::prepare_render && action->command != Command::status &&
-            action->command != Command::cancel_render && action->command != Command::effects &&
+            action->command != Command::cancel_render && action->command != Command::native_chain &&
             action->command != Command::render_backend)
             capture_project(project, true, action->command == Command::refresh);
     } catch (const std::exception& error) {

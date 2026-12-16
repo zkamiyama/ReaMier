@@ -1,0 +1,31 @@
+name: Formal verification
+on:
+  workflow_call:
+  push:
+    branches-ignore: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  lean:
+    name: Lean proofs and C++ conformance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install verified Lean toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cut -d: -f2 formal/lean-toolchain)
+          archive="lean-${version#v}-linux.tar.zst"
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/$version/$archive" -o "$RUNNER_TEMP/lean.tar.zst"
+          echo "6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe  $RUNNER_TEMP/lean.tar.zst" | sha256sum -c -
+          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/lean-${version#v}-linux/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y nlohmann-json3-dev lua5.4
+      - run: lua5.4 tests/host/ux.lua
+      - run: bash formal/check.sh

@@ -1,0 +1,220 @@
+-- SPDX-License-Identifier: Unlicense
+-- @description ReaMier Effect Controls
+local r=reaper
+local function clamp(v,a,b) return math.max(a,math.min(v,b)) end
+local function localTime(cursor,start,rate) return (cursor-start)*rate end
+local function projectTime(t,start,rate) return start+t/rate end
+local function defaults(kind,p)
+  return (kind=="Transform" and p~=2 and p~=3) and 0 or 1
+end
+if ...=="test" then return {defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime} end
+local clipboard,drag
+local folded,scroll,filter,wasDown,last={},0,"",false
+local section="ReaMier.Controls"
+gfx.init("ReaMier Effect Controls",490,520,tonumber(r.GetExtState(section,"dock")) or 0)
+gfx.setfont(1,"Arial",15)
+r.atexit(function() r.SetExtState(section,"dock",tostring(gfx.dock(-1)),true) gfx.quit() end)
+local function action(name)
+  local cmd=r.NamedCommandLookup("_REAMIER_"..name)
+  if cmd>0 then r.Main_OnCommand(cmd,0) end
+end
+local function edit(name,f)
+  local proj=r.EnumProjects(-1,"")
+  r.Undo_BeginBlock2(proj)
+  local ok,msg=pcall(f)
+  r.Undo_EndBlock2(proj,"ReaMier: "..name,-1)
+  r.UpdateArrange()
+  if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
+end
+local function loop()
+  if gfx.getchar()<0 then return end
+  local down=gfx.mouse_cap&1==1
+  local click=down and not wasDown
+  wasDown=down
+  local w,h=gfx.w,gfx.h
+  local function row(x,y,width,title,highlight)
+    if width<1 or y<0 or y>=h then return false end
+    local hover=gfx.mouse_x>=x and gfx.mouse_x<x+width and gfx.mouse_y>=y and gfx.mouse_y<y+24
+    local v=hover and .32 or highlight and .23 or .15
+    gfx.set(v,v+.025,v+.06,1)
+    gfx.rect(x,y,width-1,23)
+    gfx.set(.87,.92,1,1)
+    gfx.x,gfx.y=x+5,y+3
+    gfx.drawstr(title,0,x+width-3,y+23)
+    return hover and click
+  end
+  gfx.set(.095,.106,.135,1) gfx.rect(0,0,w,h)
+  if row(0,0,58,"Dock") then local d=gfx.dock(-1) gfx.dock(d~1) end
+  if row(58,0,80,"FX Chain") then action("FX_CHAIN") end
+  if row(138,0,w-138,filter=="" and "Find parameter..." or filter) then
+    local ok,s=r.GetUserInputs("Filter",1,"Search",filter)
+    if ok then filter=s:lower() scroll=0 end
+  end
+  local item=r.GetSelectedMediaItem(0,0)
+  local track=item and r.GetMediaItemTrack(item) or r.GetSelectedTrack(0,0)
+  local take=item and r.GetActiveTake(item)
+  local target=take or track
+  if not track or (item and not take) or select(2,r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.kind","",false))~="video" then
+    row(0,28,w,"Select a Video item or track")
+    gfx.update() r.defer(loop) return
+  end
+  local prefix=take and "TakeFX_" or "TrackFX_"
+  local function fx(op,...) return r[prefix..op](target,...) end
+  local _,solo=r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.solo","",false)
+  local name=take and r.GetTakeName(take) or select(2,r.GetTrackName(track))
+  row(0,25,w,(solo=="1" and "[VIDEO SOLO] " or "")..(take and "Take   " or "Track   ")..name,true)
+  if last~=target then scroll=0 last=target end
+  local start=item and r.GetMediaItemInfo_Value(item,"D_POSITION") or 0
+  local rate=take and r.GetMediaItemTakeInfo_Value(take,"D_PLAYRATE") or 1
+  local pos=localTime(r.GetCursorPosition(),start,rate)
+  local count=fx("GetCount")
+  local entries,found={},{}
+  for i=0,count-1 do
+    local _,label=fx("GetFXName",i,"")
+    local kind=label:match("ReaMier%s+(%a+)")
+    if kind=="Transform" or kind=="Opacity" or kind=="Brightness" then
+      found[kind]=true
+      local guid=fx("GetFXGUID",i)
+      entries[#entries+1]={index=i,key=guid,title=kind}
+    end
+  end
+  for j,cmd in ipairs({"TRANSFORM","OPACITY","BRIGHTNESS"}) do
+    local width=w/3
+    if row((j-1)*width,50,width,"+ "..cmd) then action("ADD_"..cmd) end
+  end
+  scroll=math.max(0,scroll-gfx.mouse_wheel//120*50) gfx.mouse_wheel=0
+  local y=76-scroll
+  -- Unchanged defaults are virtual. Merely selecting a clip must not dirty the RPP.
+  local fields={Transform={"Position X","Position Y","Scale X","Scale Y","Rotation"},Opacity={"Opacity"}}
+  for _,kind in ipairs({"Transform","Opacity"}) do
+    if not found[kind] then
+      if y>=76 then row(0,y,w,kind.."   /   Default",true) end
+      y=y+25
+      for n,label in ipairs(fields[kind]) do
+        if (kind.." "..label):lower():find(filter,1,true) then
+          if y>=76 and y<h then
+            row(12,y,w-120,label)
+            local initial=defaults(kind,n-1)
+            if row(w-108,y,108,tostring(initial),true) then
+              local ok,value=r.GetUserInputs(label,1,"Value",tostring(initial))
+              if ok and tonumber(value) and tonumber(value)~=initial then
+                edit("Set "..label,function()
+                  local plugin="JS: ReaMier "..kind
+                  local i
+                  if take then i=fx("AddByName",plugin,-1)
+                  else i=fx("AddByName",plugin,false,-1) end
+                  assert(i>=0,"Install ReaMier "..kind)
+                  local _,lo,hi=fx("GetParam",i,n-1)
+                  fx("SetParam",i,n-1,clamp(tonumber(value),lo,hi))
+                  fx("EndParamEdit",i,n-1)
+                end)
+              end
+            end
+          end
+          y=y+25
+        end
+      end
+    end
+  end
+  local function draw(e)
+    local i=e.index
+    local enabled=fx("GetEnabled",i)
+    if y>=76 then
+      if row(0,y,28,"::",true) then drag={target=target,key=e.key,y=gfx.mouse_y} end
+      if drag and not down and gfx.mouse_y>=y and gfx.mouse_y<y+24 and drag.target==target then
+        for _,other in ipairs(entries) do
+          if other.key==drag.key and other.index~=i then
+            edit("Move FX",function() fx(take and "CopyToTake" or "CopyToTrack",other.index,target,i,true) end)
+            drag=nil
+            return true
+          end
+        end
+      end
+      if row(28,y,w-158,(folded[e.key] and "+  " or "-  ")..e.title,true) then folded[e.key]=not folded[e.key] end
+      if row(w-130,y,58,enabled and "On" or "Off") then edit("Toggle FX",function() fx("SetEnabled",i,not enabled) end) end
+      if row(w-72,y,72,"Options") then
+        gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+        local pick=gfx.showmenu("Open|Duplicate|Remove|Move up|Move down|Copy values|Paste values")
+        if pick==6 then
+          clipboard={kind=e.title}
+          for n=1,e.title=="Transform" and 5 or 1 do clipboard[n]=fx("GetParam",i,n-1) end
+        elseif pick==7 then
+          if clipboard and clipboard.kind==e.title then
+            edit("Paste values",function()
+              for n,val in ipairs(clipboard) do fx("SetParam",i,n-1,val) fx("EndParamEdit",i,n-1) end
+            end)
+          else r.ShowMessageBox("Copy values from the same effect type first","Effect Controls",0) end
+        end
+        if pick==1 then fx("Show",i,3)
+        elseif pick==3 then edit("Remove FX",function() fx("Delete",i) end) return true
+        elseif pick==2 or pick==4 or pick==5 then
+          local dest=pick==2 and i+1 or pick==4 and i-1 or i+1
+          if dest>=0 and (pick==2 or dest<count) then
+            edit("Arrange FX",function() fx(take and "CopyToTake" or "CopyToTrack",i,target,dest,pick~=2) end)
+          end
+          return true
+        end
+      end
+    end
+    y=y+25
+    if folded[e.key] and filter=="" then return end
+    for p=0,math.min(fx("GetNumParams",i),e.title=="Transform" and 5 or 1)-1 do
+      local _,label=fx("GetParamName",i,p,"")
+      if (e.title.." "..label):lower():find(filter,1,true) then
+        if y>=76 and y<h then
+          local value,lo,hi=fx("GetParam",i,p)
+          local function envelope(create)
+            if take then return fx("GetEnvelope",i,p,create) end
+            return r.GetFXEnvelope(track,i,p,create)
+          end
+          local env=envelope(false)
+          local idx=env and r.GetEnvelopePointByTime(env,pos+1e-8) or -1
+          local function time(n)
+            if not env or n<0 then return end
+            local ok,t=r.GetEnvelopePoint(env,n)
+            if ok then return t end
+          end
+          local t=time(idx)
+          local here=t and math.abs(t-pos)<1e-7
+          row(12,y,w-254,label)
+          local reset=row(w-242,y,44,"Reset")
+          if reset or row(w-198,y,86,("%.5g"):format(value),true) then
+            local ok,v=true,defaults(e.title,p)
+            if not reset then ok,v=r.GetUserInputs(label,1,"Value",tostring(value)) end
+            if ok and tonumber(v) then edit("Set "..label,function()
+              fx("SetParam",i,p,clamp(tonumber(v),lo,hi)) fx("EndParamEdit",i,p)
+            end) end
+          end
+          local prev=row(w-112,y,32,"<")
+          local nextKey=row(w-32,y,32,">")
+          if prev or nextKey then
+            local at=time(prev and (here and idx-1 or idx) or idx+1)
+            if at and rate>0 then r.SetEditCurPos(projectTime(at,start,rate),true,false) end
+          end
+          if row(w-80,y,48,here and "- K" or "+ K",here) then
+            edit("Toggle key",function()
+              assert(not item or (pos>=0 and pos<=r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate),"Cursor outside item")
+              assert(not env or r.CountAutomationItems(env)==0,"Edit Automation Items in Arrange")
+              env=assert(envelope(true),"Envelope unavailable")
+              if here then assert(r.DeleteEnvelopePointEx(env,-1,idx))
+              else
+                local v=r.ScaleToEnvelopeMode(r.GetEnvelopeScalingMode(env),value)
+                local n=r.GetEnvelopePointByTime(env,pos+1e-8)
+                local at=time(n)
+                if at and math.abs(at-pos)<1e-7 then assert(r.SetEnvelopePoint(env,n,pos,v,nil,nil,nil,false))
+                else assert(r.InsertEnvelopePoint(env,pos,v,0,0,false,false)) end
+              end
+              r.Envelope_SortPoints(env)
+            end)
+          end
+        end
+        y=y+25
+      end
+    end
+  end
+  for _,e in ipairs(entries) do if draw(e) then break end end
+  if not down then drag=nil end
+  scroll=math.min(scroll,math.max(0,y+scroll-h+24))
+  gfx.update() r.defer(loop)
+end
+loop()

@@ -19,7 +19,6 @@ double parent_key_time(const Clip&, Time);
 Affine parent_matrix(const Scene&, const Clip&, Time);
 std::vector<Effect> evaluated(const Scene&, const std::vector<Effect>&, Time);
 std::vector<Effect> inherited(const Scene&, const Clip&, Time);
-VideoTrack scoped_track(const VideoTrack&, const std::string&);
 
 // Owned, tightly packed, premultiplied RGBA8. Fully transparent pixels are
 // canonical (0,0,0,0). Color arithmetic is in the SDR encoded RGB domain.

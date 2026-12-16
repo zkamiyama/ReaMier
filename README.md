@@ -12,7 +12,7 @@ ReaMierはREAPERのArrangeとEnvelopeを使って映像を編集する拡張で�
 | アイテムをSoundへ戻す | 元のソースと退避した音声状態を復元します。 |
 | FXを追加・並べ替え・削除 | エフェクトごとに独立したJSFXを使い、native EnvelopeとFXの対応を保ちます。 |
 | 不透明度・位置・拡大縮小・回転・明るさ | ReaMierのTake／Track FXのパラメータとEnvelopeで編集します。 |
-| 同じトラックで2つのアイテムを重ねる | 通常の重なりには線形クロスディゾルブを作ります。3つ以上の重なりでは既存の遷移を保ち、新たな遷移を推測しません。 |
+| 同じトラックで2つのアイテムを重ねる | 同じコンポ内の通常の重なりには線形クロスディゾルブを作ります。Rootで `Toggle automatic dissolves` を使うと切り替えられます。3つ以上の重なりでは既存の遷移を保ち、新たな遷移を推測しません。 |
 | Videoトラックを重ねる | Arrange上で上にあるVideoトラックを前面に合成します。隙間は透明です。 |
 | VFR素材を使用 | Video用のCFR素材を生成します。Soundが参照する原本は変更しません。 |
 | PNG・JPEGの静止画を配置 | 1枚の画像をItem全体に保持します。PNGのアルファも保持します。 |
@@ -81,7 +81,7 @@ GPUが担当するのはOpacity、Brightness、Transform、レイヤー合成、
 1. REAPERのProject Settingsでフレームレートを設定します。解像度は`ReaMier: Set project video dimensions`でも指定できます。Native Video Processorを併用するときも、プロジェクトの幅と高さを明示してください。
 2. `ReaMier: Create Video track`でVideoトラックを作るか、選択したトラックに`ReaMier: Set selected tracks to Video`を実行します。
 3. 動画アイテムをVideoトラックへ移動します。初回はVideo用素材の準備が始まります。状態は`ReaMier: Show video preparation status`で確認できます。
-4. アイテムまたはVideoトラックを選択し、`Add Opacity`、`Add Transform`、`Add Brightness`を実行します。`Show Effect Controls`でREAPERのFXチェーンを開き、パラメータのEnvelopeを編集します。
+4. VideoアイテムまたはVideoトラックを選択し、`Show Effect Controls` を開きます。TransformとOpacityの初期値を変更するとFXが追加されます。従来の画面は `Show native FX Chain` で開けます。
 5. 書き出しには`ReaMier: Prepare video and open Render`を使います。通常のRenderを開く操作でも準備処理が入ります。準備中は編集を続けられ、`Cancel pending render preparation`でダイアログを開く予約を取り消せます。
 
 VideoのSoloは`Toggle independent Video solo on selected tracks`で切り替えます。Videoトラックでnative Soloを押した場合も映像側のSoloへ反映し、音声グラフのSoloは解除します。そのためnativeのSoloボタンは点灯を保持しません。全トラックの映像Soloを解除するには`Clear all Video solos`を使います。
@@ -91,6 +91,12 @@ VideoのSoloは`Toggle independent Video solo on selected tracks`で切り替え
 元映像の指定を取り消すには、対象アイテムを選択して`Clear original video association for selected items`を実行します。アクティブなTakeの関連付けを解除します。Sound側の映像を背景に重ねるかどうかは`Toggle Sound video background`でプロジェクトごとに切り替えます。VideoトラックがなくなるとSound側の映像を表示します。
 
 Video用の派生素材はFFV1/BGRAで保存し、REAPERのリソースフォルダー内の`ReaMier/media`へキャッシュします。元ファイルとは別のディスク容量を使います。キャッシュを手動で削除するときはREAPERを終了してください。次回の準備時に原本から再生成します。破損を検出したキャッシュは名前に`.damaged-`を付けて退避し、再生成します。退避分は自動削除しません。原本や動作環境を直した後は`Refresh video`で素材の読み込みとGPUの初期化をやり直せます。
+
+## Effect Controls
+
+選択中の先頭のTakeを優先し、アイテム未選択時は選択トラックのReaMier FXを表示します。数値をクリックして編集し、`+ K` と `- K` でカーソル位置のキーを追加・削除します。左右の矢印は前後のキーに移動します。Automation Itemの編集はArrangeで行います。
+
+FX見出しの左端を別の見出しにドラッグすると順序を変えられます。Optionsから複製や削除、同じ種類のFXへの値のコピーができます。値のコピーにはEnvelopeを含みません。既存FXの順序は保持されるため、初期プロパティを初めて変更すると末尾に追加されます。
 
 ## 調整レイヤーの使い方
 
@@ -103,7 +109,7 @@ Video用の派生素材はFFV1/BGRAで保存し、REAPERのリソースフォル
 ## レイヤーの管理
 
 - `Create Solid` で白い平面を追加し、`Set Solid color` でRGBの16進数6桁を指定します。
-- `Create Null and parent selected items` で共通のTransformを作成します。`Set parent` はトラック順で最初の選択アイテムを親にします。親のTransformを子に適用するため、変形済みの親を設定したり解除したりすると表示位置が変わります。
+- `Create Null and parent selected items` で共通のTransformを作成します。`Set parent` は単独のNullを優先し、ほかの場合はトラック順の先頭を親にします。設定と解除は編集カーソル時点の見た目を保ちます。補正を加えない場合は `without compensation` を使います。
 - `Pre-compose selected items` は同一プロジェクト内の選択アイテムをまとめ、元の範囲に参照アイテムを追加します。元のアイテムはその位置で編集できます。`Select composition contents` で選択し、`Reverse composition` で参照側の再生方向を切り替えます。参照を複製すると内容を共有します。
 - 展開には `Uncompose selected item` を使います。参照が1個で、元の位置・長さ・速度・順方向かつTake FXがない状態で実行します。参照アイテムを削除した場合はUndoで復元してください。
 - 生成アイテムは空のMIDI Takeに種類を保存します。OpenGL合成が有効なら、調整マスク、Videoフォルダー、入れ子のコンポジションもGPUで合成します。テクスチャの上限を超えた場合はCPUで再試行します。
@@ -118,11 +124,23 @@ Action Listで `ReaMier: Show Project panel` を実行します。初回は独�
 - 素材やコンポジションをArrangeのVideoトラックにドロップして配置します。編集カーソルの位置に置くには右クリックで `Insert at cursor` を選びます。
 - コンポジションを複数箇所に置くと内容を共有します。循環参照が生じる配置はパネルが拒否します。特定の参照だけを独立させるには、参照アイテムを選んで `Make selected composition unique` を実行します。入れ子の内容も複製します。
 
+Ctrlを押しながら複数の行を選ぶと、一括でフォルダ移動や色指定ができます。使用数はRoot内の同一パスの素材を使うアイテム数です。別Takeに同じ素材があっても1件として数えます。関連付けた外部映像は含みません。登録パスの変更は以後の配置にだけ反映されます。
+
+### 映像と音声の配置
+
+RootでVideoとSoundのトラックを選択して素材を右クリックします。`Insert linked Video + Sound` は同じ位置に2つのアイテムを配置し、REAPERのアイテムグループを設定します。連動編集にはREAPERのグループ編集を有効にしてください。`Insert native Sound` はSound側だけに配置します。音声のみを抽出する処理は行いません。
+
+A/Vメニューで選択した2アイテムのリンク、解除、同期ずれ表示、Soundの位置合わせができます。同期は同じ素材で速度が等しく、ストレッチマーカーがない場合に使用します。ループや逆再生、Sectionを使った編集では同期点を目視確認してください。
+
+### プレビュー用プロキシ
+
+Videoアイテム1つを選び、A/Vメニューから `Attach preview proxy` を実行します。正規化後のFPS、開始時刻、長さ、フレーム数、縦横比の一致を確認できた場合に使います。原本が必要です。Statusで有効なプロキシ数を確認できます。オフラインレンダーは原本の映像を使います。プロキシの自動生成は行いません。
+
 ## コンポジションを別タブで編集する
 
 パネルのコンポジションをダブルクリックするか、参照アイテムを選んで `Open composition in editing tab` を実行します。どの参照から開いても同じ編集タブに移ります。
 
-VideoトラックのアイテムやTake FXを編集すると、最上位のプロジェクト（Root）に自動で反映されます。`Apply composition and return to parent` で開いた元のタブに戻れます。同期が済んだ編集タブは、個別に保存せずに閉じられます。
+VideoトラックのアイテムやTake FXを編集すると、最上位のプロジェクト（Root）に自動で反映されます。`Return to parent (sync pending edits)` で開いた元のタブに戻れます。同期が済んだ編集タブは、個別に保存せずに閉じられます。
 
 どの階層でも、REAPERの標準の保存操作（既定はCtrl+S）で、開いている編集タブの変更をまとめてRootのRPPに保存します。保存後も編集中のタブに留まります。初回はRootの保存先を指定します。「名前を付けて保存」や独自の保存スクリプトは対象外です。
 
@@ -143,7 +161,7 @@ Videoトラック上で元映像を指定していない音声ファイルとMID
 
 ストレッチマーカーの位置と区間の速度変化を映像の再生時刻に反映します。PNGとJPEGの静止画はアイテム全体に表示します。複数フレームのGIF・APNGではファイル内のループ回数を解釈しません。
 
-キャンバスは各辺4,096ピクセル以下、合計4,096×2,304ピクセル以下です。CPU合成の作業バッファ、GPUの作業用テクスチャ、保持するデコーダー数に上限を設けています。4Kでのリアルタイム再生速度を保証するものではありません。プロキシ、完成フレームのキャッシュ、GPUとCPUの間の画素転送の削減は今後の最適化対象です。物理GPUでの動作と速度の測定は、ソフトウェアOpenGLでの画素比較とは別に行う必要があります。
+キャンバスは各辺4,096ピクセル以下、合計4,096×2,304ピクセル以下です。CPU合成の作業バッファ、GPUの作業用テクスチャ、保持するデコーダー数に上限を設けています。4Kでのリアルタイム再生速度を保証するものではありません。完成フレームのキャッシュ、GPUとCPUの間の画素転送の削減は今後の最適化対象です。物理GPUでの動作と速度の測定は、ソフトウェアOpenGLでの画素比較とは別に行う必要があります。
 
 プロジェクトと異なるFPSでも書き出せます。フレームの間にある時刻のEnvelope値は線形補間します。出力FPSを上げても、変換済み素材のコマ数は増えません。レンダー中に発生したデコードエラーをREAPERの出力ファイル作成そのものへ取り消しとして伝えるAPIは、この実装では使用していません。書き出し後にエラーが報告された出力は完成品として扱わないでください。
 
