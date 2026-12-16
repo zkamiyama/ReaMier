@@ -36,6 +36,7 @@ void main() {
 constexpr const char* fragment_source = R"GLSL(#version 330 core
 uniform sampler2D image_a;
 uniform sampler2D image_b;
+uniform sampler2D mask_image;
 uniform int operation;
 uniform float amount;
 uniform vec2 canvas_size;
@@ -43,6 +44,7 @@ uniform ivec2 source_size;
 uniform vec2 inverse_scale;
 uniform vec2 translation;
 uniform vec4 inverse_transform;
+uniform vec2 parent_offset;
 uniform ivec4 fit_bounds;
 out vec4 result;
 
@@ -80,13 +82,14 @@ void main() {
     } else if (operation == 3) {
         vec2 d = gl_FragCoord.xy - canvas_size * 0.5 - translation;
         vec2 p = vec2(dot(inverse_transform.xy, d), dot(inverse_transform.zw, d))
-                 + canvas_size * 0.5 - 0.5;
-        result = bilinear(p, false);
+                 + parent_offset + canvas_size * 0.5 - 0.5;
+        result = any(lessThan(p,vec2(-1))) || any(greaterThan(p,canvas_size)) ? vec4(0.0) : bilinear(p, false);
     } else {
         vec4 a = texelFetch(image_a, pixel, 0);
         if (operation == 1) result = a * amount;
         else if (operation == 2) result = vec4(min(a.rgb * amount, vec3(a.a)), a.a);
         else if (operation == 4) result = a * (1.0 - amount) + texelFetch(image_b, pixel, 0) * amount;
+        else if (operation == 7) result = mix(a, texelFetch(image_b, pixel, 0), amount * texelFetch(mask_image, pixel, 0).a);
         else if (operation == 6) result = a + texelFetch(image_b, pixel, 0) * (1.0 - a.a);
         else {
             vec4 q = floor(clamp(a, 0.0, 1.0) * 255.0 + 0.5);
@@ -104,11 +107,12 @@ public:
     std::array<GLuint, 5> textures{};
     int width = 0, height = 0, source_width = 0, source_height = 0, max_texture_size = 0;
     GLint op = -1, factor = -1, canvas = -1, source_size = -1, inverse_scale = -1,
-          translation = -1, inverse_transform = -1, bounds = -1;
+          translation = -1, parent_offset = -1, inverse_transform = -1, bounds = -1;
 
     ~Engine() {
         // Engine is created and destroyed only inside its dedicated worker.
         if (gl.DeleteTextures) {
+            release_extra();
             gl.DeleteTextures(static_cast<GLsizei>(textures.size()), textures.data());
             if (source) gl.DeleteTextures(1, &source);
         }
@@ -171,12 +175,14 @@ public:
         gl.UseProgram(program);
         gl.Uniform1i(gl.GetUniformLocation(program, "image_a"), 0);
         gl.Uniform1i(gl.GetUniformLocation(program, "image_b"), 1);
+        gl.Uniform1i(gl.GetUniformLocation(program, "mask_image"), 2);
         op = gl.GetUniformLocation(program, "operation");
         factor = gl.GetUniformLocation(program, "amount");
         canvas = gl.GetUniformLocation(program, "canvas_size");
         source_size = gl.GetUniformLocation(program, "source_size");
         inverse_scale = gl.GetUniformLocation(program, "inverse_scale");
         translation = gl.GetUniformLocation(program, "translation");
+        parent_offset = gl.GetUniformLocation(program,"parent_offset");
         inverse_transform = gl.GetUniformLocation(program, "inverse_transform");
         bounds = gl.GetUniformLocation(program, "fit_bounds");
         gl.GenVertexArrays(1, &vao); gl.BindVertexArray(vao);
@@ -205,6 +211,7 @@ public:
         if (w > max_texture_size || h > max_texture_size)
             throw GpuError("Canvas exceeds the OpenGL driver's maximum texture size");
         if (width != w || height != h) {
+            release_extra();
             gl.DeleteTextures(static_cast<GLsizei>(textures.size()), textures.data());
             textures.fill(0);
             gl.GenTextures(static_cast<GLsizei>(textures.size()), textures.data());
@@ -246,6 +253,8 @@ public:
             throw GpuError("Source exceeds the OpenGL driver's supported texture dimensions");
         if (image.rgba.size() != static_cast<std::size_t>(image.width) * image.height * 4)
             throw RenderError(RenderErrorCode::decode_failed, "Decoded frame has an invalid RGBA byte count");
+        if ((textures.size()+extra.size())*16ULL*width*height + 4ULL*image.width*image.height >
+            RendererLimits::max_working_buffer_bytes) throw GpuError("Source and group textures exceed budget");
         gl.ActiveTexture(0x84C0); configure_texture(source);
         if (source_width != image.width || source_height != image.height) {
             gl.TexImage2D(texture_2d, 0, 0x8058, image.width, image.height, 0, rgba, unsigned_byte, image.rgba.data());
@@ -295,6 +304,14 @@ public:
                 check_parameters(effect, {"gain"});
                 pass(2, texture, 0, scratch, static_cast<float>(parameter(effect, "gain", 1, 0, 4)));
                 std::swap(texture, scratch);
+            } else if (effect.service == "reamier.parent") {
+                const auto& m = effect.affine;
+                gl.Uniform2f(translation,0,0);
+                gl.Uniform2f(parent_offset,float(m[2]),float(m[5]));
+                gl.Uniform4f(inverse_transform,float(m[0]),float(m[1]),float(m[3]),float(m[4]));
+                pass(3,texture,0,scratch);
+                std::swap(texture,scratch);
+                gl.Uniform2f(parent_offset,0,0);
             } else if (effect.service == "reamier.transform") {
                 check_parameters(effect, {"translate_x", "translate_y", "scale_x", "scale_y", "rotation_degrees"});
                 const double tx = parameter(effect, "translate_x", 0, -16384, 16384);
@@ -312,37 +329,118 @@ public:
         }
     }
 
-    void clip(const Clip& value, Time time, const DecodeClip& decode, GLuint& target, GLuint& scratch) {
-        const auto image = decode(value);
-        if (!image) { clear(target); return; }
-        fit(*image, value.fit, target);
-        effects(target, scratch, value.effects);
-        apply_opacity(target, scratch, clip_opacity_at(value, time));
+    // The slots below base are live in the caller. Each nested group can reuse
+    // all slots above its own result, including the caller's unused scratch.
+    std::deque<GLuint> extra;
+    GLuint& slot(std::size_t index) {
+        if (index < textures.size()) return textures[index];
+        const auto n = index - textures.size();
+        while (extra.size() <= n) {
+            if ((textures.size()+extra.size()+1ULL)*width*height*16 +
+                4ULL*source_width*source_height > RendererLimits::max_working_buffer_bytes)
+                throw GpuError("Nested texture budget exceeded");
+            extra.push_back(0);
+            gl.GenTextures(1,&extra.back());
+            gl.ActiveTexture(0x84C0);
+            configure_texture(extra.back());
+            gl.TexImage2D(texture_2d,0,0x8814,width,height,0,rgba,float_type,nullptr);
+            check("Composition texture");
+        }
+        return extra[n];
+    }
+    void release_extra() {
+        for (auto texture : extra) gl.DeleteTextures(1,&texture);
+        extra.clear();
+    }
+
+    void group(const Scene& scene, Time time, const DecodeClip& decode,
+               const std::string& owner, const std::string& folder, std::size_t base, int& visits) {
+        if (base > 144 || ++visits > 4096) throw GpuError("Excessive group nesting");
+        auto& output = slot(base);
+        auto& track = slot(base+1);
+        auto& first = slot(base+2);
+        auto& second = slot(base+3);
+        auto& scratch = slot(base+4);
+        clear(output);
+        for (auto it=scene.tracks.rbegin(); it!=scene.tracks.rend(); ++it) {
+            if (it->folder != folder || !visible_track(scene,*it)) continue;
+            const bool children = std::any_of(scene.tracks.begin(),scene.tracks.end(),
+                [&](const auto& t){return t.folder == it->id;});
+            if (children) group(scene,time,decode,owner,it->id,base+1,visits);
+            else clear(track);
+            auto item = scoped_track(*it,owner);
+            const auto flush = [&] {
+                effects(track,scratch,evaluated(scene,item.effects,time));
+                apply_opacity(track,scratch,item.opacity);
+                pass(6,track,output,scratch);
+                std::swap(output,scratch);
+            };
+            const auto image = [&](const Clip& c, std::size_t offset) {
+                auto& target = slot(base+offset);
+                if (c.kind == LayerKind::media) {
+                    auto frame = decode(c,time);
+                    if (!frame) { clear(target); return; }
+                    fit(*frame,c.fit,target);
+                } else if (c.kind == LayerKind::solid) {
+                    bind_target(target);
+                    gl.ClearColor(float(c.rgb>>16 & 255)/255,float(c.rgb>>8 & 255)/255,float(c.rgb & 255)/255,1);
+                    gl.Clear(0x4000);
+                } else {
+                    auto local = c.mapping.source_time(time);
+                    if (c.reverse_composition) local = c.composition_length - local - Time(1,1000000000);
+                    group(scene,c.composition_start+local,decode,c.source_id,"",base+offset,visits);
+                }
+                effects(target,scratch,evaluated(scene,c.effects,time));
+                apply_opacity(target,scratch,clip_opacity_at(c,time));
+                effects(target,scratch,inherited(scene,c,time));
+            };
+            for (const auto& layer : layers_at(item,time)) {
+                auto& c = *(layer.outgoing ? layer.outgoing : layer.incoming);
+                if (c.kind == LayerKind::adjustment) {
+                    const auto weight = static_cast<float>(clip_opacity_at(c,time));
+                    if (!weight || c.bypass || c.effects.empty()) continue;
+                    flush();
+                    auto mask = inherited(scene,c,time);
+                    auto fx = evaluated(scene,c.effects,time);
+                    if (c.mask_transform && fx.front().service=="reamier.transform") {
+                        mask.insert(mask.begin(),fx.front());
+                        fx.erase(fx.begin());
+                    }
+                    pass(1,output,0,first);
+                    effects(first,scratch,fx);
+                    if (!mask.empty()) {
+                        bind_target(second);
+                        gl.ClearColor(0,0,0,1);
+                        gl.Clear(0x4000);
+                        effects(second,scratch,mask);
+                        gl.ActiveTexture(0x84C2);
+                        gl.BindTexture(texture_2d,second);
+                    }
+                    pass(mask.empty()?4:7,output,first,scratch,weight);
+                    std::swap(output,scratch);
+                    gl.ActiveTexture(0x84C2);
+                    gl.BindTexture(texture_2d,0);
+                    clear(track);
+                    continue;
+                }
+                image(c,2);
+                if (layer.outgoing && layer.incoming && layer.dissolve) {
+                    image(*layer.incoming,3);
+                    pass(4,first,second,scratch,static_cast<float>(layer.dissolve->progress(time)));
+                    std::swap(first,scratch);
+                }
+                pass(6,first,track,scratch);
+                std::swap(track,scratch);
+            }
+            flush();
+        }
     }
 
     Frame render(const Scene& scene, Time time, const DecodeClip& decode) {
         prepare_canvas(scene.width, scene.height);
-        GLuint output = textures[0], track = textures[1], first = textures[2], second = textures[3], scratch = textures[4];
-        clear(output);
-        const bool solo = std::any_of(scene.tracks.begin(), scene.tracks.end(), [](const VideoTrack& t) { return t.enabled && t.solo; });
-        for (auto item = scene.tracks.rbegin(); item != scene.tracks.rend(); ++item) {
-            if (!item->enabled || (solo && !item->solo)) continue;
-            clear(track);
-            for (const auto& layer : layers_at(*item, time)) {
-                const Clip* outgoing = layer.outgoing ? layer.outgoing : layer.incoming;
-                if (!outgoing) continue;
-                clip(*outgoing, time, decode, first, scratch);
-                if (layer.outgoing && layer.incoming && layer.dissolve) {
-                    clip(*layer.incoming, time, decode, second, scratch);
-                    pass(4, first, second, scratch, static_cast<float>(layer.dissolve->progress(time)));
-                    std::swap(first, scratch);
-                }
-                pass(6, first, track, scratch); std::swap(track, scratch);
-            }
-            effects(track, scratch, item->effects);
-            apply_opacity(track, scratch, item->opacity);
-            pass(6, track, output, scratch); std::swap(output, scratch);
-        }
+        int visits = 0;
+        group(scene,time,decode,"","",0,visits);
+        GLuint output = textures[0], scratch = textures[4];
         // Explicit half-up byte quantization and canonical transparent pixels.
         pass(5, output, 0, scratch); std::swap(output, scratch);
         bind_target(output);

@@ -106,7 +106,22 @@ Video用の派生素材はFFV1/BGRAで保存し、REAPERのリソースフォル
 - `Create Null and parent selected items` で共通のTransformを作成します。`Set parent` はトラック順で最初の選択アイテムを親にします。親のTransformを子に適用するため、変形済みの親を設定したり解除したりすると表示位置が変わります。
 - `Pre-compose selected items` は同一プロジェクト内の選択アイテムをまとめ、元の範囲に参照アイテムを追加します。元のアイテムはその位置で編集できます。`Select composition contents` で選択し、`Reverse composition` で参照側の再生方向を切り替えます。参照を複製すると内容を共有します。
 - 展開には `Uncompose selected item` を使います。参照が1個で、元の位置・長さ・速度・順方向かつTake FXがない状態で実行します。参照アイテムを削除した場合はUndoで復元してください。
-- 生成アイテムは空のMIDI Takeに種類を保存します。合成はCPUで行います。深い入れ子は作業メモリーの上限に達するとエラーになります。
+- 生成アイテムは空のMIDI Takeに種類を保存します。OpenGL合成が有効なら、調整マスク、Videoフォルダー、入れ子のコンポジションもGPUで合成します。テクスチャの上限を超えた場合はCPUで再試行します。
+
+## コンポジションを別タブで編集する
+
+1. 複製した参照だけを独立させる場合は、参照アイテムを1個選び、Action Listで `ReaMier: Make selected composition unique` を実行します。入れ子の内容も複製します。
+2. `Open composition in editing tab` でREAPERの別プロジェクトタブを開きます。元の時間位置でアイテムとTake FXを編集します。
+3. `Apply composition and return to parent` で内容を一括反映します。同じ参照先を共有するアイテムに反映されます。親側でも内容が変わった場合は反映を中止します。適用した編集は親プロジェクトのUndoで戻せます。
+
+編集タブとの対応は開いている間だけ有効です。閉じる前に適用してください。適用対象は元のVideoトラックに対応する行のアイテムとTakeです。トラックのFX、フォルダー構成、順番は親側で編集します。
+
+## 親を変えても表示位置を保つ
+
+- `Set parent and keep world transform` は、選択中のNullが1個ならそのNullを親にします。それ以外はトラック順で最初の選択アイテムを親にします。表示を維持する時刻に編集カーソルを置いて実行してください。
+- `Clear parent and keep world transform` は、編集カーソル位置の見た目を保って親を解除します。
+- `Bake parent transform to frame keys` は、親の動きをプロジェクトの各フレームで評価し、子に行列のキーを保存して親を解除します。キーはRPPのアイテム拡張情報に保存し、フレーム間は係数を線形補間します。標準のEnvelopeエディターで直接編集する用途には対応していません。1アイテムあたりの上限は20万フレームです。
+- `Reset parent offset and baked keys` で位置補正とBakeしたキーを消せます。
 
 ## 現在の範囲と制約
 

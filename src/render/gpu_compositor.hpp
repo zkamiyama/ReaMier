@@ -16,7 +16,7 @@ struct GpuInfo {
 // The callback performs only serialized decoding, not any host API call.
 // nullopt means a transparent source-time gap. Source timing is resolved once
 // in Renderer, shared by both composition backends.
-using DecodeClip = std::function<std::optional<DecodedFrame>(const Clip&)>;
+using DecodeClip = std::function<std::optional<DecodedFrame>(const Clip&, Time)>;
 
 #if defined(REAMIER_GPU_TEST_HOOKS)
 // Compiled only in test builds. Forces a recoverable failure after actual

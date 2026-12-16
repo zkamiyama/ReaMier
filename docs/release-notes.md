@@ -1,17 +1,17 @@
-# ReaMier v0.2.0
+# ReaMier v0.3.0
 
-## 調整レイヤー
+## コンポジションを別タブで編集
 
-Videoアイテムを選び、Action Listで `ReaMier: Create Adjustment Layer` を実行します。選択した映像の上に調整用のトラックとアイテムができます。続けて `Add Brightness to selected items or tracks` を実行し、Take FXで明るさを変更してください。
+参照アイテムを選択し、`ReaMier: Open composition in editing tab` を実行します。元のVideoトラックに対応する行でアイテムやTake FXを編集し、タブを閉じる前に `Apply composition and return to parent` で反映します。トラックFXやフォルダーは親側で編集します。
 
-- アイテムの位置と長さで適用時間を、音量とフェードで適用強度を調整できます。
-- `Add Adjustment mask Transform` で効果の範囲を移動・拡縮できます。通常のTransformは下層の映像を変形します。
-- Videoフォルダー内に置くと、同じフォルダー内の下層だけに作用します。Sound側の背景はVideoの合成後に重なります。
+複製した参照だけを変更したい場合は、先に `Make selected composition unique` を実行してください。入れ子の内容も独立します。
 
-## SolidとNullとプリコンポーズ
+## 親子付けとBake
 
-`Create Solid` で単色のアイテムを作成し、`Set Solid color` で色を指定できます。`Create Null and parent selected items` は選択した子に共通のTransformを追加します。
+`Set parent and keep world transform` と `Clear parent and keep world transform` で、編集カーソルの位置で見た目を保ちながら親を変更できます。
 
-`Pre-compose selected items` は同じプロジェクト内に参照用のアイテムを作成します。元のアイテムはタイムライン上に残り、参照先として描画されます。`Select composition contents` で元のアイテムを選択できます。
+`Bake parent transform to frame keys` は親のアニメーションをフレームごとに子へ保存します。キーはReaMierがアイテム内で管理します。位置補正とキーを消す操作は `Reset parent offset and baked keys` です。
 
-新しいレイヤーとVideoフォルダーを含むシーンはCPUで合成します。既存のVideoフォルダーにもグループ合成が適用されるので、親のFXやMuteを使っている場合は更新後に映像をご確認ください。
+## OpenGL合成
+
+Videoフォルダー、調整レイヤー、マスク、Solid、親子付け、入れ子のコンポジションに対応しました。テクスチャのメモリー上限に達した場合はCPUで同じフレームを再描画します。自動試験ではソフトウェアOpenGLとCPUの画素を比較しています。

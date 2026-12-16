@@ -501,6 +501,7 @@ bool set_video_size(ReaProject* project, int width, int height) {
     return true;
 }
 
+constexpr auto keys_key = "P_EXT:ReaMier.parent_keys";
 constexpr auto layer_key = "P_EXT:ReaMier.layer";
 constexpr auto owner_key = "P_EXT:ReaMier.composition";
 constexpr auto parent_key = "P_EXT:ReaMier.parent";
@@ -676,6 +677,16 @@ void capture_project(ReaProject* project, bool convert = true, bool refresh_medi
                 double reference_origin = 0;
                 const auto reference = take_text(take, "P_EXT:ReaMier.video_reference");
                 clip.parent = item_text(item,parent_key);
+                const auto keys = item_text(item,keys_key);
+                if (!keys.empty()) {
+                    const auto values = read_json(keys);
+                    if (!values.is_array() || values.size()>200002) throw std::runtime_error("Invalid parent keys");
+                    for (const auto& key : values) {
+                        const auto at = key.at(0).get<double>();
+                        if (!std::isfinite(at)) throw std::runtime_error("Invalid parent timing");
+                        clip.parent_keys[at]=key.at(1).get<Affine>();
+                    }
+                }
                 clip.owner = item_text(item,owner_key);
                 const auto layer = take_text(take,layer_key);
                 if (!layer.empty()) {
@@ -849,6 +860,340 @@ void begin_render_preparation(ReaProject* project, int command, int flag) {
     pending_render = PendingRender{project, command, flag};
 }
 
+
+const Clip& lookup_clip(const Scene& scene, const std::string& id) {
+    for (const auto& track : scene.tracks)
+        for (const auto& clip : track.clips)
+            if (clip.id == id) return clip;
+    throw std::runtime_error("Select visible video sources or generated layers");
+}
+
+void update_parent(ReaProject* project, bool attach, bool bake) {
+    auto items = video_selection(project);
+    if (items.size() < (attach ? 2u : 1u)) throw std::runtime_error("Select Video items first");
+    capture_project(project);
+    auto prepared = worker->snapshot(project);
+    if (!prepared || !prepared->error.empty()) throw std::runtime_error("Cannot read project transforms");
+    Scene scene = prepared->scene;
+    const auto fps = scene.frame_rate.to_double();
+    scene.animation = [&](const std::string& id,const std::string& key,Time at) -> std::optional<double> {
+        for (const auto& sample : prepared->automation)
+            if (sample.effect_id == id && sample.parameter_id == key) return sample.sample(at.to_double()*fps);
+        return std::nullopt;
+    };
+    std::string parent;
+    if (attach) {
+        auto candidate = items.begin();
+        int nulls = 0;
+        for (auto it=items.begin(); it!=items.end(); ++it) {
+            if (lookup_clip(scene,item_text(*it,"GUID")).kind == LayerKind::controller) {
+                ++nulls;
+                candidate = it;
+            }
+        }
+        if (nulls != 1) candidate = items.begin();
+        parent = item_text(*candidate,"GUID");
+        items.erase(candidate);
+    }
+    const auto cursor = Time::from_seconds(GetCursorPositionEx(project));
+    std::vector<std::string> changes;
+    for (auto* item : items) {
+        auto clip = lookup_clip(scene,item_text(item,"GUID"));
+        for (auto id=parent; !id.empty(); id=lookup_clip(scene,id).parent)
+            if (id==clip.id) throw std::runtime_error("Parent cycle");
+        Json keys = Json::array();
+        auto save = [&](Time at, const Affine& matrix) {
+            keys.push_back({parent_key_time(clip,at),matrix});
+        };
+        if (bake) {
+            const auto start = (clip.range.start*scene.frame_rate).floor();
+            const auto end = (clip.range.end*scene.frame_rate).floor();
+            if (end-start > 200000) throw std::runtime_error("Split this item before baking more than 200000 frames");
+            save(clip.range.start,parent_matrix(scene,clip,clip.range.start));
+            for (auto i=start+1; i<=end; ++i) {
+                const auto at = frame_time(i,scene.frame_rate);
+                if (at < clip.range.end) save(at,parent_matrix(scene,clip,at));
+            }
+            save(clip.range.end,parent_matrix(scene,clip,clip.range.end));
+        } else {
+            const auto prior_keys = clip.parent_keys;
+            clip.parent_keys.clear();
+            const auto old = parent_matrix(scene,clip,cursor);
+            clip.parent = parent;
+            const auto compensation = compose(old,inverse(parent_matrix(scene,clip,cursor)));
+            if (prior_keys.empty()) save(cursor,compensation);
+            for (const auto& key : prior_keys) keys.push_back({key.first,compose(key.second,compensation)});
+        }
+        changes.push_back(keys.dump());
+    }
+    for (std::size_t i=0; i<items.size(); ++i) {
+        set_item_text(items[i],keys_key,changes[i]);
+        set_item_text(items[i],parent_key,parent);
+    }
+}
+struct CompositionEdit {
+    ReaProject* parent;
+    std::string source;
+    std::map<std::string,std::string> originals;
+};
+std::map<ReaProject*,CompositionEdit> editing;
+
+std::string new_id() {
+    GUID value{};
+    genGuid(&value);
+    return guid(&value);
+}
+
+std::string item_chunk(MediaItem* item) {
+    std::vector<char> buffer(65536);
+    while (buffer.size() <= 32*1024*1024) {
+        if (GetItemStateChunk(item,buffer.data(),static_cast<int>(buffer.size()),false) &&
+            buffer[0] && std::strlen(buffer.data())+1 < buffer.size()) return buffer.data();
+        buffer.resize(buffer.size()*2);
+    }
+    throw std::runtime_error("Item too large for the native state API");
+}
+
+std::vector<MediaItem*> members_of(ReaProject* project,const std::string& source) {
+    std::vector<MediaItem*> result;
+    for (int t=0; t<CountTracks(project); ++t) {
+        auto* track = GetTrack(project,t);
+        if (!video_track(track)) continue;
+        for (int i=0; i<CountTrackMediaItems(track); ++i) {
+            auto* item = GetTrackMediaItem(track,i);
+            if (item_text(item,owner_key)==source) result.push_back(item);
+        }
+    }
+    return result;
+}
+
+// Follow nested references once even when several items share a child.
+std::vector<MediaItem*> composition_tree(ReaProject* project, const std::string& root) {
+    std::vector<MediaItem*> tree;
+    std::vector<std::string> pending{root};
+    std::set<std::string> visited;
+    while (!pending.empty()) {
+        auto source=pending.back();
+        pending.pop_back();
+        if (!visited.insert(source).second) continue;
+        auto items=members_of(project,source);
+        for (auto* item : items) {
+            tree.push_back(item);
+            for (int i=0; i<CountTakes(item); ++i) {
+                auto data=read_json(take_text(GetTake(item,i),layer_key));
+                if (data.value("kind","")=="composition") pending.push_back(data.at("source").get<std::string>());
+            }
+        }
+    }
+    return tree;
+}
+
+using TrackMap = std::map<MediaTrack*,MediaTrack*>;
+
+// Allocate the complete copy before switching any existing references.
+struct Copies {
+    std::vector<MediaItem*> staged;
+    bool committed = false;
+    ~Copies() {
+        if (!committed) for (auto* item : staged) DeleteTrackMediaItem(GetMediaItemTrack(item),item);
+    }
+    void clone(const std::vector<MediaItem*>& members,const std::string& from,const std::string& owner,const TrackMap& tracks) {
+        std::map<std::string,std::string> remap;
+        for (auto* item : members) {
+            const auto scope=item_text(item,owner_key);
+            if (scope!=from) remap.emplace(scope,new_id());
+            remap.emplace(item_text(item,"GUID"),new_id());
+            for (int i=0; i<CountTakes(item); ++i) remap[take_text(GetTake(item,i),"GUID")]=new_id();
+        }
+        remap.erase("");
+        for (auto* item : members) {
+            auto chunk = item_chunk(item);
+            for (const auto& entry : remap) {
+                std::size_t pos=0;
+                while ((pos=chunk.find(entry.first,pos))!=std::string::npos) {
+                    chunk.replace(pos,entry.first.size(),entry.second);
+                    pos+=entry.second.size();
+                }
+            }
+            auto* dest = tracks.at(GetMediaItemTrack(item));
+            auto* copy = AddMediaItemToTrack(dest);
+            if (!copy) throw std::runtime_error("Cannot create item copy");
+            staged.push_back(copy);
+            if (!SetItemStateChunk(copy,chunk.c_str(),false) ||
+                item_text(copy,"GUID")!=remap.at(item_text(item,"GUID")))
+                throw std::runtime_error("Failed to restore item identity");
+            const auto scope=item_text(item,owner_key);
+            set_item_text(copy,owner_key,scope==from ? owner : remap.at(scope));
+            SetMediaItemSelected(copy,false);
+        }
+    }
+};
+
+bool project_open(ReaProject* project) {
+    for (int i=0;; ++i) {
+        auto* candidate=EnumProjects(i,nullptr,0);
+        if (!candidate) return false;
+        if (candidate==project) return true;
+    }
+}
+
+void composition_action(ReaProject* project,bool open) {
+    const auto selected = video_selection(project);
+    if (selected.size()!=1) throw std::runtime_error("Select one composition");
+    auto* take = GetActiveTake(selected.front());
+    auto data = read_json(take_text(take,layer_key));
+    const auto source = data.value("source",std::string{});
+    if (source.empty()) throw std::runtime_error("Select a composition");
+    const auto members = composition_tree(project,source);
+    if (members.empty()) throw std::runtime_error("Composition is empty");
+    TrackMap tracks;
+    Copies copies;
+    if (!open) {
+        for (auto* member : members) tracks[GetMediaItemTrack(member)]=GetMediaItemTrack(member);
+        const auto id = new_id();
+        copies.clone(members,source,id,tracks);
+        data["source"]=id;
+        set_take_text(take,layer_key,data.dump());
+        copies.committed=true;
+        return;
+    }
+    for (const auto& entry : editing) {
+        if (entry.second.parent==project && entry.second.source==source && project_open(entry.first)) {
+            SelectProjectInstance(entry.first);
+            return;
+        }
+    }
+    CompositionEdit edit{project,source,{}};
+    for (auto* member : members) edit.originals[item_text(member,"GUID")]=item_chunk(member);
+    auto parent_snapshot = worker->snapshot(project);
+    if (!parent_snapshot) throw std::runtime_error("Prepare the parent before opening its composition");
+    Main_OnCommandEx(40859,0,project);
+    auto* tab = EnumProjects(-1,nullptr,0);
+    if (!tab || tab==project) throw std::runtime_error("Cannot open a new project tab");
+    try {
+        if (!set_video_size(tab,parent_snapshot->scene.width,parent_snapshot->scene.height)) {
+            SetProjExtState(tab,"ReaMier","width",std::to_string(parent_snapshot->scene.width).c_str());
+            SetProjExtState(tab,"ReaMier","height",std::to_string(parent_snapshot->scene.height).c_str());
+        }
+        int index=0;
+        for (int t=0; t<CountTracks(project); ++t) {
+            auto* track = GetTrack(project,t);
+            if (!video_track(track)) continue;
+            InsertTrackInProject(tab,index,0);
+            auto* target = GetTrack(tab,index++);
+            if (!target) throw std::runtime_error("Cannot create editing tracks");
+            const auto id = guid(GetTrackGUID(track));
+            tracks[track]=target;
+
+            set_track_text(target,"P_EXT:ReaMier.kind","video");
+            set_track_text(target,"P_EXT:ReaMier.origin",id);
+            set_track_text(target,"P_NAME",track_text(track,"P_NAME"));
+        }
+        copies.clone(members,source,"",tracks);
+        editing[tab]=std::move(edit);
+        copies.committed=true;
+        capture_project(tab);
+    } catch (...) {
+        SelectProjectInstance(project);
+        throw;
+    }
+}
+
+// A nested source may also be used by another composition or inactive take.
+// Only retire the old subtree that is exclusively owned by this edit.
+std::vector<MediaItem*> exclusive_members(ReaProject* project, const std::vector<MediaItem*>& originals,
+                                         const std::string& root) {
+    const std::set<MediaItem*> inside(originals.begin(),originals.end());
+    std::map<std::string,std::vector<std::string>> references;
+    std::set<std::string> scopes;
+    for (auto* item : originals) scopes.insert(item_text(item,owner_key));
+    std::vector<std::string> pending;
+    bool referenced = false;
+    for (int i=0; i<CountTracks(project); ++i) {
+        auto* track=GetTrack(project,i);
+        for (int j=0; j<CountTrackMediaItems(track); ++j) {
+            auto* item=GetTrackMediaItem(track,j);
+            for (int k=0; k<CountTakes(item); ++k) {
+                const auto metadata=take_text(GetTake(item,k),layer_key);
+                if (metadata.empty()) continue;
+                auto data=read_json(metadata);
+                if (data.value("kind","")!="composition") continue;
+                const auto target=data.at("source").get<std::string>();
+                if (target==root) { referenced=true; continue; }
+                if (!scopes.count(target)) continue;
+                if (inside.count(item)) references[item_text(item,owner_key)].push_back(target);
+                else pending.push_back(target);
+            }
+        }
+    }
+    if (!referenced) throw std::runtime_error("The parent composition has been removed");
+    std::set<std::string> keep;
+    while (!pending.empty()) {
+        auto id=pending.back();
+        pending.pop_back();
+        if (keep.insert(id).second)
+            for (const auto& child : references[id]) pending.push_back(child);
+    }
+    std::vector<MediaItem*> retired;
+    for (auto* item : originals)
+        if (!keep.count(item_text(item,owner_key))) retired.push_back(item);
+    return retired;
+}
+
+void apply_composition(ReaProject* tab) {
+    auto session=editing.find(tab);
+    if (session==editing.end()) throw std::runtime_error("Open the composition from the parent project first");
+    auto& edit=session->second;
+    auto* project=edit.parent;
+    if (!project_open(project)) throw std::runtime_error("The parent project is closed");
+    const auto originals=composition_tree(project,edit.source);
+    std::map<std::string,std::string> current;
+    for (auto* item : originals) current[item_text(item,"GUID")]=item_chunk(item);
+    if (current!=edit.originals) throw std::runtime_error("Composition changed in the parent. Resolve the edits before applying");
+    TrackMap tracks;
+    std::map<std::string,MediaTrack*> destinations;
+    for (int i=0; i<CountTracks(project); ++i) {
+        auto* track=GetTrack(project,i);
+        if (video_track(track)) destinations[guid(GetTrackGUID(track))]=track;
+    }
+    capture_project(tab);
+    const auto preview = worker->snapshot(tab);
+    if (!preview || !preview->error.empty() || !preview->export_error.empty())
+        throw std::runtime_error("Resolve errors in the editing tab before applying");
+    const auto members=composition_tree(tab,"");
+    if (members.empty()) throw std::runtime_error("The edited composition is empty");
+    for (auto* item : members) {
+        auto* track=GetMediaItemTrack(item);
+        const auto origin=track_text(track,"P_EXT:ReaMier.origin");
+        if (!destinations.count(origin)) throw std::runtime_error("Move items to the original composition tracks before applying");
+        tracks[track]=destinations.at(origin);
+    }
+    const auto retired=exclusive_members(project,originals,edit.source);
+    SelectProjectInstance(project);
+    Undo_BeginBlock2(project);
+    bool removed=false;
+    try {
+        Copies copies;
+        copies.clone(members,"",edit.source,tracks);
+        for (auto* item : retired) {
+            if (!DeleteTrackMediaItem(GetMediaItemTrack(item),item))
+                throw std::runtime_error("Cannot replace a composition member");
+            removed=true;
+        }
+        copies.committed=true;
+        capture_project(project);
+        std::map<std::string,std::string> refreshed;
+        for (auto* item : copies.staged) refreshed[item_text(item,"GUID")]=item_chunk(item);
+        edit.originals.swap(refreshed);
+        Undo_EndBlock2(project,"Apply composition edits",UNDO_STATE_ALL);
+    } catch (...) {
+        Undo_EndBlock2(project,"Cancel composition edits",UNDO_STATE_ALL);
+        if (removed) Undo_DoUndo2(project);
+        SelectProjectInstance(tab);
+        throw;
+    }
+}
+
 void timer() {
     if (in_update || !worker || !preparation) return;
     in_update = true;
@@ -865,6 +1210,10 @@ void timer() {
     }
     for (auto it = observed_changes.begin(); it != observed_changes.end();) {
         if (!live.count(it->first)) { watches_dirty = true; worker->forget(it->first); it = observed_changes.erase(it); }
+        else ++it;
+    }
+    for (auto it=editing.begin(); it!=editing.end();) {
+        if (!live.count(it->first) || !live.count(it->second.parent)) it=editing.erase(it);
         else ++it;
     }
     if (watches_dirty) {
@@ -1074,9 +1423,17 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
+enum class Command { make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
+    {"REAMIER_MAKE_UNIQUE", "ReaMier: Make selected composition unique", Command::make_unique},
+    {"REAMIER_OPEN_COMPOSITION", "ReaMier: Open composition in editing tab", Command::open_composition},
+    {"REAMIER_APPLY_COMPOSITION", "ReaMier: Apply composition and return to parent", Command::apply_composition},
+    {"REAMIER_SET_PARENT_KEEP_WORLD", "ReaMier: Set parent and keep world transform", Command::set_parent_keep_world},
+    {"REAMIER_CLEAR_PARENT_KEEP_WORLD", "ReaMier: Clear parent and keep world transform", Command::clear_parent_keep_world},
+    {"REAMIER_BAKE_PARENT", "ReaMier: Bake parent transform to frame keys", Command::bake_parent},
+    {"REAMIER_RESET_PARENT_OFFSET", "ReaMier: Reset parent offset and baked keys", Command::reset_parent_offset},
+
     {"REAMIER_CREATE_ADJUSTMENT", "ReaMier: Create Adjustment Layer", Command::create_adjustment},
     {"REAMIER_CREATE_SOLID", "ReaMier: Create Solid", Command::create_solid},
     {"REAMIER_CREATE_NULL", "ReaMier: Create Null", Command::create_null},
@@ -1116,11 +1473,29 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     for (auto& candidate : actions) if (candidate.numeric == command) action = &candidate;
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
+    if (action->command == Command::open_composition || action->command == Command::apply_composition) {
+        try {
+            if (action->command == Command::open_composition) composition_action(project,true);
+            else apply_composition(project);
+            TrackList_AdjustWindows(false);
+            UpdateArrange();
+        } catch (const std::exception& error) {
+            worker->error(project,error.what());
+            ShowMessageBox(error.what(),"ReaMier",0);
+        }
+        return true;
+    }
     bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::effects && action->command != Command::status && action->command != Command::cancel_render && action->command != Command::render_backend;
     if (undo) { Undo_BeginBlock2(project); PreventUIRefresh(1); }
     try {
         const auto op = action->command;
-        if (op == Command::create_adjustment) create_layer(project,"adjustment",false);
+        if (op == Command::make_unique) composition_action(project,false);
+        else if (op == Command::set_parent_keep_world || op == Command::clear_parent_keep_world || op == Command::bake_parent)
+            update_parent(project,op==Command::set_parent_keep_world,op==Command::bake_parent);
+        else if (op == Command::reset_parent_offset) {
+            for (auto* item : video_selection(project)) set_item_text(item,keys_key,"");
+        }
+        else if (op == Command::create_adjustment) create_layer(project,"adjustment",false);
         else if (op == Command::create_solid) create_layer(project,"solid",false);
         else if (op == Command::create_null || op == Command::parent_null) create_layer(project,"null",op == Command::parent_null);
         else if (op == Command::precompose) create_layer(project,"composition",false);

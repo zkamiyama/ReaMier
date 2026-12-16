@@ -72,6 +72,7 @@
 #define REAPERAPI_WANT_GetSetProjectInfo_String
 #define REAPERAPI_WANT_Undo_BeginBlock2
 #define REAPERAPI_WANT_Undo_EndBlock2
+#define REAPERAPI_WANT_Undo_DoUndo2
 #define REAPERAPI_WANT_PreventUIRefresh
 #define REAPERAPI_WANT_UpdateArrange
 #define REAPERAPI_WANT_TrackList_AdjustWindows
@@ -133,5 +134,11 @@
 #define REAPERAPI_WANT_Envelope_SortPoints
 #define REAPERAPI_WANT_GetEnvelopeStateChunk
 #define REAPERAPI_WANT_SetEnvelopeStateChunk
+#define REAPERAPI_WANT_genGuid
+#define REAPERAPI_WANT_GetItemStateChunk
+#define REAPERAPI_WANT_SetItemStateChunk
+#define REAPERAPI_WANT_AddMediaItemToTrack
+#define REAPERAPI_WANT_InsertTrackInProject
+#define REAPERAPI_WANT_SelectProjectInstance
 #include "reaper_plugin_functions.h"
 
