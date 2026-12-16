@@ -579,15 +579,15 @@ public:
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
         OutputRequest request{*this,scene,time,canvas_pixels,{},{}};
-        FrameGuard guard;
-        guard.frame=mlt_frame_init(nullptr);
-        if (!guard.frame) throw std::bad_alloc();
-        mlt_frame_push_service(guard.frame,&request);
-        mlt_frame_push_get_image(guard.frame,OutputRequest::image);
+        FrameGuard output_frame;
+        output_frame.frame=mlt_frame_init(nullptr);
+        if (!output_frame.frame) throw std::bad_alloc();
+        mlt_frame_push_service(output_frame.frame,&request);
+        mlt_frame_push_get_image(output_frame.frame,OutputRequest::image);
         auto format=mlt_image_rgba;
         int width=scene.width, height=scene.height;
         uint8_t* bytes=nullptr;
-        const auto error=mlt_frame_get_image(guard.frame,&bytes,&format,&width,&height,0);
+        const auto error=mlt_frame_get_image(output_frame.frame,&bytes,&format,&width,&height,0);
         if (request.failure) std::rethrow_exception(request.failure);
         if (error || !bytes || format!=mlt_image_rgba || width!=scene.width || height!=scene.height ||
             bytes!=request.output.rgba.data() || request.output.rgba.size()!=canvas_pixels*4)
