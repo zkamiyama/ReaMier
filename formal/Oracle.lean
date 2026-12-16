@@ -76,3 +76,8 @@ def main : IO Unit := do
       for looping in [false,true] do
         for tick in [:4] do
           IO.println s!"project {offset} {speed} {bit looping} {tick} {projectSource offset speed tick looping}"
+  for n in [:33] do
+    let order := renderOrder (List.range n)
+    IO.println s!"stack {n} {order.length}"
+    for idx in order do
+      IO.println s!"track {idx}"

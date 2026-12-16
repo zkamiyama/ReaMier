@@ -197,6 +197,7 @@ struct TimeRemapKey {
 std::vector<TimeRemapKey> project_time_remap(const Clip& clip, Rational fps);
 
 // Throws std::invalid_argument for an inconsistent snapshot. Does not access files.
+std::vector<std::size_t> render_stack(const Scene&, const std::string& folder);
 bool visible_track(const Scene& scene, const VideoTrack& track);
 void validate_scene(const Scene& scene);
 const MediaAsset& find_media(const Scene& scene, const std::string& source_id);

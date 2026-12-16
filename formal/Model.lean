@@ -348,3 +348,12 @@ def projectSource (offset speed tick : Nat) (looping : Bool) : Nat :=
   if looping then (offset + speed * tick) % 5 else offset + speed * tick
 
 end ReaMier
+
+namespace ReaMier
+def renderOrder (tracks : List Nat) := tracks.reverse
+theorem render_stack_order (front : Nat) (rest : List Nat) :
+    renderOrder (front :: rest) = renderOrder rest ++ [front] := by
+  simp [renderOrder]
+theorem render_stack_complete (tracks : List Nat) :
+    (renderOrder tracks).length = tracks.length := by simp [renderOrder]
+end ReaMier

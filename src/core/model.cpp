@@ -480,6 +480,15 @@ bool visible_track(const Scene& scene, const VideoTrack& track) {
     return track.enabled && (!solo || selected);
 }
 
+std::vector<std::size_t> render_stack(const Scene& scene, const std::string& folder) {
+    std::vector<std::size_t> tracks;
+    for (auto i=scene.tracks.size(); i>0; --i) {
+        const auto& track=scene.tracks[i-1];
+        if (track.folder==folder && visible_track(scene,track)) tracks.push_back(i-1);
+    }
+    return tracks;
+}
+
 VideoTrack scoped_track(const VideoTrack& original, const std::string& owner) {
     auto track = original;
     auto& clips = track.clips;

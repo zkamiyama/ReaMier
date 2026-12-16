@@ -183,6 +183,11 @@ int main() {
                 }
             }
             ok=actual==Time(v);
+        } else if (op=="stack") {
+            std::cin>>a>>v; scene.tracks.clear();
+            for(int i=0;i<a;++i){VideoTrack t; t.id=std::to_string(i); scene.tracks.push_back(t);}
+            auto order=render_stack(scene,""); ok=int(order.size())==v;
+            for(auto index:order){std::string label; std::cin>>label>>b; ok=ok && label=="track" && int(index)==b;}
         } else if (op=="blend") {
             std::cin>>a>>v;
             clips={layer(1),layer(2)};
@@ -198,6 +203,6 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2489;
+    return errors || cases!=2522;
 }
 

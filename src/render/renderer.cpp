@@ -2,6 +2,7 @@
 
 #include "reamier/renderer.hpp"
 #include "render_parameters.hpp"
+#include "mlt_scene.hpp"
 #if defined(REAMIER_BUILD_GPU)
 #include "gpu_compositor.hpp"
 #endif
@@ -478,46 +479,18 @@ public:
             output.pixels[i] = mix(output.pixels[i],filtered.pixels[i],weight * (mask ? mask->pixels[i].a : 1));
     }
 
-    Surface flat_scene(const Scene& scene, Time time) {
-        Surface output(scene.width, scene.height);
-        const bool solo = std::any_of(scene.tracks.begin(), scene.tracks.end(), [](const VideoTrack& t) { return t.enabled && t.solo; });
-        for (auto track = scene.tracks.rbegin(); track != scene.tracks.rend(); ++track) {
-            if (!track->enabled || (solo && !track->solo)) continue;
-            Surface composed(scene.width, scene.height);
-            for (const auto& layer : layers_at(*track, time)) {
-                const Clip* first = layer.outgoing ? layer.outgoing : layer.incoming;
-                if (!first) continue;
-                auto foreground = clip_image(scene, *first, time);
-                if (layer.outgoing && layer.incoming && layer.dissolve) {
-                    auto incoming = clip_image(scene, *layer.incoming, time);
-                    const auto progress = static_cast<float>(layer.dissolve->progress(time));
-                    for (std::size_t i = 0; i < foreground.pixels.size(); ++i)
-                        foreground.pixels[i] = mix(foreground.pixels[i], incoming.pixels[i], progress);
-                }
-                for (std::size_t i = 0; i < foreground.pixels.size(); ++i)
-                    composed.pixels[i] = over(foreground.pixels[i], composed.pixels[i]);
-            }
-            apply_effects(composed, track->effects);
-            opacity(composed, track->opacity);
-            for (std::size_t i = 0; i < output.pixels.size(); ++i)
-                output.pixels[i] = over(composed.pixels[i], output.pixels[i]);
-        }
-        return output;
-    }
-
     Surface group(const Scene& scene, Time time, const std::string& owner,
                   const std::string& folder, int depth, int& visits) {
         if (depth > 48 || ++visits > 4096 || (depth + 5ULL) * sizeof(Pixel) * scene.width * scene.height >
             RendererLimits::max_working_buffer_bytes)
             throw RenderError(RenderErrorCode::invalid_scene,"Layer graph exceeds the rendering budget");
         Surface output(scene.width,scene.height);
-        for (auto it = scene.tracks.rbegin(); it != scene.tracks.rend(); ++it) {
-            if (!it->enabled || it->folder != folder || !visible_track(scene,*it)) continue;
-            const bool children = std::any_of(scene.tracks.begin(),scene.tracks.end(),
-                [&](const auto& t){return t.folder == it->id;});
-            std::optional<Surface> local;
-            if (children) local = group(scene,time,owner,it->id,depth+1,visits);
-            auto track = scoped_track(*it,owner);
+        std::optional<Surface> local;
+        detail::pull_scene(scene,time,owner,folder,[&](detail::MltTrack& node,bool children) {
+            auto* it=&node.track;
+            node.begin=[&,children,it] {
+                if (children) local=group(scene,time,owner,it->id,depth+1,visits);
+            };
             const auto image = [&](const Clip& clip) {
                 if (clip.kind == LayerKind::media) {
                     return clip_image(scene,clip,time);
@@ -537,19 +510,19 @@ public:
                 opacity(surface,clip_opacity_at(clip,time));
                 return surface;
             };
-            const auto flush = [&]() {
+            const auto flush = [&,it]() {
                 if (!local) return;
                 apply_effects(*local,evaluated(scene,it->effects,time));
                 opacity(*local,it->opacity);
                 composite(output,*local);
                 local.reset();
             };
-            for (const auto& layer : layers_at(track,time)) {
+            node.draw=[&,image,flush](const Layer& layer) {
                 const auto* first = layer.outgoing ? layer.outgoing : layer.incoming;
                 if (first->kind == LayerKind::adjustment) {
                     flush();
                     adjust(scene,output,*first,time);
-                    continue;
+                    return;
                 }
                 auto foreground = image(*first);
                 apply_effects(foreground,inherited(scene,*first,time));
@@ -562,9 +535,9 @@ public:
                 }
                 if (!local) local.emplace(std::move(foreground));
                 else composite(*local,foreground);
-            }
-            flush();
-        }
+            };
+            node.finish=flush;
+        });
         return output;
     }
 
@@ -573,11 +546,6 @@ public:
         const auto canvas_pixels = checked_canvas_pixels(scene.width, scene.height);
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
-        const bool layered = std::any_of(scene.tracks.begin(),scene.tracks.end(),[](const auto& t) {
-            return !t.folder.empty() || std::any_of(t.clips.begin(),t.clips.end(),[](const auto& c) {
-                return c.kind != LayerKind::media || !c.parent.empty() || !c.parent_keys.empty() || !c.owner.empty();
-            });
-        });
         if (options.backend != RenderBackend::cpu && !gpu_disabled) {
 #if defined(REAMIER_BUILD_GPU)
             try {
@@ -609,7 +577,7 @@ public:
         // CPU fallback always resolves and renders this same immutable scene
         // at this same exact time. A previous frame is never substituted.
         int visits = 0;
-        auto output = layered ? group(scene,time,"","",0,visits) : flat_scene(scene,time);
+        auto output = group(scene,time,"","",0,visits);
         Frame result{scene.width, scene.height, std::vector<std::uint8_t>(canvas_pixels * 4)};
         const auto quantize = [](float value) {
             return static_cast<std::uint8_t>(std::floor(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f));
@@ -699,3 +667,4 @@ RendererDiagnostics Renderer::diagnostics() const {
 }
 
 } // namespace reamier
+

@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Unlicense
+#pragma once
+#include "reamier/model.hpp"
+extern "C" {
+#include <framework/mlt_tractor.h>
+#include <framework/mlt_filter.h>
+#include <framework/mlt_frame.h>
+#include <framework/mlt_profile.h>
+}
+#include <algorithm>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+
+namespace reamier::detail {
+// A pull represents one exact project instant. The tractor works at position
+// zero so different instances can request independent fractional child times.
+// Frame payloads are the caller's float surfaces or GL texture slots. Keeping
+// them in their original format avoids an RGBA8 round trip between services.
+struct MltTrack {
+    mlt_producer_s producer_storage{};
+    VideoTrack track;
+    std::vector<Layer> layers;
+    std::function<void()> begin;
+    std::function<void(const Layer&)> draw;
+    std::function<void()> finish;
+    std::exception_ptr* failure;
+    std::size_t cursor=0;
+    bool started=false, complete=false;
+
+    static int produce(mlt_producer producer, mlt_frame_ptr out, int) noexcept {
+        auto& node=*static_cast<MltTrack*>(producer->child);
+        *out=mlt_frame_init(MLT_PRODUCER_SERVICE(producer));
+        if (!*out) return 1;
+        if (!*node.failure) try {
+            if (node.started) throw std::runtime_error("Repeated MLT track request");
+            node.started=true;
+            mlt_properties_set_data(MLT_FRAME_PROPERTIES(*out),"reamier.track",&node,0,nullptr,nullptr);
+            node.begin();
+        } catch (...) { *node.failure=std::current_exception(); }
+        return 0;
+    }
+    static mlt_frame process(mlt_filter filter, mlt_frame frame) noexcept {
+        auto& node=*static_cast<MltTrack*>(filter->child);
+        if (!*node.failure) try {
+            if (mlt_properties_get_data(MLT_FRAME_PROPERTIES(frame),"reamier.track",nullptr)!=&node || node.complete)
+                throw std::runtime_error("Invalid MLT frame routing");
+            if (node.cursor<node.layers.size()) node.draw(node.layers[node.cursor++]);
+            else { node.finish(); node.complete=true; }
+        } catch (...) { *node.failure=std::current_exception(); }
+        return frame;
+    }
+};
+
+template<class Setup>
+void pull_scene(const Scene& scene, Time time, const std::string& owner,
+                const std::string& folder, Setup setup) {
+    const auto order=render_stack(scene,folder);
+    if (order.empty()) return;
+    std::exception_ptr failure;
+    std::vector<std::unique_ptr<MltTrack>> nodes;
+    std::unique_ptr<mlt_profile_s,decltype(&mlt_profile_close)> profile(mlt_profile_init(nullptr),mlt_profile_close);
+    std::unique_ptr<mlt_tractor_s,decltype(&mlt_tractor_close)> tractor(mlt_tractor_new(),mlt_tractor_close);
+    if (!profile || !tractor) throw std::runtime_error("Cannot create MLT composition");
+    profile->width=scene.width;
+    profile->height=scene.height;
+    profile->frame_rate_num=static_cast<int>(scene.frame_rate.numerator());
+    profile->frame_rate_den=static_cast<int>(scene.frame_rate.denominator());
+    mlt_service_set_profile(mlt_tractor_service(tractor.get()),profile.get());
+    for (auto index:order) {
+        nodes.emplace_back(std::make_unique<MltTrack>());
+        auto& node=*nodes.back();
+        node.failure=&failure;
+        node.track=scoped_track(scene.tracks[index],owner);
+        node.layers=layers_at(node.track,time);
+        const bool children=std::any_of(scene.tracks.begin(),scene.tracks.end(),
+            [&](const auto& t){return t.folder==node.track.id;});
+        setup(node,children);
+        std::unique_ptr<mlt_producer_s,decltype(&mlt_producer_close)> source(&node.producer_storage,mlt_producer_close);
+        if (mlt_producer_init(source.get(),&node)) { source.release(); throw std::runtime_error("Cannot create MLT track"); }
+        mlt_service_set_profile(MLT_PRODUCER_SERVICE(source.get()),profile.get());
+        source->child=&node;
+        source->get_frame=MltTrack::produce;
+        mlt_producer_set_in_and_out(source.get(),0,0);
+        for (std::size_t i=0;i<=node.layers.size();++i) {
+            std::unique_ptr<mlt_filter_s,decltype(&mlt_filter_close)> fx(mlt_filter_new(),mlt_filter_close);
+            if (!fx) throw std::runtime_error("Cannot create MLT layer filter");
+            fx->child=&node;
+            fx->process=MltTrack::process;
+            if (mlt_producer_attach(source.get(),fx.get()))
+                throw std::runtime_error("Cannot attach MLT layer filter");
+        }
+        if (mlt_tractor_set_track(tractor.get(),source.get(),static_cast<int>(nodes.size()-1)))
+            throw std::runtime_error("Cannot connect MLT track");
+    }
+    mlt_frame frame=nullptr;
+    const int error=mlt_service_get_frame(mlt_tractor_service(tractor.get()),&frame,0);
+    if (frame) mlt_frame_close(frame);
+    if (failure) std::rethrow_exception(failure);
+    if (error || !frame || std::any_of(nodes.begin(),nodes.end(),[](const auto& n){return !n->complete;}))
+        throw std::runtime_error("Incomplete MLT composition");
+}
+}
