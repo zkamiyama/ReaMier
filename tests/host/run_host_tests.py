@@ -129,6 +129,7 @@ def main() -> int:
         copy_artifact(args.extension.resolve(), plugins / args.extension.name)
     installed_runtime = stage_runtime(args.runtime, plugins / "ReaMier/runtime")
     shutil.copy2(repository / "tools/normalize_media.py", plugins / "ReaMier/normalize_media.py")
+    shutil.copy2(repository / 'tools/project_panel.lua', plugins / 'ReaMier/project_panel.lua')
     for effect in (repository / "tools/jsfx").glob("*.jsfx"):
         shutil.copy2(effect, effects / effect.name)
 
