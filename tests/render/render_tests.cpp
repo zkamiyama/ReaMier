@@ -284,6 +284,8 @@ void effect_tests(Renderer& renderer, const std::filesystem::path& root) {
     const auto moved = renderer.render(scene, 0);
     pixel(moved, 0, 8, {0, 0, 0, 0}, "translation gap");
     pixel(moved, 1, 8, {255, 0, 0, 255}, "translation source");
+    scene.tracks[0].clips[0].effects = {effect("fractional", "reamier.transform", {{"translate_x", .5}})};
+    pixel(renderer.render(scene,0),0,8,{128,0,0,128},"premultiplied subpixel border");
     scene.tracks[0].clips[0].effects.clear();
     scene.tracks[0].clips[0].fade_in = TimeRange{0, Time(1, 5)};
     solid(renderer.render(scene, Time(1, 10)), {128, 0, 0, 128}, "explicit fade phase");

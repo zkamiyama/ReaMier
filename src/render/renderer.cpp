@@ -547,6 +547,7 @@ public:
         gpu.reset(); // Its worker releases only GL resources; it never takes the MLT lock.
 #endif
 #if LIBMLT_VERSION_MINOR >= 42
+        affine_service.reset();
         luma.reset();
         luma_profile.reset();
 #endif
