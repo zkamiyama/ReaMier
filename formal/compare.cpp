@@ -146,11 +146,15 @@ int main() {
             std::cin>>a>>b>>c>>v>>w;
             ok=host::may_report(c,a,b)==v &&
                host::cache_hit(std::to_string(a),c ? "" : std::to_string(b))==w;
+        } else if (op=="wrap") {
+            std::cin>>a>>b>>v;
+            SourceMapping mapping; mapping.timeline_origin=a;
+            ok=Time(a)+mapping.source_time(b)==Time(v);
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2220;
+    return errors || cases!=2301;
 }

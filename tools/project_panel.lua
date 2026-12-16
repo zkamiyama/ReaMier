@@ -14,6 +14,38 @@ end
 local function valid(name)
   return name and name:find("%S") and #name<=512 and not name:find("%c")
 end
+local function pathKey(path)
+  if package.config:sub(1,1)=="\\" then return path:gsub("\\","/"):lower() end
+  return path
+end
+local function indexUses(root,entries)
+  local paths={}
+  for _,e in pairs(entries) do
+    if e.path then
+      e.uses,e.locations,e.offline=0,{},not r.file_exists(e.path)
+      paths[pathKey(e.path)]=e
+    end
+  end
+  for i=0,r.CountMediaItems(root)-1 do
+    local item=r.GetMediaItem(root,i)
+    local counted={}
+    for k=0,r.CountTakes(item)-1 do
+      local take=r.GetTake(item,k)
+      local src=take and r.GetMediaItemTake_Source(take)
+      local seen={}
+      while src and not seen[src] do
+        seen[src]=true
+        local e=paths[pathKey(r.GetMediaSourceFileName(src,"") or "")]
+        if e and not counted[e] then
+          counted[e]=true
+          e.uses=e.uses+1
+          e.locations[e.uses]=r.GetMediaItemInfo_Value(item,"D_POSITION")
+        end
+        src=r.GetMediaSourceParent(src)
+      end
+    end
+  end
+end
 function Panel.load(root)
   local self=setmetatable({root=root,entries={}},Panel)
   local listing=command("list")
@@ -49,6 +81,7 @@ function Panel.load(root)
   for id,e in pairs(self.entries) do
     if not self:allowed(id,e.parent) then e.parent="" end
   end
+  indexUses(root,self.entries)
   return self
 end
 function Panel:allowed(id,parent)
@@ -96,6 +129,10 @@ end
 function Panel:remove(id)
   local e=self.entries[id]
   if not e or not (e.folder or e.path) then return false end
+  if e.path then
+    indexUses(self.root,self.entries)
+    if e.uses>0 then return false end
+  end
   for _,v in pairs(self.entries) do if v.parent==id then return false end end
   return self:save(e,true)
 end
@@ -118,7 +155,7 @@ end
 
 function Panel:import(path,parent)
   if not valid(path) or not r.file_exists(path) then return nil end
-  for id,e in pairs(self.entries) do if e.path==path then return id end end
+  for id,e in pairs(self.entries) do if e.path and pathKey(e.path)==pathKey(path) then return id end end
   local id=r.genGuid()
   if not self:allowed(id,parent or "") then return nil end
   local src=r.PCM_Source_CreateFromFile(path)
@@ -228,13 +265,47 @@ function UI:label(e,x,y)
 end
 function UI:context(e,x,y)
   local pick=menu(x,y,"Open|"..(e.folder and "#" or "").."Insert at cursor|Rename|Label|Move to Root|"..
-    (e.path and "Remove footage" or e.folder and "Delete empty folder" or "#Delete empty folder"))
+    (e.path and "Remove footage" or e.folder and "Delete empty folder" or "#Delete empty folder")..(e.path and "|Show Root uses|Replace panel source for future insertions|Apply label to matching items" or ""))
   if pick==1 then self:open(e)
   elseif pick==2 then self:insert(e)
   elseif pick==3 then self.data:rename(e.id,input("Name",e.name))
   elseif pick==4 then self:label(e,x,y)
   elseif pick==5 then self.data:move(e.id,"")
-  elseif pick==6 and not self.data:remove(e.id) then self:show("Empty the folder first") end
+  elseif pick==6 and not self.data:remove(e.id) then self:show("Only empty folders and unused footage can be removed")
+  elseif pick==7 and e.path then
+    indexUses(self.root,self.data.entries)
+    local list={}
+    for i,t in ipairs(e.locations) do list[i]=r.format_timestr_pos(t,"",5) end
+    r.ShowMessageBox(#list>0 and table.concat(list,"\n") or "No matching Root items","Root positions / "..e.name,0)
+  elseif pick==8 and e.path then
+    local ok,path=r.GetUserFileNameForRead(e.path,"Replace panel source only","")
+    if ok and valid(path) then
+      local src=r.PCM_Source_CreateFromFile(path)
+      if not src then self:show("Cannot open media") return end
+      local length,qn=r.GetMediaSourceLength(src)
+      r.PCM_Source_Destroy(src)
+      if qn then self:show("Unsupported media") return end
+      for _,other in pairs(self.data.entries) do
+        if other~=e and other.path and pathKey(other.path)==pathKey(path) then self:show("Already imported") return end
+      end
+      e.path,e.duration=path,length>0 and length or 5
+      self.data:save(e)
+      self.nextRead=0
+    end
+  elseif pick==9 and e.path then
+    local c=colors[e.label+1]
+    r.Undo_BeginBlock2(self.root)
+    for i=0,r.CountMediaItems(self.root)-1 do
+      local item=r.GetMediaItem(self.root,i)
+      local take=r.GetActiveTake(item)
+      local src=take and r.GetMediaItemTake_Source(take)
+      if src and pathKey(r.GetMediaSourceFileName(src,""))==pathKey(e.path) then
+        r.SetMediaItemInfo_Value(item,"I_CUSTOMCOLOR",e.label==0 and 0 or r.ColorToNative(c>>16,c>>8&255,c&255)|0x1000000)
+      end
+    end
+    r.Undo_EndBlock2(self.root,"Apply footage label",-1)
+    r.UpdateArrange()
+  end
 end
 local function dock()
   local state=gfx.dock(-1)
@@ -267,7 +338,7 @@ function UI:draw()
   local key=gfx.getchar()
   if key<0 then return false end
   local root=r.ReaMier_ProjectRoot(0)
-  if not root then return true end
+  if not root then gfx.quit() return false end
   local now=r.time_precise()
   if root~=self.root then self:go("") self.drag=nil self.root=root self.nextRead=0 end
   if now>=self.nextRead then
@@ -310,7 +381,7 @@ function UI:draw()
     local top=84+(i-1)*26
     if hover==e or self.selected==e.id then rect(0,top,w,25,hover==e and 0x394553 or 0x295279) end
     rect(10,top+7,12,12,colors[1+e.label])
-    text(32,top+4,e.folder and "+  "..e.name or e.path and ">  "..e.name or e.name,e.folder and 0xffd797 or 0xe1e5ed,w-(w>300 and 172 or 36))
+    text(32,top+4,e.folder and "+  "..e.name or e.path and (e.offline and "[Offline] " or ">  ")..e.name or e.name,e.folder and 0xffd797 or 0xe1e5ed,w-(w>300 and 172 or 36))
     if w>300 and not e.folder then text(w-132,top+4,("%.2f"):format(e.duration)) text(w-47,top+4,tostring(e.uses)) end
   end
   if #rows==0 then text(12,100,"Pre-compose items or add a folder.",0x97a5b5) end

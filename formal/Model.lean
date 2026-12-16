@@ -226,3 +226,45 @@ def cacheHit (old new : Nat) (pooled : Bool) := !pooled && old == new
 theorem cache_safe (old new : Nat) (pooled : Bool) (ok : cacheHit old new pooled) :
     pooled = false ∧ old = new := by simpa [cacheHit] using ok
 end ReaMier
+
+namespace ReaMier
+-- Matrices act on sample coordinates. Compensation is evaluated at the edit cursor.
+theorem keep_world {α : Type} (offset old new inv : α → α)
+    (cancel : ∀ x, inv (new x) = x) :
+    (offset ∘ old ∘ inv) ∘ new = offset ∘ old := by
+  funext x
+  simp [Function.comp_def,cancel]
+
+def wrapTime (origin t : Int) := origin + (t-origin)
+theorem precompose_samples (origin t : Int) (sample : Int → α) :
+    sample (wrapTime origin t) = sample t := by
+  unfold wrapTime
+  congr 1
+  omega
+
+structure Workspace (α : Type) where
+  definitions : Nat → α
+  labels : Nat → Nat
+  active : Nat
+  disk : Nat → α
+
+def organize (p : Workspace α) (id label : Nat) :=
+  {p with labels := fun i => if i = id then label else p.labels i}
+def forkDef (p : Workspace α) (src dst : Nat) :=
+  {p with definitions := fun i => if i = dst then p.definitions src else p.definitions i}
+def persist (p : Workspace α) := {p with disk := p.definitions}
+def reload (p : Workspace α) := {p with definitions := p.disk}
+theorem organize_frames (p : Workspace α) (i c : Nat) :
+    (organize p i c).definitions = p.definitions := rfl
+theorem fork_original (p : Workspace α) (src dst : Nat) (h : src ≠ dst) :
+    (forkDef p src dst).definitions src = p.definitions src ∧
+    (forkDef p src dst).definitions dst = p.definitions src := by simp [forkDef,h]
+theorem switch_tab (p : Workspace α) (t : Nat) :
+    ({p with active := t}).definitions = p.definitions := rfl
+theorem save_frames (p : Workspace α) (render : (Nat → α) → β) :
+    render (reload (persist p)).definitions = render p.definitions := rfl
+
+def linkedMove (v a d : Int) := (v+d,a+d)
+theorem av_sync (v a d : Int) :
+    (linkedMove v a d).1 - (linkedMove v a d).2 = v-a := by simp [linkedMove]; omega
+end ReaMier

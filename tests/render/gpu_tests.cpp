@@ -132,6 +132,10 @@ int main(int argc, char** argv) {
             comp.kind = LayerKind::composition;
             group.clips = {control,comp};
             nested.tracks.insert(nested.tracks.begin(),group);
+            bool refused = false;
+            try { validate_scene(nested); } catch (const std::invalid_argument&) { refused = true; }
+            require(refused,"cross-composition parent accepted");
+            nested.tracks.front().clips.front().owner = "sub";
             auto actual = compare(cpu,*gpu,nested,0,"nested mask and folder");
             require(actual.rgba[2] == 255 && actual.rgba[62] == 128,"mask regions");
             auto& pivot = nested.tracks.front().clips.front();

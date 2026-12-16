@@ -1377,9 +1377,13 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
+enum class Command { native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
+    {"REAMIER_SET_PARENT_RAW", "ReaMier: Set parent without compensation (track order)", Command::set_raw},
+    {"REAMIER_CLEAR_PARENT_RAW", "ReaMier: Clear parent without compensation", Command::clear_raw},
+    {"REAMIER_FX_CHAIN", "ReaMier: Show native FX Chain", Command::native_chain},
+    {"REAMIER_BYPASS_ADJUSTMENT", "ReaMier: Bypass or enable adjustment", Command::bypass_adjustment},
     {"REAMIER_PROJECT_PANEL", "ReaMier: Show Project panel", Command::project_panel},
     {"REAMIER_MAKE_UNIQUE", "ReaMier: Make selected composition unique", Command::make_unique},
     {"REAMIER_OPEN_COMPOSITION", "ReaMier: Open composition in editing tab", Command::open_composition},
@@ -1397,8 +1401,8 @@ Action actions[] = {
     {"REAMIER_TOGGLE_ADJUSTMENT", "ReaMier: Toggle Adjustment Layer", Command::toggle_adjustment},
     {"REAMIER_SET_SOLID_COLOR", "ReaMier: Set Solid color", Command::set_solid_color},
     {"REAMIER_ADD_MASK_TRANSFORM", "ReaMier: Add Adjustment mask Transform", Command::add_mask_transform},
-    {"REAMIER_CLEAR_PARENT", "ReaMier: Clear parent", Command::clear_parent},
-    {"REAMIER_SET_PARENT", "ReaMier: Set parent to first selected Video item in track order", Command::set_parent},
+    {"REAMIER_CLEAR_PARENT", "ReaMier: Clear parent (keep appearance)", Command::clear_parent},
+    {"REAMIER_SET_PARENT", "ReaMier: Set parent (keep appearance, prefer single Null)", Command::set_parent},
     {"REAMIER_SELECT_CHILDREN", "ReaMier: Select children", Command::select_children},
     {"REAMIER_SELECT_MEMBERS", "ReaMier: Select composition contents", Command::select_members},
     {"REAMIER_REVERSE_COMP", "ReaMier: Reverse composition", Command::reverse_comp},
@@ -1428,14 +1432,16 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     for (auto& candidate : actions) if (candidate.numeric == command) action = &candidate;
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
-    if (action->command==Command::project_panel) {
-        static int panel=0;
+    if (action->command==Command::project_panel || action->command==Command::effects) {
+        static int panels[2]{};
+        const bool controls=action->command==Command::effects;
+        int& panel=panels[controls ? 1 : 0];
         if (!panel) {
-            const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/"project_panel.lua";
+            const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/(controls ? "effect_controls.lua" : "project_panel.lua");
             panel=AddRemoveReaScript(true,0,path.u8string().c_str(),true);
         }
         if (panel) Main_OnCommandEx(panel,0,project);
-        else ShowMessageBox("Install UserPlugins/ReaMier/project_panel.lua","ReaMier",0);
+        else ShowMessageBox("Install the ReaMier panel scripts","ReaMier",0);
         return true;
     }
     if (action->command == Command::open_composition || action->command == Command::apply_composition) {
@@ -1450,13 +1456,13 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         }
         return true;
     }
-    bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::effects && action->command != Command::status && action->command != Command::cancel_render && action->command != Command::render_backend;
+    bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::native_chain && action->command != Command::status && action->command != Command::cancel_render && action->command != Command::render_backend;
     if (undo) { Undo_BeginBlock2(project); PreventUIRefresh(1); }
     try {
         const auto op = action->command;
         if (op == Command::make_unique) composition_action(project,false);
-        else if (op == Command::set_parent_keep_world || op == Command::clear_parent_keep_world || op == Command::bake_parent)
-            update_parent(project,op==Command::set_parent_keep_world,op==Command::bake_parent);
+        else if (op == Command::set_parent || op == Command::clear_parent || op == Command::set_parent_keep_world || op == Command::clear_parent_keep_world || op == Command::bake_parent)
+            update_parent(project,op==Command::set_parent || op==Command::set_parent_keep_world,op==Command::bake_parent);
         else if (op == Command::reset_parent_offset) {
             for (auto* item : video_selection(project)) set_item_text(item,keys_key,"");
         }
@@ -1464,9 +1470,9 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         else if (op == Command::create_solid) create_layer(project,"solid",false);
         else if (op == Command::create_null || op == Command::parent_null) create_layer(project,"null",op == Command::parent_null);
         else if (op == Command::precompose) create_layer(project,"composition",false);
-        else if (op == Command::set_parent || op == Command::clear_parent) {
+        else if (op == Command::set_raw || op == Command::clear_raw) {
             const auto items = video_selection(project);
-            const bool attach = op == Command::set_parent;
+            const bool attach = op == Command::set_raw;
             if (items.size() < (attach ? 2u : 1u)) throw std::runtime_error("Select the parent first in track order, then its children");
             const auto id = attach ? item_text(items[0],"GUID") : "";
             if (attach) {
@@ -1535,14 +1541,17 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 for (auto* member : members) set_item_text(member,owner_key,id);
                 throw std::runtime_error("Cannot remove composition item");
             }
-        } else if (op == Command::toggle_adjustment || op == Command::set_solid_color ||
+        } else if (op == Command::bypass_adjustment || op == Command::toggle_adjustment || op == Command::set_solid_color ||
                    op == Command::add_mask_transform || op == Command::reverse_comp) {
             const auto items = video_selection(project);
             if (items.size()!=1) throw std::runtime_error("Select one Video item");
             auto* take = GetActiveTake(items.front());
             auto data = read_json(take_text(take,layer_key));
             const auto kind = data.value("kind",std::string{});
-            if (op == Command::toggle_adjustment) {
+            if (op == Command::bypass_adjustment) {
+                if (kind!="adjustment") throw std::runtime_error("Select an adjustment layer");
+                data["bypass"] = !data.value("bypass",false);
+            } else if (op == Command::toggle_adjustment) {
                 if (kind=="adjustment" && data.value("converted",false)) data = nullptr;
                 else if (kind=="adjustment") data["bypass"] = !data.value("bypass",false);
                 else if (kind.empty()) data = Json{{"kind","adjustment"},{"converted",true}};
@@ -1715,9 +1724,9 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                     if (auto* take = GetActiveTake(GetSelectedMediaItem(project, i)))
                         set_take_text(take, "P_EXT:ReaMier.video_reference", reference);
             }
-        } else if (action->command == Command::effects || action->command == Command::opacity ||
+        } else if (action->command == Command::native_chain || action->command == Command::opacity ||
                    action->command == Command::transform || action->command == Command::brightness) {
-            const bool show = action->command == Command::effects;
+            const bool show = action->command == Command::native_chain;
             const char* plugin = action->command == Command::opacity ? REAMIER_PLUGIN_OPACITY : action->command == Command::transform ? REAMIER_PLUGIN_TRANSFORM : REAMIER_PLUGIN_BRIGHTNESS;
             const char* name = action->command == Command::opacity ? "JS: ReaMier Opacity" : action->command == Command::transform ? "JS: ReaMier Transform" : "JS: ReaMier Brightness";
             bool handled = false;
@@ -1745,7 +1754,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             worker->reset_renderer();
         }
         if (action->command != Command::prepare_render && action->command != Command::status &&
-            action->command != Command::cancel_render && action->command != Command::effects &&
+            action->command != Command::cancel_render && action->command != Command::native_chain &&
             action->command != Command::render_backend)
             capture_project(project, true, action->command == Command::refresh);
     } catch (const std::exception& error) {

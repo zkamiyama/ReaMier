@@ -52,3 +52,8 @@ def main : IO Unit := do
       for active in [false,true] do
         let job : Worker := ⟨none,if active then some 1 else none,current,saved⟩
         IO.println s!"worker {saved} {current} {bit active} {bit (mayReport job)} {bit (cacheHit saved current active)}"
+  for a in [:9] do
+    for b in [:9] do
+      let origin := (a : Int)-4
+      let t := (b : Int)-4
+      IO.println s!"wrap {origin} {t} {wrapTime origin t}"
