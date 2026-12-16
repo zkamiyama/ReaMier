@@ -108,6 +108,7 @@ static char *bundle_name(const char *src, size_t n) {
 $Code = (Get-Content -Raw $Factory).Replace('#include <glib.h>', $Shim).Replace('g_strndup(', 'bundle_name(')
 # The extension must not override the host process color configuration.
 $Code = $Code.Replace('setenv("OCIO", "ocio://ocio://default", 1);', '/* preserve host OCIO */')
+$Code = $Code.Replace('MLT_REPOSITORY', '__declspec(dllexport) MLT_REPOSITORY')
 Set-Content $Factory $Code -Encoding utf8
 $Module = Join-Path $Patched 'src/modules/openfx/CMakeLists.txt'
 $Code = (Get-Content -Raw $Module).Replace('GPL AND TARGET PkgConfig::glib','GPL').Replace('PkgConfig::glib','shell32')

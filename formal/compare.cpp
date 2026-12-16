@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Unlicense
+#include <cmath>
 #include "composition_graph.hpp"
 #include "edit_policy.hpp"
 #include "edit_state.hpp"
@@ -40,7 +41,10 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="reuse" || op=="plugin") {
+        if (op=="mid") {
+            std::cin>>a>>b>>v;
+            ok=std::floor(frame_center_seconds(a,b)*b)==v;
+        } else if (op=="reuse" || op=="plugin") {
             std::cin>>a>>b>>c>>v;
             ok=op=="reuse" ? reuse_graph(a,b,c)==bool(v) : select_plugin(a,b,c)==size_t(v);
         } else if (op=="graph" || op=="empty") {
@@ -206,6 +210,6 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2622;
+    return errors || cases!=2662;
 }
 

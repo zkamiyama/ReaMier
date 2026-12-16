@@ -370,3 +370,10 @@ theorem missing_preserves (a b : Nat) (h : b ≠ 0) :
 theorem plugin_clear (a : Nat) (p : Bool) :
     selectPlugin a 0 p = 0 := by simp [selectPlugin]
 end ReaMier
+
+namespace ReaMier
+def midpointTick (n : Nat) := 2*n+1
+theorem midpoint_frame (n : Nat) : midpointTick n / 2 = n := by
+  unfold midpointTick
+  omega
+end ReaMier

@@ -58,7 +58,7 @@ void transition(Buffer& a, Buffer& b, float amount, Blend blend) {
 // them in their original format avoids an RGBA8 round trip between services.
 struct MltTrack {
     mlt_producer_s producer_storage{};
-    VideoTrack track;
+    const VideoTrack* track=nullptr;
     std::vector<Layer> layers;
     std::function<void()> begin;
     std::function<void(const Layer&)> draw;
@@ -135,6 +135,13 @@ struct Graph {
 struct GraphPool {
     std::list<Graph> entries;
     std::size_t builds=0;
+    std::unordered_set<std::string> parents;
+    std::map<std::string,std::vector<std::size_t>> orders;
+    void begin_frame(const Scene& scene) {
+        parents.clear();
+        orders.clear();
+        for (const auto& t:scene.tracks) if (!t.folder.empty()) parents.insert(t.folder);
+    }
     Graph& acquire(const Scene& scene,std::size_t count) {
         auto it=std::find_if(entries.begin(),entries.end(),[&](auto& g){return g.matches(scene,count);});
         if (it==entries.end()) {
@@ -151,7 +158,7 @@ struct Binding {
         for (auto& n:graph.nodes) {
             n->begin={}; n->draw={}; n->finish={};
             n->layers.clear();
-            n->track=VideoTrack{};
+            n->track=nullptr;
         }
         graph.failure=nullptr;
         graph.busy=false;
@@ -167,7 +174,9 @@ struct Binding {
 template<class Setup>
 void pull_scene(GraphPool& pool,const Scene& scene, Time time, const std::string& owner,
                 const std::string& folder, Setup setup) {
-    const auto order=render_stack(scene,folder);
+    auto entry=pool.orders.try_emplace(folder);
+    if (entry.second) entry.first->second=render_stack(scene,folder);
+    const auto& order=entry.first->second;
     if (order.empty()) return;
     auto& graph=pool.acquire(scene,order.size());
     Binding binding{pool,graph};
@@ -175,15 +184,14 @@ void pull_scene(GraphPool& pool,const Scene& scene, Time time, const std::string
     auto& tractor=graph.tractor;
     auto& failure=graph.failure;
     auto& nodes=graph.nodes;
-    std::unordered_set<std::string> parents;
-    for (const auto& t:scene.tracks) if (!t.folder.empty()) parents.insert(t.folder);
+
     for (std::size_t i=0;i<order.size();++i) {
         auto& node=*nodes[i];
         node.cursor=0;
         node.started=node.complete=false;
-        node.track=scoped_track(scene.tracks[order[i]],owner);
-        node.layers=layers_at(node.track,time);
-        setup(node,parents.count(node.track.id)!=0);
+        node.track=&scene.tracks[order[i]];
+        node.layers=layers_at(*node.track,time,&owner);
+        setup(node,pool.parents.count(node.track->id)!=0);
     }
     mlt_producer_seek(mlt_tractor_producer(tractor.get()),0);
     mlt_frame frame=nullptr;

@@ -365,7 +365,7 @@ public:
         auto& scratch = slot(base+4);
         clear(output);
         pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
-            auto& item=node.track;
+            const auto& item=*node.track;
             node.begin=[&,children] {
                 if (children) group(scene,time,decode,owner,item.id,base+1,visits);
                 else clear(track);
@@ -442,6 +442,7 @@ public:
     Frame render(const Scene& scene, Time time, const DecodeClip& decode) {
         prepare_canvas(scene.width, scene.height);
         int visits = 0;
+        graphs.begin_frame(scene);
         group(scene,time,decode,"","",0,visits);
         GLuint output = textures[0], scratch = textures[4];
         // Explicit half-up byte quantization and canonical transparent pixels.

@@ -305,6 +305,11 @@ void overlap_and_validation_rules() {
 void time_maps() {
     Scene order; order.tracks.resize(3); order.tracks[0].id="top"; order.tracks[1].id="off"; order.tracks[1].enabled=false; order.tracks[2].id="bottom";
     check(render_stack(order,"")==std::vector<std::size_t>{2,0},"MLT stack order");
+    VideoTrack scoped; scoped.clips={clip("visible",0,3,0),clip("nested",0,3,0)};
+    scoped.clips.back().owner="other";
+    const std::string root;
+    const auto view=layers_at(scoped,0,&root);
+    check(view.size()==1 && view.front().outgoing==&scoped.clips.front(),"borrow visible clips from scene");
     Scene s; auto c=clip("media",0,6,0);
     c.mapping.markers={{0,2,0},{2,6,0}};
     c.mapping.loop_range=TimeRange{0,3};

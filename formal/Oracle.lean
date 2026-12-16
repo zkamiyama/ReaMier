@@ -86,3 +86,6 @@ def main : IO Unit := do
       for p in [false,true] do
         IO.println s!"reuse {a} {b} {bit p} {bit (reuseGraph a b p)}"
         IO.println s!"plugin {a} {b} {bit p} {selectPlugin a b p}"
+  for n in [0,1,2,29,30,999,1000000,2147483646] do
+    for fps in [24,25,30,60,240] do
+      IO.println s!"mid {n} {fps} {midpointTick n / 2}"

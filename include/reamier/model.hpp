@@ -10,6 +10,9 @@
 #include <vector>
 
 namespace reamier {
+inline double frame_center_seconds(std::int64_t index,double fps) {
+    return (static_cast<double>(index)+0.5)/fps;
+}
 inline bool reuse_graph(std::size_t old_count, std::size_t count, bool profile_matches) {
     return profile_matches && old_count==count;
 }
@@ -236,7 +239,7 @@ struct Layer {
 
 // Returned pointers borrow track. The order is back to front.
 // A one-sided layer uses its surviving input at full weight.
-std::vector<Layer> layers_at(const VideoTrack& track, Time time);
+std::vector<Layer> layers_at(const VideoTrack& track, Time time, const std::string* owner=nullptr);
 
 struct PremultipliedRgba {
     double r = 0.0;
