@@ -142,11 +142,15 @@ int main() {
                 && track.clips[0].range.end==Time(v) && edited.clips[0].range.end==Time(w)
                 && before.item_state==undone.item_state && before.track_state==undone.track_state
                 && after.item_state==redone.item_state && after.track_state==redone.track_state;
+        } else if (op=="worker") {
+            std::cin>>a>>b>>c>>v>>w;
+            ok=host::may_report(c,a,b)==v &&
+               host::cache_hit(std::to_string(a),c ? "" : std::to_string(b))==w;
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2092;
+    return errors || cases!=2220;
 }

@@ -8,7 +8,7 @@ model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
 required = set("""walk_bound no_cycle preserved no_dangling nested_save undo_redo
 partition trim stale reorder isolated allocation_safe undo_edit roundtrip conflict
-export_safe closed_root reject_external nested_time parent_scope""".split())
+export_safe closed_root reject_external nested_time parent_scope project_dags refuse_delete retained invalidated cache_safe""".split())
 if not required.issubset(names):
     sys.exit(f"Missing proofs: {required.difference(names)}")
 for file in pathlib.Path(".").glob("*.lean"):

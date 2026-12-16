@@ -4,8 +4,18 @@
 #include <cstdint>
 #include <stdexcept>
 #include <utility>
+#include <string>
 
 namespace reamier::host {
+inline bool cache_hit(const std::string& saved, const std::string& current) {
+    // Automation Items have no stable signature and always bypass this cache.
+    return !current.empty() && saved == current;
+}
+
+inline bool may_report(bool has_renderer, std::uint64_t captured, std::uint64_t current) {
+    return has_renderer && captured == current;
+}
+
 template<class Tab, class IsOpen>
 Tab live_root(Tab tab, bool editing, Tab saved_root, IsOpen open) {
     const auto target = editing ? saved_root : tab;

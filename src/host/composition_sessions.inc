@@ -22,7 +22,7 @@ void sync_editor(ReaProject* tab, CompositionEdit& edit) {
     capture_project(tab);
     const auto preview=worker->snapshot(tab);
     if (!preview || !preview->error.empty() || !preview->export_error.empty())
-        throw std::runtime_error("Resolve editor errors before syncing: "+(preview ? preview->error : std::string{}));
+        throw std::runtime_error("Resolve editor errors before syncing: "+(preview ? (preview->error.empty() ? preview->export_error : preview->error) : "No snapshot"));
     auto items=composition_tree(tab,"");
     std::size_t count=0;
     for (int i=0;i<CountTracks(tab);++i) count+=CountTrackMediaItems(GetTrack(tab,i));

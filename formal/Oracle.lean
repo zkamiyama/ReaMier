@@ -47,3 +47,8 @@ def main : IO Unit := do
   for i in [1:20] do
     let h := storeEdit (History.mk [] [20] []) [i,20]
     IO.println s!"history {i} {(undo h).now.headD 0} {((redo (undo h)).now.headD 0)}"
+  for saved in [:8] do
+    for current in [:8] do
+      for active in [false,true] do
+        let job : Worker := ⟨none,if active then some 1 else none,current,saved⟩
+        IO.println s!"worker {saved} {current} {bit active} {bit (mayReport job)} {bit (cacheHit saved current active)}"

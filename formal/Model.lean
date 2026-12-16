@@ -169,3 +169,60 @@ theorem parent_scope {p : Project} (ok : valid p) {i j}
   simp only [valid, Bool.and_eq_true, List.all_eq_true] at ok
   simpa [hj] using (ok.2 i hi).1.1.2
 end ReaMier
+
+namespace ReaMier
+
+theorem project_dags {p : Project} (ok : valid p) {i n : Nat} (hi : i ∈ p.ids) :
+    ¬ Walk p.children i i (n+1) ∧
+    ¬ Walk (fun j => (p.parent j).toList) i i (n+1) := by
+  simp only [valid, Bool.and_eq_true, List.all_eq_true] at ok
+  exact ⟨no_cycle (ok.2 i hi).1.2, no_cycle (ok.2 i hi).2⟩
+
+theorem refuse_delete (old candidate : Project) {i j : Nat}
+    (kept : i ∈ candidate.ids) (used : j ∈ refs candidate i) (gone : j ∉ candidate.ids) :
+    commit old candidate = old := by
+  unfold commit
+  split
+  · exact False.elim (gone (no_dangling (by assumption) kept used))
+  · rfl
+
+-- An acquired job holds its own revision. A later publication or close only
+-- changes the next acquisition. Configuration invalidation is independent.
+structure Worker where
+  current : Option Nat
+  held : Option Nat
+  config : Nat
+  captured : Nat
+
+inductive Event where
+  | publish (revision : Nat)
+  | close
+  | configure
+  | acquire
+
+def step (s : Worker) : Event → Worker
+  | .publish r => {s with current := some r}
+  | .close => {s with current := none}
+  | .configure => {s with config := s.config + 1}
+  | .acquire => {s with held := s.current, captured := s.config}
+
+def mayReport (s : Worker) := s.held.isSome && s.captured == s.config
+
+theorem retained (s : Worker) (events : List Event) (h : Event.acquire ∉ events) :
+    (events.foldl step s).held = s.held := by
+  induction events generalizing s with
+  | nil => rfl
+  | cons a xs ih =>
+    simp at h
+    rw [List.foldl_cons, ih _ h.2]
+    cases a <;> simp_all [step]
+
+theorem invalidated (s : Worker) (h : s.captured ≤ s.config) :
+    mayReport (step s .configure) = false := by
+  simp [step,mayReport]
+  omega
+
+def cacheHit (old new : Nat) (pooled : Bool) := !pooled && old == new
+theorem cache_safe (old new : Nat) (pooled : Bool) (ok : cacheHit old new pooled) :
+    pooled = false ∧ old = new := by simpa [cacheHit] using ok
+end ReaMier

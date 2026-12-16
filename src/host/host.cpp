@@ -433,7 +433,7 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             }
             const auto cache_key = effect.id + ":" + definition.key;
             const auto cached = curve_cache.find(cache_key);
-            if (!signature.empty() && cached != curve_cache.end() && cached->second.signature == signature)
+            if (cached != curve_cache.end() && cache_hit(cached->second.signature,signature))
                 curve.values = cached->second.values.lock();
             if (curve.values) { prepared.automation.push_back(std::move(curve)); continue; }
             auto values = std::make_shared<std::vector<double>>();
