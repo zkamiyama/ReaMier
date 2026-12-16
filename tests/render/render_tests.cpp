@@ -508,13 +508,13 @@ int main(int argc, char** argv) {
         if (argc != 2) throw std::runtime_error("Fixture directory argument is required");
         const std::filesystem::path root(argv[1]);
         Renderer renderer;
+        effect_tests(renderer, root);
         adjustment_tests(renderer, root);
         time_and_decode_tests(renderer, root);
         leading_hold_tests(renderer, root);
         trailing_hold_tests(renderer, root);
         composition_tests(renderer, root);
         still_image_tests(renderer, root);
-        effect_tests(renderer, root);
         lifetime_and_failure_tests(renderer, root);
         bounded_resource_tests(root);
         std::cout << "Renderer pixel/lifetime checks passed: " << checks << '\n';

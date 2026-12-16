@@ -331,12 +331,16 @@ public:
                 throw RenderError(RenderErrorCode::unsupported_effect,"MLT image processing failed");
             auto src=reinterpret_cast<const Channel*>(bytes);
             for (auto& p:surface.pixels) {
-                // luma truncates its RGBA64 alpha. Keep exact coverage so
-                // subsequent source-over and final rounding agree with GL.
-                const float a=incoming ? p.a*(1.f-weight)+
-                    incoming->pixels[static_cast<std::size_t>(&p-surface.pixels.data())].a*weight :
-                    src[3]/max_channel;
-                p={src[0]/max_channel*a,src[1]/max_channel*a,src[2]/max_channel*a,a};
+                // luma quantizes both straight RGB and alpha. When coverage
+                // is partial, preserve the premultiplied result before it is
+                // composited over another layer (including sub-LSB ties).
+                const auto* other=incoming ? &incoming->pixels[static_cast<std::size_t>(&p-surface.pixels.data())] : nullptr;
+                if (other && (p.a!=1.f || other->a!=1.f)) {
+                    p=mix(p,*other,weight);
+                } else {
+                    const float a=src[3]/max_channel;
+                    p={src[0]/max_channel*a,src[1]/max_channel*a,src[2]/max_channel*a,a};
+                }
                 src+=4;
             }
         }
