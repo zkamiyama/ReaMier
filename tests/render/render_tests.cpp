@@ -85,9 +85,11 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
     auto sequence = clip("sequence-clip", "sequence", 0, Time(6, 25));
     scene.tracks[0].clips = {sequence};
     solid(renderer.render_frame(scene, 0), {255, 0, 0, 255}, "first source frame");
+    const auto builds=renderer.diagnostics().cpu_tractor_builds;
     solid(renderer.render(scene, Time(1, 50)), {255, 0, 0, 255}, "subframe preceding-frame hold");
     solid(renderer.render_frame(scene, 2), {0, 0, 255, 255}, "nonsequential seek");
     solid(renderer.render_frame(scene, 1), {0, 255, 0, 255}, "backward seek");
+    require(builds>0 && renderer.diagnostics().cpu_tractor_builds==builds,"warm seeks reuse the CPU tractor");
     scene.tracks[0].clips[0].effects={effect("remap","reamier.time_remap",{{"source_time",0}})};
     scene.animation=[](const auto&,const auto&,Time t) { return t < Time(2,25) ? .08 : .04; };
     solid(renderer.render_frame(scene,0),{0,0,255,255},"remap before decode");

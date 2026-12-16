@@ -9,6 +9,8 @@ extern "C" {
 #include <framework/mlt_profile.h>
 }
 #include <algorithm>
+#include <list>
+#include <unordered_set>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -82,44 +84,42 @@ struct MltTrack {
         if (!*node.failure) try {
             if (mlt_properties_get_data(MLT_FRAME_PROPERTIES(frame),"reamier.track",nullptr)!=&node || node.complete)
                 throw std::runtime_error("Invalid MLT frame routing");
-            if (node.cursor<node.layers.size()) node.draw(node.layers[node.cursor++]);
-            else { node.finish(); node.complete=true; }
+            while (node.cursor<node.layers.size()) node.draw(node.layers[node.cursor++]);
+            node.finish(); node.complete=true;
         } catch (...) { *node.failure=std::current_exception(); }
         return frame;
     }
 };
 
-template<class Setup>
-void pull_scene(const Scene& scene, Time time, const std::string& owner,
-                const std::string& folder, Setup setup) {
-    const auto order=render_stack(scene,folder);
-    if (order.empty()) return;
+struct Graph {
+    bool busy=false;
     std::exception_ptr failure;
     std::vector<std::unique_ptr<MltTrack>> nodes;
-    std::unique_ptr<mlt_profile_s,decltype(&mlt_profile_close)> profile(mlt_profile_init(nullptr),mlt_profile_close);
-    std::unique_ptr<mlt_tractor_s,decltype(&mlt_tractor_close)> tractor(mlt_tractor_new(),mlt_tractor_close);
+    std::unique_ptr<mlt_profile_s,decltype(&mlt_profile_close)> profile{mlt_profile_init(nullptr),mlt_profile_close};
+    std::unique_ptr<mlt_tractor_s,decltype(&mlt_tractor_close)> tractor{mlt_tractor_new(),mlt_tractor_close};
+    bool matches(const Scene& scene,std::size_t count) const {
+        return !busy && reuse_graph(nodes.size(),count,profile->width==scene.width &&
+            profile->height==scene.height && profile->frame_rate_num==scene.frame_rate.numerator() &&
+            profile->frame_rate_den==scene.frame_rate.denominator());
+    }
+    Graph(const Scene& scene,std::size_t count) {
     if (!profile || !tractor) throw std::runtime_error("Cannot create MLT composition");
     profile->width=scene.width;
     profile->height=scene.height;
     profile->frame_rate_num=static_cast<int>(scene.frame_rate.numerator());
     profile->frame_rate_den=static_cast<int>(scene.frame_rate.denominator());
     mlt_service_set_profile(mlt_tractor_service(tractor.get()),profile.get());
-    for (auto index:order) {
+    while (nodes.size()<count) {
         nodes.emplace_back(std::make_unique<MltTrack>());
         auto& node=*nodes.back();
         node.failure=&failure;
-        node.track=scoped_track(scene.tracks[index],owner);
-        node.layers=layers_at(node.track,time);
-        const bool children=std::any_of(scene.tracks.begin(),scene.tracks.end(),
-            [&](const auto& t){return t.folder==node.track.id;});
-        setup(node,children);
         std::unique_ptr<mlt_producer_s,decltype(&mlt_producer_close)> source(&node.producer_storage,mlt_producer_close);
         if (mlt_producer_init(source.get(),&node)) { source.release(); throw std::runtime_error("Cannot create MLT track"); }
         mlt_service_set_profile(MLT_PRODUCER_SERVICE(source.get()),profile.get());
         source->child=&node;
         source->get_frame=MltTrack::produce;
         mlt_producer_set_in_and_out(source.get(),0,0);
-        for (std::size_t i=0;i<=node.layers.size();++i) {
+        {
             std::unique_ptr<mlt_filter_s,decltype(&mlt_filter_close)> fx(mlt_filter_new(),mlt_filter_close);
             if (!fx) throw std::runtime_error("Cannot create MLT layer filter");
             fx->child=&node;
@@ -130,6 +130,62 @@ void pull_scene(const Scene& scene, Time time, const std::string& owner,
         if (mlt_tractor_set_track(tractor.get(),source.get(),static_cast<int>(nodes.size()-1)))
             throw std::runtime_error("Cannot connect MLT track");
     }
+    }
+};
+struct GraphPool {
+    std::list<Graph> entries;
+    std::size_t builds=0;
+    Graph& acquire(const Scene& scene,std::size_t count) {
+        auto it=std::find_if(entries.begin(),entries.end(),[&](auto& g){return g.matches(scene,count);});
+        if (it==entries.end()) {
+            entries.emplace_front(scene,count);
+            ++builds;
+        } else entries.splice(entries.begin(),entries,it);
+        return entries.front();
+    }
+};
+struct Binding {
+    GraphPool& pool;
+    Graph& graph;
+    ~Binding() {
+        for (auto& n:graph.nodes) {
+            n->begin={}; n->draw={}; n->finish={};
+            n->layers.clear();
+            n->track=VideoTrack{};
+        }
+        graph.failure=nullptr;
+        graph.busy=false;
+        if (pool.entries.size()>16) {
+            auto it=pool.entries.end();
+            do {
+                --it;
+                if (!it->busy) { pool.entries.erase(it); break; }
+            } while (it!=pool.entries.begin());
+        }
+    }
+};
+template<class Setup>
+void pull_scene(GraphPool& pool,const Scene& scene, Time time, const std::string& owner,
+                const std::string& folder, Setup setup) {
+    const auto order=render_stack(scene,folder);
+    if (order.empty()) return;
+    auto& graph=pool.acquire(scene,order.size());
+    Binding binding{pool,graph};
+    graph.busy=true;
+    auto& tractor=graph.tractor;
+    auto& failure=graph.failure;
+    auto& nodes=graph.nodes;
+    std::unordered_set<std::string> parents;
+    for (const auto& t:scene.tracks) if (!t.folder.empty()) parents.insert(t.folder);
+    for (std::size_t i=0;i<order.size();++i) {
+        auto& node=*nodes[i];
+        node.cursor=0;
+        node.started=node.complete=false;
+        node.track=scoped_track(scene.tracks[order[i]],owner);
+        node.layers=layers_at(node.track,time);
+        setup(node,parents.count(node.track.id)!=0);
+    }
+    mlt_producer_seek(mlt_tractor_producer(tractor.get()),0);
     mlt_frame frame=nullptr;
     const int error=mlt_service_get_frame(mlt_tractor_service(tractor.get()),&frame,0);
     if (frame) mlt_frame_close(frame);

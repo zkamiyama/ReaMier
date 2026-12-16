@@ -101,6 +101,7 @@ void main() {
 )GLSL";
 
 class Engine {
+    GraphPool graphs;
 public:
     GlContext context;
     GlApi& gl = context.gl;
@@ -363,7 +364,7 @@ public:
         auto& second = slot(base+3);
         auto& scratch = slot(base+4);
         clear(output);
-        pull_scene(scene,time,owner,folder,[&](MltTrack& node,bool children) {
+        pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
             auto& item=node.track;
             node.begin=[&,children] {
                 if (children) group(scene,time,decode,owner,item.id,base+1,visits);

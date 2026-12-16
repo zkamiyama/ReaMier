@@ -40,7 +40,10 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="graph" || op=="empty") {
+        if (op=="reuse" || op=="plugin") {
+            std::cin>>a>>b>>c>>v;
+            ok=op=="reuse" ? reuse_graph(a,b,c)==bool(v) : select_plugin(a,b,c)==size_t(v);
+        } else if (op=="graph" || op=="empty") {
             if (op=="empty") edge(1,0);
             else {
                 std::cin>>a;
@@ -203,6 +206,6 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2522;
+    return errors || cases!=2622;
 }
 

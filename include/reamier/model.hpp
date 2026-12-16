@@ -10,6 +10,12 @@
 #include <vector>
 
 namespace reamier {
+inline bool reuse_graph(std::size_t old_count, std::size_t count, bool profile_matches) {
+    return profile_matches && old_count==count;
+}
+inline std::size_t select_plugin(std::size_t prior, std::size_t desired, bool registered) {
+    return !desired || registered ? desired : prior;
+}
 
 // Normalized exact fractions. Denominators are positive; overflowing arithmetic throws.
 class Rational {

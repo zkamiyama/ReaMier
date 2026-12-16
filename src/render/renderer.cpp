@@ -286,6 +286,8 @@ std::vector<Effect> inherited(const Scene& scene, const Clip& clip, Time time) {
 
 class Renderer::Impl {
 public:
+    detail::GraphPool graphs;
+public:
     explicit Impl(std::string repository, RendererOptions selected) : options(selected) {
         diagnostic.requested_backend = options.backend;
         std::lock_guard<std::mutex> guard(mlt_mutex);
@@ -307,6 +309,7 @@ public:
 #if defined(REAMIER_BUILD_GPU)
         gpu.reset(); // Its worker releases only GL resources; it never takes the MLT lock.
 #endif
+        graphs.entries.clear();
         decoders.clear();
         if (--runtime_users == 0) { mlt_factory_close(); runtime_repository.clear(); }
     }
@@ -486,7 +489,7 @@ public:
             throw RenderError(RenderErrorCode::invalid_scene,"Layer graph exceeds the rendering budget");
         Surface output(scene.width,scene.height);
         std::optional<Surface> local;
-        detail::pull_scene(scene,time,owner,folder,[&](detail::MltTrack& node,bool children) {
+        detail::pull_scene(graphs,scene,time,owner,folder,[&](detail::MltTrack& node,bool children) {
             auto* it=&node.track;
             node.begin=[&,children,it] {
                 if (children) local=group(scene,time,owner,it->id,depth+1,visits);
@@ -713,7 +716,7 @@ DecoderCacheStats Renderer::decoder_cache_stats() const {
 }
 RendererDiagnostics Renderer::diagnostics() const {
     std::lock_guard<std::mutex> guard(mlt_mutex);
-    return impl_->diagnostic;
+    auto result=impl_->diagnostic; result.cpu_tractor_builds=impl_->graphs.builds; return result;
 }
 
 } // namespace reamier

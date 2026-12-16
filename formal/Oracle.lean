@@ -81,3 +81,8 @@ def main : IO Unit := do
     IO.println s!"stack {n} {order.length}"
     for idx in order do
       IO.println s!"track {idx}"
+  for a in [:5] do
+    for b in [:5] do
+      for p in [false,true] do
+        IO.println s!"reuse {a} {b} {bit p} {bit (reuseGraph a b p)}"
+        IO.println s!"plugin {a} {b} {bit p} {selectPlugin a b p}"

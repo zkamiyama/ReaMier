@@ -47,6 +47,7 @@ struct RendererOptions {
 };
 
 struct RendererDiagnostics {
+    std::size_t cpu_tractor_builds = 0;
     RenderBackend requested_backend = RenderBackend::cpu;
     std::string active_backend = "cpu";
     bool gpu_available = false;
@@ -124,3 +125,4 @@ private:
 };
 
 } // namespace reamier
+
