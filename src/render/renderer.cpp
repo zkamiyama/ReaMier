@@ -9,6 +9,7 @@
 
 extern "C" {
 #include <framework/mlt_factory.h>
+#include <framework/mlt_version.h>
 #include <framework/mlt_frame.h>
 #include <framework/mlt_producer.h>
 #include <framework/mlt_profile.h>
@@ -127,51 +128,6 @@ void opacity(Surface& surface, double amount) {
     for (auto& p : surface.pixels) { p.r *= factor; p.g *= factor; p.b *= factor; p.a *= factor; }
 }
 
-void apply_effects(Surface& surface, const std::vector<Effect>& effects) {
-    for (const auto& effect : effects) {
-        if (!effect.enabled) continue;
-        if (effect.service == "reamier.opacity") {
-            check_parameters(effect, {"value"});
-            opacity(surface, parameter(effect, "value", 1, 0, 1));
-        } else if (effect.service == "reamier.brightness") {
-            check_parameters(effect, {"gain"});
-            const auto gain = static_cast<float>(parameter(effect, "gain", 1, 0, 4));
-            for (auto& p : surface.pixels) {
-                p.r = std::min(p.r * gain, p.a); p.g = std::min(p.g * gain, p.a); p.b = std::min(p.b * gain, p.a);
-            }
-        } else if (effect.service == "reamier.transform" || effect.service == "reamier.parent") {
-            check_parameters(effect, {"translate_x", "translate_y", "scale_x", "scale_y", "rotation_degrees"});
-            const double tx = parameter(effect, "translate_x", 0, -16384, 16384);
-            const double ty = parameter(effect, "translate_y", 0, -16384, 16384);
-            const double sx = parameter(effect, "scale_x", 1, 0.01, 16);
-            const double sy = parameter(effect, "scale_y", 1, 0.01, 16);
-            const double radians = parameter(effect, "rotation_degrees", 0, -3600, 3600) * 3.14159265358979323846 / 180;
-            if (effect.service != "reamier.parent" && tx == 0 && ty == 0 && sx == 1 && sy == 1 && radians == 0) continue;
-            const double cosine = std::cos(radians), sine = std::sin(radians);
-            const auto matrix = effect.service == "reamier.parent" ? effect.affine :
-                Affine{cosine/sx,sine/sx,0,-sine/sy,cosine/sy,0};
-            Surface transformed(surface.width, surface.height);
-            const auto fetch = [&](int x, int y) {
-                return x >= 0 && y >= 0 && x < surface.width && y < surface.height
-                    ? surface.pixels[static_cast<std::size_t>(y) * surface.width + x] : Pixel{};
-            };
-            for (int y = 0; y < surface.height; ++y) {
-                for (int x = 0; x < surface.width; ++x) {
-                    const double dx = x + 0.5 - surface.width * 0.5 - tx;
-                    const double dy = y + 0.5 - surface.height * 0.5 - ty;
-                    const double ix = matrix[0]*dx + matrix[1]*dy + matrix[2] + surface.width * 0.5 - 0.5;
-                    const double iy = matrix[3]*dx + matrix[4]*dy + matrix[5] + surface.height * 0.5 - 0.5;
-                    if (ix < -1 || iy < -1 || ix > surface.width || iy > surface.height) continue;
-                    transformed.pixels[static_cast<std::size_t>(y) * surface.width + x] = bilinear(ix, iy, fetch);
-                }
-            }
-            surface = std::move(transformed);
-        } else {
-            throw RenderError(RenderErrorCode::unsupported_effect, "Unsupported enabled effect: " + effect.service);
-        }
-    }
-}
-
 struct Decoder {
     mlt_profile profile = nullptr;
     mlt_producer producer = nullptr;
@@ -286,6 +242,131 @@ std::vector<Effect> inherited(const Scene& scene, const Clip& clip, Time time) {
 
 class Renderer::Impl {
 public:
+    struct Native {
+        std::string id, service;
+        std::unique_ptr<mlt_profile_s,decltype(&mlt_profile_close)> profile{mlt_profile_init(nullptr),mlt_profile_close};
+        using Filter=std::unique_ptr<mlt_filter_s,decltype(&mlt_filter_close)>;
+        Filter convert{nullptr,mlt_filter_close}, filter{nullptr,mlt_filter_close};
+        Native(const Scene& scene,const Effect& fx,const std::string& name):id(fx.id),service(name) {
+            if (!profile) throw std::bad_alloc();
+            profile->width=scene.width; profile->height=scene.height;
+            profile->frame_rate_num=static_cast<int>(scene.frame_rate.numerator());
+            profile->frame_rate_den=static_cast<int>(scene.frame_rate.denominator());
+            convert.reset(mlt_factory_filter(profile.get(),"imageconvert",nullptr));
+            filter.reset(mlt_factory_filter(profile.get(),name.c_str(),nullptr));
+            if (!filter || !convert)
+                throw RenderError(RenderErrorCode::unsupported_effect,"MLT filter unavailable: "+name);
+        }
+    };
+    std::list<Native> filters;
+
+    template<class Channel>
+    void native(Surface& surface,const Scene& scene,Time time,const Effect& fx,
+                const std::string& name,mlt_image_format format,double gain=1,double alpha=1) {
+        auto it=std::find_if(filters.begin(),filters.end(),[&](const Native& f){
+            return f.id==fx.id && f.service==name && f.profile->width==scene.width &&
+                f.profile->height==scene.height && f.profile->frame_rate_num==scene.frame_rate.numerator() &&
+                f.profile->frame_rate_den==scene.frame_rate.denominator();
+        });
+        if (it==filters.end()) {
+            filters.emplace_front(scene,fx,name);
+            if (filters.size()>64) filters.pop_back();
+        } else filters.splice(filters.begin(),filters,it);
+        auto& entry=filters.front();
+        auto filter=entry.filter.get();
+        auto props=MLT_FILTER_PROPERTIES(filter);
+        if (name=="brightness") {
+            mlt_properties_set_double(props,"level",gain);
+            mlt_properties_set_double(props,"alpha",alpha);
+        }
+        constexpr float max_channel=std::numeric_limits<Channel>::max();
+        std::vector<Channel> data(surface.pixels.size()*4);
+        auto q=[](float f){return static_cast<Channel>(std::clamp(f,0.f,1.f)*std::numeric_limits<Channel>::max()+.5f);};
+        auto dst=data.data();
+        for (auto p:surface.pixels) {
+            float inv=p.a>0 ? 1.f/p.a : 0.f;
+            *dst++=q(p.r*inv); *dst++=q(p.g*inv); *dst++=q(p.b*inv); *dst++=q(p.a);
+        }
+        FrameGuard guard;
+        auto frame=guard.frame=mlt_frame_init(MLT_FILTER_SERVICE(filter));
+        if (!frame) throw std::bad_alloc();
+        auto fp=MLT_FRAME_PROPERTIES(frame);
+        int w=scene.width,h=scene.height;
+        mlt_properties_set_int(fp,"width",w);
+        mlt_properties_set_int(fp,"height",h);
+        mlt_properties_set_int(fp,"format",format);
+        mlt_properties_set_int(fp,"progressive",1);
+        mlt_frame_set_position(frame,static_cast<mlt_position>((time*scene.frame_rate).floor()));
+        auto bytes=reinterpret_cast<uint8_t*>(data.data());
+        auto requested=format;
+        if (mlt_frame_set_image(frame,bytes,static_cast<int>(data.size()*sizeof(Channel)),nullptr) ||
+            mlt_filter_process(entry.convert.get(),frame)!=frame || mlt_filter_process(filter,frame)!=frame ||
+            mlt_frame_get_image(frame,&bytes,&requested,&w,&h,1) || !bytes || requested!=format ||
+            w!=scene.width || h!=scene.height || mlt_frame_is_test_card(frame))
+            throw RenderError(RenderErrorCode::unsupported_effect,"MLT image processing failed: "+name);
+        auto src=reinterpret_cast<const Channel*>(bytes);
+        for (auto& p:surface.pixels) {
+            const float a=src[3]/max_channel;
+            p={src[0]/max_channel*a,src[1]/max_channel*a,src[2]/max_channel*a,a};
+            src+=4;
+        }
+    }
+void apply_effects(const Scene& scene,Time time,Surface& surface, const std::vector<Effect>& effects) {
+    for (const auto& effect : effects) {
+        if (!effect.enabled) continue;
+        if (effect.service.rfind("openfx.",0)==0) {
+            native<uint8_t>(surface,scene,time,effect,effect.service,mlt_image_rgba);
+        } else if (effect.service == "reamier.opacity") {
+            check_parameters(effect, {"value"});
+            const auto value=parameter(effect,"value",1,0,1);
+#if LIBMLT_VERSION_MINOR >= 42
+            if (value!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,1,value);
+#else
+            opacity(surface,value);
+#endif
+        } else if (effect.service == "reamier.brightness") {
+            check_parameters(effect, {"gain"});
+            const auto gain = static_cast<float>(parameter(effect, "gain", 1, 0, 4));
+#if LIBMLT_VERSION_MINOR >= 42
+            if (gain!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,gain);
+#else
+            for (auto& p : surface.pixels) {
+                p.r = std::min(p.r * gain, p.a); p.g = std::min(p.g * gain, p.a); p.b = std::min(p.b * gain, p.a);
+            }
+#endif
+        } else if (effect.service == "reamier.transform" || effect.service == "reamier.parent") {
+            check_parameters(effect, {"translate_x", "translate_y", "scale_x", "scale_y", "rotation_degrees"});
+            const double tx = parameter(effect, "translate_x", 0, -16384, 16384);
+            const double ty = parameter(effect, "translate_y", 0, -16384, 16384);
+            const double sx = parameter(effect, "scale_x", 1, 0.01, 16);
+            const double sy = parameter(effect, "scale_y", 1, 0.01, 16);
+            const double radians = parameter(effect, "rotation_degrees", 0, -3600, 3600) * 3.14159265358979323846 / 180;
+            if (effect.service != "reamier.parent" && tx == 0 && ty == 0 && sx == 1 && sy == 1 && radians == 0) continue;
+            const double cosine = std::cos(radians), sine = std::sin(radians);
+            const auto matrix = effect.service == "reamier.parent" ? effect.affine :
+                Affine{cosine/sx,sine/sx,0,-sine/sy,cosine/sy,0};
+            Surface transformed(surface.width, surface.height);
+            const auto fetch = [&](int x, int y) {
+                return x >= 0 && y >= 0 && x < surface.width && y < surface.height
+                    ? surface.pixels[static_cast<std::size_t>(y) * surface.width + x] : Pixel{};
+            };
+            for (int y = 0; y < surface.height; ++y) {
+                for (int x = 0; x < surface.width; ++x) {
+                    const double dx = x + 0.5 - surface.width * 0.5 - tx;
+                    const double dy = y + 0.5 - surface.height * 0.5 - ty;
+                    const double ix = matrix[0]*dx + matrix[1]*dy + matrix[2] + surface.width * 0.5 - 0.5;
+                    const double iy = matrix[3]*dx + matrix[4]*dy + matrix[5] + surface.height * 0.5 - 0.5;
+                    if (ix < -1 || iy < -1 || ix > surface.width || iy > surface.height) continue;
+                    transformed.pixels[static_cast<std::size_t>(y) * surface.width + x] = bilinear(ix, iy, fetch);
+                }
+            }
+            surface = std::move(transformed);
+        } else {
+            throw RenderError(RenderErrorCode::unsupported_effect, "Unsupported enabled effect: " + effect.service);
+        }
+    }
+}
+
     detail::GraphPool graphs;
 public:
     explicit Impl(std::string repository, RendererOptions selected) : options(selected) {
@@ -309,6 +390,7 @@ public:
 #if defined(REAMIER_BUILD_GPU)
         gpu.reset(); // Its worker releases only GL resources; it never takes the MLT lock.
 #endif
+        filters.clear();
         graphs.entries.clear();
         decoders.clear();
         if (--runtime_users == 0) { mlt_factory_close(); runtime_repository.clear(); }
@@ -450,7 +532,7 @@ public:
         const auto image = decode_clip(scene, clip, time);
         if (!image) return Surface(scene.width, scene.height);
         auto surface = fit_image(*image, scene.width, scene.height, clip.fit);
-        apply_effects(surface, evaluated(scene,clip.effects,time));
+        apply_effects(scene,time,surface, evaluated(scene,clip.effects,time));
         opacity(surface, clip_opacity_at(clip, time));
         return surface;
     }
@@ -460,7 +542,7 @@ public:
             result.pixels[i] = over(foreground.pixels[i],result.pixels[i]);
     }
 
-    static void adjust(const Scene& scene, Surface& output, const Clip& clip, Time time) {
+    void adjust(const Scene& scene, Surface& output, const Clip& clip, Time time) {
         const float weight = static_cast<float>(clip_opacity_at(clip,time));
         if (clip.bypass || !weight || clip.effects.empty()) return;
         auto effects = evaluated(scene,clip.effects,time);
@@ -471,12 +553,12 @@ public:
         }
         if (effects.empty()) return;
         auto filtered = output;
-        apply_effects(filtered,effects);
+        apply_effects(scene,time,filtered,effects);
         std::optional<Surface> mask;
         if (!mask_fx.empty()) {
             mask.emplace(scene.width,scene.height);
             for (auto& pixel : mask->pixels) pixel.a = 1;
-            apply_effects(*mask,mask_fx);
+            apply_effects(scene,time,*mask,mask_fx);
         }
         for (std::size_t i = 0; i < output.pixels.size(); ++i)
             output.pixels[i] = mix(output.pixels[i],filtered.pixels[i],weight * (mask ? mask->pixels[i].a : 1));
@@ -509,13 +591,13 @@ public:
                     return fill;
                 };
                 auto surface = generate();
-                apply_effects(surface,evaluated(scene,clip.effects,time));
+                apply_effects(scene,time,surface,evaluated(scene,clip.effects,time));
                 opacity(surface,clip_opacity_at(clip,time));
                 return surface;
             };
             const auto flush = [&,it]() {
                 if (!local) return;
-                apply_effects(*local,evaluated(scene,it->effects,time));
+                apply_effects(scene,time,*local,evaluated(scene,it->effects,time));
                 opacity(*local,it->opacity);
                 composite(output,*local);
                 local.reset();
@@ -528,10 +610,10 @@ public:
                     return;
                 }
                 auto foreground = image(*first);
-                apply_effects(foreground,inherited(scene,*first,time));
+                apply_effects(scene,time,foreground,inherited(scene,*first,time));
                 if (layer.outgoing && layer.incoming && layer.dissolve) {
                     auto incoming = image(*layer.incoming);
-                    apply_effects(incoming,inherited(scene,*layer.incoming,time));
+                    apply_effects(scene,time,incoming,inherited(scene,*layer.incoming,time));
                     const float progress = static_cast<float>(layer.dissolve->progress(time));
                     detail::transition(foreground,incoming,progress,[](Surface& a,Surface& b,float amount) {
                         for (std::size_t i=0; i<a.pixels.size(); ++i)
@@ -599,7 +681,17 @@ public:
     }
 
     Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels) {
-        if (options.backend != RenderBackend::cpu && !gpu_disabled) {
+        auto ofx=[](const auto& effects) {
+            return std::any_of(effects.begin(),effects.end(),[](const auto& fx){
+                return fx.enabled && fx.service.rfind("openfx.",0)==0;
+            });
+        };
+        const bool cpu_only=options.backend!=RenderBackend::cpu &&
+            std::any_of(scene.tracks.begin(),scene.tracks.end(),[&](const auto& track){
+                return ofx(track.effects) || std::any_of(track.clips.begin(),track.clips.end(),
+                    [&](const auto& clip){return ofx(clip.effects);});
+            });
+        if (options.backend != RenderBackend::cpu && !gpu_disabled && !cpu_only) {
 #if defined(REAMIER_BUILD_GPU)
             try {
                 if (!gpu) {
@@ -676,6 +768,17 @@ public:
 Renderer::Renderer(std::string repository, RendererOptions options) : impl_(std::make_unique<Impl>(repository, options)) {}
 Renderer::Renderer(RendererOptions options, std::string repository) : Renderer(std::move(repository), options) {}
 Renderer::~Renderer() = default;
+std::vector<std::string> Renderer::openfx_filters() const {
+    std::lock_guard<std::mutex> guard(mlt_mutex);
+    std::vector<std::string> result;
+    auto services=mlt_repository_filters(mlt_factory_repository());
+    for (int i=0;services && i<mlt_properties_count(services);++i) {
+        const char* name=mlt_properties_get_name(services,i);
+        if (name && std::string(name).rfind("openfx.",0)==0) result.emplace_back(name);
+    }
+    std::sort(result.begin(),result.end());
+    return result;
+}
 Frame Renderer::render(const Scene& scene, Time time) {
     try { return impl_->render(scene, time); }
     catch (const RenderError&) { throw; }

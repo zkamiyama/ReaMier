@@ -857,6 +857,14 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                 const auto count = prepared->automation.size();
                 try {
                     clip.effects = capture_effects(nullptr, take, *prepared, start, start + duration, rate);
+                    const auto plugin=take_text(take,"P_EXT:ReaMier.openfx");
+                    if (!plugin.empty()) {
+                        if (plugin.rfind("openfx.",0)!=0) throw std::runtime_error("Invalid OpenFX service");
+                        Effect filter;
+                        filter.id=clip.take_id+"|openfx";
+                        filter.service=plugin;
+                        clip.effects.push_back(std::move(filter));
+                    }
                     if (clip.kind == LayerKind::adjustment) {
                         const auto data = read_json(take_text(take,layer_key));
                         const auto mask = data.value("mask_fx",std::string{});
@@ -1517,7 +1525,7 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
+enum class Command { openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_TOGGLE_AUTO_DISSOLVE", "ReaMier: Toggle automatic dissolves in Root", Command::dissolve_mode},
@@ -1559,6 +1567,7 @@ Action actions[] = {
     {"REAMIER_ADD_OPACITY", "ReaMier: Add Opacity to selected items or tracks", Command::opacity},
     {"REAMIER_ADD_TRANSFORM", "ReaMier: Add Transform to selected items or tracks", Command::transform},
     {"REAMIER_ADD_BRIGHTNESS", "ReaMier: Add Brightness to selected items or tracks", Command::brightness},
+    {"REAMIER_OPENFX", "ReaMier: Choose or remove OpenFX filter on selected Video takes", Command::openfx},
     {"REAMIER_SHOW_EFFECTS", "ReaMier: Show Effect Controls", Command::effects},
     {"REAMIER_TOGGLE_VIDEO_SOLO", "ReaMier: Toggle independent Video solo on selected tracks", Command::solo},
     {"REAMIER_CLEAR_VIDEO_SOLO", "ReaMier: Clear all Video solos", Command::clear_solo},
@@ -1603,7 +1612,37 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (undo) { Undo_BeginBlock2(project); PreventUIRefresh(1); }
     try {
         const auto op = action->command;
-        if (op == Command::dissolve_mode) {
+        if (op == Command::openfx) {
+            const auto items=video_selection(project);
+            if (items.empty()) throw std::runtime_error("Select a Video item first");
+            const char* key="P_EXT:ReaMier.openfx";
+            auto current=take_text(GetActiveTake(items.front()),key);
+            const auto services=Renderer().openfx_filters();
+            for (std::size_t page=0;;) {
+                std::string list="Current (first take): "+(current.empty() ? "None" : current)+"\n0   Remove filter\n";
+                if (services.empty()) list+="No OpenFX filters registered. Check MLT OpenFX and OFX_PLUGIN_PATH, then restart REAPER.";
+                for (auto i=page;i<services.size() && i<page+16;++i)
+                    list+=std::to_string(i+1)+"   "+services[i].substr(7)+"\n";
+                if (services.size()>16) list+="\nEnter + for next page.";
+                ShowMessageBox(list.c_str(),"ReaMier OpenFX",0);
+                char value[24]{};
+                if (!GetUserInputs("OpenFX on selected takes",1,"Filter number (0 removes)",value,sizeof(value))) break;
+                if (std::strcmp(value,"+")==0) {
+                    page=page+16<services.size() ? page+16 : 0;
+                    continue;
+                }
+                const std::string input=value;
+                if (input.empty() || input.find_first_not_of("0123456789")!=std::string::npos)
+                    throw std::runtime_error("Enter a filter number");
+                const auto desired=std::stoull(input);
+                const auto rejected=services.size()+1;
+                const auto selected=select_plugin(rejected,desired,desired<=services.size());
+                if (selected==rejected) throw std::runtime_error("OpenFX filter not found");
+                for (auto* item:items)
+                    set_take_text(GetActiveTake(item),key,selected ? services[selected-1] : "");
+                break;
+            }
+        } else if (op == Command::dissolve_mode) {
             if (project_root(project)!=project) throw std::runtime_error("Change transition settings in Root");
             char old[16]{};
             GetProjExtState(project,"ReaMier","auto_dissolve",old,sizeof(old));

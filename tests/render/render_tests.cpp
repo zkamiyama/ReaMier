@@ -286,6 +286,10 @@ void effect_tests(Renderer& renderer, const std::filesystem::path& root) {
     pixel(fit, 8, 12, {0, 0, 0, 0}, "contain lower gap");
     scene.tracks[0].clips[0].fit = FitMode::cover;
     solid(renderer.render(scene, 0), {255, 0, 0, 255}, "cover has no gap");
+    scene.tracks[0].effects = {effect("missing","openfx.ReaMier.Nonexistent",{})};
+    expect_error(renderer,scene,RenderErrorCode::unsupported_effect,"missing OpenFX filter");
+    for (const auto& service:renderer.openfx_filters())
+        require(service.rfind("openfx.",0)==0,"only OpenFX services in picker");
     scene.tracks[0].effects = {effect("bad", "unknown.service", {})};
     expect_error(renderer, scene, RenderErrorCode::unsupported_effect, "unknown enabled service");
     scene.tracks[0].effects[0].enabled = false;

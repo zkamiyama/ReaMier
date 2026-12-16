@@ -118,6 +118,7 @@ public:
     void clear_cache();
     DecoderCacheStats decoder_cache_stats() const;
     RendererDiagnostics diagnostics() const;
+    std::vector<std::string> openfx_filters() const;
 
 private:
     class Impl;
