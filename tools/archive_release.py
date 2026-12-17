@@ -16,7 +16,7 @@ def main() -> None:
     args.output.mkdir(parents=True, exist_ok=True)
     for platform, extension in (('linux', 'reaper_reamier.so'), ('windows', 'reaper_reamier.dll')):
         package = args.artifacts / f'ReaMier-{platform}-x64-development'
-        required = ['tools/render_project.lua', 'tools/render_project.py', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md',
+        required = ['licenses/LZ4/LICENSE', 'licenses/LZ4/lz4.c', 'licenses/LZ4/lz4.h', 'tools/render_project.lua', 'tools/render_project.py', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md',
                     f'UserPlugins/{extension}', 'Effects/ReaMier/opacity_v1.jsfx', 'Effects/ReaMier/time_remap_v1.jsfx',
                     'Effects/ReaMier/brightness_v1.jsfx', 'Effects/ReaMier/transform_v1.jsfx',
                     'UserPlugins/FX/ReaMier.clap', 'UserPlugins/ReaMier/normalize_media.py',
@@ -26,6 +26,8 @@ def main() -> None:
                     'docs/architecture.md', 'docs/testing.md', 'docs/ci-cd.md']
         if platform == 'windows':
             required += ['UserPlugins/ReaMier/runtime/dependency-manifest.json',
+                         'UserPlugins/ReaMier/runtime/lib/mlt/mltplacebo.dll',
+                         'UserPlugins/ReaMier/runtime/licenses/libplacebo-source.tar.gz',
                          'DependencySources/mlt-source.tar.gz', 'DependencySources/vcpkg-source.tar.gz',
                          'DependencySources/source-manifest.json']
         for name in required:

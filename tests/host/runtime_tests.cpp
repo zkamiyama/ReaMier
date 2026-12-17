@@ -55,6 +55,7 @@ int main() {
             auto latest=lookup(2);
             check(latest && latest->width==2 && calls==2,"scrub request not coalesced");
             check(live.preview_size()<=256,"RAM cache overflow");
+            check(live.diagnostics().preview_hits==1 && live.diagnostics().preview_drops==1,"preview coalescing metrics");
             check(live.render(first,0,30,true).width==8,"preview scale reached export");
             live.publish(&project_identity,std::make_shared<PreparedProject>(*first));
             check(!lookup(2) && live.preview_size()==0 && latest->width==2,"stale result or invalid lease");

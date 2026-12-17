@@ -59,3 +59,6 @@ Copy-Item $Import.FullName "$Prefix/lib/reamier_placebo.lib" -Force
 $Pc="$Prefix/lib/pkgconfig/libplacebo.pc"
 $pcText=(Get-Content -Raw $Pc) -replace '(?m)^Libs:.*$',('Libs: -L'+$Prefix.Replace('\','/')+'/lib -lreamier_placebo')
 Set-Content $Pc $pcText -Encoding ascii
+# libplacebo/vulkan.h is also included by the MLT C translation units.
+$env:INCLUDE="$env:VULKAN_SDK/Include;$env:INCLUDE"
+$env:LIB="$env:VULKAN_SDK/Lib;$env:LIB"

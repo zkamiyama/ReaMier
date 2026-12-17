@@ -112,10 +112,14 @@ std::shared_ptr<const Frame> RenderWorker::preview_now(void* id,
     auto prior=hot_.upper_bound(time);
     bool recent=prior!=hot_.begin() && time-std::prev(prior)->first<=0.5;
     if(playback_route(false,exact!=hot_.end(),recent)==1){
+        if(pending_) ++preview_drops_;
         pending_.reset();
+        ++preview_hits_;
         exact->second.touch=++tick_;
         return exact->second.frame;
     }
+    ++preview_fallbacks_;
+    if(pending_ && pending_->time!=time) ++preview_drops_;
     if(running_==epoch_ && running_time_==time) pending_.reset();
     else if(!pending_ || pending_->time!=time){
         auto job=std::make_unique<Job>();
@@ -252,7 +256,13 @@ RendererOptions RenderWorker::configuration() {
 }
 RendererDiagnostics RenderWorker::diagnostics() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return diagnostics_;
+    auto result=diagnostics_;
+    result.preview_hits=preview_hits_;
+    result.preview_drops=preview_drops_;
+    result.preview_fallbacks=preview_fallbacks_;
+    result.archive_hits=archive_hits_;
+    result.hot_bytes=bytes_;
+    return result;
 }
 // Prediction is only safe for immutable snapshots with point-in-time effects.
 // Each clip resolves its own source time (including reverse and remapped time).
@@ -326,6 +336,7 @@ void RenderWorker::run() {
                                   job->options.disk_bytes,job->options.compress_preview);
                 pressure=low;
                 if(auto cached=archive.load(job->epoch,job->time)){
+                    {std::lock_guard<std::mutex> guard(mutex_); ++archive_hits_;}
                     finish_preview(*job,std::move(cached),{});
                     evicted_.clear();
                     continue;
