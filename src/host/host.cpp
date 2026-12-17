@@ -792,6 +792,8 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                         if (inserted) entry->second = refresh_media ? preparation->retry(filename, normalization_fps)
                                                                    : preparation->request(filename, normalization_fps);
                         result = entry->second;
+                        const auto extension=std::filesystem::u8path(filename).extension().string();
+                        if (extension==".exr" || extension==".EXR") result.asset.exr_path=filename;
                         prepared->watched_sources.insert(result.asset.id);
                         const auto proxy=take_text(take,"P_EXT:ReaMier.preview_proxy");
                         if (!proxy.empty() && proxy!=filename && result.asset.state==MediaState::ready) {

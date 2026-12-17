@@ -211,12 +211,15 @@ int main() {
         } else if (op=="view") {
             std::cin>>a>>b>>c>>v;
             ok=needs_view(a,b,c)==v;
+        } else if (op=="directexr") {
+            std::cin>>a>>v;
+            ok=direct_exr(a&1,a&2,a&4,a&8)==v;
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2826;
+    return errors || cases!=2842;
 }
 

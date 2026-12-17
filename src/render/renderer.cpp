@@ -22,6 +22,12 @@ extern "C" {
 #ifdef REAMIER_OCIO
 #include <OpenColorIO/OpenColorIO.h>
 #endif
+#ifdef REAMIER_EXR
+#include <OpenEXR/ImfInputFile.h>
+#include <OpenEXR/ImfHeader.h>
+#include <OpenEXR/ImfChannelList.h>
+#include <OpenEXR/ImfFrameBuffer.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -692,7 +698,61 @@ public:
         catch (const RenderError& error) { throw SourceError(asset, error); }
     }
 
+    Surface read_exr(const Scene& scene,const Clip& clip,const MediaAsset& asset,Time time) {
+#ifdef REAMIER_EXR
+        Surface surface(scene.width,scene.height);
+        const auto profile=scene.profile(clip.owner);
+        try {
+            Imf::InputFile file(asset.exr_path.c_str());
+            const auto box=file.header().dataWindow();
+            const auto width=std::int64_t(box.max.x)-box.min.x+1;
+            const auto height=std::int64_t(box.max.y)-box.min.y+1;
+            if (width!=asset.width || height!=asset.height || width<1 || height<1 ||
+                width>RendererLimits::max_source_dimension || height>RendererLimits::max_source_dimension ||
+                width*height>RendererLimits::max_canvas_pixels)
+                throw std::runtime_error("Unsupported EXR data window");
+            std::vector<Pixel> data(std::size_t(width)*height);
+            Imf::FrameBuffer buffer;
+            const char* channels[]={"R","G","B","A"};
+            for (int c=0;c<4;++c) {
+                if (c<3 && !file.header().channels().findChannel(channels[c]))
+                    throw std::runtime_error("EXR requires RGB channels");
+                buffer.insert(channels[c],Imf::Slice::Make(Imf::FLOAT,
+                    reinterpret_cast<char*>(data.data())+sizeof(float)*c,box,sizeof(Pixel),sizeof(Pixel)*width,1,1,1.0));
+            }
+            file.setFrameBuffer(buffer);
+            file.readPixels(box.min.y,box.max.y);
+            double sx=double(scene.width)/width,sy=double(scene.height)/height;
+            if (clip.fit==FitMode::contain) sx=sy=std::min(sx,sy);
+            if (clip.fit==FitMode::cover) sx=sy=std::max(sx,sy);
+            if (clip.fit==FitMode::original) sx=sy=1;
+            auto fetch=[&](int x,int y) {
+                return data[std::size_t(std::clamp(y,0,int(height)-1))*width+std::clamp(x,0,int(width)-1)];
+            };
+            for (int y=0;y<scene.height;++y) for (int x=0;x<scene.width;++x) {
+                double u=(x+.5-scene.width*.5)/sx+width*.5-.5;
+                double v=(y+.5-scene.height*.5)/sy+height*.5-.5;
+                if (u>=-.5 && v>=-.5 && u<width-.5 && v<height-.5)
+                    surface.pixels[std::size_t(y)*scene.width+x]=bilinear(u,v,fetch);
+            }
+        } catch (const std::exception& e) {
+            throw SourceError(asset,RenderError(RenderErrorCode::decode_failed,e.what()));
+        }
+        // Untagged RGB EXR is assumed premultiplied and in the composition's linear primaries.
+        transfer(surface,scene,profile.space==4 ? 4 : 2,profile);
+        apply_effects(scene,time,surface,evaluated(scene,clip.effects,time));
+        opacity(surface,clip_opacity_at(clip,time));
+        return surface;
+#else
+        (void)scene; (void)clip; (void)asset; (void)time;
+        throw RenderError(RenderErrorCode::decode_failed,"Managed EXR requires OpenEXR support");
+#endif
+    }
+
     Surface clip_image(const Scene& scene, const Clip& clip, Time time) {
+        const auto& asset=find_media(scene,clip.source_id);
+        if (direct_exr(!scene.working.empty(),asset.state==MediaState::ready,asset.is_still_image,!asset.exr_path.empty()))
+            return read_exr(scene,clip,asset,time);
         const auto image = decode_clip(scene, clip, time);
         if (!image) return Surface(scene.width, scene.height);
         auto surface = fit_image(*image, scene.width, scene.height, clip.fit);

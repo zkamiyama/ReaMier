@@ -114,3 +114,9 @@ public:
     }
 };
 }
+
+namespace reamier {
+inline bool direct_exr(bool managed,bool ready,bool still,bool exr) {
+    return managed && ready && still && exr;
+}
+}

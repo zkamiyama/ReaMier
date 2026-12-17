@@ -97,3 +97,5 @@ def main : IO Unit := do
     for dst in [1,2,3,4] do
       for mode in [:4] do
         IO.println s!"view {src} {dst} {mode} {bit (needsView src dst mode)}"
+  for f in [:16] do
+    IO.println s!"directexr {f} {bit (directExr (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"

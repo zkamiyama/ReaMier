@@ -407,3 +407,10 @@ theorem frame_precision (s t a b x y : Nat)
     (h : frameKey s t a x = frameKey s t b y) : a = b ∧ x = y := by
   simpa [frameKey] using h
 end ReaMier
+
+namespace ReaMier
+def directExr (managed ready still exr : Bool) := managed && ready && still && exr
+theorem exr_requires_source (a b c d : Bool) (h : directExr a b c d = true) :
+    b = true ∧ c = true ∧ d = true := by
+  cases a <;> cases b <;> cases c <;> cases d <;> simp_all [directExr]
+end ReaMier
