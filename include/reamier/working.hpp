@@ -192,3 +192,14 @@ constexpr bool take_prediction(bool queued,bool offline,bool owner,bool request,
     return !queued || hit_ahead(offline,owner,request,config);
 }
 }
+namespace reamier {
+constexpr int playback_route(bool offline,bool exact,bool prior) {
+    return offline?0:exact?1:prior?2:3;
+}
+constexpr bool publish_preview(bool owner,bool config,bool requested) {
+    return owner && config && requested;
+}
+constexpr bool preview_admission(std::uint64_t used,std::uint64_t incoming,std::uint64_t limit) {
+    return used<=limit && incoming<=limit-used;
+}
+}

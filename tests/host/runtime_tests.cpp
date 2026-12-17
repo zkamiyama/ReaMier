@@ -18,6 +18,31 @@ int main() {
         auto first = std::make_shared<PreparedProject>();
         first->scene.width = 8; first->scene.height = 8;
         first->scene.frame_rate = {30000,1001}; first->revision = 1;
+        {
+            std::promise<void> entered, resume;
+            auto gate=resume.get_future().share();
+            std::atomic<int> calls{0};
+            RendererOptions cfg;
+            cfg.preview_bytes=256;
+            RenderWorker live(cfg,[&]{
+                if(++calls==1){ entered.set_value(); gate.wait(); }
+            });
+            live.publish(&project_identity,first);
+            auto lookup=[&](int n){ return live.preview_now(&project_identity,first,n/30.); };
+            auto cold=lookup(0);
+            auto started=entered.get_future().wait_for(std::chrono::seconds(3));
+            auto seek=std::async(std::launch::async,[&]{lookup(1);return lookup(2);});
+            bool ready=seek.wait_for(std::chrono::seconds(1))==std::future_status::ready;
+            resume.set_value();
+            check(!cold && started==std::future_status::ready && ready && !seek.get(),"preview waited on blocked renderer");
+            auto until=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+            while(!live.take_refresh() && std::chrono::steady_clock::now()<until) std::this_thread::yield();
+            auto latest=lookup(2);
+            check(latest && latest->width==8 && calls==2,"scrub request not coalesced");
+            check(live.preview_size()<=256,"RAM cache overflow");
+            live.publish(&project_identity,std::make_shared<PreparedProject>(*first));
+            check(!lookup(2) && live.preview_size()==0 && latest->width==8,"stale result or invalid lease");
+        }
         worker.publish(&project_identity, first);
         auto acquired = worker.snapshot(&project_identity);
         auto second = std::make_shared<PreparedProject>(*first);

@@ -1386,6 +1386,7 @@ void timer() {
     for (auto it = curve_cache.begin(); it != curve_cache.end();) {
         if (it->second.values.expired()) it = curve_cache.erase(it); else ++it;
     }
+    if(worker->take_refresh() && !(GetPlayStateEx(nullptr)&1)) UpdateArrange();
     in_update = false;
 }
 
@@ -1405,14 +1406,16 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
         if (snapshot->scene.tracks.empty() && snapshot->native_background) return REAMIER_FRAME_EMPTY;
         std::string warning;
         const bool offline = (request->flags & REAMIER_REQUEST_OFFLINE) != 0;
-        auto frame = std::make_unique<Frame>(frame_worker->render(snapshot, request->project_time,
-            request->frame_rate, offline, &warning));
-        if (!warning.empty()) frame_worker->error(request->project_context, warning);
+        std::shared_ptr<const Frame> frame;
+        if(playback_route(offline,false,false)==0)
+            frame=std::make_shared<const Frame>(frame_worker->render(snapshot,request->project_time,request->frame_rate,true,&warning));
+        else frame=frame_worker->preview_now(request->project_context,snapshot,request->project_time);
+        if(!frame) return REAMIER_FRAME_EMPTY;
         response->width = static_cast<uint32_t>(frame->width);
         response->height = static_cast<uint32_t>(frame->height);
         response->stride_bytes = static_cast<uint32_t>(frame->stride());
         response->rgba = frame->rgba.data();
-        response->lease = frame.release();
+        response->lease = new std::shared_ptr<const Frame>(std::move(frame));
         return REAMIER_FRAME_OK;
     } catch (const std::exception& error) {
         if (frame_worker && request) frame_worker->error(request->project_context, error.what());
@@ -1421,7 +1424,7 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
 }
 void release_frame(void*, ReaMierFrameV1* frame) noexcept {
     if (!frame) return;
-    delete static_cast<Frame*>(frame->lease);
+    delete static_cast<std::shared_ptr<const Frame>*>(frame->lease);
     frame->lease = nullptr; frame->rgba = nullptr;
 }
 void report_error(void*, void* project, uint32_t code, const char* message) noexcept {

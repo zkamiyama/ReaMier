@@ -553,3 +553,18 @@ theorem demand_priority (o a b c : Bool) (h : hitAhead o a b c = false) :
 theorem join_prediction (o a b c : Bool) (h : hitAhead o a b c = true) :
     takePrediction true o a b c = true := by simp [takePrediction,h]
 end ReaMier
+
+namespace ReaMier
+-- 0 waits for exact export, 1 exact preview, 2 prior preview, 3 transparent.
+def playbackRoute (offline exactFrame prior : Bool) : Nat :=
+  if offline then 0 else if exactFrame then 1 else if prior then 2 else 3
+theorem playback_never_waits (a b : Bool) : playbackRoute false a b ≠ 0 := by
+  cases a <;> cases b <;> decide
+theorem export_never_substitutes (a b : Bool) : playbackRoute true a b = 0 := rfl
+def publishPreview (owner config requested : Bool) := owner && config && requested
+theorem no_stale_completion (a b : Bool) : publishPreview a b false = false := by
+  simp [publishPreview]
+def admission (used incoming limit : Nat) := decide (used + incoming ≤ limit)
+theorem cache_bounded (u n l : Nat) (h : admission u n l = true) : u + n ≤ l := by
+  simpa [admission] using h
+end ReaMier

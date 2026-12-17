@@ -6,6 +6,8 @@
 #include <condition_variable>
 #include <deque>
 #include <future>
+#include <functional>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -50,7 +52,10 @@ struct PreparedProject {
 // by the main thread before publishing an immutable PreparedProject.
 class RenderWorker {
 public:
-    explicit RenderWorker(RendererOptions options = {});
+    explicit RenderWorker(RendererOptions options = {},std::function<void()> before_preview = {});
+    std::shared_ptr<const Frame> preview_now(void*,const std::shared_ptr<const PreparedProject>&,double);
+    bool take_refresh(){return refresh_.exchange(false);}
+    std::uint64_t preview_size();
     ~RenderWorker();
     RenderWorker(const RenderWorker&) = delete;
     RenderWorker& operator=(const RenderWorker&) = delete;
@@ -71,7 +76,9 @@ private:
     struct Job {
         std::shared_ptr<const PreparedProject> project;
         double time;
-        bool preview;
+        bool preview=false;
+        void* id=nullptr;
+        std::uint64_t epoch=0;
         bool offline=false, speculative=false;
         RendererOptions options;
         std::uint64_t configuration_generation = 0;
@@ -87,6 +94,16 @@ private:
     RendererOptions options_;
     std::uint64_t configuration_generation_ = 1;
     RendererDiagnostics diagnostics_;
+    void invalidate_preview();
+    void finish_preview(const Job&,std::shared_ptr<const Frame>,const std::string&);
+    struct Entry { std::shared_ptr<const Frame> frame; std::uint64_t touch; };
+    std::map<double,Entry> hot_;
+    const PreparedProject* active_=nullptr;
+    std::uint64_t epoch_=1,running_=0,tick_=0,bytes_=0;
+    double requested_=0,running_time_=0;
+    std::unique_ptr<Job> pending_;
+    std::atomic<bool> refresh_{false};
+    std::function<void()> before_preview_;
     std::thread thread_;
 };
 

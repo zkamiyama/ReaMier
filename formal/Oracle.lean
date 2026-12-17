@@ -147,3 +147,11 @@ def main : IO Unit := do
     IO.println s!"hostwait {f} {bit (hostWait (f.testBit 0) (f.testBit 1))}"
   for f in [:32] do
     IO.println s!"join {f} {bit (takePrediction (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3) (f.testBit 4))}"
+  for f in [:8] do
+    let a := f.testBit 0
+    let b := f.testBit 1
+    let c := f.testBit 2
+    IO.println s!"playback {f} {playbackRoute a b c} {bit (publishPreview a b c)}"
+  for u in [:10] do
+    for n in [:10] do
+      IO.println s!"admission {u} {n} {bit (admission u n 8)}"
