@@ -16,7 +16,7 @@ import tempfile
 
 PORTS = frozenset({"dirent", "dlfcn-win32", "ffmpeg", "libiconv", "pthreads", "zlib", "opencolorio", "openexr", "imath", "expat", "minizip-ng", "pystring", "yaml-cpp", "libdeflate", "openjph", "zstd", "glslang"})
 RECIPES = (
-    "tools/build_mlt_windows.ps1", "tools/dependency_sources.py",
+    "tools/build_mlt_windows.ps1", "tools/build_placebo.ps1", "tools/dependency_sources.py",
     "cmake/mlt-runtime/vcpkg.json", "cmake/mlt-runtime/triplets/reamier-x64-windows.cmake",
     "cmake/color/vcpkg.json", "cmake/mlt-runtime/triplets/reamier-static.cmake",
 )

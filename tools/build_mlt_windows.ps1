@@ -127,6 +127,19 @@ Set-Content $Factory $Code -Encoding utf8
 $Module = Join-Path $Patched 'src/modules/openfx/CMakeLists.txt'
 $Code = (Get-Content -Raw $Module).Replace('GPL AND TARGET PkgConfig::glib','GPL').Replace('PkgConfig::glib','shell32')
 Set-Content $Module $Code -Encoding utf8
+# MSVC exposes the mode bits, but not the POSIX predicate macros.
+$PlaceboFactory = Join-Path $Patched 'src/modules/placebo/factory.c'
+$Stat = @'
+#include <sys/stat.h>
+#ifndef S_ISDIR
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
+#ifndef S_ISREG
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
+'@
+$Code = (Get-Content -Raw $PlaceboFactory).Replace('#include <sys/stat.h>', $Stat)
+Set-Content $PlaceboFactory $Code -Encoding utf8
 $Options = @(
     '-S', $Patched, '-B', $MltBuild, '-G', 'Ninja',
     "-DCMAKE_TOOLCHAIN_FILE=$VcpkgSource/scripts/buildsystems/vcpkg.cmake",
