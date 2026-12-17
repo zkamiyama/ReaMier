@@ -432,6 +432,7 @@ public:
         auto filter=entry.filter.get();
         auto props=MLT_FILTER_PROPERTIES(filter);
         if (name=="placebo.render") {
+            mlt_properties_set_int(props,"reamier.depth",1);
             mlt_properties_set(props,"preset","high_quality");
             mlt_properties_set_int(props,"deband",1);
             mlt_properties_set(props,"dithering","blue");
@@ -444,6 +445,7 @@ public:
         // as its image, preserving the scene's independently evaluated mask.
         auto cut=adjustment ? entry.fx_cut() : nullptr;
         Image<Channel> image(surface,scene,time,format,MLT_FILTER_SERVICE(filter),cut);
+        if (name=="placebo.render") mlt_properties_set_int(MLT_FRAME_PROPERTIES(image.frame),"reamier.depth",1);
         if (mlt_filter_process(entry.convert.get(),image.frame)!=image.frame ||
             (!cut && mlt_filter_process(filter,image.frame)!=image.frame))
             throw RenderError(RenderErrorCode::unsupported_effect,"Cannot attach "+name);
