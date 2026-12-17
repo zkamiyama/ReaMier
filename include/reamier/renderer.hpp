@@ -34,12 +34,12 @@ struct Frame {
     std::size_t stride() const noexcept { return static_cast<std::size_t>(width) * 4; }
 };
 
-// Decoder output is straight (unassociated) RGBA8. It is deliberately a
+// Either straight RGBA8 or linear premultiplied RGBA32F for EXR. This is a
 // different type from the premultiplied composited Frame above.
 struct DecodedFrame {
-    int width = 0;
-    int height = 0;
+    int width = 0, height = 0;
     std::vector<std::uint8_t> rgba;
+    std::vector<float> linear_premultiplied;
 };
 
 enum class RenderBackend { automatic, cpu, gpu };

@@ -60,8 +60,8 @@ vec4 fetch_pixel(ivec2 p, bool source) {
         return vec4(0.0);
     }
     int i=p.y*size.x+p.x;
-    vec4 value = source ? unpackUnorm4x8(raw[i]) : read_pixel(i);
-    if (source) value.rgb *= value.a;
+    vec4 value = source && operation==0 ? unpackUnorm4x8(raw[i]) : read_pixel(i);
+    if (source && operation==0) value.rgb *= value.a;
     return value;
 }
 vec4 bilinear(vec2 p, bool source) {
@@ -79,7 +79,7 @@ void main() {
     int index=pixel.y*int(canvas_size.x)+pixel.x;
     if(operation==9){ output_data[index]=color; return; }
     vec4 result;
-    if (operation == 0) {
+    if (operation == 0 || operation == 10) {
         if (pixel.x < fit_bounds.x || pixel.y < fit_bounds.y ||
             pixel.x >= fit_bounds.z || pixel.y >= fit_bounds.w) {
             result = vec4(0.0);

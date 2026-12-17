@@ -31,13 +31,14 @@ public:
     Constants& p=vk.p;
     unsigned source=6,mask_slot=0;
     std::array<unsigned,5> textures{};
-    int width=0,height=0,source_width=0,source_height=0;
+    int width=0,height=0;
+    std::size_t source_bytes=0;
     void initialize(GpuInfo& info,bool software){vk.initialize(info,software);}
     void prepare_canvas(int w,int h){
         if(w!=width||h!=height){
             vk.reset();
             extra.clear();
-            source_width=source_height=0;
+            source_bytes=0;
             textures={1,2,3,4,5};
             for(auto t:textures) vk.allocate(t,16ULL*w*h);
             width=w; height=h;
@@ -63,14 +64,17 @@ public:
     void fit(const DecodedFrame& image, FitMode mode, unsigned target) {
         if (image.width <= 0 || image.height <= 0)
             throw GpuError("Source exceeds the Vulkan driver's supported texture dimensions");
-        if (image.rgba.size() != static_cast<std::size_t>(image.width) * image.height * 4)
+        const bool hdr=!image.linear_premultiplied.empty();
+        const auto bytes=hdr ? image.linear_premultiplied.size()*sizeof(float) : image.rgba.size();
+        if ((hdr?image.linear_premultiplied.size():image.rgba.size()) != static_cast<std::size_t>(image.width) * image.height * 4)
             throw RenderError(RenderErrorCode::decode_failed, "Decoded frame has an invalid RGBA byte count");
-        if ((textures.size()+extra.size())*16ULL*width*height + 4ULL*image.width*image.height >
+        if ((textures.size()+extra.size())*16ULL*width*height + bytes >
             RendererLimits::max_working_buffer_bytes) throw GpuError("Source and group textures exceed budget");
 
-        vk.allocate(source,image.rgba.size());
-        std::memcpy(vk.data(source),image.rgba.data(),image.rgba.size());
-        source_width=image.width; source_height=image.height;
+        vk.allocate(source,bytes);
+        source_bytes=bytes;
+        if(hdr) std::memcpy(vk.data(source),image.linear_premultiplied.data(),bytes);
+        else std::memcpy(vk.data(source),image.rgba.data(),bytes);
         double sx = static_cast<double>(width) / image.width;
         double sy = static_cast<double>(height) / image.height;
         if (mode == FitMode::contain) sx = sy = std::min(sx, sy);
@@ -93,7 +97,7 @@ public:
         p.bounds[0]=x.first; p.bounds[1]=y.first; p.bounds[2]=x.second; p.bounds[3]=y.second;
         p.source_size[0]=image.width; p.source_size[1]=image.height;
         p.inverse_scale[0]=static_cast<float>(1 / sx); p.inverse_scale[1]=static_cast<float>(1 / sy);
-        pass(0, source, 0, target);
+        pass(hdr?10:0, source, 0, target);
     }
 
     void apply_opacity(unsigned& texture, unsigned& scratch, double value) {
@@ -105,7 +109,7 @@ public:
     const Bridge* bridge=nullptr;
     void bridge_pass(unsigned target,Time at,const Effect* fx,int src,Working dst) {
         if (!bridge || !*bridge) throw GpuError("No CPU bridge");
-        if ((textures.size()+extra.size()+2)*16ULL*width*height > RendererLimits::max_working_buffer_bytes)
+        if ((textures.size()+extra.size()+2)*16ULL*width*height + source_bytes > RendererLimits::max_working_buffer_bytes)
             throw GpuError("CPU bridge exceeds working memory");
         std::vector<float> pixels(std::size_t(width)*height*4);
 
@@ -169,7 +173,7 @@ public:
         const auto n = index - textures.size();
         while (extra.size() <= n) {
             if ((textures.size()+extra.size()+1ULL)*width*height*16 +
-                4ULL*source_width*source_height > RendererLimits::max_working_buffer_bytes)
+                source_bytes > RendererLimits::max_working_buffer_bytes)
                 throw GpuError("Nested texture budget exceeded");
 
             unsigned id=unsigned(extra.size())+7;
@@ -202,9 +206,11 @@ public:
             };
             const auto image = [&](const Clip& c, std::size_t offset) {
                 auto& target = slot(base+offset);
+                int input_space=1;
                 if (c.kind == LayerKind::media) {
                     auto frame = decode(c,time);
                     if (!frame) { clear(target); return; }
+                    if(!frame->linear_premultiplied.empty()) input_space=work.space==4?4:2;
                     fit(*frame,c.fit,target);
                 } else if (c.kind == LayerKind::solid) {
                     clear(target,float(c.rgb>>16 & 255)/255,float(c.rgb>>8 & 255)/255,float(c.rgb & 255)/255,1);
@@ -214,7 +220,7 @@ public:
                 }
                 if (!scene.working.empty()) {
                     const bool child=c.kind==LayerKind::composition;
-                    convert(target,scratch,child ? scene.profile(c.source_id).space : 1,work,
+                    convert(target,scratch,child ? scene.profile(c.source_id).space : input_space,work,
                             child ? c.boundary : automatic_view);
                 }
                 effects(time,work,target,scratch,evaluated(scene,c.effects,time));
@@ -273,6 +279,12 @@ public:
         group(scene,time,decode,"","",0,visits);
         unsigned output = textures[0], scratch = textures[4];
         if (!scene.working.empty()) convert(output,scratch,scene.profile("").space,{1,1});
+        if(scene.placebo_finish){
+            Effect finish;
+            finish.id="output:placebo";
+            finish.service="placebo.render";
+            bridge_pass(output,time,&finish,1,{1,1});
+        }
         // Explicit half-up byte quantization and canonical transparent pixels.
         pass(5, output, 0, scratch); std::swap(output, scratch);
 

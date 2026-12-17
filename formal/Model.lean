@@ -417,11 +417,11 @@ end ReaMier
 
 namespace ReaMier
 -- A CPU bridge may run only when explicitly provided. No implicit HDR → byte conversion.
-def gpuRoute (managed exr finish byteFx high : Bool) : Nat :=
-  if finish || (managed && exr) then 0
-  else if byteFx && managed && high then 3
-  else if byteFx then 2 else 1
-theorem finish_cpu (a b c d : Bool) : gpuRoute a b true c d = 0 := by simp [gpuRoute]
+def gpuRoute (managed _exr finish byteFx high : Bool) : Nat :=
+  if byteFx && managed && high then 3
+  else if byteFx || finish then 2 else 1
+theorem finish_cpu (a b d : Bool) : gpuRoute a b true false d = 2 := by simp [gpuRoute]
+theorem exr_gpu (a h : Bool) : gpuRoute a true false false h = 1 := by simp [gpuRoute]
 theorem reject_lossy_fx : gpuRoute true false false true true = 3 := rfl
 theorem hybrid_fx : gpuRoute true false false true false = 2 := rfl
 end ReaMier

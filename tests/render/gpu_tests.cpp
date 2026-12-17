@@ -6,6 +6,9 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#ifdef REAMIER_EXR
+#include <OpenEXR/ImfRgbaFile.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -316,6 +319,24 @@ int main(int argc, char** argv) {
             require(gpu->diagnostics().gpu_attempts == before.gpu_attempts, "Initialization failure retried");
             fallback_verified = true;
         }
+#ifdef REAMIER_EXR
+        {
+            auto hdr=scene(root);
+            auto& media=hdr.media.front();
+            media.exr_path=(root/"gpu_highlights.exr").string();
+            media.is_still_image=true;
+            {
+                Imf::Rgba pixels[256];
+                for(auto& pixel:pixels) pixel=Imf::Rgba(4.f,0.f,0.f,1.f);
+                Imf::RgbaOutputFile file(media.exr_path.c_str(),16,16,Imf::WRITE_RGBA);
+                file.setFrameBuffer(pixels,1,16);
+                file.writePixels(16);
+            }
+            hdr.working[""]={4,2};
+            hdr.tracks.front().clips.front().effects={effect("reamier.brightness",{{"gain",.125}})};
+            uniform(compare(cpu,*gpu,hdr,0,"FP32 EXR"),{188,0,0,255},"EXR retains highlights");
+        }
+#endif
         const auto completed = gpu->diagnostics();
         if (device != "optional")
             require(completed.gpu_frames == static_cast<std::uint64_t>(cases) && completed.cpu_frames == 0

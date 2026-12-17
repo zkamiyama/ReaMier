@@ -10,6 +10,8 @@ int main(){
     scene.viewed_source="cg";
     assert(scene.profile("").depth==4 && scene.profile("sibling").depth==1);
     assert(direct_exr(true,true,true,true) && !direct_exr(true,false,true,true));
+    assert(gpu_route(true,true,false,false,true)==gpu_path);
+    assert(gpu_route(true,true,true,false,true)==cpu_bridge);
     assert(gpu_route(true,false,false,true,true)==3);
     assert(!direct_preview(true,true,false));
     Working w{3,4};

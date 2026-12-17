@@ -98,6 +98,10 @@ if(REAMIER_BUILD_TESTS)
       target_include_directories(reamier_gpu_tests PRIVATE src/render)
       target_compile_definitions(reamier_gpu_tests PRIVATE REAMIER_GPU_TEST_HOOKS=1)
       target_link_libraries(reamier_gpu_tests PRIVATE reamier_render)
+      if(TARGET OpenEXR::OpenEXR)
+        target_link_libraries(reamier_gpu_tests PRIVATE OpenEXR::OpenEXR)
+        target_compile_definitions(reamier_gpu_tests PRIVATE REAMIER_EXR=1)
+      endif()
       if(Python3_Interpreter_FOUND)
         add_test(NAME gpu COMMAND "${Python3_EXECUTABLE}"
           "${PROJECT_SOURCE_DIR}/tests/render/run_gpu_tests.py"

@@ -125,9 +125,9 @@ inline bool direct_exr(bool managed,bool ready,bool still,bool exr) {
 namespace reamier {
 enum Route { cpu_path, gpu_path, cpu_bridge, incompatible_fx };
 inline Route gpu_route(bool managed,bool exr,bool finish,bool byte_fx,bool high) {
-    if (finish || (managed && exr)) return cpu_path;
+    (void)exr;
     if (byte_fx && managed && high) return incompatible_fx;
-    return byte_fx ? cpu_bridge : gpu_path;
+    return (byte_fx || finish) ? cpu_bridge : gpu_path;
 }
 }
 

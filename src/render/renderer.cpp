@@ -30,6 +30,7 @@ extern "C" {
 #include <OpenEXR/ImfFrameBuffer.h>
 #endif
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -703,10 +704,8 @@ public:
         catch (const RenderError& error) { throw SourceError(asset, error); }
     }
 
-    Surface read_exr(const Scene& scene,const Clip& clip,const MediaAsset& asset,Time time) {
 #ifdef REAMIER_EXR
-        Surface surface(scene.width,scene.height);
-        const auto profile=scene.profile(clip.owner);
+    std::vector<Pixel> exr_pixels(const MediaAsset& asset) {
         try {
             Imf::InputFile file(asset.exr_path.c_str());
             const auto box=file.header().dataWindow();
@@ -727,6 +726,19 @@ public:
             }
             file.setFrameBuffer(buffer);
             file.readPixels(box.min.y,box.max.y);
+            return data;
+        } catch (const std::exception& e) {
+            throw SourceError(asset,RenderError(RenderErrorCode::decode_failed,e.what()));
+        }
+    }
+#endif
+    Surface read_exr(const Scene& scene,const Clip& clip,const MediaAsset& asset,Time time) {
+#ifdef REAMIER_EXR
+        Surface surface(scene.width,scene.height);
+        const auto profile=scene.profile(clip.owner);
+        try {
+            const int width=asset.width,height=asset.height;
+            auto data=exr_pixels(asset);
             double sx=double(scene.width)/width,sy=double(scene.height)/height;
             if (clip.fit==FitMode::contain) sx=sy=std::min(sx,sy);
             if (clip.fit==FitMode::cover) sx=sy=std::max(sx,sy);
@@ -1022,6 +1034,16 @@ public:
                     }
                 };
                 auto frame = gpu->render(scene,time,[&](const Clip& clip,Time at){
+#ifdef REAMIER_EXR
+                    const auto& asset=find_media(scene,clip.source_id);
+                    if(direct_exr(!scene.working.empty(),asset.state==MediaState::ready,asset.is_still_image,!asset.exr_path.empty())) {
+                        auto pixels=exr_pixels(asset);
+                        DecodedFrame frame{asset.width,asset.height,{},{}};
+                        frame.linear_premultiplied.resize(pixels.size()*4);
+                        std::memcpy(frame.linear_premultiplied.data(),pixels.data(),pixels.size()*sizeof(Pixel));
+                        return std::optional<DecodedFrame>(std::move(frame));
+                    }
+#endif
                     return decode_clip(scene,clip,at);
                 },bridge,sink);
                 diagnostic.hardware_accelerated = gpu->info().hardware;
