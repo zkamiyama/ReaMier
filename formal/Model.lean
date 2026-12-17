@@ -399,3 +399,11 @@ theorem bypass_view (a b : Nat) : needsView a b 3 = false := by simp [needsView]
 theorem scene_view : needsView 4 1 0 = true := rfl
 theorem same_scene : needsView 4 4 0 = false := rfl
 end ReaMier
+
+namespace ReaMier
+-- Per-render reuse. The whole map is discarded before the next scene snapshot.
+def frameKey (source tick depth space : Nat) := (source,tick,depth,space)
+theorem frame_precision (s t a b x y : Nat)
+    (h : frameKey s t a x = frameKey s t b y) : a = b ∧ x = y := by
+  simpa [frameKey] using h
+end ReaMier

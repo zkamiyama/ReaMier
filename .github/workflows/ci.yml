@@ -29,7 +29,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libmlt-dev libmlt-data melt ffmpeg libegl1 libgl1 libgl1-mesa-dri
+          sudo apt-get install -y ninja-build libopencolorio-dev libmlt-dev libmlt-data melt ffmpeg libegl1 libgl1 libgl1-mesa-dri
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON
       - name: Build

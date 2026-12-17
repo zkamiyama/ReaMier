@@ -32,6 +32,7 @@ extern "C" {
 #include <optional>
 #include <set>
 #include <utility>
+#include <tuple>
 
 namespace reamier {
 namespace {
@@ -728,8 +729,61 @@ public:
             output.pixels[i] = mix(output.pixels[i],filtered.pixels[i],weight * (mask ? mask->pixels[i].a : 1));
     }
 
+    struct FrameCache {
+        using Key=std::tuple<std::string,Time,int,int>;
+        std::map<Key,PackedChannels> frames;
+        std::size_t used=0;
+        void reserve_work(std::size_t work) {
+            if (work+used>RendererLimits::max_working_buffer_bytes) {
+                frames.clear();
+                used=0;
+            }
+        }
+    };
+
+    Surface child_frame(const Scene& scene,Time tick,const Clip& clip,int depth,int& visits,FrameCache& cache) {
+        const auto profile=scene.profile(clip.source_id);
+        FrameCache::Key key{clip.source_id,tick,profile.depth,profile.space};
+        const auto pixels=std::size_t(scene.width)*scene.height;
+        const auto live=(depth+5ULL)*sizeof(Pixel)*pixels;
+        cache.reserve_work(live);
+        auto found=cache.frames.find(key);
+        if (found!=cache.frames.end()) {
+            Surface out(scene.width,scene.height);
+            const auto& packed=found->second;
+            std::size_t i=0;
+            for (auto& p:out.pixels) {
+                float a=packed.get(i+3);
+                p={packed.get(i)*a,packed.get(i+1)*a,packed.get(i+2)*a,a};
+                i+=4;
+            }
+            return out;
+        }
+        auto out=group(scene,tick,clip.source_id,"",depth,visits,cache);
+        const auto bytes=pixels*4*PackedChannels::stride(profile.depth);
+        if (scene.working.empty() || cache.used+bytes>128ULL*1024*1024 ||
+            live+cache.used+bytes>RendererLimits::max_working_buffer_bytes) return out;
+        int references=0;
+        for (const auto& track:scene.tracks)
+            for (const auto& inst:track.clips)
+                if (inst.kind==LayerKind::composition && inst.source_id==clip.source_id) ++references;
+        if (references<2) return out;
+        PackedChannels packed(profile.depth,pixels*4);
+        std::size_t i=0;
+        for (const auto& p:out.pixels) {
+            packed.set(i++,p.a ? p.r/p.a : 0);
+            packed.set(i++,p.a ? p.g/p.a : 0);
+            packed.set(i++,p.a ? p.b/p.a : 0);
+            packed.set(i++,p.a);
+        }
+        cache.frames.emplace(std::move(key),std::move(packed));
+        cache.used+=bytes;
+        return out;
+    }
+
     Surface group(const Scene& scene, Time time, const std::string& owner,
-                  const std::string& folder, int depth, int& visits) {
+                  const std::string& folder, int depth, int& visits,FrameCache& cache) {
+        cache.reserve_work((depth+5ULL)*sizeof(Pixel)*scene.width*scene.height);
         if (depth > 48 || ++visits > 4096 || (depth + 5ULL) * sizeof(Pixel) * scene.width * scene.height >
             RendererLimits::max_working_buffer_bytes)
             throw RenderError(RenderErrorCode::invalid_scene,"Layer graph exceeds the rendering budget");
@@ -738,7 +792,7 @@ public:
         detail::pull_scene(graphs,scene,time,owner,folder,[&](detail::MltTrack& node,bool children) {
             auto* it=node.track;
             node.begin=[&,children,it] {
-                if (children) local=group(scene,time,owner,it->id,depth+1,visits);
+                if (children) local=group(scene,time,owner,it->id,depth+1,visits,cache);
             };
             const auto image = [&](const Clip& clip) {
                 if (clip.kind == LayerKind::media) {
@@ -747,7 +801,7 @@ public:
                 auto generate = [&]() {
                     if (clip.kind == LayerKind::composition) {
                         auto offset = video_source_time(scene, clip, time);
-                        auto child=group(scene,clip.composition_start + offset,clip.source_id,"",depth+1,visits);
+                        auto child=child_frame(scene,clip.composition_start + offset,clip,depth+1,visits,cache);
                         if (!scene.working.empty())
                             transfer(child,scene,scene.profile(clip.source_id).space,scene.profile(owner),clip.boundary);
                         return child;
@@ -902,7 +956,8 @@ public:
         // at this same exact time. A previous frame is never substituted.
         int visits = 0;
         graphs.begin_frame(scene);
-        auto output = group(scene,time,"","",0,visits);
+        FrameCache cache;
+        auto output = group(scene,time,"","",0,visits,cache);
         if (!scene.working.empty()) transfer(output,scene,scene.profile("").space,{1,1});
         if (scene.placebo_finish) {
             if (options.backend==RenderBackend::cpu)

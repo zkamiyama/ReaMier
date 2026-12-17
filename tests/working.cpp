@@ -27,4 +27,14 @@ int main(){
     convert_rgb(rgb,2,4);
     convert_rgb(rgb,4,1);
     assert(std::abs(rgb[0]-.25f)<1e-5f && std::abs(rgb[1]-.1f)<1e-5f);
+    for(int d=1;d<=4;d++){
+        PackedChannels cache(d,4);
+        assert(cache.bytes()==(d==1 ? 4u : d==4 ? 16u : 8u));
+        int i=0;
+        for(float v:{-2.f,.23f,0x1p-24f,2.5f}){
+            cache.set(i,v);
+            assert(cache.get(i)==sample_depth(v,d));
+            ++i;
+        }
+    }
 }

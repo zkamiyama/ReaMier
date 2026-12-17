@@ -476,6 +476,20 @@ void adjustment_tests(Renderer& renderer, const std::filesystem::path& root) {
     scene.tracks[0].clips.push_back(comp);
     solid(renderer.render(scene,2),{0,0,0,0},"composition members hidden");
     solid(renderer.render(scene,6),{255,255,255,255},"composition local time");
+    {
+        auto configured=scene;
+        configured.working[""]={1,1};
+        configured.working["nested"]={4,2};
+        auto& source=configured.tracks[2].clips[0];
+        source.effects={effect("half","reamier.brightness",{{"gain",.5}})};
+        solid(renderer.render(configured,6),{188,188,188,255},"linear composition into sRGB",1);
+        configured.tracks[0].clips[0].boundary=bypass_color;
+        solid(renderer.render(configured,6),{128,128,128,255},"instance bypass",1);
+        configured.tracks[0].clips[0].boundary=automatic_view;
+        source.effects={effect("up","reamier.brightness",{{"gain",4}}),
+                        effect("down","reamier.brightness",{{"gain",.125}})};
+        solid(renderer.render(configured,6),{188,188,188,255},"preserve float highlights",1);
+    }
     scene.tracks[2].clips[0].owner.clear();
     scene.tracks[0].clips.clear();
     scene.tracks[1].clips = {adjustment};

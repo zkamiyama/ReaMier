@@ -72,3 +72,45 @@ inline void convert_rgb(float* v,int src,int dst) {
     }
 }
 }
+
+#include <cstdint>
+#include <cstring>
+#include <vector>
+namespace reamier {
+// Cache channels in straight-alpha form to avoid rounding premultiplied RGB twice.
+class PackedChannels {
+    int depth_;
+    std::vector<std::uint8_t> data_;
+public:
+    static std::size_t stride(int d) { return d==4 ? 4 : d==1 ? 1 : 2; }
+    PackedChannels(int depth,std::size_t count):depth_(depth),data_(stride(depth)*count) {}
+    std::size_t bytes() const { return data_.size(); }
+    void set(std::size_t i,float x) {
+        auto* dst=data_.data()+i*stride(depth_);
+        if (!std::isfinite(x)) throw std::invalid_argument("Nonfinite cache channel");
+        float value=sample_depth(x,depth_);
+        if (depth_==4) { std::memcpy(dst,&value,4); return; }
+        if (depth_==1) { *dst=static_cast<std::uint8_t>(std::round(value*255)); return; }
+        std::uint16_t word;
+        if (depth_==2) word=static_cast<std::uint16_t>(std::round(value*65535));
+        else {
+            float a=std::abs(value);
+            int exp=a<0x1p-14f ? 0 : std::ilogb(a)+15;
+            int frac=exp ? int(std::ldexp(a,25-exp))-1024 : int(std::ldexp(a,24));
+            word=static_cast<std::uint16_t>((std::signbit(value) ? 32768 : 0)+exp*1024+frac);
+        }
+        std::memcpy(dst,&word,2);
+    }
+    float get(std::size_t i) const {
+        const auto* src=data_.data()+i*stride(depth_);
+        if (depth_==4) { float value; std::memcpy(&value,src,4); return value; }
+        if (depth_==1) return *src/255.f;
+        std::uint16_t word;
+        std::memcpy(&word,src,2);
+        if (depth_==2) return word/65535.f;
+        const int exp=(word>>10)&31;
+        float v=std::ldexp(float((word&1023)+(exp ? 1024 : 0)),exp ? exp-25 : -24);
+        return word&32768 ? -v : v;
+    }
+};
+}
