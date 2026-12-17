@@ -27,6 +27,7 @@ int main() {
             check(b.read(c,{},true,w,h).empty(),"mismatched dimensions");
             b.write(0,f);
             check(b.read(c,{},false,w,h).size()==12,"full proxy for export");
+            check(b.read(c,Time(1,50),false,w,h).empty(),"subframe export uses live source");
             check(b.read(c,Time(1,25),true,w,h).empty(),"missing frame");
             std::filesystem::resize_file(b.path(0),3);
             check(b.read(c,{},true,w,h).empty(),"damaged file");

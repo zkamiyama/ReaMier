@@ -945,6 +945,8 @@ public:
                             DecodedFrame cached;
                             cached.rgba=scene.baked(clip,offset,cached.width,cached.height);
                             if(!cached.rgba.empty()) {
+                                if(cached.width<=0 || cached.height<=0 || cached.rgba.size()!=std::size_t(cached.width)*cached.height*4)
+                                    throw RenderError(RenderErrorCode::decode_failed,"Invalid composition proxy");
                                 auto image=fit_image(cached,scene.width,scene.height,FitMode::stretch);
                                 if(!scene.working.empty())
                                     transfer(image,scene,1,scene.profile(owner),clip.boundary);

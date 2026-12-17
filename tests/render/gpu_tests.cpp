@@ -175,6 +175,14 @@ int main(int argc, char** argv) {
             nested.tracks.front().clips.front().owner = "sub";
             auto actual = compare(cpu,*gpu,nested,0,"nested mask and folder");
             require(actual.rgba[2] == 255 && actual.rgba[62] == 128,"mask regions");
+            {
+                auto baked=nested;
+                baked.baked=[](const Clip&,Time,int& w,int& h) {
+                    w=h=1;
+                    return std::vector<std::uint8_t>{0,255,0,255};
+                };
+                uniform(compare(cpu,*gpu,baked,0,"composition proxy"),{0,255,0,255},"green proxy");
+            }
             for (int depth=1;depth<=4;++depth) {
                 auto managed=nested;
                 managed.working[""]={1,1};

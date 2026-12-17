@@ -489,6 +489,21 @@ void adjustment_tests(Renderer& renderer, const std::filesystem::path& root) {
     solid(renderer.render(scene,2),{0,0,0,0},"composition members hidden");
     solid(renderer.render(scene,6),{255,255,255,255},"composition local time");
     {
+        auto freeze=scene;
+        freeze.bake_owner="nested";
+        solid(renderer.render(freeze,1),{255,255,255,255},"isolated composition bake");
+        freeze.bake_owner.clear();
+        freeze.baked=[](const Clip&,Time t,int& w,int& h) {
+            w=h=1;
+            return t==Time(1) ? std::vector<std::uint8_t>{255,0,0,255} : std::vector<std::uint8_t>{};
+        };
+        solid(renderer.render(freeze,6),{255,0,0,255},"proxy follows composition local time");
+        freeze.tracks[0].clips[0].opacity=0.5;
+        solid(renderer.render(freeze,6),{128,0,0,128},"instance opacity after proxy");
+        freeze.baked={};
+        solid(renderer.render(freeze,6),{128,128,128,128},"toggle restores source");
+    }
+    {
         auto configured=scene;
         configured.working[""]={1,1};
         configured.working["nested"]={4,2};

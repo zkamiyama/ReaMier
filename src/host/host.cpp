@@ -1664,7 +1664,7 @@ void bake_selected(ReaProject* project,bool toggle) {
                 auto f=worker->render(isolated,(b.start+frame_time(i,b.fps)).to_double(),b.fps.to_double(),true);
                 b.width=(f.width+scale-1)/scale; b.height=(f.height+scale-1)/scale;
                 b.scale=scale;
-                b.write(i,shrink_bake(f,scale));
+                if(scale==1) b.write(i,f); else b.write(i,shrink_bake(f,scale));
             }
             Json cfg={{"folder",token},{"scale",scale},{"master",master},{"enabled",true},
                       {"width",isolated->scene.width},{"height",isolated->scene.height}};

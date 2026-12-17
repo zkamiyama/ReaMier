@@ -62,6 +62,7 @@ struct CompBake {
         if(!use_bake(preview,enabled,c.composition_start==start && c.composition_length==length
                          && offset>=Time{} && offset<length,scale==1,master)) return {};
         auto i=(offset*fps).floor();
+        if(!preview && frame_time(i,fps)!=offset) return {};
         auto bytes=std::int64_t(width)*height*4;
         if(width<=0 || height<=0 || bytes<=0 || bytes>LZ4_MAX_INPUT_SIZE) return {};
         std::ifstream in(path(i),std::ios::binary|std::ios::ate);
