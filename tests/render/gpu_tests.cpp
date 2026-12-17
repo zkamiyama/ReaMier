@@ -216,6 +216,23 @@ int main(int argc, char** argv) {
         uniform(compare(cpu, *gpu, value, Time(0), "hidden straight RGB"), {0, 0, 0, 0}, "canonical transparent source");
         value = scene(root); value.tracks[0].clips[0].source_id = "sequence";
         uniform(compare(cpu, *gpu, value, Time(1, 25), "exact frame selection"), {0, 255, 0, 255}, "sequence green");
+        if(initial.gpu_frames){
+            Renderer pair(options);
+            Frame next;
+            auto first=pair.render_pair(value,Time(0),Time(1,25),next);
+            require(first.rgba==cpu.render(value,0).rgba,"paired first frame changed");
+            uniform(next,{0,255,0,255},"paired frame order");
+            require(next.width==16 && pair.diagnostics().gpu_submissions>=2,"paired execution missing");
+            auto bad=value;
+            auto later=clip("absent","absent");
+            later.range={Time(1,25),Time(2,25)};
+            auto missing=bad.media.front(); missing.id="absent"; missing.state=MediaState::missing;
+            bad.media.push_back(missing);
+            VideoTrack track; track.id="missing"; track.clips.push_back(later);
+            bad.tracks.push_back(track);
+            auto retained=pair.render_pair(bad,Time(0),Time(1,25),next);
+            require(retained.rgba==first.rgba && next.rgba.empty(),"future failure broke current frame");
+        }
         value.tracks[0].clips[0].mapping.source_origin = Time(1, 25);
         uniform(compare(cpu, *gpu, value, Time(1, 25), "source offset"), {0, 0, 255, 255}, "offset blue");
         value.tracks[0].clips[0].mapping.rate = Rational(2);

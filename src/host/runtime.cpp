@@ -404,7 +404,20 @@ void RenderWorker::run() {
             if(hit){ frame=std::move(*predicted); ++hits; }
             predicted.reset();
             owner.reset();
-            if(!hit) frame=job->preview ? renderer->preview(scene,render_time,warning)
+            bool paired=false;
+            if(!hit && eligible && !job->speculative && prepared.automation.empty() &&
+               job->options.backend!=RenderBackend::cpu){
+                Frame following;
+                auto nextTime=frame_time(index+1,scene.frame_rate);
+                frame=renderer->render_pair(scene,render_time,nextTime,following);
+                if(!following.rgba.empty()){
+                    paired=true;
+                    predicted=std::move(following);
+                    owner=job->project;
+                    predicted_time=nextTime;
+                    settings=job->configuration_generation;
+                }
+            } else if(!hit) frame=job->preview ? renderer->preview(scene,render_time,warning)
                                         : renderer->render(scene,render_time);
             if(job->speculative){
                 if(eligible){
@@ -415,7 +428,7 @@ void RenderWorker::run() {
                 }
                 continue;
             }
-            if(eligible && frame.rgba.size()<=(64ULL<<20)){
+            if(!paired && eligible && frame.rgba.size()<=(64ULL<<20)){
                 auto next=std::make_unique<Job>();
                 next->time=frame_time(index+1,scene.frame_rate).to_double();
                 next->project=job->project;

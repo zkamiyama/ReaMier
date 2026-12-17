@@ -612,3 +612,13 @@ theorem protect_other_apps (l a r : Nat) (h : a ≤ r) : trimBytes l a r = 0 := 
   unfold trimBytes
   omega
 end ReaMier
+
+namespace ReaMier
+def pairFrames (eligible independent whole budget : Bool) :=
+  eligible && independent && whole && budget
+theorem pair_independent (e i w b : Bool) (ok : pairFrames e i w b = true) :
+    e = true ∧ i = true ∧ w = true ∧ b = true := by
+  simpa [pairFrames,and_assoc] using ok
+theorem no_pair_under_pressure (a b c : Bool) : pairFrames a b c false = false := by
+  simp [pairFrames]
+end ReaMier

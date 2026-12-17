@@ -230,3 +230,8 @@ constexpr std::uint64_t trim_bytes(std::uint64_t limit,std::uint64_t available,s
     return available>reserve?std::min(limit,available-reserve):0;
 }
 }
+namespace reamier {
+constexpr bool pair_frames(bool eligible,bool independent,bool whole,bool budget) {
+    return eligible && independent && whole && budget;
+}
+}

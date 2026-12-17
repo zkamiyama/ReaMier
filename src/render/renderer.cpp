@@ -955,13 +955,15 @@ public:
         std::size_t pixels;
         Frame output;
         std::exception_ptr failure;
+        Time following{};
+        Frame* next=nullptr;
 
         static int image(mlt_frame frame, uint8_t** bytes, mlt_image_format* format,
                          int* width, int* height, int) noexcept {
             auto* request=static_cast<OutputRequest*>(mlt_frame_pop_service(frame));
             if (!request) return 1;
             try {
-                request->output=request->renderer.compose_frame(request->scene,request->time,request->pixels);
+                request->output=request->renderer.compose_frame(request->scene,request->time,request->pixels,{},request->following,request->next);
                 auto& result=request->output;
                 *format=mlt_image_rgba;
                 *width=result.width;
@@ -976,7 +978,7 @@ public:
         }
     };
 
-    Frame render(const Scene& scene, Time time) {
+    Frame render(const Scene& scene, Time time,Time following={},Frame* next=nullptr) {
         std::lock_guard<std::mutex> guard(mlt_mutex);
         const bool use_gpu=options.backend!=RenderBackend::cpu && !gpu_disabled;
         if(!canvas_fits(scene.width,scene.height,use_gpu))
@@ -984,7 +986,7 @@ public:
         const auto canvas_pixels=std::size_t(scene.width)*scene.height;
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
-        OutputRequest request{*this,scene,time,canvas_pixels,{},{}};
+        OutputRequest request{*this,scene,time,canvas_pixels,{},{},following,next};
         FrameGuard output_frame;
         output_frame.frame=mlt_frame_init(nullptr);
         if (!output_frame.frame) throw std::bad_alloc();
@@ -1014,7 +1016,7 @@ public:
         return delivered;
     }
 
-    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={}) {
+    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={},Time following={},Frame* next=nullptr) {
         const bool exr=std::any_of(scene.media.begin(),scene.media.end(),[](const auto& a){
             return direct_exr(true,a.state==MediaState::ready,a.is_still_image,!a.exr_path.empty());
         });
@@ -1071,7 +1073,7 @@ public:
                     }
 #endif
                     return decode_clip(scene,clip,at);
-                },bridge,sink);
+                },bridge,sink,following,next);
                 diagnostic.hardware_accelerated = gpu->info().hardware;
                 diagnostic.gpu_node_hits=gpu->info().node_hits;
                 diagnostic.gpu_uploads=gpu->info().uploads;
@@ -1191,6 +1193,10 @@ Frame Renderer::preview(Scene& scene, Time time, std::string& warning) {
             if (warning.empty()) warning = error.what();
         }
     }
+}
+Frame Renderer::render_pair(const Scene& scene,Time time,Time following,Frame& next){
+    next={};
+    return impl_->render(scene,time,following,&next);
 }
 Frame Renderer::render_frame(const Scene& scene, std::int64_t index) {
     try { return render(scene, frame_time(index, scene.frame_rate)); }

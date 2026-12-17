@@ -134,6 +134,8 @@ public:
     // A preview may omit unavailable sources. The supplied scene is a private
     // per-frame copy. Export and callers of render() remain strict.
     Frame preview(Scene& scene, Time time, std::string& warning);
+    // A speculative failure leaves next empty. The requested frame stays strict.
+    Frame render_pair(const Scene&,Time,Time following,Frame& next);
     Frame render_frame(const Scene& scene, std::int64_t frame_index);
     void clear_cache();
     DecoderCacheStats decoder_cache_stats() const;

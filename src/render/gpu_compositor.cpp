@@ -339,7 +339,7 @@ public:
         if (folder.empty() && !scene.working.empty()) convert(output,scratch,work.space,work);
     }
 
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) {
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next) {
         vk.beginFrame();
         if(vk.pressured()) width=0;
         active=&scene;
@@ -384,7 +384,27 @@ public:
             try {
                 nodes.clear();
                 prepare_canvas(scene.width,rows);
-                renderStrip(scene,time,decode,callback,sink,result);
+                const auto cost=std::uint64_t(width)*height*4;
+                if(pair_frames(next!=nullptr,local && memo,rows==fullHeight,
+                               cost<=vk.limit/32 && !vk.pressured())){
+                    // Submit A and immediately prepare B. A and B share one
+                    // ordered queue and have separate host-visible outputs.
+                    renderStrip(scene,time,decode,callback,sink,result,true);
+                    nodes.clear();
+                    try {
+                        Frame other{width,height,std::vector<std::uint8_t>(cost)};
+                        renderStrip(scene,following,decode,callback,sink,other);
+                        *next=std::move(other);
+                    } catch(const GpuCapacity&){
+                        vk.abandon();
+                    } catch(const GpuError&){
+                        throw;
+                    } catch(const std::exception&){
+                        // Future media can be unavailable or out of range.
+                        vk.abandon();
+                    }
+                    std::memcpy(result.rgba.data(),vk.data(204),cost);
+                } else renderStrip(scene,time,decode,callback,sink,result);
                 if(!nodes.empty()) vk.releaseNodes();
                 if(needed>halo){
                     halo=needed;
@@ -404,7 +424,7 @@ public:
         return result;
     }
     void renderStrip(const Scene& scene,Time time,const DecodeClip& decode,const Bridge& callback,
-                     const PreviewSink& sink,Frame& result){
+                     const PreviewSink& sink,Frame& result,bool defer=false){
         bridge=&callback;
         struct Reset { const Bridge*& p; ~Reset(){p=nullptr;} } reset{bridge};
         p.managed=!scene.working.empty();
@@ -420,7 +440,8 @@ public:
             bridge_pass(output,time,&finish,1,{1,1});
         }
         // Explicit half-up byte quantization and canonical transparent pixels.
-        pass(5,output,0,201,1,sink?4:1);
+        pass(5,output,0,defer?204:201,1,sink?4:1);
+        if(defer){ vk.submitBatch(); return; }
         vk.flush();
 
         if(direct_preview(bool(sink),true,true)){
@@ -475,10 +496,10 @@ public:
         changed.notify_one();
         if (worker.joinable()) worker.join();
     }
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) {
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next) {
         if (!info.available) throw GpuError(info.error);
         auto task = std::make_shared<std::packaged_task<Frame(Engine&)>>(
-            [&](Engine& engine) { return engine.render(scene, time, decode,callback,sink); });
+            [&](Engine& engine) { return engine.render(scene, time, decode,callback,sink,following,next); });
         auto result = task->get_future();
         { std::lock_guard<std::mutex> lock(mutex); jobs.emplace_back([task](Engine& engine) { (*task)(engine); }); }
         changed.notify_one();
@@ -495,5 +516,5 @@ public:
 GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows,std::uint64_t limit) : impl_(std::make_unique<Impl>(allow_software,force,rows,limit)) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
-Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) { return impl_->render(scene, time, decode,callback,sink); }
+Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next) { return impl_->render(scene, time, decode,callback,sink,following,next); }
 } // namespace reamier::detail

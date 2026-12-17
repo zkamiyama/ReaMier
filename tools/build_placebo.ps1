@@ -34,6 +34,9 @@ try {
     $env:INCLUDE="$Colors/include;$env:VULKAN_SDK/Include;$env:INCLUDE"
     $env:LIB="$Colors/lib;$env:VULKAN_SDK/Lib;$env:LIB"
     $env:PATH="$env:VULKAN_SDK/Bin;$env:PATH"
+    $Vulkan="$Src/src/vulkan/meson.build"
+    $Code=(Get-Content -Raw $Vulkan).Replace("dependency('vulkan', required: false)","declare_dependency(link_args: ['vulkan-1.lib'])")
+    Set-Content $Vulkan $Code -Encoding utf8
     $Registry=(Get-ChildItem $env:VULKAN_SDK -Recurse -Filter vk.xml | Select-Object -First 1).FullName
     if(!$Registry){throw 'Missing Vulkan SDK vk.xml'}
     $Setup=@('-m','mesonbuild.mesonmain','setup',$Bin,$Src,"--prefix=$Prefix",'--libdir=lib','--buildtype=release',
