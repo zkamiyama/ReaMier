@@ -60,6 +60,7 @@ struct RendererDiagnostics {
     std::string gl_vendor, gl_renderer, gl_version;
     std::string fallback_reason;
     std::uint64_t gpu_frames = 0, cpu_frames = 0, gpu_attempts = 0;
+    std::uint64_t direct_presentations = 0;
 };
 
 enum class RenderErrorCode {

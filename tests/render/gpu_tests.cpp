@@ -99,6 +99,22 @@ int main(int argc, char** argv) {
         auto value = scene(root);
         uniform(compare(cpu, *gpu, value, Time(0), "opaque source"), {255, 0, 0, 255}, "red");
         const auto initial = gpu->diagnostics();
+        if (initial.gpu_frames) {
+            detail::GpuCompositor mixed(device=="software");
+            auto input=scene(root);
+            auto& layer=input.tracks.front().clips.front();
+            layer.kind=LayerKind::solid;
+            layer.rgb=0xff0000;
+            layer.effects={effect("openfx.fixture",{}),effect("reamier.opacity",{{"value",.5}})};
+            int bridges=0;
+            auto result=mixed.render(input,0,{},[&](std::vector<float>& pixels,Time,const Effect* fx,int,Working){
+                require(fx && fx->service=="openfx.fixture" && pixels.at(0)==1.f,"incorrect bridge input");
+                for (std::size_t i=0;i<pixels.size();i+=4) std::swap(pixels[i],pixels[i+1]);
+                ++bridges;
+            });
+            require(bridges==1,"CPU island repeated");
+            uniform(result,{0,128,0,128},"GPU resumed after CPU filter");
+        }
         {
             int calls=0;
             auto sink=[&](unsigned texture,int w,int h) {
@@ -108,6 +124,8 @@ int main(int argc, char** argv) {
             require(!cpu.present(value,0,sink) && !calls,"CPU exposed a GL texture");
             if (initial.gpu_frames)
                 require(gpu->present(value,0,sink) && calls==1,"direct preview did not deliver once");
+            if (initial.gpu_frames) require(gpu->diagnostics().gpu_frames==initial.gpu_frames &&
+                gpu->diagnostics().direct_presentations==1,"preview counted as an owned frame");
         }
         if (device != "optional") {
             require(initial.gpu_frames == 1 && initial.cpu_frames == 0, "The requested OpenGL shader path did not execute: " + initial.fallback_reason);

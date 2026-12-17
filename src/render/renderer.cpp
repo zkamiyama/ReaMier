@@ -1026,7 +1026,8 @@ public:
                 },bridge,sink);
                 diagnostic.hardware_accelerated = gpu->info().hardware;
                 diagnostic.active_backend = diagnostic.hardware_accelerated ? "opengl-hardware" : "opengl-software";
-                ++diagnostic.gpu_frames;
+                if (sink) ++diagnostic.direct_presentations;
+                else ++diagnostic.gpu_frames;
                 return frame;
             } catch (const detail::GpuError& error) { disable_gpu(error.what()); }
               catch (const std::bad_alloc&) { disable_gpu("OpenGL allocation failed"); }
