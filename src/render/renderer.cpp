@@ -973,7 +973,20 @@ public:
         return std::move(request.output);
     }
 
-    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels) {
+    bool present(const Scene& scene,Time time,const PreviewSink& sink) {
+        if (!sink || options.backend==RenderBackend::cpu) return false;
+        std::lock_guard<std::mutex> guard(mlt_mutex);
+        const auto size=checked_canvas_pixels(scene.width,scene.height);
+        validate_scene(scene);
+        bool delivered=false;
+        compose_frame(scene,time,size,[&](unsigned texture,int w,int h) {
+            sink(texture,w,h);
+            delivered=true;
+        });
+        return delivered;
+    }
+
+    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={}) {
         const bool exr=std::any_of(scene.media.begin(),scene.media.end(),[](const auto& a){
             return direct_exr(true,a.state==MediaState::ready,a.is_still_image,!a.exr_path.empty());
         });
@@ -1010,7 +1023,7 @@ public:
                 };
                 auto frame = gpu->render(scene,time,[&](const Clip& clip,Time at){
                     return decode_clip(scene,clip,at);
-                },bridge);
+                },bridge,sink);
                 diagnostic.hardware_accelerated = gpu->info().hardware;
                 diagnostic.active_backend = diagnostic.hardware_accelerated ? "opengl-hardware" : "opengl-software";
                 ++diagnostic.gpu_frames;
@@ -1022,6 +1035,7 @@ public:
             disable_gpu("OpenGL compositor was disabled at build time");
 #endif
         }
+        if (sink) return {};
         // CPU fallback always resolves and renders this same immutable scene
         // at this same exact time. A previous frame is never substituted.
         int visits = 0;
@@ -1091,6 +1105,9 @@ std::vector<std::string> Renderer::openfx_filters() const {
     }
     std::sort(result.begin(),result.end());
     return result;
+}
+bool Renderer::present(const Scene& scene,Time time,const PreviewSink& sink) {
+    return impl_->present(scene,time,sink);
 }
 Frame Renderer::render(const Scene& scene, Time time) {
     try { return impl_->render(scene, time); }

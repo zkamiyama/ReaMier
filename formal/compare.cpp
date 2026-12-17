@@ -217,12 +217,15 @@ int main() {
         } else if (op=="route") {
             std::cin>>a>>v;
             ok=gpu_route(a&1,a&2,a&4,a&8,a&16)==v;
+        } else if (op=="present") {
+            std::cin>>a>>v;
+            ok=direct_preview(a&1,a&2,a&4)==v;
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2874;
+    return errors || cases!=2882;
 }
 

@@ -99,6 +99,16 @@ int main(int argc, char** argv) {
         auto value = scene(root);
         uniform(compare(cpu, *gpu, value, Time(0), "opaque source"), {255, 0, 0, 255}, "red");
         const auto initial = gpu->diagnostics();
+        {
+            int calls=0;
+            auto sink=[&](unsigned texture,int w,int h) {
+                require(texture!=0 && w==16 && h==16,"invalid borrowed preview texture");
+                ++calls;
+            };
+            require(!cpu.present(value,0,sink) && !calls,"CPU exposed a GL texture");
+            if (initial.gpu_frames)
+                require(gpu->present(value,0,sink) && calls==1,"direct preview did not deliver once");
+        }
         if (device != "optional") {
             require(initial.gpu_frames == 1 && initial.cpu_frames == 0, "The requested OpenGL shader path did not execute: " + initial.fallback_reason);
             require(device == "software" ? initial.software_gl && !initial.hardware_accelerated : initial.hardware_accelerated && !initial.software_gl,

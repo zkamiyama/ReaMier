@@ -33,7 +33,7 @@ public:
     GpuCompositor(const GpuCompositor&) = delete;
     GpuCompositor& operator=(const GpuCompositor&) = delete;
     const GpuInfo& info() const noexcept;
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& bridge={});
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& bridge={},const PreviewSink& sink={});
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;

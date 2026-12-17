@@ -130,3 +130,7 @@ inline Route gpu_route(bool managed,bool exr,bool finish,bool byte_fx,bool high)
     return byte_fx ? cpu_bridge : gpu_path;
 }
 }
+
+namespace reamier {
+inline bool direct_preview(bool requested,bool gpu,bool ready) { return requested && gpu && ready; }
+}

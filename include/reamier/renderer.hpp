@@ -1,6 +1,7 @@
 #pragma once
 
-// This is free and unencumbered software released into the public domain.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Earlier portions remain available under LICENSE.Unlicense.
 
 #include "reamier/model.hpp"
 
@@ -12,6 +13,9 @@
 #include <vector>
 
 namespace reamier {
+// Invoked synchronously on the GL owner thread after its completion fence.
+// Borrow only during the call. Do not change GL state or reenter the renderer.
+using PreviewSink=std::function<void(unsigned texture,int width,int height)>;
 
 Affine compose(const Affine&, const Affine&);
 Affine inverse(const Affine&);
@@ -111,6 +115,8 @@ public:
     Renderer& operator=(Renderer&&) = delete;
 
     Frame render(const Scene& scene, Time absolute_project_time);
+    // False requests the normal host frame path. No CPU image is allocated for presentation.
+    bool present(const Scene&,Time,const PreviewSink&);
     // A preview may omit unavailable sources. The supplied scene is a private
     // per-frame copy. Export and callers of render() remain strict.
     Frame preview(Scene& scene, Time time, std::string& warning);

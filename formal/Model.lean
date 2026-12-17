@@ -425,3 +425,9 @@ theorem finish_cpu (a b c d : Bool) : gpuRoute a b true c d = 0 := by simp [gpuR
 theorem reject_lossy_fx : gpuRoute true false false true true = 3 := rfl
 theorem hybrid_fx : gpuRoute true false false true false = 2 := rfl
 end ReaMier
+
+namespace ReaMier
+def directPreview (requested gpu ready : Bool) := requested && gpu && ready
+theorem no_unready_preview (r g : Bool) : directPreview r g false = false := by simp [directPreview]
+theorem no_cpu_preview_handle (r ok : Bool) : directPreview r false ok = false := by simp [directPreview]
+end ReaMier

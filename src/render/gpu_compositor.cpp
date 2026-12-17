@@ -510,7 +510,7 @@ public:
         if (folder.empty() && !scene.working.empty()) convert(output,scratch,work.space,work);
     }
 
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback) {
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) {
         prepare_canvas(scene.width, scene.height);
         bridge=&callback;
         struct Reset { const Bridge*& p; ~Reset(){p=nullptr;} } reset{bridge};
@@ -534,6 +534,10 @@ public:
         }
         gl.DeleteSync(fence);
         if (!complete) throw GpuError("OpenGL completion fence failed or exceeded two seconds");
+        if (direct_preview(bool(sink),true,complete)) {
+            sink(output,width,height);
+            return {};
+        }
         Frame frame{width, height, std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * 4)};
         gl.ReadPixels(0, 0, width, height, rgba, unsigned_byte, frame.rgba.data());
         check("OpenGL owned RGBA readback");
@@ -582,10 +586,10 @@ public:
         changed.notify_one();
         if (worker.joinable()) worker.join();
     }
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback) {
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) {
         if (!info.available) throw GpuError(info.error);
         auto task = std::make_shared<std::packaged_task<Frame(Engine&)>>(
-            [&](Engine& engine) { return engine.render(scene, time, decode,callback); });
+            [&](Engine& engine) { return engine.render(scene, time, decode,callback,sink); });
         auto result = task->get_future();
         { std::lock_guard<std::mutex> lock(mutex); jobs.emplace_back([task](Engine& engine) { (*task)(engine); }); }
         changed.notify_one();
@@ -602,6 +606,6 @@ public:
 GpuCompositor::GpuCompositor(bool allow_software) : impl_(std::make_unique<Impl>(allow_software)) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
-Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback) { return impl_->render(scene, time, decode,callback); }
+Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) { return impl_->render(scene, time, decode,callback,sink); }
 } // namespace reamier::detail
 

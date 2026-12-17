@@ -18,6 +18,8 @@ cmake -S . -B build -G Ninja -DMOD_PLACEBO=ON -DBUILD_TESTING=OFF "${options[@]}
 cmake --build build --parallel 3 --target mltplacebo
 lib=$(dirname "$(find build -name libmlt-7.so -print -quit)")
 test -f "$lib/libmlt-7.so"
-cc -std=gnu11 -Isrc -Ibuild/src -Isrc/modules/placebo "$root/tests/mlt/precision.c" src/modules/placebo/color_space.c \
+export_header=$(find build -name mlt_export.h -print -quit)
+test -n "$export_header"
+cc -std=gnu11 -I"$(dirname "$export_header")" -Isrc -Ibuild/src -Ibuild/src/framework -Isrc/framework -Ibuild -Isrc/modules/placebo "$root/tests/mlt/precision.c" src/modules/placebo/color_space.c \
     -L"$lib" -Wl,-rpath,"$lib" -lmlt-7 $(pkg-config --cflags --libs libplacebo) -o precision
 ./precision
