@@ -99,3 +99,5 @@ def main : IO Unit := do
         IO.println s!"view {src} {dst} {mode} {bit (needsView src dst mode)}"
   for f in [:16] do
     IO.println s!"directexr {f} {bit (directExr (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"
+  for f in [:32] do
+    IO.println s!"route {f} {gpuRoute (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3) (f.testBit 4)}"

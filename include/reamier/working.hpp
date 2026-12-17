@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Unlicense
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Earlier portions remain available under LICENSE.Unlicense.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -118,5 +119,14 @@ public:
 namespace reamier {
 inline bool direct_exr(bool managed,bool ready,bool still,bool exr) {
     return managed && ready && still && exr;
+}
+}
+
+namespace reamier {
+enum Route { cpu_path, gpu_path, cpu_bridge, incompatible_fx };
+inline Route gpu_route(bool managed,bool exr,bool finish,bool byte_fx,bool high) {
+    if (finish || (managed && exr)) return cpu_path;
+    if (byte_fx && managed && high) return incompatible_fx;
+    return byte_fx ? cpu_bridge : gpu_path;
 }
 }

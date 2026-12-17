@@ -2,7 +2,7 @@
 
 ReaMierはREAPERのArrangeとEnvelopeを使って映像を編集する拡張です。映像を独立して編集するVideoトラックと、REAPER標準の音声・映像を扱うSoundトラックを組み合わせます。Sound側の映像はVideo側の透明な部分を通して最背面に表示できます。
 
-独自のタイムラインやグラフエディターは持たず、アイテムの移動・トリム・分割、FXの並べ替え、Envelopeの編集にはREAPERの操作を使います。独自コードのライセンスは[Unlicense](LICENSE)です。依存ライブラリにはそれぞれのライセンスが適用されます。
+独自のタイムラインやグラフエディターは持たず、アイテムの移動・トリム・分割、FXの並べ替え、Envelopeの編集にはREAPERの操作を使います。ReaMier全体を[GNU GPL バージョン3以降](LICENSE)（GPL-3.0-or-later）で提供します。従来の[Unlicense](LICENSE.Unlicense)で公開された部分には引き続きその許諾も適用されます。依存ライブラリにはそれぞれのライセンスが適用されます。
 
 ## できること
 

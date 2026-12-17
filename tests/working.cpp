@@ -10,6 +10,7 @@ int main(){
     scene.viewed_source="cg";
     assert(scene.profile("").depth==4 && scene.profile("sibling").depth==1);
     assert(direct_exr(true,true,true,true) && !direct_exr(true,false,true,true));
+    assert(gpu_route(true,false,false,true,true)==3);
     Working w{3,4};
     assert(!parse_working("8,bad",w) && w.depth==3 && w.space==4);
     assert(!parse_working("inherit,inherit",w,true));

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Unlicense
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Earlier portions remain available under LICENSE.Unlicense.
 #include "reamier/renderer.hpp"
 #include "gpu_compositor.hpp"
 #include <algorithm>
@@ -138,6 +139,14 @@ int main(int argc, char** argv) {
             nested.tracks.front().clips.front().owner = "sub";
             auto actual = compare(cpu,*gpu,nested,0,"nested mask and folder");
             require(actual.rgba[2] == 255 && actual.rgba[62] == 128,"mask regions");
+            for (int depth=1;depth<=4;++depth) {
+                auto managed=nested;
+                managed.working[""]={1,1};
+                managed.working["sub"]={depth,2};
+                const auto before=gpu->diagnostics().gpu_frames;
+                compare(cpu,*gpu,managed,0,"managed linear masked precomp");
+                if (initial.gpu_frames) require(gpu->diagnostics().gpu_frames==before+1,"managed scene fell back");
+            }
             auto& pivot = nested.tracks.front().clips.front();
             pivot.effects.front().parameters={{"translate_x",2},{"rotation_degrees",32},{"scale_x",.5},{"scale_y",1.5}};
             auto& mask = nested.tracks.back().clips.back();

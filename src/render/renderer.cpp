@@ -1,4 +1,5 @@
-// This is free and unencumbered software released into the public domain.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Earlier portions remain available under LICENSE.Unlicense.
 
 #include "reamier/renderer.hpp"
 #include "render_parameters.hpp"
@@ -448,10 +449,12 @@ public:
             throw RenderError(RenderErrorCode::unsupported_effect,"Cannot attach "+name);
         image.read(surface);
     }
-    void apply_effects(const Scene& scene,Time time,Surface& surface, const std::vector<Effect>& effects, [[maybe_unused]] bool adjustment=false) {
+    void apply_effects(const Scene& scene,Time time,Surface& surface, const std::vector<Effect>& effects, [[maybe_unused]] bool adjustment=false,Working profile={}) {
         for (const auto& effect : effects) {
             if (!effect.enabled) continue;
             if (effect.service.rfind("openfx.",0)==0) {
+                if (gpu_route(!scene.working.empty(),false,false,true,profile.depth>1)==incompatible_fx)
+                    throw RenderError(RenderErrorCode::unsupported_effect,"OpenFX requires an explicit 8-bit composition");
                 native<uint8_t>(surface,scene,time,effect,effect.service,mlt_image_rgba);
             } else if (effect.service == "reamier.opacity") {
                 check_parameters(effect, {"value"});
@@ -740,7 +743,7 @@ public:
         }
         // Untagged RGB EXR is assumed premultiplied and in the composition's linear primaries.
         transfer(surface,scene,profile.space==4 ? 4 : 2,profile);
-        apply_effects(scene,time,surface,evaluated(scene,clip.effects,time));
+        apply_effects(scene,time,surface,evaluated(scene,clip.effects,time),false,scene.profile(clip.owner));
         opacity(surface,clip_opacity_at(clip,time));
         return surface;
 #else
@@ -757,7 +760,7 @@ public:
         if (!image) return Surface(scene.width, scene.height);
         auto surface = fit_image(*image, scene.width, scene.height, clip.fit);
         if (!scene.working.empty()) transfer(surface,scene,1,scene.profile(clip.owner));
-        apply_effects(scene,time,surface, evaluated(scene,clip.effects,time));
+        apply_effects(scene,time,surface, evaluated(scene,clip.effects,time),false,scene.profile(clip.owner));
         opacity(surface, clip_opacity_at(clip, time));
         return surface;
     }
@@ -778,7 +781,7 @@ public:
         }
         if (effects.empty()) return;
         auto filtered = output;
-        apply_effects(scene,time,filtered,effects,true);
+        apply_effects(scene,time,filtered,effects,true,scene.profile(clip.owner));
         std::optional<Surface> mask;
         if (!mask_fx.empty()) {
             mask.emplace(scene.width,scene.height);
@@ -873,13 +876,13 @@ public:
                     return fill;
                 };
                 auto surface = generate();
-                apply_effects(scene,time,surface,evaluated(scene,clip.effects,time));
+                apply_effects(scene,time,surface,evaluated(scene,clip.effects,time),false,scene.profile(clip.owner));
                 opacity(surface,clip_opacity_at(clip,time));
                 return surface;
             };
             const auto flush = [&,it]() {
                 if (!local) return;
-                apply_effects(scene,time,*local,evaluated(scene,it->effects,time));
+                apply_effects(scene,time,*local,evaluated(scene,it->effects,time),false,scene.profile(owner));
                 opacity(*local,it->opacity);
                 composite(output,*local);
                 local.reset();
@@ -969,22 +972,11 @@ public:
     }
 
     Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels) {
-        auto ofx=[](const auto& effects) {
-            return std::any_of(effects.begin(),effects.end(),[](const auto& fx){
-                return fx.enabled && fx.service.rfind("openfx.",0)==0;
-            });
-        };
-        const bool cpu_only=options.backend!=RenderBackend::cpu &&
-            std::any_of(scene.tracks.begin(),scene.tracks.end(),[&](const auto& track){
-                if (!track.enabled) return false;
-                return ofx(track.effects) || std::any_of(track.clips.begin(),track.clips.end(),
-                    [&](const auto& clip){
-                        return clip.enabled && clip.kind!=LayerKind::controller &&
-                            (clip.kind!=LayerKind::adjustment || !clip.bypass) &&
-                            (!clip.owner.empty() || clip.range.contains(time)) && ofx(clip.effects);
-                    });
-            });
-        if (scene.working.empty() && !scene.placebo_finish && options.backend != RenderBackend::cpu && !gpu_disabled && !cpu_only) {
+        const bool exr=std::any_of(scene.media.begin(),scene.media.end(),[](const auto& a){
+            return direct_exr(true,a.state==MediaState::ready,a.is_still_image,!a.exr_path.empty());
+        });
+        const auto route=gpu_route(!scene.working.empty(),exr,scene.placebo_finish,false,false);
+        if (route!=cpu_path && options.backend!=RenderBackend::cpu && !gpu_disabled) {
 #if defined(REAMIER_BUILD_GPU)
             try {
                 if (!gpu) {
@@ -1000,7 +992,23 @@ public:
                 // This caller holds the sole MLT lock while synchronously
                 // waiting for the GL worker. decode_clip does not re-lock it;
                 // no other thread accesses the decoder cache until completion.
-                auto frame = gpu->render(scene, time, [&](const Clip& clip, Time at) { return decode_clip(scene, clip, at); });
+                auto bridge=[&](std::vector<float>& data,Time at,const Effect* fx,int src,Working dst) {
+                    Surface temp(scene.width,scene.height);
+                    for (std::size_t i=0;i<temp.pixels.size();++i)
+                        temp.pixels[i]={data[4*i],data[4*i+1],data[4*i+2],data[4*i+3]};
+                    if (fx) {
+                        if (gpu_route(!scene.working.empty(),false,false,true,dst.depth>1)==incompatible_fx)
+                            throw RenderError(RenderErrorCode::unsupported_effect,"OpenFX requires an explicit 8-bit composition");
+                        native<uint8_t>(temp,scene,at,*fx,fx->service,mlt_image_rgba);
+                    } else transfer(temp,scene,src,dst,display_view);
+                    for (std::size_t i=0;i<temp.pixels.size();++i) {
+                        const auto& p=temp.pixels[i];
+                        data[4*i]=p.r; data[4*i+1]=p.g; data[4*i+2]=p.b; data[4*i+3]=p.a;
+                    }
+                };
+                auto frame = gpu->render(scene,time,[&](const Clip& clip,Time at){
+                    return decode_clip(scene,clip,at);
+                },bridge);
                 diagnostic.hardware_accelerated = gpu->info().hardware;
                 diagnostic.active_backend = diagnostic.hardware_accelerated ? "opengl-hardware" : "opengl-software";
                 ++diagnostic.gpu_frames;

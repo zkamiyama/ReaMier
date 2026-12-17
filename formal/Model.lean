@@ -414,3 +414,14 @@ theorem exr_requires_source (a b c d : Bool) (h : directExr a b c d = true) :
     b = true ∧ c = true ∧ d = true := by
   cases a <;> cases b <;> cases c <;> cases d <;> simp_all [directExr]
 end ReaMier
+
+namespace ReaMier
+-- A CPU bridge may run only when explicitly provided. No implicit HDR → byte conversion.
+def gpuRoute (managed exr finish byteFx high : Bool) : Nat :=
+  if finish || (managed && exr) then 0
+  else if byteFx && managed && high then 3
+  else if byteFx then 2 else 1
+theorem finish_cpu (a b c d : Bool) : gpuRoute a b true c d = 0 := by simp [gpuRoute]
+theorem reject_lossy_fx : gpuRoute true false false true true = 3 := rfl
+theorem hybrid_fx : gpuRoute true false false true false = 2 := rfl
+end ReaMier

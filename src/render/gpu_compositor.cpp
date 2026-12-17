@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Unlicense
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Earlier portions remain available under LICENSE.Unlicense.
 #include "gpu_compositor.hpp"
 #include "gl_context.hpp"
 #include "render_parameters.hpp"
@@ -48,6 +49,40 @@ uniform vec4 inverse_transform;
 uniform vec2 parent_offset;
 uniform ivec4 fit_bounds;
 out vec4 result;
+uniform int in_space, out_space, depth_code, managed;
+float decode_channel(float x) {
+    if (in_space==1) return x<=0.04045 ? x/12.92 : pow((x+.055)/1.055,2.4);
+    if (in_space==3) return x<.081 ? x/4.5 : pow((x+.099)/1.099,1./.45);
+    return x;
+}
+float encode_channel(float x) {
+    if (out_space==1) return x<=.0031308 ? 12.92*x : 1.055*pow(x,1./2.4)-.055;
+    if (out_space==3) return x<.018 ? 4.5*x : 1.099*pow(x,.45)-.099;
+    return x;
+}
+vec4 convert_pixel(vec4 p) {
+    if (p.a<=0.) return vec4(0.);
+    vec3 v=p.rgb/p.a;
+    if (in_space!=out_space) {
+        v=vec3(decode_channel(v.r),decode_channel(v.g),decode_channel(v.b));
+        if (in_space==4) v=v*mat3(1.70505154,-.62179068,-.08325840,
+            -.13025714,1.14080269,-.01054853,-.02400328,-.12896898,1.15297175);
+        if (out_space==4) v=v*mat3(.61309740,.33952315,.04737945,
+            .07019372,.91635388,.01345240,.02061559,.10956977,.86981463);
+        v=vec3(encode_channel(v.r),encode_channel(v.g),encode_channel(v.b));
+    }
+    vec4 q=vec4(v,p.a);
+    if (depth_code<=2) {
+        float m=depth_code==1 ? 255. : 65535.;
+        q=floor(clamp(q,0.,1.)*m+.5)/m;
+    } else if (depth_code==3) {
+        q=clamp(q,-65504.,65504.);
+        vec4 stepSize=exp2(floor(log2(max(abs(q),vec4(1./16384.))))-10.);
+        q=roundEven(q/stepSize)*stepSize;
+    }
+    return vec4(q.rgb*q.a,q.a);
+}
+
 
 vec4 fetch_pixel(ivec2 p, bool source) {
     ivec2 size = source ? source_size : ivec2(canvas_size);
@@ -87,8 +122,9 @@ void main() {
         result = any(lessThan(p,vec2(-1))) || any(greaterThan(p,canvas_size)) ? vec4(0.0) : bilinear(p, false);
     } else {
         vec4 a = texelFetch(image_a, pixel, 0);
-        if (operation == 1) result = a * amount;
-        else if (operation == 2) result = vec4(min(a.rgb * amount, vec3(a.a)), a.a);
+        if (operation == 8) result=convert_pixel(a);
+        else if (operation == 1) result = a * amount;
+        else if (operation == 2) result = vec4(managed!=0 ? a.rgb*amount : min(a.rgb * amount, vec3(a.a)), a.a);
         else if (operation == 4) result = a * (1.0 - amount) + texelFetch(image_b, pixel, 0) * amount;
         else if (operation == 7) result = mix(a, texelFetch(image_b, pixel, 0), amount * texelFetch(mask_image, pixel, 0).a);
         else if (operation == 6) result = a + texelFetch(image_b, pixel, 0) * (1.0 - a.a);
@@ -296,10 +332,38 @@ public:
         pass(1, texture, 0, scratch, static_cast<float>(value)); std::swap(texture, scratch);
     }
 
-    void effects(GLuint& texture, GLuint& scratch, const std::vector<Effect>& values) {
+    const Bridge* bridge=nullptr;
+    void bridge_pass(GLuint target,Time at,const Effect* fx,int src,Working dst) {
+        if (!bridge || !*bridge) throw GpuError("No CPU bridge");
+        if ((textures.size()+extra.size()+2)*16ULL*width*height > RendererLimits::max_working_buffer_bytes)
+            throw GpuError("CPU bridge exceeds working memory");
+        std::vector<float> pixels(std::size_t(width)*height*4);
+        bind_target(target);
+        gl.ReadPixels(0,0,width,height,rgba,float_type,pixels.data());
+        check("CPU bridge readback");
+        (*bridge)(pixels,at,fx,src,dst);
+        gl.ActiveTexture(0x84C0);
+        gl.BindTexture(texture_2d,target);
+        gl.TexSubImage2D(texture_2d,0,0,0,width,height,rgba,float_type,pixels.data());
+        check("CPU bridge upload");
+    }
+    void convert(GLuint& target,GLuint& scratch,int src,Working dst,Boundary mode=automatic_view) {
+        if (needs_view(src,dst.space,mode)) {
+            bridge_pass(target,{},nullptr,src,dst);
+            return;
+        }
+        gl.Uniform1i(gl.GetUniformLocation(program,"in_space"),mode==bypass_color ? dst.space : src);
+        gl.Uniform1i(gl.GetUniformLocation(program,"out_space"),dst.space);
+        gl.Uniform1i(gl.GetUniformLocation(program,"depth_code"),dst.depth);
+        pass(8,target,0,scratch);
+        std::swap(target,scratch);
+    }
+    void effects(Time at,Working profile,GLuint& texture, GLuint& scratch, const std::vector<Effect>& values) {
         for (const auto& effect : values) {
             if (!effect.enabled) continue;
-            if (effect.service == "reamier.opacity") {
+            if (effect.service.rfind("openfx.",0)==0) {
+                bridge_pass(texture,at,&effect,profile.space,profile);
+            } else if (effect.service == "reamier.opacity") {
                 check_parameters(effect, {"value"});
                 apply_opacity(texture, scratch, parameter(effect, "value", 1, 0, 1));
             } else if (effect.service == "reamier.brightness") {
@@ -363,6 +427,7 @@ public:
         auto& first = slot(base+2);
         auto& second = slot(base+3);
         auto& scratch = slot(base+4);
+        const auto work=scene.profile(owner);
         clear(output);
         pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
             const auto& item=*node.track;
@@ -371,7 +436,7 @@ public:
                 else clear(track);
             };
             const auto flush = [&] {
-                effects(track,scratch,evaluated(scene,item.effects,time));
+                effects(time,work,track,scratch,evaluated(scene,item.effects,time));
                 apply_opacity(track,scratch,item.opacity);
                 pass(6,track,output,scratch);
                 std::swap(output,scratch);
@@ -390,9 +455,14 @@ public:
                     const auto local = video_source_time(scene,c,time);
                     group(scene,c.composition_start+local,decode,c.source_id,"",base+offset,visits);
                 }
-                effects(target,scratch,evaluated(scene,c.effects,time));
+                if (!scene.working.empty()) {
+                    const bool child=c.kind==LayerKind::composition;
+                    convert(target,scratch,child ? scene.profile(c.source_id).space : 1,work,
+                            child ? c.boundary : automatic_view);
+                }
+                effects(time,work,target,scratch,evaluated(scene,c.effects,time));
                 apply_opacity(target,scratch,clip_opacity_at(c,time));
-                effects(target,scratch,inherited(scene,c,time));
+                effects(time,work,target,scratch,inherited(scene,c,time));
             };
             node.draw=[&,image,flush](const Layer& layer) {
                 auto& c = *(layer.outgoing ? layer.outgoing : layer.incoming);
@@ -407,12 +477,12 @@ public:
                         fx.erase(fx.begin());
                     }
                     pass(1,output,0,first);
-                    effects(first,scratch,fx);
+                    effects(time,work,first,scratch,fx);
                     if (!mask.empty()) {
                         bind_target(second);
                         gl.ClearColor(0,0,0,1);
                         gl.Clear(0x4000);
-                        effects(second,scratch,mask);
+                        effects(time,work,second,scratch,mask);
                         gl.ActiveTexture(0x84C2);
                         gl.BindTexture(texture_2d,second);
                     }
@@ -437,14 +507,19 @@ public:
             };
             node.finish=flush;
         });
+        if (folder.empty() && !scene.working.empty()) convert(output,scratch,work.space,work);
     }
 
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode) {
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback) {
         prepare_canvas(scene.width, scene.height);
+        bridge=&callback;
+        struct Reset { const Bridge*& p; ~Reset(){p=nullptr;} } reset{bridge};
+        gl.Uniform1i(gl.GetUniformLocation(program,"managed"),!scene.working.empty());
         int visits = 0;
         graphs.begin_frame(scene);
         group(scene,time,decode,"","",0,visits);
         GLuint output = textures[0], scratch = textures[4];
+        if (!scene.working.empty()) convert(output,scratch,scene.profile("").space,{1,1});
         // Explicit half-up byte quantization and canonical transparent pixels.
         pass(5, output, 0, scratch); std::swap(output, scratch);
         bind_target(output);
@@ -507,10 +582,10 @@ public:
         changed.notify_one();
         if (worker.joinable()) worker.join();
     }
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode) {
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback) {
         if (!info.available) throw GpuError(info.error);
         auto task = std::make_shared<std::packaged_task<Frame(Engine&)>>(
-            [&](Engine& engine) { return engine.render(scene, time, decode); });
+            [&](Engine& engine) { return engine.render(scene, time, decode,callback); });
         auto result = task->get_future();
         { std::lock_guard<std::mutex> lock(mutex); jobs.emplace_back([task](Engine& engine) { (*task)(engine); }); }
         changed.notify_one();
@@ -527,6 +602,6 @@ public:
 GpuCompositor::GpuCompositor(bool allow_software) : impl_(std::make_unique<Impl>(allow_software)) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
-Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode) { return impl_->render(scene, time, decode); }
+Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback) { return impl_->render(scene, time, decode,callback); }
 } // namespace reamier::detail
 
