@@ -496,3 +496,44 @@ theorem no_old_snapshot (a b c : Bool) : hitAhead a false b c = false := by simp
 theorem no_old_settings (a b c : Bool) : hitAhead a b c false = false := by simp [hitAhead]
 theorem no_wrong_time (a b c : Bool) : hitAhead a b false c = false := by simp [hitAhead]
 end ReaMier
+
+namespace ReaMier
+def retryRows (rows : Nat) (localOnly : Bool) := if localOnly then rows / 2 else 0
+theorem retry_decreases (n : Nat) (h : n > 0) (b : Bool) : retryRows n b < n := by
+  unfold retryRows
+  split <;> omega
+theorem no_partial_retry (n : Nat) : retryRows n false = 0 := rfl
+def canvasFits (w h : Nat) (gpu : Bool) : Bool :=
+  let edge := if gpu then 8192 else 4096
+  let limit := if gpu then 8192 * 4608 else 4096 * 2304
+  decide (0 < w ∧ 0 < h ∧ w ≤ edge ∧ h ≤ edge ∧ w * h ≤ limit)
+theorem output_bounded (w h : Nat) (ok : canvasFits w h true = true) : w * h ≤ 37748736 := by
+  simp [canvasFits] at ok
+  exact ok.2.2.2.2
+end ReaMier
+
+namespace ReaMier
+def reuseNode (pure sameSource sameTime sameRegion : Bool) :=
+  pure && sameSource && sameTime && sameRegion
+theorem same_node (p s t r : Bool) (h : reuseNode p s t r = true) :
+    p = true ∧ s = true ∧ t = true ∧ r = true := by
+  simpa [reuseNode, and_assoc] using h
+end ReaMier
+
+namespace ReaMier
+def allowLocal (usage budget bytes : Nat) :=
+  decide (usage + bytes ≤ budget - budget / 8)
+theorem local_headroom (u b s : Nat) (h : allowLocal u b s = true) :
+    u + s + b / 8 ≤ b := by
+  simp [allowLocal] at h
+  omega
+end ReaMier
+
+namespace ReaMier
+def lutSupported (oneD threeD edge : Nat) :=
+  decide (oneD = 0 ∧ threeD = 1 ∧ 2 ≤ edge ∧ edge ≤ 128)
+theorem lut_extent (a b c : Nat) (h : lutSupported a b c = true) :
+    a = 0 ∧ b = 1 ∧ c ≤ 128 := by
+  simp [lutSupported] at h
+  exact ⟨h.1,h.2.1,h.2.2.2⟩
+end ReaMier

@@ -30,23 +30,23 @@ public:
     Compute vk;
     Constants& p=vk.p;
     unsigned source=6,mask_slot=0;
+    std::shared_ptr<const int> uploaded;
     std::array<unsigned,5> textures{};
     int width=0,height=0;
     int depth=4;
     int row=0,fullHeight=0,rowLimit=0;
-    void initialize(GpuInfo& info,bool software,bool force,int rows){
-        rowLimit=rows;
+    void initialize(GpuInfo& info,bool software,bool force,int rows,std::uint64_t limit){
+        rowLimit=rows; vk.limit=std::min<std::uint64_t>(limit,RendererLimits::max_working_buffer_bytes);
         vk.initialize(info,software,force);
     }
     void prepare_canvas(int w,int h){
-        if(w!=width||h!=height){
+        if(w!=width){
             vk.reset();
+            uploaded.reset();
             extra.clear();
-
             textures={1,2,3,4,5};
-
-            width=w; height=h;
         }
+        width=w; height=h;
         p.canvas[0]=float(w); p.canvas[1]=float(h);
     }
     void clear(unsigned target,float r=0,float g=0,float b=0,float a=0){
@@ -72,10 +72,13 @@ public:
         const auto bytes=hdr ? image.linear_premultiplied.size()*sizeof(float) : image.rgba.size();
         if ((hdr?image.linear_premultiplied.size():image.rgba.size()) != static_cast<std::size_t>(image.width) * image.height * 4)
             throw RenderError(RenderErrorCode::decode_failed, "Decoded frame has an invalid RGBA byte count");
-        vk.allocate(source,bytes,hdr?4:1);
-
-        if(hdr) std::memcpy(vk.data(source),image.linear_premultiplied.data(),bytes);
-        else std::memcpy(vk.data(source),image.rgba.data(),bytes);
+        if(!image.sample_token || image.sample_token!=uploaded){
+            vk.allocate(source,bytes,hdr?4:1);
+            if(hdr) std::memcpy(vk.data(source),image.linear_premultiplied.data(),bytes);
+            else std::memcpy(vk.data(source),image.rgba.data(),bytes);
+            uploaded=image.sample_token;
+            vk.uploaded();
+        }
         double sx = static_cast<double>(width) / image.width;
         double sy = static_cast<double>(fullHeight) / image.height;
         if (mode == FitMode::contain) sx = sy = std::min(sx, sy);
@@ -189,6 +192,36 @@ public:
         }
         return extra[n];
     }
+    // Slots 1..155 are the recursive stack. 160..167 hold immutable child
+    // results within one requested strip, prior to instance-specific effects.
+    struct Node {
+        std::string source;
+        Time time;
+        int y,rows;
+        unsigned buffer;
+    };
+    std::vector<Node> nodes;
+    std::map<std::string,int> references;
+    bool memo=false;
+    void child(const Scene& scene,const Clip& c,Time at,const DecodeClip& decode,
+               std::size_t base,int& visits){
+        const bool candidate=memo && references[c.source_id]>1;
+        const auto fmt=p.managed?scene.profile(c.source_id).depth:4;
+        for(const auto& node:nodes){
+            if(reuse_node(candidate,node.source==c.source_id,node.time==at,node.y==row && node.rows==height)){
+                pass(1,node.buffer,0,slot(base),1,fmt);
+                vk.reused();
+                return;
+            }
+        }
+        group(scene,at,decode,c.source_id,"",base,visits);
+        const auto bytes=std::uint64_t(width)*height*pixel_bytes(fmt);
+        if(candidate && nodes.size()<8 && can_reserve(vk.used(),bytes,vk.limit/2)){
+            unsigned id=160+unsigned(nodes.size());
+            pass(1,slot(base),0,id,1,fmt);
+            nodes.push_back({c.source_id,at,row,height,id});
+        }
+    }
     void group(const Scene& scene, Time time, const DecodeClip& decode,
                const std::string& owner, const std::string& folder, std::size_t base, int& visits) {
         if (base > 144 || ++visits > 4096) throw GpuError("Excessive group nesting");
@@ -225,7 +258,7 @@ public:
                     clear(target,float(c.rgb>>16 & 255)/255,float(c.rgb>>8 & 255)/255,float(c.rgb & 255)/255,1);
                 } else {
                     const auto local = video_source_time(scene,c,time);
-                    group(scene,c.composition_start+local,decode,c.source_id,"",base+offset,visits);
+                    child(scene,c,c.composition_start+local,decode,base+offset,visits);
                 }
                 if (!scene.working.empty()) {
                     const bool child=c.kind==LayerKind::composition;
@@ -282,6 +315,12 @@ public:
         vk.beginFrame();
         active=&scene;
         fullHeight=scene.height;
+        references.clear();
+        memo=!scene.placebo_finish;
+        auto pure=[](const auto& effects){
+            for(const auto& fx:effects) if(fx.enabled && fx.service.rfind("reamier.",0)!=0) return false;
+            return true;
+        };
         bool local=!sink && !scene.placebo_finish && scene.ocio_config.empty();
         auto pointwise=[](const auto& effects){
             return std::all_of(effects.begin(),effects.end(),[](const auto& fx){
@@ -291,18 +330,38 @@ public:
         };
         for(const auto& track:scene.tracks){
             local=local && pointwise(track.effects);
+            memo=memo && pure(track.effects);
+            for(const auto& clip:track.clips){
+                memo=memo && pure(clip.effects);
+                if(clip.kind==LayerKind::composition) ++references[clip.source_id];
+            }
             for(const auto& c:track.clips)
                 local=local && c.parent.empty() && pointwise(c.effects) && c.boundary!=display_view;
         }
         for(const auto& entry:scene.working) if(entry.second.space==4) local=false;
         const int limit=rowLimit>0?rowLimit:int((64ULL<<20)/(16ULL*scene.width));
-        const int step=stripe_rows(fullHeight,limit,local);
+        if(!local && !canvas_fits(scene.width,scene.height,false))
+            throw RenderError(RenderErrorCode::invalid_scene,"Large output requires strip-compatible effects");
+        int step=stripe_rows(fullHeight,limit,local);
         Frame result;
         if(!sink) result={scene.width,fullHeight,std::vector<std::uint8_t>(std::size_t(scene.width)*fullHeight*4)};
-        for(row=0;row<fullHeight;row+=step){
-            vk.nextTile();
-            prepare_canvas(scene.width,std::min(step,fullHeight-row));
-            renderStrip(scene,time,decode,callback,sink,result);
+        for(row=0;row<fullHeight;){
+            const int rows=std::min(step,fullHeight-row);
+            try {
+                nodes.clear();
+                prepare_canvas(scene.width,rows);
+                renderStrip(scene,time,decode,callback,sink,result);
+                if(!nodes.empty()) vk.releaseNodes();
+                vk.nextTile();
+                row+=rows;
+            } catch(const GpuCapacity&){
+                step=retry_rows(rows,local);
+                if(!step) throw;
+                vk.retry();
+                memo=false;
+                width=0;
+                uploaded.reset();
+            }
         }
         return result;
     }
@@ -341,14 +400,14 @@ void inject_gpu_failure_for_testing(int passes_before_failure) { test_passes_unt
 
 class GpuCompositor::Impl {
 public:
-    explicit Impl(bool allow_software,bool force,int rows) {
+    explicit Impl(bool allow_software,bool force,int rows,std::uint64_t limit) {
         std::promise<void> initialized;
         auto ready = initialized.get_future();
-        worker = std::thread([this, allow_software, force, rows, done = std::move(initialized)]() mutable {
+        worker = std::thread([this, allow_software, force, rows, limit, done = std::move(initialized)]() mutable {
             std::unique_ptr<Engine> engine;
             try {
                 engine = std::make_unique<Engine>();
-                engine->initialize(info, allow_software,force,rows);
+                engine->initialize(info, allow_software,force,rows,limit);
             } catch (const std::exception& error) {
                 info.error = error.what(); info.available = false; engine.reset();
             } catch (...) {
@@ -392,7 +451,7 @@ public:
     bool stopping = false;
 };
 
-GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows) : impl_(std::make_unique<Impl>(allow_software,force,rows)) {}
+GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows,std::uint64_t limit) : impl_(std::make_unique<Impl>(allow_software,force,rows,limit)) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
 Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) { return impl_->render(scene, time, decode,callback,sink); }

@@ -29,7 +29,8 @@ struct Constants {
 };
 static_assert(sizeof(Constants)==128);
 class Compute {
-    VkInstance instance{};
+    VkInstance instance{},sharedInstance{};
+    PFN_vkGetPhysicalDeviceMemoryProperties2 getHeaps=nullptr;
     VkPhysicalDevice physical{};
     VkDevice device{};
     VkQueue queue{};
@@ -54,6 +55,7 @@ class Compute {
         lock=reinterpret_cast<QueueLock>(get("lock_queue"));
         unlock=reinterpret_cast<QueueLock>(get("unlock_queue"));
         family=mlt_properties_get_int(props,"queue_compute_index");
+        sharedInstance=static_cast<VkInstance>(get("instance"));
         physical=static_cast<VkPhysicalDevice>(get("phys_dev"));
         device=static_cast<VkDevice>(get("device"));
         vkGetPhysicalDeviceProperties(physical,&caps);
@@ -74,6 +76,7 @@ class Compute {
     VkPipeline pipeline{};
     VkPipeline viewPipeline{};
     std::string viewKey;
+    bool hasCube=false;
     VkShaderModule shader{};
     VkFence fence{};
     VkPhysicalDeviceProperties caps{};
@@ -96,6 +99,7 @@ class Compute {
     }
 public:
     Constants p{};
+    std::uint64_t limit=RendererLimits::max_working_buffer_bytes;
     Compute()=default;
     Compute(const Compute&)=delete;
     ~Compute(){
@@ -118,6 +122,13 @@ public:
         stats=&info;
         if(force || !borrow()){
             VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+            VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+            auto enumerate=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+                vkGetInstanceProcAddr(nullptr,"vkEnumerateInstanceVersion"));
+            uint32_t version=VK_API_VERSION_1_0;
+            if(enumerate && enumerate(&version)==VK_SUCCESS && version>=VK_API_VERSION_1_1)
+                app.apiVersion=VK_API_VERSION_1_1;
+            ic.pApplicationInfo=&app;
             check(vkCreateInstance(&ic,nullptr,&instance));
             uint32_t count=0;
             check(vkEnumeratePhysicalDevices(instance,&count,nullptr));
@@ -154,6 +165,17 @@ public:
         if(!info.software && caps.deviceType!=VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
            caps.deviceType!=VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) throw GpuError("Unknown Vulkan device");
         info.shared=context!=nullptr;
+        auto owner=context?sharedInstance:instance;
+        uint32_t extensionCount=0;
+        if(owner && caps.apiVersion>=VK_API_VERSION_1_1 &&
+           vkEnumerateDeviceExtensionProperties(physical,nullptr,&extensionCount,nullptr)==VK_SUCCESS){
+            std::vector<VkExtensionProperties> extensions(extensionCount);
+            if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&extensionCount,extensions.data())==VK_SUCCESS)
+                for(const auto& ext:extensions)
+                    if(!std::strcmp(ext.extensionName,VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
+                        getHeaps=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+                            vkGetInstanceProcAddr(owner,"vkGetPhysicalDeviceMemoryProperties2"));
+        }
         vkGetDeviceQueue(device,family,0,&queue);
         VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pc.queueFamilyIndex=family; pc.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -189,9 +211,26 @@ public:
         check(vkCreateFence(device,&fc,nullptr,&fence));
         info.hardware=!info.software; info.available=true;
     }
+    void abandon(){
+        if(count) check(vkResetCommandBuffer(cmd,0));
+        count=0;
+    }
+    void retry(){
+        abandon();
+        reset();
+        ++stats->retries;
+    }
+    void uploaded(){ ++stats->uploads; }
+    void reused(){ ++stats->node_hits; }
+    void releaseNodes(){
+        flush();
+        for(unsigned i=160;i<168 && i<buffers.size();++i) release(buffers[i]);
+    }
     void beginFrame(){
         if(count) check(vkResetCommandBuffer(cmd,0));
         count=0;
+        stats->node_hits=stats->uploads=stats->spills=stats->retries=0;
+        stats->peak_bytes=used();
         stats->views=stats->tiles=stats->storage_mask=stats->submissions=stats->dispatches=0;
     }
     void nextTile(){ ++stats->tiles; }
@@ -208,11 +247,31 @@ public:
         desc->setLanguage(ocio::GPU_LANGUAGE_GLSL_4_0);
         desc->setFunctionName("applyView");
         processor->extractGpuShaderInfo(desc);
+        const auto cubes=desc->getNum3DTextures();
+        std::string source=desc->getShaderText();
+        const float* lut=nullptr;
+        unsigned edge=0;
+        if(cubes==1 && !desc->getNumTextures()){
+            const char *tex=nullptr,*sampler=nullptr;
+            ocio::Interpolation mode;
+            desc->get3DTexture(0,tex,sampler,edge,mode);
+            if(!lut_supported(0,cubes,edge) || !sampler) return false;
+            if(!bind_cube(source,sampler,edge,mode==ocio::INTERP_TETRAHEDRAL || mode==ocio::INTERP_NEAREST))
+                return false;
+            desc->get3DTextureValues(0,lut);
+        }
         if(!shader_view(src==4,dst.space==1,desc->getNumUniforms(),
-                        desc->getNumTextures() || desc->getNum3DTextures())) return false;
-        auto binary=compile_view(desc->getShaderText());
+                        desc->getNumTextures() || (cubes && !lut))) return false;
+        auto binary=compile_view(source.c_str());
         if(binary.empty()) return false;
         flush();
+        viewKey.clear();
+        if(lut){
+            auto bytes=std::size_t(edge)*edge*edge*3*sizeof(float);
+            allocate(202,bytes);
+            std::memcpy(data(202),lut,bytes);
+        } else if(buffers.size()>202) release(buffers[202]);
+        hasCube=lut!=nullptr;
         VkShaderModuleCreateInfo sc{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         sc.codeSize=binary.size()*sizeof(unsigned); sc.pCode=binary.data();
         VkShaderModule module{};
@@ -237,6 +296,7 @@ public:
     void reset(){
         for(auto& b:buffers) release(b);
         buffers.clear();
+        viewKey.clear(); hasCube=false;
     }
     VkDeviceSize used() const {
         VkDeviceSize total=0;
@@ -244,12 +304,12 @@ public:
         return total;
     }
     void allocate(unsigned id,VkDeviceSize bytes,int format=4,bool host=true){
-        if(!bytes||bytes>caps.limits.maxStorageBufferRange) throw GpuError("Vulkan storage range exceeded");
+        if(!bytes||bytes>caps.limits.maxStorageBufferRange) throw GpuCapacity("Vulkan storage range exceeded");
         if(id>=buffers.size()) buffers.resize(id+1);
         auto& b=buffers[id];
         if(b.size==bytes && (b.mapped||!host)){ b.format=format; return; }
-        if(!can_reserve(used()-b.size,bytes,RendererLimits::max_working_buffer_bytes))
-            throw GpuError("Vulkan working buffer budget exceeded");
+        if(!can_reserve(used()-b.size,bytes,limit))
+            throw GpuCapacity("Vulkan working buffer budget exceeded");
         if(b.size) flush();
         release(b);
         VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -258,13 +318,29 @@ public:
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(device,b.buffer,&req);
         VkPhysicalDeviceMemoryProperties mem;
-        vkGetPhysicalDeviceMemoryProperties(physical,&mem);
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        if(getHeaps){
+            VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+            properties.pNext=&budget;
+            getHeaps(physical,&properties);
+            mem=properties.memoryProperties;
+        } else vkGetPhysicalDeviceMemoryProperties(physical,&mem);
         constexpr auto flags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         // Prefer device memory for intermediates. Retry compatible host memory on OOM.
-        for(int tier=host?1:0;tier<=1;++tier)
+        // On discrete devices prefer a separate system heap under pressure.
+        // On UMA there may be only one compatible heap, so retry it last.
+        for(int tier=0;tier<3;++tier)
         for(uint32_t i=0;i<mem.memoryTypeCount;i++){
-            auto required=tier?flags:VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-            if(!(req.memoryTypeBits&(1u<<i))||(mem.memoryTypes[i].propertyFlags&required)!=required) continue;
+            const auto& type=mem.memoryTypes[i];
+            const auto heap=type.heapIndex;
+            if(!(req.memoryTypeBits&(1u<<i))) continue;
+            const bool local=(mem.memoryHeaps[heap].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)!=0;
+            const bool coherent=(type.propertyFlags&flags)==flags;
+            const bool preferred=local && (type.propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+                (!getHeaps || allow_local(budget.heapUsage[heap],budget.heapBudget[heap],req.size));
+            if(host && !coherent) continue;
+            const int order=host?int(local):preferred?0:(!local && coherent)?1:2;
+            if(tier!=order) continue;
             VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             ma.allocationSize=req.size; ma.memoryTypeIndex=i;
             VkDeviceMemory memory{};
@@ -275,9 +351,11 @@ public:
             check(vkBindBufferMemory(device,b.buffer,b.memory,0));
             if(host) check(vkMapMemory(device,b.memory,0,bytes,0,&b.mapped));
             b.size=bytes; b.format=format;
+            if(!host && !local) ++stats->spills;
+            stats->peak_bytes=std::max<std::uint64_t>(stats->peak_bytes,used());
             return;
         }
-        throw GpuError("No coherent Vulkan memory");
+        throw GpuCapacity("No compatible Vulkan heap available");
     }
     void* data(unsigned id){
         flush();
@@ -291,7 +369,7 @@ public:
         stats->storage_mask|=1u<<depth;
         ++stats->dispatches;
         auto set=sets[count];
-        unsigned ids[]={a,b,mask,target};
+        unsigned ids[]={a,(p.operation==11 && hasCube)?202u:b,mask,target};
         VkDescriptorBufferInfo bi[4]{};
         for(int i=0;i<4;i++){
             auto& buf=buffers.at(ids[i]?ids[i]:target);

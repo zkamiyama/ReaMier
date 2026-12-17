@@ -491,8 +491,7 @@ int native_project_dimension(ReaProject* project, const char* name, int fallback
 }
 bool set_video_size(ReaProject* project, int width, int height) {
     if (!project) project = EnumProjects(-1, nullptr, 0);
-    if (width <= 0 || height <= 0 || width > 4096 || height > 4096 ||
-        static_cast<std::int64_t>(width) * height > 4096 * 2304) return false;
+    if (!canvas_fits(width,height,worker && worker->configuration().backend!=RenderBackend::cpu)) return false;
     int width_size = 0, height_size = 0;
     const int width_offset = projectconfig_var_getoffs("projvidw", &width_size);
     const int height_offset = projectconfig_var_getoffs("projvidh", &height_size);
@@ -1492,7 +1491,9 @@ const char* get_render_diagnostics() {
                   {"vk_vendor", diagnostic.vk_vendor}, {"vk_renderer", diagnostic.vk_renderer},
                   {"vk_version", diagnostic.vk_version}, {"fallback_reason", diagnostic.fallback_reason},
                   {"gpu_frames", diagnostic.gpu_frames}, {"cpu_frames", diagnostic.cpu_frames},
-                  {"ahead_hits",diagnostic.ahead_hits},{"sample_hits",diagnostic.sample_hits},{"gpu_views",diagnostic.gpu_views},{"gpu_tiles",diagnostic.gpu_tiles},{"gpu_submissions",diagnostic.gpu_submissions},
+                  {"ahead_hits",diagnostic.ahead_hits},{"sample_hits",diagnostic.sample_hits},{"gpu_node_hits",diagnostic.gpu_node_hits},{"gpu_uploads",diagnostic.gpu_uploads},{"gpu_peak_bytes",diagnostic.gpu_peak_bytes},
+                  {"gpu_spills",diagnostic.gpu_spills},{"gpu_retries",diagnostic.gpu_retries},
+                  {"gpu_views",diagnostic.gpu_views},{"gpu_tiles",diagnostic.gpu_tiles},{"gpu_submissions",diagnostic.gpu_submissions},
                   {"gpu_dispatches",diagnostic.gpu_dispatches},{"gpu_storage_mask",diagnostic.gpu_storage_mask},
                   {"software_only",configured.software_only},{"gpu_attempts", diagnostic.gpu_attempts}}.dump();
     return output.c_str();
@@ -1929,7 +1930,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 const int width = std::stoi(text.substr(0, comma), &width_end);
                 const int height = std::stoi(text.substr(comma + 1), &height_end);
                 if (width_end != comma || height_end != text.size() - comma - 1 || !set_video_size(project, width, height))
-                    throw std::runtime_error("Supported dimensions are at most 4096 on either side and 4096 x 2304 pixels in total");
+                    throw std::runtime_error("Canvas exceeds the selected renderer limit (CPU 4096 x 2304, Vulkan up to 8192 x 4608 pixels)");
             }
         } else if (action->command == Command::render_backend) {
             char value[32]{};

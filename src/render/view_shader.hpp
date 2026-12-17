@@ -6,6 +6,45 @@
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/SPIRV/GlslangToSpv.h>
 namespace reamier::detail {
+// The view kernel has no blend input. Reuse binding 1 for the OCIO RGB cube.
+// OCIO generates the sample coordinates, including its axis permutation.
+inline bool bind_cube(std::string& code,const std::string& name,unsigned edge,bool nearest) {
+    const auto declaration="uniform sampler3D "+name+";";
+    const auto pos=code.find(declaration);
+    if(pos==std::string::npos) return false;
+    code.erase(pos,declaration.size());
+    bool found=false;
+    for(const auto& prefix:{"texture(","texture3D("}){
+        const auto pattern=std::string(prefix)+name+",";
+        for(auto at=code.find(pattern);at!=std::string::npos;at=code.find(pattern)){
+            code.replace(at,pattern.size(),"reamierCube(");
+            found=true;
+        }
+    }
+    if(!found) return false;
+    code="const int cubeSize="+std::to_string(edge)+";\n"+R"glsl(
+vec3 cubeValue(ivec3 p) {
+    p=clamp(p,ivec3(0),ivec3(cubeSize-1));
+    int k=3*(p.x+cubeSize*(p.y+cubeSize*p.z));
+    return uintBitsToFloat(uvec3(other[k],other[k+1],other[k+2]));
+}
+vec4 reamierCube(vec3 uv) {
+    vec3 p=clamp(uv,0.,1.)*float(cubeSize)-0.5;
+)glsl"+(nearest?R"glsl(
+    return vec4(cubeValue(ivec3(floor(p+.5))),1.);
+)glsl":R"glsl(
+    ivec3 lo=ivec3(floor(p));
+    vec3 t=fract(p);
+    vec3 rgb=vec3(0.);
+    for(int z=0;z<2;z++) for(int y=0;y<2;y++) for(int x=0;x<2;x++){
+        ivec3 d=ivec3(x,y,z);
+        vec3 w=mix(vec3(1.)-t,t,vec3(d));
+        rgb+=cubeValue(lo+d)*(w.x*w.y*w.z);
+    }
+    return vec4(rgb,1.);
+)glsl")+"}\n"+code;
+    return true;
+}
 inline std::vector<unsigned> compile_view(const char* function) {
     static const bool initialized=glslang::InitializeProcess();
     if(!initialized) return {};

@@ -130,3 +130,16 @@ def main : IO Unit := do
     let c := f.testBit 2
     let d := f.testBit 3
     IO.println s!"ahead {f} {bit (permitAhead a b c d)} {bit (hitAhead a b c d)}"
+  for w in [0,1,4096,4097,8192,8193] do
+    for h in [1,2304,2305,4608,4609] do
+      for b in [:2] do
+        IO.println s!"canvas {w} {h} {b} {bit (canvasFits w h (b == 1))} {retryRows h (b == 1)}"
+  for f in [:16] do
+    IO.println s!"reusenode {f} {bit (reuseNode (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"
+  for b in [:18] do
+    for u in [:19] do
+      IO.println s!"localheap {u} {b} {bit (allowLocal u b 2)}"
+  for a in [:2] do
+    for b in [:3] do
+      for e in [0,1,2,33,128,129] do
+        IO.println s!"lut {a} {b} {e} {bit (lutSupported a b e)}"

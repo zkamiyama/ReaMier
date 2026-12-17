@@ -40,6 +40,8 @@ struct DecodedFrame {
     int width = 0, height = 0;
     std::vector<std::uint8_t> rgba;
     std::vector<float> linear_premultiplied;
+    // Identity of an immutable, validated decoded sample. Never keyed by time alone.
+    std::shared_ptr<const int> sample_token;
 };
 
 enum class RenderBackend { automatic, cpu, gpu };
@@ -51,6 +53,7 @@ struct RendererOptions {
     bool allow_software_vulkan = false;
     bool software_only = false;
     int tile_rows = 0; // Zero selects a bounded automatic strip height.
+    std::uint64_t buffer_limit=1024ULL*1024*1024;
 };
 
 struct RendererDiagnostics {
@@ -63,7 +66,7 @@ struct RendererDiagnostics {
     std::string vk_vendor, vk_renderer, vk_version;
     std::string fallback_reason;
     std::uint64_t ahead_hits=0;
-    std::uint64_t sample_hits=0;
+    std::uint64_t sample_hits=0, gpu_uploads=0, gpu_node_hits=0, gpu_peak_bytes=0, gpu_spills=0, gpu_retries=0;
     std::uint64_t gpu_dispatches=0, gpu_submissions=0, gpu_storage_mask=0, gpu_tiles=0, gpu_views=0;
     std::uint64_t gpu_frames = 0, cpu_frames = 0, gpu_attempts = 0;
     std::uint64_t direct_presentations = 0;

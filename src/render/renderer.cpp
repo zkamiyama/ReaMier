@@ -675,6 +675,7 @@ public:
         const auto byte_count = checked_source_bytes(width, height);
         DecodedFrame result{width, height, {}};
         result.rgba.assign(pixels, pixels + byte_count); // Owned before frame close.
+        result.sample_token=std::make_shared<const int>(0);
         stored->sample=result;
         stored->last_index=frame_index;
         stored->last_mapped=mapped;
@@ -977,7 +978,10 @@ public:
 
     Frame render(const Scene& scene, Time time) {
         std::lock_guard<std::mutex> guard(mlt_mutex);
-        const auto canvas_pixels = checked_canvas_pixels(scene.width, scene.height);
+        const bool use_gpu=options.backend!=RenderBackend::cpu && !gpu_disabled;
+        if(!canvas_fits(scene.width,scene.height,use_gpu))
+            throw RenderError(RenderErrorCode::invalid_scene,"Unsupported render size");
+        const auto canvas_pixels=std::size_t(scene.width)*scene.height;
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
         OutputRequest request{*this,scene,time,canvas_pixels,{},{}};
@@ -1021,7 +1025,7 @@ public:
                 if (!gpu) {
                     ++diagnostic.gpu_attempts;
                     gpu = std::make_unique<detail::GpuCompositor>(
-                        options.backend == RenderBackend::gpu && options.allow_software_vulkan,options.software_only,options.tile_rows);
+                        options.backend == RenderBackend::gpu && options.allow_software_vulkan,options.software_only,options.tile_rows,options.buffer_limit);
                     const auto& info = gpu->info();
                     diagnostic.vk_vendor = info.vendor; diagnostic.vk_renderer = info.renderer;
                     diagnostic.vk_version = info.version; diagnostic.software_vulkan = info.software;
@@ -1059,6 +1063,11 @@ public:
                     return decode_clip(scene,clip,at);
                 },bridge,sink);
                 diagnostic.hardware_accelerated = gpu->info().hardware;
+                diagnostic.gpu_node_hits=gpu->info().node_hits;
+                diagnostic.gpu_uploads=gpu->info().uploads;
+                diagnostic.gpu_peak_bytes=gpu->info().peak_bytes;
+                diagnostic.gpu_spills=gpu->info().spills;
+                diagnostic.gpu_retries=gpu->info().retries;
                 diagnostic.gpu_views=gpu->info().views;
                 diagnostic.gpu_tiles=gpu->info().tiles;
                 diagnostic.gpu_dispatches=gpu->info().dispatches;
@@ -1076,6 +1085,7 @@ public:
 #endif
         }
         if (sink) return {};
+        checked_canvas_pixels(scene.width,scene.height);
         // CPU fallback always resolves and renders this same immutable scene
         // at this same exact time. A previous frame is never substituted.
         int visits = 0;

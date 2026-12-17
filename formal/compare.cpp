@@ -223,6 +223,14 @@ int main() {
             std::cin>>a>>v; ok=shader_view(a&1,a&2,a&4,a&8)==v;
         } else if (op=="ahead") {
             std::cin>>a>>b>>v; ok=permit_ahead(a&1,a&2,a&4,a&8)==b && hit_ahead(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="canvas") {
+            std::cin>>a>>b>>c>>v>>d; ok=canvas_fits(a,b,c)==v && retry_rows(b,c)==d;
+        } else if (op=="reusenode") {
+            std::cin>>a>>v; ok=reuse_node(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="localheap") {
+            std::cin>>a>>b>>v; ok=allow_local(a,b,2)==v;
+        } else if (op=="lut") {
+            std::cin>>a>>b>>c>>v; ok=lut_supported(a,b,c)==v;
         } else if (op=="stripe") {
             std::cin>>a>>b>>c>>v; ok=stripe_rows(a,b,c)==v;
         } else if (op=="device") {
@@ -243,5 +251,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=4271;
+    return errors || cases!=4725;
 }

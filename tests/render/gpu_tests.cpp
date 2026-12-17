@@ -198,6 +198,16 @@ int main(int argc, char** argv) {
             nested.tracks.back().clips.front().source_id="sequence";
             nested.tracks.front().clips.back().mapping.source_origin=Time(1,25);
             uniform(compare(cpu,*gpu,nested,0,"nested media seek"),{0,255,0,255},"local time decode");
+            auto shared=nested;
+            auto instance=shared.tracks.front().clips.back();
+            instance.id=instance.take_id=instance.participant_id="instance2";
+            VideoTrack top; top.id="second"; top.clips={instance};
+            shared.tracks.push_back(top);
+            compare(cpu,*gpu,shared,0,"same time instance reuse");
+            if(initial.gpu_frames) require(gpu->diagnostics().gpu_node_hits==1,"pure instance was re-evaluated");
+            shared.tracks.back().clips.front().mapping.source_origin=Time(0);
+            compare(cpu,*gpu,shared,0,"distinct remapped instance");
+            if(initial.gpu_frames) require(!gpu->diagnostics().gpu_node_hits,"remap reused wrong sample");
             if (initial.gpu_frames) require(gpu->diagnostics().cpu_frames==0,"nested layers bypassed GPU");
         }
         value.tracks.clear(); uniform(compare(cpu, *gpu, value, Time(0), "empty scene"), {0, 0, 0, 0}, "transparent gap");
@@ -348,10 +358,23 @@ int main(int argc, char** argv) {
             auto stripes=tiled.render(patterned,0);
             require(tiled.diagnostics().gpu_tiles==4 && tiled.diagnostics().software_vulkan,"software tile path not used");
             require(tiled.diagnostics().sample_hits==3,"repeat source samples decoded separately");
+            require(tiled.diagnostics().gpu_uploads==1,"tile repeated the same host upload");
             for(std::size_t i=0;i<ref.rgba.size();i++) require(std::abs(int(ref.rgba[i])-int(stripes.rgba.at(i)))<=1,"tile seam");
             patterned.tracks.front().clips.front().effects={effect("reamier.transform",{{"translate_y",3}})};
             tiled.render(patterned,0);
             require(tiled.diagnostics().gpu_tiles==1,"unsafe transform tiled");
+            auto wide=scene(root); wide.width=8192; wide.height=9;
+            auto& solidLayer=wide.tracks.front().clips.front();
+            solidLayer.kind=LayerKind::solid; solidLayer.rgb=0x336699;
+            uniform(tiled.render(wide,0),{51,102,153,255},"wide strip output");
+            require(tiled.diagnostics().gpu_tiles==2,"wide frame not split");
+            RendererOptions low=tileOptions; low.tile_rows=0; low.buffer_limit=6500;
+            Renderer bounded(low);
+            patterned.tracks.front().clips.front().effects.clear();
+            const auto reduced=bounded.render(patterned,0);
+            const auto memory=bounded.diagnostics();
+            require(memory.gpu_retries>0 && memory.gpu_peak_bytes<=6500 && memory.gpu_frames==1,"budget retry failed");
+            require(reduced.rgba==stripes.rgba,"budget retry changed output");
         }
 #ifdef REAMIER_OCIO_GPU
         if(initial.gpu_frames) {
@@ -380,6 +403,32 @@ colorspaces:
 )";
             compare(cpu,*gpu,view,0,"OCIO GPU view");
             require(gpu->diagnostics().gpu_views==1,"OCIO silently used CPU");
+            view.ocio_config=(root/"cube.ocio").string();
+            std::ofstream(root/"view.cube") << "LUT_3D_SIZE 2\n0 0 0\n0 1 0\n1 0 0\n1 1 0\n0 0 1\n0 1 1\n1 0 1\n1 1 1\n";
+            std::ofstream(view.ocio_config) << R"(ocio_profile_version: 2
+search_path: .
+roles:
+  default: ACEScg
+  scene_linear: ACEScg
+displays:
+  sRGB:
+    - !<View> {name: Test, colorspace: output}
+colorspaces:
+  - !<ColorSpace>
+    name: ACEScg
+    bitdepth: 32f
+    isdata: false
+  - !<ColorSpace>
+    name: output
+    bitdepth: 32f
+    isdata: false
+    from_scene_reference: !<FileTransform> {src: view.cube, interpolation: linear}
+)";
+            view.tracks.front().clips.front().source_id="pattern";
+            compare(cpu,*gpu,view,0,"OCIO trilinear 3D LUT");
+            require(gpu->diagnostics().gpu_views==1,"LUT ran on CPU");
+            compare(cpu,*gpu,view,0,"cached OCIO pipeline");
+            require(gpu->diagnostics().gpu_views==1,"LUT cache missed GPU path");
         }
 #endif
         const auto completed = gpu->diagnostics();

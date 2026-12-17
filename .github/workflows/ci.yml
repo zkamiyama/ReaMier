@@ -111,7 +111,8 @@ jobs:
           $sdk = (Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
           "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
       - name: Cache dependency source archives and MSVC binaries
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: deps
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ runner.temp }}/reamier-deps/binary-cache
@@ -122,9 +123,17 @@ jobs:
       - name: Build pinned MLT and FFmpeg with MSVC
         shell: pwsh
         run: ./tools/build_mlt_windows.ps1 -BuildRoot "$env:RUNNER_TEMP/reamier-deps" -Jobs 4
+      - name: Save compiled dependency cache
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ${{ runner.temp }}/reamier-deps/binary-cache
+            ${{ runner.temp }}/reamier-deps/vcpkg/downloads
+          key: ${{ steps.deps.outputs.cache-primary-key }}
       - name: Configure
         shell: pwsh
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON  "-DCMAKE_PREFIX_PATH=$env:REAMIER_COLOR_PREFIX" -DREAMIER_REQUIRE_OCIO_GPU=ON "-DMLT_ROOT=$env:MLT_ROOT" "-DMLT_DEPENDENCY_INCLUDE_DIR=$env:MLT_DEPENDENCY_INCLUDE_DIR"
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON "-DCMAKE_TOOLCHAIN_FILE=$env:RUNNER_TEMP/reamier-deps/vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_MANIFEST_MODE=OFF "-DVCPKG_INSTALLED_DIR=$env:RUNNER_TEMP/reamier-deps/color-installed" -DVCPKG_TARGET_TRIPLET=reamier-static "-DVCPKG_OVERLAY_TRIPLETS=$env:GITHUB_WORKSPACE/cmake/mlt-runtime/triplets" "-DCMAKE_PREFIX_PATH=$env:REAMIER_COLOR_PREFIX" -DREAMIER_REQUIRE_OCIO_GPU=ON "-DMLT_ROOT=$env:MLT_ROOT" "-DMLT_DEPENDENCY_INCLUDE_DIR=$env:MLT_DEPENDENCY_INCLUDE_DIR"
       - name: Build
         run: cmake --build build --parallel 4
       - name: Test

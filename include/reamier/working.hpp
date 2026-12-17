@@ -169,3 +169,26 @@ constexpr bool hit_ahead(bool eligible,bool snapshot,bool time,bool settings) {
     return eligible && snapshot && time && settings;
 }
 }
+namespace reamier {
+constexpr int retry_rows(int rows,bool local) {return local?rows/2:0;}
+constexpr bool canvas_fits(int width,int height,bool gpu) {
+    const int edge=gpu?8192:4096;
+    return width>0 && height>0 && width<=edge && height<=edge &&
+        width*height<=(gpu?8192*4608:4096*2304);
+}
+}
+namespace reamier {
+constexpr bool reuse_node(bool pure,bool source,bool time,bool region) {
+    return pure && source && time && region;
+}
+}
+namespace reamier {
+constexpr bool allow_local(std::uint64_t usage,std::uint64_t budget,std::uint64_t bytes) {
+    return can_reserve(usage,bytes,budget-budget/8);
+}
+}
+namespace reamier {
+constexpr bool lut_supported(unsigned textures,unsigned cubes,unsigned edge) {
+    return !textures && cubes==1 && edge>=2 && edge<=128;
+}
+}

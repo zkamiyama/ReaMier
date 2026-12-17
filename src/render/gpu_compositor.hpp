@@ -9,7 +9,9 @@ namespace reamier::detail {
 
 struct GpuError : std::runtime_error { using std::runtime_error::runtime_error; };
 
+struct GpuCapacity : GpuError { using GpuError::GpuError; };
 struct GpuInfo {
+    std::uint64_t uploads=0, node_hits=0, peak_bytes=0, spills=0, retries=0;
     std::uint64_t dispatches=0, submissions=0, storage_mask=0, tiles=0, views=0;
     bool shared = false, available = false, hardware = false, software = false;
     std::string vendor, renderer, version, error;
@@ -29,7 +31,7 @@ void inject_gpu_failure_for_testing(int passes_before_failure);
 
 class GpuCompositor {
 public:
-    explicit GpuCompositor(bool allow_software,bool force=false,int rows=0);
+    explicit GpuCompositor(bool allow_software,bool force=false,int rows=0,std::uint64_t limit=RendererLimits::max_working_buffer_bytes);
     ~GpuCompositor();
     GpuCompositor(const GpuCompositor&) = delete;
     GpuCompositor& operator=(const GpuCompositor&) = delete;

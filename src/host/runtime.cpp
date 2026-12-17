@@ -118,7 +118,7 @@ void RenderWorker::reset_renderer() {
 void RenderWorker::configure(RendererOptions options) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (options_.backend == options.backend && options_.allow_software_vulkan == options.allow_software_vulkan &&
-        options_.software_only==options.software_only && options_.tile_rows==options.tile_rows) return;
+        options_.software_only==options.software_only && options_.tile_rows==options.tile_rows && options_.buffer_limit==options.buffer_limit) return;
     options_ = options;
     ++configuration_generation_;
 }
