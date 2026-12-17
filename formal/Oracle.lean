@@ -93,3 +93,7 @@ def main : IO Unit := do
     for d in [:5] do
       for s in [:5] do
         IO.println s!"working {r} {d} {s} {workingValue r d * 10 + workingValue (5-r) s}"
+  for src in [1,2,3,4] do
+    for dst in [1,2,3,4] do
+      for mode in [:4] do
+        IO.println s!"view {src} {dst} {mode} {bit (needsView src dst mode)}"

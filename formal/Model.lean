@@ -391,3 +391,11 @@ theorem working_explicit (r s v : Nat) (h : v ≠ 0) :
     workingValue r v = v ∧ workingValue s v = v := by simp [workingValue,h]
 theorem working_reject (o d s : Nat × Nat) : updateWorking o d s false = o := rfl
 end ReaMier
+
+namespace ReaMier
+def needsView (src dst mode : Nat) : Bool :=
+  mode == 2 || (mode == 0 && src == 4 && (dst == 1 || dst == 3))
+theorem bypass_view (a b : Nat) : needsView a b 3 = false := by simp [needsView]
+theorem scene_view : needsView 4 1 0 = true := rfl
+theorem same_scene : needsView 4 4 0 = false := rfl
+end ReaMier

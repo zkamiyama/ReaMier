@@ -208,12 +208,15 @@ int main() {
             std::cin>>a>>b>>c>>v;
             auto w=resolve_working({int(a),int(5-a)},{int(b),int(c)});
             ok=w.depth*10+w.space==v;
+        } else if (op=="view") {
+            std::cin>>a>>b>>c>>v;
+            ok=needs_view(a,b,c)==v;
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2762;
+    return errors || cases!=2826;
 }
 

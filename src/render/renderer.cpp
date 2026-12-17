@@ -19,6 +19,9 @@ extern "C" {
 #include <framework/mlt_profile.h>
 }
 
+#ifdef REAMIER_OCIO
+#include <OpenColorIO/OpenColorIO.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -67,6 +70,43 @@ struct Surface {
     std::vector<Pixel> pixels;
     Surface(int w, int h) : width(w), height(h), pixels(checked_canvas_pixels(w, h)) {}
 };
+
+void transfer(Surface& surface,const Scene& scene,int src,Working dst,Boundary mode=automatic_view) {
+    const bool view=needs_view(src,dst.space,mode);
+    if (view && dst.space!=1 && dst.space!=3)
+        throw std::invalid_argument("Display transform requires an SDR destination");
+#ifdef REAMIER_OCIO
+
+    OCIO_NAMESPACE::ConstCPUProcessorRcPtr processor;
+    if (view) {
+        if (scene.ocio_config.empty() || scene.ocio_display.empty() || scene.ocio_view.empty())
+            throw std::invalid_argument("Select an OCIO config, sRGB display and view in Root");
+        auto config=OCIO_NAMESPACE::Config::CreateFromFile(scene.ocio_config.c_str());
+        processor=config->getProcessor("ACEScg",scene.ocio_display.c_str(),scene.ocio_view.c_str(),
+                                       OCIO_NAMESPACE::TRANSFORM_DIR_FORWARD)->getDefaultCPUProcessor();
+    }
+#else
+    (void)scene;
+    if (view) throw std::invalid_argument("Display transform requires an OpenColorIO build");
+#endif
+    for (auto& p:surface.pixels) {
+        if (p.a<=0) { p={}; continue; }
+        float rgb[]{p.r/p.a,p.g/p.a,p.b/p.a};
+        if (mode!=bypass_color) {
+            convert_rgb(rgb,src,view ? 4 : dst.space);
+#ifdef REAMIER_OCIO
+            if (view) {
+                processor->applyRGB(rgb);
+                convert_rgb(rgb,1,dst.space);
+            }
+#endif
+        }
+        p.a=sample_depth(p.a,dst.depth);
+        p.r=sample_depth(rgb[0],dst.depth)*p.a;
+        p.g=sample_depth(rgb[1],dst.depth)*p.a;
+        p.b=sample_depth(rgb[2],dst.depth)*p.a;
+    }
+}
 
 std::size_t checked_source_bytes(int width, int height) {
     if (width <= 0 || height <= 0 || width > RendererLimits::max_source_dimension
@@ -383,6 +423,11 @@ public:
         auto& entry=filters.front();
         auto filter=entry.filter.get();
         auto props=MLT_FILTER_PROPERTIES(filter);
+        if (name=="placebo.render") {
+            mlt_properties_set(props,"preset","high_quality");
+            mlt_properties_set_int(props,"deband",1);
+            mlt_properties_set(props,"dithering","blue");
+        }
         if (name=="brightness") {
             mlt_properties_set_double(props,"level",gain);
             mlt_properties_set_double(props,"alpha",alpha);
@@ -405,13 +450,18 @@ public:
                 check_parameters(effect, {"value"});
                 const auto value=parameter(effect,"value",1,0,1);
 #if LIBMLT_VERSION_MINOR >= 42
-                if (value!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,1,value,adjustment);
+                if (!scene.working.empty()) opacity(surface,value);
+                else if (value!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,1,value,adjustment);
 #else
                 opacity(surface,value);
 #endif
             } else if (effect.service == "reamier.brightness") {
                 check_parameters(effect, {"gain"});
                 const auto gain = static_cast<float>(parameter(effect, "gain", 1, 0, 4));
+                if (!scene.working.empty()) {
+                    for (auto& p:surface.pixels) { p.r*=gain; p.g*=gain; p.b*=gain; }
+                    continue;
+                }
 #if LIBMLT_VERSION_MINOR >= 42
                 if (gain!=1) native<uint16_t>(surface,scene,time,effect,"brightness",mlt_image_rgba64,gain,1,adjustment);
 #else
@@ -645,6 +695,7 @@ public:
         const auto image = decode_clip(scene, clip, time);
         if (!image) return Surface(scene.width, scene.height);
         auto surface = fit_image(*image, scene.width, scene.height, clip.fit);
+        if (!scene.working.empty()) transfer(surface,scene,1,scene.profile(clip.owner));
         apply_effects(scene,time,surface, evaluated(scene,clip.effects,time));
         opacity(surface, clip_opacity_at(clip, time));
         return surface;
@@ -696,11 +747,15 @@ public:
                 auto generate = [&]() {
                     if (clip.kind == LayerKind::composition) {
                         auto offset = video_source_time(scene, clip, time);
-                        return group(scene,clip.composition_start + offset,clip.source_id,"",depth+1,visits);
+                        auto child=group(scene,clip.composition_start + offset,clip.source_id,"",depth+1,visits);
+                        if (!scene.working.empty())
+                            transfer(child,scene,scene.profile(clip.source_id).space,scene.profile(owner),clip.boundary);
+                        return child;
                     }
                     Surface fill(scene.width,scene.height);
                     Pixel color{float(clip.rgb >> 16 & 255)/255,float(clip.rgb >> 8 & 255)/255,float(clip.rgb & 255)/255,1};
                     std::fill(fill.pixels.begin(),fill.pixels.end(),color);
+                    if (!scene.working.empty()) transfer(fill,scene,1,scene.profile(owner));
                     return fill;
                 };
                 auto surface = generate();
@@ -729,19 +784,21 @@ public:
                     apply_effects(scene,time,incoming,inherited(scene,*layer.incoming,time));
                     const float progress = static_cast<float>(layer.dissolve->progress(time));
 #if LIBMLT_VERSION_MINOR >= 42
-                    dissolve(foreground,incoming,scene,time,progress);
-#else
+                    if (scene.working.empty()) dissolve(foreground,incoming,scene,time,progress);
+                    else
+#endif
                     detail::transition(foreground,incoming,progress,[](Surface& a,Surface& b,float amount) {
                         for (std::size_t i=0; i<a.pixels.size(); ++i)
                             a.pixels[i]=mix(a.pixels[i],b.pixels[i],amount);
                     });
-#endif
                 }
                 if (!local) local.emplace(std::move(foreground));
                 else composite(*local,foreground);
             };
             node.finish=flush;
         });
+        if (folder.empty() && !scene.working.empty())
+            transfer(output,scene,scene.profile(owner).space,scene.profile(owner));
         return output;
     }
 
@@ -813,7 +870,7 @@ public:
                             (!clip.owner.empty() || clip.range.contains(time)) && ofx(clip.effects);
                     });
             });
-        if (options.backend != RenderBackend::cpu && !gpu_disabled && !cpu_only) {
+        if (scene.working.empty() && !scene.placebo_finish && options.backend != RenderBackend::cpu && !gpu_disabled && !cpu_only) {
 #if defined(REAMIER_BUILD_GPU)
             try {
                 if (!gpu) {
@@ -846,6 +903,14 @@ public:
         int visits = 0;
         graphs.begin_frame(scene);
         auto output = group(scene,time,"","",0,visits);
+        if (!scene.working.empty()) transfer(output,scene,scene.profile("").space,{1,1});
+        if (scene.placebo_finish) {
+            if (options.backend==RenderBackend::cpu)
+                throw std::invalid_argument("Disable the placebo finish or enable GPU rendering");
+            Effect finish;
+            finish.id="output:placebo";
+            native<uint8_t>(output,scene,time,finish,"placebo.render",mlt_image_rgba);
+        }
         Frame result{scene.width, scene.height, std::vector<std::uint8_t>(canvas_pixels * 4)};
         const auto quantize = [](float value) {
             return static_cast<std::uint8_t>(std::floor(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f));

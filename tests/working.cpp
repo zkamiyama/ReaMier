@@ -1,8 +1,14 @@
 #include "reamier/working.hpp"
+#include "reamier/model.hpp"
 #include <cassert>
 #include <cmath>
 using namespace reamier;
 int main(){
+    Scene scene;
+    scene.working[""]={1,1};
+    scene.working["cg"]={4,4};
+    scene.viewed_source="cg";
+    assert(scene.profile("").depth==4 && scene.profile("sibling").depth==1);
     Working w{3,4};
     assert(!parse_working("8,bad",w) && w.depth==3 && w.space==4);
     assert(!parse_working("inherit,inherit",w,true));
@@ -14,4 +20,11 @@ int main(){
     assert(sample_depth(1.00048828125f,3)==1);
     assert(std::abs(linear_srgb(0.5f)-0.21404114f)<1e-6f);
     assert(std::abs(encoded_srgb(linear_srgb(.63f))-.63f)<1e-6f);
+    assert(needs_view(4,1,0) && !needs_view(4,4,0) && !needs_view(4,1,3));
+    float rgb[]={.25f,.1f,0.f};
+    convert_rgb(rgb,1,2);
+    assert(std::abs(rgb[0]-.050876f)<1e-5f);
+    convert_rgb(rgb,2,4);
+    convert_rgb(rgb,4,1);
+    assert(std::abs(rgb[0]-.25f)<1e-5f && std::abs(rgb[1]-.1f)<1e-5f);
 }

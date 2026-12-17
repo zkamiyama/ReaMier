@@ -644,6 +644,24 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         if (GetProjExtState(project, "ReaMier", "native_background", setting, sizeof(setting)) > 0)
             prepared->native_background = std::strcmp(setting, "0") != 0;
         auto* settings_root = project_root(project);
+        auto setting_text=[&](const std::string& key) {
+            char value[4096]{};
+            if (settings_root) GetProjExtState(settings_root,"ReaMier",key.c_str(),value,sizeof(value));
+            return std::string(value);
+        };
+        auto& scene_data=prepared->scene;
+        scene_data.ocio_config=setting_text("ocio_config");
+        scene_data.ocio_display=setting_text("ocio_display");
+        scene_data.ocio_view=setting_text("ocio_view");
+        scene_data.placebo_finish=setting_text("placebo_finish")=="1";
+        auto load_profile=[&](const std::string& id) {
+            const auto raw=setting_text("working."+id);
+            if (raw.empty()) return;
+            Working w;
+            if (!parse_working(raw,w,id.empty())) throw std::runtime_error("Invalid working profile");
+            scene_data.working[id]=w;
+        };
+        load_profile("");
         const bool allow_auto = !settings_root ||
             GetProjExtState(settings_root,"ReaMier","auto_dissolve",setting,sizeof(setting))<=0 ||
             std::strcmp(setting,"0")!=0;
@@ -657,6 +675,8 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         if (editor!=editing.end()) {
             if (!project_root(project)) throw std::runtime_error("Root is closed");
             scopes=referenced_scopes(project,editor->second);
+            load_profile(editor->second.source);
+            scene_data.viewed_source=editor->second.source;
         }
         const int local_tracks=CountTracks(project);
         const int shared_tracks=scopes.empty() ? 0 : CountTracks(editor->second.root);
@@ -730,7 +750,18 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                 clip.owner = item_text(item,owner_key);
                 const auto layer = take_text(take,layer_key);
                 if (!layer.empty()) {
-                    try { read_layer(clip,read_json(layer)); }
+                    try {
+                        read_layer(clip,read_json(layer));
+                        if (clip.kind==LayerKind::composition) {
+                            load_profile(clip.source_id);
+                            auto mode=item_text(item,"P_EXT:ReaMier.boundary");
+                            if (!mode.empty()) {
+                                if (mode.size()!=1 || mode[0]<'0' || mode[0]>'3')
+                                    throw std::runtime_error("Invalid instance color transform");
+                                clip.boundary=static_cast<Boundary>(mode[0]-'0');
+                            }
+                        }
+                    }
                     catch (const std::exception& error) {
                         clip.kind = LayerKind::controller;
                         clip.source_id = "invalid:" + clip.id;
@@ -1525,9 +1556,14 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
+enum class Command { root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
+    {"REAMIER_PROJECT_PROFILE","ReaMier: Set Root working precision and color space",Command::root_profile},
+    {"REAMIER_COMP_PROFILE","ReaMier: Set selected composition working precision and color space",Command::comp_profile},
+    {"REAMIER_INSTANCE_COLOR","ReaMier: Set selected instance color transform",Command::boundary_mode},
+    {"REAMIER_OCIO","ReaMier: Configure Root OCIO display transform",Command::ocio_settings},
+    {"REAMIER_PLACEBO","ReaMier: Toggle MLT placebo.render SDR finish",Command::placebo_finish},
     {"REAMIER_TOGGLE_AUTO_DISSOLVE", "ReaMier: Toggle automatic dissolves in Root", Command::dissolve_mode},
     {"REAMIER_SET_PARENT_RAW", "ReaMier: Set parent without compensation (track order)", Command::set_raw},
     {"REAMIER_CLEAR_PARENT_RAW", "ReaMier: Clear parent without compensation", Command::clear_raw},
@@ -1642,6 +1678,62 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                     set_take_text(GetActiveTake(item),key,selected ? services[selected-1] : "");
                 break;
             }
+        } else if (op==Command::boundary_mode) {
+            const auto items=video_selection(project);
+            if (items.empty()) throw std::runtime_error("Select composition instances");
+            for (auto* item:items)
+                if (read_json(take_text(GetActiveTake(item),layer_key)).value("kind","")!="composition")
+                    throw std::runtime_error("Select composition instances only");
+            char mode[16]="0";
+            if (GetUserInputs("Instance color transform",1,"0 Auto / 1 Color / 2 View / 3 Bypass",mode,sizeof(mode))) {
+                if (std::strlen(mode)!=1 || mode[0]<'0' || mode[0]>'3') throw std::runtime_error("Invalid transform");
+                for (auto* item:items) set_item_text(item,"P_EXT:ReaMier.boundary",mode);
+            }
+        } else if (op==Command::root_profile || op==Command::comp_profile ||
+                   op==Command::ocio_settings || op==Command::placebo_finish) {
+            if (project_root(project)!=project) throw std::runtime_error("Edit these settings in Root");
+            auto edit_field=[&](const std::string& key,const char* title,const char* label,std::string initial) {
+                char buf[4096]{};
+                if (GetProjExtState(project,"ReaMier",key.c_str(),buf,sizeof(buf))<=0)
+                    std::strncpy(buf,initial.c_str(),sizeof(buf)-1);
+                if (!GetUserInputs(title,1,label,buf,sizeof(buf))) throw std::runtime_error("Configuration cancelled");
+                return std::string(buf);
+            };
+            if (op==Command::placebo_finish) {
+                char old[8]{};
+                GetProjExtState(project,"ReaMier","placebo_finish",old,sizeof(old));
+                SetProjExtState(project,"ReaMier","placebo_finish",old[0]=='1' ? "0" : "1");
+            } else if (op==Command::ocio_settings) {
+                auto path=edit_field("ocio_config","OCIO","Config file","");
+                auto display=edit_field("ocio_display","OCIO","sRGB display","sRGB");
+                auto view=edit_field("ocio_view","OCIO","View","");
+                SetProjExtState(project,"ReaMier","ocio_config",path.c_str());
+                SetProjExtState(project,"ReaMier","ocio_display",display.c_str());
+                SetProjExtState(project,"ReaMier","ocio_view",view.c_str());
+            } else {
+                const bool root=op==Command::root_profile;
+                std::string key="working.";
+                if (!root) {
+                    const auto items=video_selection(project);
+                    if (items.size()!=1) throw std::runtime_error("Select one composition in Root");
+                    Clip selected;
+                    read_layer(selected,read_json(take_text(GetActiveTake(items.front()),layer_key)));
+                    if (selected.kind!=LayerKind::composition) throw std::runtime_error("Select a composition");
+                    key+=selected.source_id;
+                }
+                char value[128]{};
+                if (GetProjExtState(project,"ReaMier",key.c_str(),value,sizeof(value))<=0)
+                    std::strncpy(value,root ? "8,srgb" : "inherit,inherit",sizeof(value)-1);
+                if (GetUserInputs(root ? "Root working profile" : "Shared composition (inherit allowed)",2,
+                    "8 / 16 / 16f / 32f,srgb / linear / rec709 / acescg",value,sizeof(value))) {
+                    Working parsed;
+                    if (!parse_working(value,parsed,root)) throw std::runtime_error("Invalid precision or color space");
+                    SetProjExtState(project,"ReaMier",key.c_str(),parsed.depth || parsed.space ? value : "");
+                }
+            }
+            MarkProjectDirty(project);
+            for (const auto& editor:editing)
+                if (editor.second.root==project) observed_changes.erase(editor.first);
         } else if (op == Command::dissolve_mode) {
             if (project_root(project)!=project) throw std::runtime_error("Change transition settings in Root");
             char old[16]{};

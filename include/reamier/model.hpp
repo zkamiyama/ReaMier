@@ -151,6 +151,7 @@ struct Clip {
     std::map<double,Affine> parent_keys{};
     bool mask_transform = false;
     bool bypass = false;
+    Boundary boundary = automatic_view;
     bool reverse_composition = false;
     Time composition_start{}, composition_length{};
 };
@@ -188,10 +189,13 @@ struct Scene {
     std::vector<MediaAsset> media;
     std::vector<VideoTrack> tracks; // Front to back, matching Arrange order.
     ParameterEvaluator animation{};
+    std::string viewed_source{};
+    bool placebo_finish = false;
+    std::string ocio_config{}, ocio_display{}, ocio_view{};
     std::map<std::string,Working> working{}; // Empty key holds project defaults.
     Working profile(const std::string& id) const {
         auto root=working.find("");
-        auto local=working.find(id);
+        auto local=working.find(id.empty() ? viewed_source : id);
         return resolve_working(root==working.end() ? Working{1,1} : root->second,
                                local==working.end() ? Working{} : local->second);
     }

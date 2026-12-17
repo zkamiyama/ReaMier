@@ -41,3 +41,34 @@ inline float encoded_srgb(float x) {
     return x<=.0031308f ? x*12.92f : 1.055f*std::pow(x,1.f/2.4f)-.055f;
 }
 }
+
+namespace reamier {
+enum Boundary { automatic_view, color_only, display_view, bypass_color };
+inline bool needs_view(int src,int dst,int mode) {
+    return mode==display_view || (mode==automatic_view && src==4 && (dst==1 || dst==3));
+}
+// Straight RGB. AP1 D60 <-> linear sRGB D65 including chromatic adaptation.
+inline void convert_rgb(float* v,int src,int dst) {
+    if (src==dst) return;
+    for (int i=0;i<3;++i) {
+        float x=v[i];
+        if (src==1) v[i]=linear_srgb(x);
+        if (src==3) v[i]=x<.081f ? x/4.5f : std::pow((x+.099f)/1.099f,1.f/.45f);
+    }
+    const float r=v[0],g=v[1],b=v[2];
+    if (src==4) {
+        v[0]=1.70505154f*r-.62179068f*g-.08325840f*b;
+        v[1]=-.13025714f*r+1.14080269f*g-.01054853f*b;
+        v[2]=-.02400328f*r-.12896898f*g+1.15297175f*b;
+    } else if (dst==4) {
+        v[0]=.61309740f*r+.33952315f*g+.04737945f*b;
+        v[1]=.07019372f*r+.91635388f*g+.01345240f*b;
+        v[2]=.02061559f*r+.10956977f*g+.86981463f*b;
+    }
+    for (int i=0;i<3;++i) {
+        float x=v[i];
+        if (dst==1) v[i]=encoded_srgb(x);
+        if (dst==3) v[i]=x<.018f ? 4.5f*x : 1.099f*std::pow(x,.45f)-.099f;
+    }
+}
+}
