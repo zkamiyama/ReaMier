@@ -169,3 +169,5 @@ def main : IO Unit := do
       IO.println s!"bank {f} {a} {bit (nextBank (f.testBit 0))} {bit (waitResource (f.testBit 0) (f.testBit 1) (f.testBit 2))} {trimBytes 5 a 3}"
   for f in [:16] do
     IO.println s!"paired {f} {bit (pairFrames (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"
+  for f in [:16] do
+    IO.println s!"ofxsample {f} {bit (ofxSample (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"

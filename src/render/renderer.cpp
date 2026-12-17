@@ -32,6 +32,8 @@ extern "C" {
 #include <algorithm>
 #include <cstring>
 #include <cmath>
+#include <cstring>
+#include "mlt_openfx_requests.h"
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -420,9 +422,50 @@ public:
         left.read(a,&b,amount);
     }
 #endif
+    struct TemporalInput {
+        Impl* self;
+        const Scene* scene;
+        const Clip* clip;
+        std::map<int,std::vector<uint8_t>> samples;
+        bool failed=false;
+        static uint8_t* fetch(void* opaque,double t,const double*,int w,int h,
+                              const char* components,const char* depth,size_t* size) noexcept {
+            auto& ctx=*static_cast<TemporalInput*>(opaque);
+            try {
+                if (std::isfinite(t) && t>=0 && t<=2147483647 && t==std::floor(t)
+                    && !std::strcmp(components,"OfxImageComponentRGBA")
+                    && !std::strcmp(depth,"OfxBitDepthByte")
+                    && w==ctx.scene->width && h==ctx.scene->height) {
+                    const int index=static_cast<int>(t);
+                    auto it=ctx.samples.find(index);
+                    if (it==ctx.samples.end()) {
+                        const auto at=Time(index)/ctx.scene->frame_rate;
+                        const auto bytes=std::uint64_t(w)*h*4;
+                        if (!ofx_sample(ctx.clip!=nullptr,ctx.clip && ctx.clip->range.contains(at),
+                                        (at*ctx.scene->frame_rate)==Time(index),
+                                        bytes<=ctx.self->options.buffer_limit/(ctx.samples.size()+1)))
+                            throw std::runtime_error("unsupported OFX sample");
+                        auto decoded=ctx.self->decode_clip(*ctx.scene,*ctx.clip,at);
+                        if (!decoded) throw std::runtime_error("missing OFX input");
+                        auto src=fit_image(*decoded,w,h,ctx.clip->fit);
+                        if (!ctx.scene->working.empty())
+                            transfer(src,*ctx.scene,1,ctx.scene->profile(ctx.clip->owner));
+                        Image<uint8_t> image(src,*ctx.scene,at,mlt_image_rgba,nullptr);
+                        it=ctx.samples.emplace(index,std::move(image.data)).first;
+                    }
+                    *size=it->second.size();
+                    return it->second.data();
+                }
+            } catch (...) {
+                // Never unwind through the C host.
+            }
+            ctx.failed=true;
+            return nullptr;
+        }
+    };
     template<class Channel>
     void native(Surface& surface,const Scene& scene,Time time,const Effect& fx,
-                const std::string& name,mlt_image_format format,double gain=1,double alpha=1,bool adjustment=false) {
+                const std::string& name,mlt_image_format format,double gain=1,double alpha=1,bool adjustment=false,const Clip* input=nullptr) {
         auto it=std::find_if(filters.begin(),filters.end(),[&](const Native& f){
             return f.id==fx.id && f.service==name && f.profile->width==scene.width &&
                 f.profile->height==scene.height && f.profile->frame_rate_num==scene.frame_rate.numerator() &&
@@ -448,20 +491,27 @@ public:
         // An fx_cut supplies the filter stack only. Bind the lower composite
         // as its image, preserving the scene's independently evaluated mask.
         auto cut=adjustment ? entry.fx_cut() : nullptr;
+        TemporalInput temporal{this,&scene,input,{}};
+        mltofx_request request{options.tile_rows,&temporal,TemporalInput::fetch};
         Image<Channel> image(surface,scene,time,format,MLT_FILTER_SERVICE(filter),cut);
+        if (name.rfind("openfx.",0)==0)
+            mlt_properties_set_data(MLT_FRAME_PROPERTIES(image.frame),"mlt.openfx.request.v1",&request,0,nullptr,nullptr);
         if (name=="placebo.render") mlt_properties_set_int(MLT_FRAME_PROPERTIES(image.frame),"reamier.depth",1);
         if (mlt_filter_process(entry.convert.get(),image.frame)!=image.frame ||
             (!cut && mlt_filter_process(filter,image.frame)!=image.frame))
             throw RenderError(RenderErrorCode::unsupported_effect,"Cannot attach "+name);
         image.read(surface);
+        if (temporal.failed)
+            throw RenderError(RenderErrorCode::unsupported_effect,"Cannot resolve OpenFX source time");
     }
-    void apply_effects(const Scene& scene,Time time,Surface& surface, const std::vector<Effect>& effects, [[maybe_unused]] bool adjustment=false,Working profile={}) {
+    void apply_effects(const Scene& scene,Time time,Surface& surface, const std::vector<Effect>& effects, [[maybe_unused]] bool adjustment=false,Working profile={},const Clip* input=nullptr) {
         for (const auto& effect : effects) {
             if (!effect.enabled) continue;
             if (effect.service.rfind("openfx.",0)==0) {
                 if (gpu_route(!scene.working.empty(),false,false,true,profile.depth>1)==incompatible_fx)
                     throw RenderError(RenderErrorCode::unsupported_effect,"OpenFX requires an explicit 8-bit composition");
-                native<uint8_t>(surface,scene,time,effect,effect.service,mlt_image_rgba);
+                native<uint8_t>(surface,scene,time,effect,effect.service,mlt_image_rgba,1,1,false,
+                                &effect==&effects.front() ? input : nullptr);
             } else if (effect.service == "reamier.opacity") {
                 check_parameters(effect, {"value"});
                 const auto value=parameter(effect,"value",1,0,1);
@@ -787,7 +837,7 @@ public:
         if (!image) return Surface(scene.width, scene.height);
         auto surface = fit_image(*image, scene.width, scene.height, clip.fit);
         if (!scene.working.empty()) transfer(surface,scene,1,scene.profile(clip.owner));
-        apply_effects(scene,time,surface, evaluated(scene,clip.effects,time),false,scene.profile(clip.owner));
+        apply_effects(scene,time,surface, evaluated(scene,clip.effects,time),false,scene.profile(clip.owner),&clip);
         opacity(surface, clip_opacity_at(clip, time));
         return surface;
     }

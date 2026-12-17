@@ -243,6 +243,8 @@ int main() {
             std::cin>>a>>b>>c>>d>>v; ok=next_bank(a&1)==c && wait_resource(a&1,a&2,a&4)==d && trim_bytes(5,b,3)==v;
         } else if (op=="paired") {
             std::cin>>a>>v; ok=pair_frames(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="ofxsample") {
+            std::cin>>a>>v; ok=ofx_sample(a&1,a&2,a&4,a&8)==v;
         } else if (op=="join") {
             std::cin>>a>>v; ok=take_prediction(a&1,a&2,a&4,a&8,a&16)==v;
         } else if (op=="hostwait") {
@@ -269,5 +271,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=5173;
+    return errors || cases!=5189;
 }

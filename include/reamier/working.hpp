@@ -235,3 +235,8 @@ constexpr bool pair_frames(bool eligible,bool independent,bool whole,bool budget
     return eligible && independent && whole && budget;
 }
 }
+namespace reamier {
+constexpr bool ofx_sample(bool first,bool inside,bool exact,bool budget) {
+    return first && inside && exact && budget;
+}
+}

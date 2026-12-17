@@ -266,13 +266,22 @@ void effect_tests(Renderer& renderer, const std::filesystem::path& root) {
     auto scene = scene_for(root);
     auto red = clip("red", "red");
 #ifdef REAMIER_TEST_OPENFX
-    const auto catalog=renderer.openfx_filters();
+    RendererOptions opt;
+    opt.tile_rows=5;
+    Renderer tiled("",opt);
+    const auto catalog=tiled.openfx_filters();
     const std::string service="openfx.org.reamier.Green";
     require(std::find(catalog.begin(),catalog.end(),service)!=catalog.end(),"discover fixture OFX bundle");
     red.effects={effect("fixture",service,{})};
     scene.tracks[0].clips={red};
-    solid(renderer.render(scene,0),{0,255,0,255},"OpenFX renders green over red");
-    solid(renderer.render(scene,0),{0,255,0,255},"cached OpenFX renders green over red");
+    solid(tiled.render(scene,0),{0,255,0,255},"OpenFX renders green over red");
+    solid(tiled.render(scene,0),{0,255,0,255},"cached OpenFX renders green over red");
+    auto seq=clip("previous","sequence",0,Time(6,25));
+    seq.effects=red.effects;
+    scene.tracks[0].clips={seq};
+    solid(tiled.render_frame(scene,2),{0,255,0,255},"OFX previous green on blue");
+    solid(tiled.render_frame(scene,1),{255,0,0,255},"OFX previous red after backward seek");
+    solid(tiled.render_frame(scene,0),{0,255,0,255},"OFX resets temporal request at beginning");
 #endif
     red.effects = {effect("brightness", "reamier.brightness", {{"gain", 0.5}}),
                    effect("opacity", "reamier.opacity", {{"value", 0.5}})};

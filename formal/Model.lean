@@ -621,4 +621,8 @@ theorem pair_independent (e i w b : Bool) (ok : pairFrames e i w b = true) :
   simpa [pairFrames,and_assoc] using ok
 theorem no_pair_under_pressure (a b c : Bool) : pairFrames a b c false = false := by
   simp [pairFrames]
+def ofxSample (first inside exact budget : Bool) := first && inside && exact && budget
+theorem ofx_sample_sound (a b c d : Bool) (ok : ofxSample a b c d = true) :
+    a = true ∧ b = true ∧ c = true ∧ d = true := by
+  simpa [ofxSample,and_assoc] using ok
 end ReaMier

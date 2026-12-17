@@ -36,6 +36,9 @@ jobs:
           git clone https://github.com/zkamiyama/mlt.git "$RUNNER_TEMP/mlt"
           cd "$RUNNER_TEMP/mlt"
           git checkout --detach "$(cat "$GITHUB_WORKSPACE/mlt/fork.sha")"
+          cmp src/modules/openfx/mlt_openfx_requests.h "$GITHUB_WORKSPACE/src/render/mlt_openfx_requests.h"
+          cc -std=c11 -Wall -Werror src/modules/openfx/test_requests.c -lm -o "$RUNNER_TEMP/ofx-test"
+          "$RUNNER_TEMP/ofx-test"
           options=()
           while read -r mod; do
             case "$mod" in MOD_CORE|MOD_AVFORMAT|MOD_PLACEBO|MOD_XML) continue;; esac
