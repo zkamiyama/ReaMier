@@ -431,3 +431,11 @@ def directPreview (requested gpu ready : Bool) := requested && gpu && ready
 theorem no_unready_preview (r g : Bool) : directPreview r g false = false := by simp [directPreview]
 theorem no_cpu_preview_handle (r ok : Bool) : directPreview r false ok = false := by simp [directPreview]
 end ReaMier
+
+namespace ReaMier
+def safeDispatch (a b mask dst : Nat) : Bool :=
+  dst != 0 && dst != a && dst != b && dst != mask
+theorem no_feedback (a b mask : Nat) : safeDispatch a b mask a = false := by simp [safeDispatch]
+theorem no_mask_alias (a b mask : Nat) : safeDispatch a b mask mask = false := by simp [safeDispatch]
+theorem no_null_output (a b mask : Nat) : safeDispatch a b mask 0 = false := by simp [safeDispatch]
+end ReaMier

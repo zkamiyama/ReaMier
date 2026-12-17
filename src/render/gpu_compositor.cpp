@@ -50,7 +50,7 @@ public:
     }
     void pass(int operation,unsigned a,unsigned b,unsigned target,float amount=1){
         unsigned mask=operation==7?mask_slot:0;
-        if(!target||target==a||target==b||target==mask) throw GpuError("Vulkan buffer feedback");
+        if(!safe_dispatch(a,b,mask,target)) throw GpuError("Vulkan buffer feedback");
         p.operation=operation;
         p.amount=amount;
         vk.dispatch(a,b,mask,target);

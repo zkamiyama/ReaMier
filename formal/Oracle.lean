@@ -103,3 +103,8 @@ def main : IO Unit := do
     IO.println s!"route {f} {gpuRoute (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3) (f.testBit 4)}"
   for f in [:8] do
     IO.println s!"present {f} {bit (directPreview (f.testBit 0) (f.testBit 1) (f.testBit 2))}"
+  for a in [:5] do
+    for b in [:5] do
+      for mask in [:5] do
+        for dst in [:5] do
+          IO.println s!"dispatch {a} {b} {mask} {dst} {bit (safeDispatch a b mask dst)}"

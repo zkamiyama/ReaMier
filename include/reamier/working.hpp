@@ -132,5 +132,6 @@ inline Route gpu_route(bool managed,bool exr,bool finish,bool byte_fx,bool high)
 }
 
 namespace reamier {
+inline bool safe_dispatch(unsigned a,unsigned b,unsigned mask,unsigned dst) { return dst && dst!=a && dst!=b && dst!=mask; }
 inline bool direct_preview(bool requested,bool gpu,bool ready) { return requested && gpu && ready; }
 }
