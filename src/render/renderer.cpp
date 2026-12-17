@@ -3,6 +3,7 @@
 
 #include "reamier/renderer.hpp"
 #include "render_parameters.hpp"
+#include "demand.hpp"
 #include "mlt_scene.hpp"
 #if defined(REAMIER_BUILD_GPU)
 #include "gpu_compositor.hpp"
@@ -422,13 +423,16 @@ public:
         left.read(a,&b,amount);
     }
 #endif
+    detail::DemandGraph<Surface> demand;
+    std::size_t active_filters=0;
     struct TemporalInput {
         Impl* self;
         const Scene* scene;
         const Clip* clip;
+        const Effect* consumer;
         std::map<int,std::vector<uint8_t>> samples;
         bool failed=false;
-        static uint8_t* fetch(void* opaque,double t,const double*,int w,int h,
+        static uint8_t* fetch(void* opaque,double t,const double* roi,int w,int h,
                               const char* components,const char* depth,size_t* size) noexcept {
             auto& ctx=*static_cast<TemporalInput*>(opaque);
             try {
@@ -445,12 +449,18 @@ public:
                                         (at*ctx.scene->frame_rate)==Time(index),
                                         bytes<=ctx.self->options.buffer_limit/(ctx.samples.size()+1)))
                             throw std::runtime_error("unsupported OFX sample");
-                        auto decoded=ctx.self->decode_clip(*ctx.scene,*ctx.clip,at);
-                        if (!decoded) throw std::runtime_error("missing OFX input");
-                        auto src=fit_image(*decoded,w,h,ctx.clip->fit);
-                        if (!ctx.scene->working.empty())
-                            transfer(src,*ctx.scene,1,ctx.scene->profile(ctx.clip->owner));
-                        Image<uint8_t> image(src,*ctx.scene,at,mlt_image_rgba,nullptr);
+                        auto stages=evaluated(*ctx.scene,ctx.clip->effects,at);
+                        auto edge=std::find_if(stages.begin(),stages.end(),[&](const Effect& e){return e.id==ctx.consumer->id;});
+                        if(edge==stages.end()) throw std::runtime_error("Missing temporal edge");
+                        detail::Region request{0,0,w,h};
+                        if(roi) {
+                            auto bound=[](double x,int m){return std::clamp(x,0.,double(m));};
+                            detail::Region r{int(bound(std::floor(roi[0]),w)),h-int(bound(std::ceil(roi[3]),h)),
+                                             int(bound(std::ceil(roi[2]),w)),h-int(bound(std::floor(roi[1]),h))};
+                            if(request.contains(r)) request=r;
+                        }
+                        auto src=ctx.self->pull(*ctx.scene,*ctx.clip,at,std::size_t(edge-stages.begin()),request);
+                        Image<uint8_t> image(*src,*ctx.scene,at,mlt_image_rgba,nullptr);
                         it=ctx.samples.emplace(index,std::move(image.data)).first;
                     }
                     *size=it->second.size();
@@ -466,6 +476,12 @@ public:
     template<class Channel>
     void native(Surface& surface,const Scene& scene,Time time,const Effect& fx,
                 const std::string& name,mlt_image_format format,double gain=1,double alpha=1,bool adjustment=false,const Clip* input=nullptr) {
+        // Nested OFX fetches must never evict a suspended filter.
+        struct Pin {
+            Impl& owner;
+            explicit Pin(Impl& value):owner(value){++owner.active_filters;}
+            ~Pin(){if(!--owner.active_filters) while(owner.filters.size()>64) owner.filters.pop_back();}
+        } pin(*this);
         auto it=std::find_if(filters.begin(),filters.end(),[&](const Native& f){
             return f.id==fx.id && f.service==name && f.profile->width==scene.width &&
                 f.profile->height==scene.height && f.profile->frame_rate_num==scene.frame_rate.numerator() &&
@@ -473,7 +489,7 @@ public:
         });
         if (it==filters.end()) {
             filters.emplace_front(scene,fx,name);
-            if (filters.size()>64) filters.pop_back();
+
         } else filters.splice(filters.begin(),filters,it);
         auto& entry=filters.front();
         auto filter=entry.filter.get();
@@ -491,7 +507,7 @@ public:
         // An fx_cut supplies the filter stack only. Bind the lower composite
         // as its image, preserving the scene's independently evaluated mask.
         auto cut=adjustment ? entry.fx_cut() : nullptr;
-        TemporalInput temporal{this,&scene,input,{}};
+        TemporalInput temporal{this,&scene,input,&fx,{}};
         mltofx_request request{options.tile_rows,&temporal,TemporalInput::fetch};
         Image<Channel> image(surface,scene,time,format,MLT_FILTER_SERVICE(filter),cut);
         if (name.rfind("openfx.",0)==0)
@@ -504,14 +520,45 @@ public:
         if (temporal.failed)
             throw RenderError(RenderErrorCode::unsupported_effect,"Cannot resolve OpenFX source time");
     }
+    void feedback(Surface& now,const Scene& scene,Time time,const Effect& fx,const Clip* input) {
+        if(!input) throw std::runtime_error("Feedback requires a clip");
+        check_parameters(fx,{"decay"});
+        auto stages=evaluated(scene,input->effects,time);
+        auto pos=std::find_if(stages.begin(),stages.end(),[&](const auto& e){return e.id==fx.id;});
+        if(pos==stages.end()) throw std::runtime_error("Missing feedback stage");
+        auto prefix=std::size_t(pos-stages.begin());
+        auto n=((time-input->range.start)*scene.frame_rate).floor();
+        if(n<=0) return;
+        // Preserve the subframe phase while replaying from the first sample.
+        auto step=frame_time(1,scene.frame_rate);
+        auto start=time-frame_time(n,scene.frame_rate);
+        if(!demand_edge(start<time,false,true)) throw std::runtime_error("Invalid feedback time");
+        const detail::Region full{0,0,scene.width,scene.height};
+        Surface state=*pull(scene,*input,start,prefix,full);
+        for(std::int64_t j=1;j<=n;++j) {
+            auto t=start+step*Time(j);
+            auto sample=j==n?std::shared_ptr<const Surface>{}:pull(scene,*input,t,prefix,full);
+            const auto& pixels=sample?sample->pixels:now.pixels;
+            const auto stage=evaluated(scene,input->effects,t).at(prefix);
+            float keep=static_cast<float>(parameter(stage,"decay",.5,0,1));
+            for(std::size_t k=0;k<pixels.size();++k){
+                auto& a=state.pixels[k]; auto b=pixels[k];
+                a={a.r*keep+b.r*(1-keep),a.g*keep+b.g*(1-keep),
+                   a.b*keep+b.b*(1-keep),a.a*keep+b.a*(1-keep)};
+            }
+        }
+        now=std::move(state);
+    }
     void apply_effects(const Scene& scene,Time time,Surface& surface, const std::vector<Effect>& effects, [[maybe_unused]] bool adjustment=false,Working profile={},const Clip* input=nullptr) {
         for (const auto& effect : effects) {
             if (!effect.enabled) continue;
-            if (effect.service.rfind("openfx.",0)==0) {
+            if(effect.service=="reamier.feedback") {
+                feedback(surface,scene,time,effect,input);
+            } else if (effect.service.rfind("openfx.",0)==0) {
                 if (gpu_route(!scene.working.empty(),false,false,true,profile.depth>1)==incompatible_fx)
                     throw RenderError(RenderErrorCode::unsupported_effect,"OpenFX requires an explicit 8-bit composition");
                 native<uint8_t>(surface,scene,time,effect,effect.service,mlt_image_rgba,1,1,false,
-                                &effect==&effects.front() ? input : nullptr);
+                                input);
             } else if (effect.service == "reamier.opacity") {
                 check_parameters(effect, {"value"});
                 const auto value=parameter(effect,"value",1,0,1);
@@ -820,8 +867,7 @@ public:
         }
         // Untagged RGB EXR is assumed premultiplied and in the composition's linear primaries.
         transfer(surface,scene,profile.space==4 ? 4 : 2,profile);
-        apply_effects(scene,time,surface,evaluated(scene,clip.effects,time),false,scene.profile(clip.owner));
-        opacity(surface,clip_opacity_at(clip,time));
+
         return surface;
 #else
         (void)scene; (void)clip; (void)asset; (void)time;
@@ -837,8 +883,7 @@ public:
         if (!image) return Surface(scene.width, scene.height);
         auto surface = fit_image(*image, scene.width, scene.height, clip.fit);
         if (!scene.working.empty()) transfer(surface,scene,1,scene.profile(clip.owner));
-        apply_effects(scene,time,surface, evaluated(scene,clip.effects,time),false,scene.profile(clip.owner),&clip);
-        opacity(surface, clip_opacity_at(clip, time));
+
         return surface;
     }
 
@@ -880,6 +925,55 @@ public:
             }
         }
     };
+
+    std::shared_ptr<const Surface> pull(const Scene& scene,const Clip& clip,Time at,
+                                        std::size_t count,detail::Region roi) {
+        auto profile=scene.profile(clip.owner);
+        auto bytes=std::size_t(scene.width)*scene.height*sizeof(Pixel);
+        // OFX V1 supplies full addressable scanlines, including for tiled outputs.
+        return demand.pull({clip.id,count,at,scene.width,scene.height,profile.depth,profile.space},
+            roi,{0,0,scene.width,scene.height},bytes,std::min<std::size_t>(options.buffer_limit/4,128ULL<<20),[&]{
+                auto stages=evaluated(scene,clip.effects,at);
+                if(!demand_edge(false,count<stages.size(),false)) throw std::runtime_error("Invalid upstream stage");
+                stages.resize(count);
+                FrameCache cache;
+                int visits=0;
+                return compute_prefix(scene,clip,at,stages,0,visits,cache);
+            });
+    }
+    Surface compute_prefix(const Scene& scene,const Clip& clip,Time time,const std::vector<Effect>& stages,
+                           int depth,int& visits,FrameCache& cache) {
+                auto generate = [&]() {
+                    if(clip.kind==LayerKind::media) return clip_image(scene,clip,time);
+                    if (clip.kind == LayerKind::composition) {
+                        auto offset = video_source_time(scene, clip, time);
+                        if(scene.baked) {
+                            DecodedFrame cached;
+                            cached.rgba=scene.baked(clip,offset,cached.width,cached.height);
+                            if(!cached.rgba.empty()) {
+                                if(cached.width<=0 || cached.height<=0 || cached.rgba.size()!=std::size_t(cached.width)*cached.height*4)
+                                    throw RenderError(RenderErrorCode::decode_failed,"Invalid composition proxy");
+                                auto image=fit_image(cached,scene.width,scene.height,FitMode::stretch);
+                                if(!scene.working.empty())
+                                    transfer(image,scene,1,scene.profile(clip.owner),clip.boundary);
+                                return image;
+                            }
+                        }
+                        auto child=child_frame(scene,clip.composition_start + offset,clip,depth+1,visits,cache);
+                        if (!scene.working.empty())
+                            transfer(child,scene,scene.profile(clip.source_id).space,scene.profile(clip.owner),clip.boundary);
+                        return child;
+                    }
+                    Surface fill(scene.width,scene.height);
+                    Pixel color{float(clip.rgb >> 16 & 255)/255,float(clip.rgb >> 8 & 255)/255,float(clip.rgb & 255)/255,1};
+                    std::fill(fill.pixels.begin(),fill.pixels.end(),color);
+                    if (!scene.working.empty()) transfer(fill,scene,1,scene.profile(clip.owner));
+                    return fill;
+                };
+        auto surface=generate();
+        apply_effects(scene,time,surface,stages,false,scene.profile(clip.owner),&clip);
+        return surface;
+    }
 
     Surface child_frame(const Scene& scene,Time tick,const Clip& clip,int depth,int& visits,FrameCache& cache) {
         const auto profile=scene.profile(clip.source_id);
@@ -935,37 +1029,8 @@ public:
                 if (children) local=group(scene,time,owner,it->id,depth+1,visits,cache);
             };
             const auto image = [&](const Clip& clip) {
-                if (clip.kind == LayerKind::media) {
-                    return clip_image(scene,clip,time);
-                }
-                auto generate = [&]() {
-                    if (clip.kind == LayerKind::composition) {
-                        auto offset = video_source_time(scene, clip, time);
-                        if(scene.baked) {
-                            DecodedFrame cached;
-                            cached.rgba=scene.baked(clip,offset,cached.width,cached.height);
-                            if(!cached.rgba.empty()) {
-                                if(cached.width<=0 || cached.height<=0 || cached.rgba.size()!=std::size_t(cached.width)*cached.height*4)
-                                    throw RenderError(RenderErrorCode::decode_failed,"Invalid composition proxy");
-                                auto image=fit_image(cached,scene.width,scene.height,FitMode::stretch);
-                                if(!scene.working.empty())
-                                    transfer(image,scene,1,scene.profile(owner),clip.boundary);
-                                return image;
-                            }
-                        }
-                        auto child=child_frame(scene,clip.composition_start + offset,clip,depth+1,visits,cache);
-                        if (!scene.working.empty())
-                            transfer(child,scene,scene.profile(clip.source_id).space,scene.profile(owner),clip.boundary);
-                        return child;
-                    }
-                    Surface fill(scene.width,scene.height);
-                    Pixel color{float(clip.rgb >> 16 & 255)/255,float(clip.rgb >> 8 & 255)/255,float(clip.rgb & 255)/255,1};
-                    std::fill(fill.pixels.begin(),fill.pixels.end(),color);
-                    if (!scene.working.empty()) transfer(fill,scene,1,scene.profile(owner));
-                    return fill;
-                };
-                auto surface = generate();
-                apply_effects(scene,time,surface,evaluated(scene,clip.effects,time),false,scene.profile(clip.owner));
+                auto stages=evaluated(scene,clip.effects,time);
+                auto surface=compute_prefix(scene,clip,time,stages,depth,visits,cache);
                 opacity(surface,clip_opacity_at(clip,time));
                 return surface;
             };
@@ -1079,6 +1144,8 @@ public:
     }
 
     Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={},Time following={},Frame* next=nullptr) {
+        demand={};
+        struct Release { Impl& self; ~Release(){self.demand={};} } release{*this};
         const bool exr=std::any_of(scene.media.begin(),scene.media.end(),[](const auto& a){
             return direct_exr(true,a.state==MediaState::ready,a.is_still_image,!a.exr_path.empty());
         });
@@ -1099,14 +1166,16 @@ public:
                 // This caller holds the sole MLT lock while synchronously
                 // waiting for the Vulkan worker. decode_clip does not re-lock it;
                 // no other thread accesses the decoder cache until completion.
-                auto bridge=[&](std::vector<float>& data,Time at,const Effect* fx,int src,Working dst) {
+                auto bridge=[&](std::vector<float>& data,Time at,const Effect* fx,int src,Working dst,const Clip* input) {
                     Surface temp(scene.width,scene.height);
                     for (std::size_t i=0;i<temp.pixels.size();++i)
                         temp.pixels[i]={data[4*i],data[4*i+1],data[4*i+2],data[4*i+3]};
-                    if (fx) {
+                    if(fx && fx->service=="reamier.feedback") {
+                        feedback(temp,scene,at,*fx,input);
+                    } else if (fx) {
                         if (gpu_route(!scene.working.empty(),false,false,true,dst.depth>1)==incompatible_fx)
                             throw RenderError(RenderErrorCode::unsupported_effect,"OpenFX requires an explicit 8-bit composition");
-                        native<uint8_t>(temp,scene,at,*fx,fx->service,mlt_image_rgba);
+                        native<uint8_t>(temp,scene,at,*fx,fx->service,mlt_image_rgba,1,1,false,input);
                     } else transfer(temp,scene,src,dst,display_view);
                     for (std::size_t i=0;i<temp.pixels.size();++i) {
                         const auto& p=temp.pixels[i];

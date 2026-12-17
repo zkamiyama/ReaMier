@@ -20,7 +20,7 @@ struct GpuInfo {
 // The callback performs only serialized decoding, not any host API call.
 // nullptr means a transparent source-time gap. Source timing is resolved once
 // in Renderer, shared by both composition backends.
-using Bridge = std::function<void(std::vector<float>&,Time,const Effect*,int,Working)>;
+using Bridge = std::function<void(std::vector<float>&,Time,const Effect*,int,Working,const Clip*)>;
 using DecodeClip = std::function<std::shared_ptr<const DecodedFrame>(const Clip&, Time)>;
 
 #if defined(REAMIER_GPU_TEST_HOOKS)

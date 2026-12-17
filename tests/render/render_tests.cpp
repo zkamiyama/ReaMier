@@ -88,6 +88,15 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
     auto sequence = clip("sequence-clip", "sequence", 0, Time(6, 25));
     scene.tracks[0].clips = {sequence};
     solid(renderer.render_frame(scene, 0), {255, 0, 0, 255}, "first source frame");
+    {
+        auto history=scene;
+        history.tracks[0].clips[0].effects={effect("trail","reamier.feedback",{{"decay",.5}})};
+        solid(renderer.render_frame(history,2),{64,64,128,255},"feedback direct seek",1);
+        solid(renderer.render_frame(history,1),{128,128,0,255},"feedback reverse seek",1);
+        solid(renderer.render_frame(history,0),{255,0,0,255},"feedback seed");
+        solid(renderer.render_frame(history,2),{64,64,128,255},"feedback repeat",1);
+        renderer.render(scene,0);
+    }
     const auto builds=renderer.diagnostics().cpu_tractor_builds;
     solid(renderer.render(scene, Time(1, 50)), {255, 0, 0, 255}, "subframe preceding-frame hold");
     solid(renderer.render_frame(scene, 2), {0, 0, 255, 255}, "nonsequential seek");
@@ -282,6 +291,10 @@ void effect_tests(Renderer& renderer, const std::filesystem::path& root) {
     solid(tiled.render_frame(scene,2),{0,255,0,255},"OFX previous green on blue");
     solid(tiled.render_frame(scene,1),{255,0,0,255},"OFX previous red after backward seek");
     solid(tiled.render_frame(scene,0),{0,255,0,255},"OFX resets temporal request at beginning");
+    scene.tracks[0].clips[0].effects.insert(scene.tracks[0].clips[0].effects.begin(),effect("before","reamier.brightness",{{"gain",.5}}));
+    solid(tiled.render_frame(scene,1),{128,0,0,255},"previous frame includes upstream brightness",1);
+    scene.tracks[0].clips[0].effects.insert(scene.tracks[0].clips[0].effects.begin(),effect("previous2",service,{}));
+    solid(tiled.render_frame(scene,2),{128,0,0,255},"two temporal filters recurse across frames",1);
 #endif
     red.effects = {effect("brightness", "reamier.brightness", {{"gain", 0.5}}),
                    effect("opacity", "reamier.opacity", {{"value", 0.5}})};

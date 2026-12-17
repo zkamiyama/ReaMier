@@ -632,4 +632,15 @@ theorem bake_master (e v f a : Bool) (h : useBake false e v f a = true) :
   simpa [useBake,and_assoc] using h
 theorem bake_missing (p e f a : Bool) : useBake p e false f a = false := by
   simp [useBake]
+def demandEdge (earlier upstream sameNode : Bool) :=
+  upstream || (sameNode && earlier)
+theorem demand_progress (a b c : Bool) (h : demandEdge a b c = true) :
+    b = true ∨ (c = true ∧ a = true) := by
+  simpa [demandEdge] using h
+theorem demand_no_self : demandEdge false false true = false := by decide
+def coversDemand (a b x y : Nat) := decide (a ≤ x ∧ x < y ∧ y ≤ b)
+theorem demand_contains (a b x y : Nat) (h : coversDemand a b x y = true) :
+    a ≤ x ∧ y ≤ b := by
+  simp [coversDemand] at h
+  omega
 end ReaMier

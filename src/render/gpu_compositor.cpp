@@ -136,7 +136,7 @@ public:
 
     const Bridge* bridge=nullptr;
     const Scene* active=nullptr;
-    void bridge_pass(unsigned target,Time at,const Effect* fx,int src,Working dst) {
+    void bridge_pass(unsigned target,Time at,const Effect* fx,int src,Working dst,const Clip* input=nullptr) {
         if (!bridge || !*bridge) throw GpuError("No CPU bridge");
         if (!can_reserve(vk.used(),48ULL*width*height,RendererLimits::max_working_buffer_bytes))
             throw GpuError("CPU bridge exceeds working memory");
@@ -150,7 +150,7 @@ public:
             vk.dropInputs();
             uploaded={}; victim=0;
         }
-        (*bridge)(pixels,at,fx,src,dst);
+        (*bridge)(pixels,at,fx,src,dst,input);
         if(pixels.size()!=std::size_t(width)*height*4) throw GpuError("Invalid bridge output");
         std::memcpy(vk.data(200),pixels.data(),pixels.size()*sizeof(float));
         pass(1,200,0,target,1,dst.depth);
@@ -171,11 +171,11 @@ public:
         pass(8,target,0,scratch);
         std::swap(target,scratch);
     }
-    void effects(Time at,Working profile,unsigned& texture, unsigned& scratch, const std::vector<Effect>& values) {
+    void effects(Time at,Working profile,unsigned& texture, unsigned& scratch, const std::vector<Effect>& values,const Clip* input=nullptr) {
         for (const auto& effect : values) {
             if (!effect.enabled) continue;
-            if (effect.service.rfind("openfx.",0)==0) {
-                bridge_pass(texture,at,&effect,profile.space,profile);
+            if (effect.service=="reamier.feedback" || effect.service.rfind("openfx.",0)==0) {
+                bridge_pass(texture,at,&effect,profile.space,profile,input);
             } else if (effect.service == "reamier.opacity") {
                 check_parameters(effect, {"value"});
                 apply_opacity(texture, scratch, parameter(effect, "value", 1, 0, 1));
@@ -296,7 +296,7 @@ public:
                     convert(target,scratch,child ? scene.profile(c.source_id).space : input_space,work,
                             child ? c.boundary : automatic_view);
                 }
-                effects(time,work,target,scratch,evaluated(scene,c.effects,time));
+                effects(time,work,target,scratch,evaluated(scene,c.effects,time),&c);
                 apply_opacity(target,scratch,clip_opacity_at(c,time));
                 effects(time,work,target,scratch,inherited(scene,c,time));
             };

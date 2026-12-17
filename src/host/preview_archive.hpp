@@ -3,6 +3,7 @@
 #include "reamier/renderer.hpp"
 #include "reamier/working.hpp"
 #include <lz4.h>
+#include "cache_codec.hpp"
 #include <cstdio>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -26,6 +27,7 @@ class PreviewArchive {
         std::uint64_t offset=0;
         std::size_t length=0;
         std::vector<char> bytes;
+        bool zstd=false;
     };
     struct Close{ void operator()(FILE* f) const {std::fclose(f);} };
     std::unique_ptr<FILE,Close> file_;
@@ -57,6 +59,19 @@ class PreviewArchive {
 #endif
     }
     void spill(Block block){
+        if(!capacity_) return;
+        if(compress_){
+            Bytes raw(std::size_t(block.w)*block.h*4);
+            if(block.compressed){
+                if(LZ4_decompress_safe(block.bytes.data(),reinterpret_cast<char*>(raw.data()),
+                                       int(block.length),int(raw.size()))!=int(raw.size())) return;
+            } else std::copy(block.bytes.begin(),block.bytes.end(),raw.begin());
+            auto encoded=pack_cache(raw);
+            if(encoded.size()<block.length){
+                block.bytes.assign(encoded.begin(),encoded.end());
+                block.length=encoded.size(); block.compressed=block.zstd=true;
+            }
+        }
         if(block.length>capacity_) return;
         if(!file_) file_.reset(temporary());
         if(!file_) return;
@@ -117,7 +132,9 @@ public:
             }
             auto f=std::make_shared<Frame>();
             f->width=b.w; f->height=b.h; f->rgba.resize(n);
-            if(b.compressed){
+            if(b.zstd){
+                if(!unpack_cache(f->rgba,data,b.length)) return {};
+            } else if(b.compressed){
                 if(LZ4_decompress_safe(data,reinterpret_cast<char*>(f->rgba.data()),int(b.length),int(n))!=int(n)) return {};
             } else std::copy_n(data,n,f->rgba.begin());
             return f;

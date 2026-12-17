@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Unlicense
 #include <ofxImageEffect.h>
 #include <cstring>
+#include <map>
+#include <array>
 
 static OfxHost* host;
 static OfxPropertySuiteV1* props;
@@ -39,7 +41,8 @@ static OfxStatus entry(const char* action,const void* instance,OfxPropertySetHan
         double times[]={t-1,t};
         return props->propSetDoubleN(reply,"OfxImageClipPropFrameRange_Source",2,times);
     }
-    static double roi[4];
+    static thread_local std::map<const void*,std::array<double,4>> regions;
+    auto roi=regions[instance].data();
     if (!std::strcmp(action,kOfxImageEffectActionGetRegionsOfInterest)) {
         props->propGetDoubleN(in,kOfxImageEffectPropRegionOfInterest,4,roi);
         return props->propSetDoubleN(reply,"OfxImageClipPropRoI_Source",4,roi);

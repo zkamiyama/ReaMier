@@ -1,3 +1,4 @@
+#include "cache_codec.hpp"
 #include "comp_bake.hpp"
 #include <chrono>
 #include "preview_archive.hpp"
@@ -40,11 +41,16 @@ int main() {
         RenderWorker worker;
         {
             PreviewArchive cache;
+            Bytes bits(65536*2); for(std::size_t i=0;i<bits.size();++i) bits[i]=static_cast<std::uint8_t>((i/2)>>(8*(i%2)));
+            auto packed=pack_cache(bits,nullptr,8); Bytes unpacked(bits.size());
+            check(unpack_cache(unpacked,packed.data(),packed.size(),nullptr,8) && bits==unpacked,"FP16 shuffle roundtrip");
             Frame solid{64,64,std::vector<std::uint8_t>(16384,42)};
             cache.reset(1,512,0,true);
             cache.store(1.0,solid);
             check(cache.used()>0 && cache.used()<512,"LZ4 did not compress constant image");
             check(cache.load(1,1.0)->rgba==solid.rgba && !cache.load(2,1.0),"archive revision mismatch");
+            cache.reset(1,0,48,true); cache.store(7,solid);
+            auto disk=cache.load(1,7); check(disk && disk->rgba==solid.rgba,"Zstd disk cache");
             cache.reset(2,0,32768,false);
             cache.store(1,solid); cache.store(2,solid); cache.store(3,solid);
             check(!cache.load(2,1) && cache.load(2,3)->rgba==solid.rgba,"disk ring eviction failed");

@@ -173,3 +173,8 @@ def main : IO Unit := do
     IO.println s!"ofxsample {f} {bit (ofxSample (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"
   for f in [:32] do
     IO.println s!"bake {f} {bit (useBake (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3) (f.testBit 4))}"
+  for f in [:8] do
+    IO.println s!"edge {f} {bit (demandEdge (f.testBit 0) (f.testBit 1) (f.testBit 2))}"
+  for x in [:7] do
+    for y in [:7] do
+      IO.println s!"covers {x} {y} {bit (coversDemand 1 5 x y)}"

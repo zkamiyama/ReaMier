@@ -245,3 +245,11 @@ constexpr bool use_bake(bool preview,bool enabled,bool valid,bool full,bool allo
     return enabled && valid && (preview || (full && allow));
 }
 }
+namespace reamier {
+constexpr bool demand_edge(bool earlier,bool upstream,bool same) {
+    return upstream || (same && earlier);
+}
+constexpr bool covers_demand(int a,int b,int x,int y) {
+    return a<=x && x<y && y<=b;
+}
+}

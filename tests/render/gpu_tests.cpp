@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
             layer.rgb=0xff0000;
             layer.effects={effect("openfx.fixture",{}),effect("reamier.opacity",{{"value",.5}})};
             int bridges=0;
-            auto result=mixed.render(input,0,{},[&](std::vector<float>& pixels,Time,const Effect* fx,int,Working){
+            auto result=mixed.render(input,0,{},[&](std::vector<float>& pixels,Time,const Effect* fx,int,Working,const Clip*){
                 require(fx && fx->service=="openfx.fixture" && pixels.at(0)==1.f,"incorrect bridge input");
                 for (std::size_t i=0;i<pixels.size();i+=4) std::swap(pixels[i],pixels[i+1]);
                 ++bridges;

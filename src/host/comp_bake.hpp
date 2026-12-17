@@ -2,6 +2,7 @@
 #pragma once
 #include "runtime.hpp"
 #include <lz4.h>
+#include "cache_codec.hpp"
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
@@ -46,15 +47,24 @@ struct CompBake {
         if(width<=0 || height<=0 || f.width!=width || f.height!=height ||
            f.rgba.size()!=std::size_t(width)*height*4 || f.rgba.size()>LZ4_MAX_INPUT_SIZE)
             throw std::runtime_error("Invalid composition proxy frame");
-        int n=int(f.rgba.size());
-        std::vector<char> buffer(LZ4_compressBound(n));
-        int count=LZ4_compress_default(reinterpret_cast<const char*>(f.rgba.data()),buffer.data(),n,int(buffer.size()));
-        if(count<=0) throw std::runtime_error("Cannot compress composition proxy");
+        auto encoded=pack_cache(f.rgba);
         auto h=header(i);
+        h[0]=0x524d5002;
+        if(i%12 && f.rgba.size()<=32ULL*1024*1024){
+            auto base=load(i-i%12);
+            if(!base.empty()){
+                auto delta=pack_cache(f.rgba,&base);
+                if(delta.size()<encoded.size()-encoded.size()/8){
+                    encoded=std::move(delta); h[0]=0x524d5003;
+                }
+            }
+        }
+        if(encoded.size()>=f.rgba.size()){ encoded=f.rgba; h[0]=0x524d5004; }
+        if(encoded.size()>LZ4_MAX_INPUT_SIZE) throw std::runtime_error("Oversized proxy");
         h.back()=checksum(f.rgba);
         std::ofstream out(path(i),std::ios::binary);
         out.write(reinterpret_cast<const char*>(h.data()),sizeof h);
-        out.write(buffer.data(),count);
+        out.write(reinterpret_cast<const char*>(encoded.data()),std::streamsize(encoded.size()));
         out.close();
         if(!out) throw std::runtime_error("Cannot write composition proxy");
     }
@@ -63,6 +73,17 @@ struct CompBake {
                          && offset>=Time{} && offset<length,scale==1,master)) return {};
         auto i=(offset*fps).floor();
         if(!preview && frame_time(i,fps)!=offset) return {};
+        auto result=load(i);
+        if(result.empty()) return {};
+        for(std::size_t j=0;j<result.size();j+=4) {
+            int a=result[j+3];
+            if(a && a!=255) for(int k=0;k<3;++k)
+                result[j+k]=static_cast<std::uint8_t>(std::min(255,(result[j+k]*255+a/2)/a));
+        }
+        w=width; h=height;
+        return result;
+    }
+    Bytes load(std::int64_t i) const {
         auto bytes=std::int64_t(width)*height*4;
         if(width<=0 || height<=0 || bytes<=0 || bytes>LZ4_MAX_INPUT_SIZE) return {};
         std::ifstream in(path(i),std::ios::binary|std::ios::ate);
@@ -73,19 +94,28 @@ struct CompBake {
         in.seekg(0);
         in.read(reinterpret_cast<char*>(got.data()),sizeof got);
         auto expected=header(i);
+        if(got[0]<0x524d5001 || got[0]>0x524d5004) return {};
+        expected[0]=got[0];
         expected.back()=got.back();
         if(!in || got!=expected) return {};
         std::vector<char> buffer(static_cast<std::size_t>(count));
         if(!in.read(buffer.data(),count)) return {};
         std::vector<std::uint8_t> result(static_cast<std::size_t>(bytes));
-        if(LZ4_decompress_safe(buffer.data(),reinterpret_cast<char*>(result.data()),int(count),int(bytes))!=bytes
-           || checksum(result)!=got.back()) return {};
-        for(std::size_t j=0;j<result.size();j+=4) {
-            int a=result[j+3];
-            if(a && a!=255) for(int k=0;k<3;++k)
-                result[j+k]=static_cast<std::uint8_t>(std::min(255,(result[j+k]*255+a/2)/a));
+        if(got[0]==0x524d5001){
+            if(LZ4_decompress_safe(buffer.data(),reinterpret_cast<char*>(result.data()),int(count),int(bytes))!=bytes) return {};
+        } else if(got[0]==0x524d5004){
+            if(count!=bytes) return {};
+            std::copy(buffer.begin(),buffer.end(),result.begin());
+        } else {
+            Bytes base;
+            if(got[0]==0x524d5003){
+                if(i%12==0) return {};
+                base=load(i-i%12);
+                if(base.empty()) return {};
+            }
+            if(!unpack_cache(result,buffer.data(),buffer.size(),base.empty()?nullptr:&base)) return {};
         }
-        w=width; h=height;
+        if(checksum(result)!=got.back()) return {};
         return result;
     }
 };

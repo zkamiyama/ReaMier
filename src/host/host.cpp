@@ -904,6 +904,14 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                         filter.service=plugin;
                         clip.effects.push_back(std::move(filter));
                     }
+                    auto decay=take_text(take,"P_EXT:ReaMier.feedback");
+                    if(!decay.empty() && clip.kind!=LayerKind::adjustment && clip.kind!=LayerKind::controller){
+                        Effect fx;
+                        fx.id=clip.take_id+"|feedback";
+                        fx.service="reamier.feedback";
+                        fx.parameters["decay"]=read_json(decay).get<double>();
+                        clip.effects.push_back(std::move(fx));
+                    }
                     if (clip.kind == LayerKind::adjustment) {
                         const auto data = read_json(take_text(take,layer_key));
                         const auto mask = data.value("mask_fx",std::string{});
@@ -1680,9 +1688,10 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
+    {"REAMIER_FEEDBACK","ReaMier: Set feedback decay on selected Video items",Command::feedback},
     {"REAMIER_BAKE_COMP","ReaMier: Pre-render selected composition proxy (freeze until rebuilt)",Command::bake},
     {"REAMIER_TOGGLE_BAKE","ReaMier: Toggle selected composition proxy",Command::toggle_bake},
     {"REAMIER_PROJECT_PROFILE","ReaMier: Set Root working precision and color space",Command::root_profile},
@@ -1775,7 +1784,16 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (undo) { Undo_BeginBlock2(project); PreventUIRefresh(1); }
     try {
         const auto op = action->command;
-        if(op==Command::bake || op==Command::toggle_bake) bake_selected(project,op==Command::toggle_bake);
+        if(op==Command::feedback) {
+            auto items=video_selection(project);
+            if(items.empty()) throw std::runtime_error("Select a Video item");
+            char value[64]="0.5";
+            if(GetUserInputs("Feedback",1,"Decay 0 to 1 (0 removes)",value,sizeof(value))){
+                auto d=read_json(value).get<double>();
+                if(!std::isfinite(d) || d<0 || d>1) throw std::runtime_error("Decay must be 0 to 1");
+                for(auto* item:items) set_take_text(GetActiveTake(item),"P_EXT:ReaMier.feedback",d?value:"");
+            }
+        } else if(op==Command::bake || op==Command::toggle_bake) bake_selected(project,op==Command::toggle_bake);
         else if (op == Command::openfx) {
             const auto items=video_selection(project);
             if (items.empty()) throw std::runtime_error("Select a Video item first");
