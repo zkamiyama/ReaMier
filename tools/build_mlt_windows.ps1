@@ -88,6 +88,19 @@ Invoke-Checked $Vcpkg @(
     '--clean-buildtrees-after-build', '--clean-packages-after-build'
 )
 $DependencyPrefix = Join-Path $Installed $Triplet
+# Static color and EXR dependencies avoid binding unrelated DLLs in the REAPER process.
+$ColorRoot = Join-Path $BuildRoot 'color-installed'
+$ColorManifest = Join-Path $ProjectRoot 'cmake/color'
+$ColorTriplet = 'reamier-static'
+Invoke-Checked $Vcpkg @(
+    'install', "--x-manifest-root=$ColorManifest", "--x-install-root=$ColorRoot",
+    "--triplet=$ColorTriplet", '--host-triplet=x64-windows', "--overlay-triplets=$OverlayTriplets",
+    '--clean-buildtrees-after-build', '--clean-packages-after-build'
+)
+$ColorPrefix = Join-Path $ColorRoot $ColorTriplet
+if ($env:GITHUB_ENV) {
+    Add-Content -LiteralPath $env:GITHUB_ENV -Value "REAMIER_COLOR_PREFIX=$ColorPrefix" -Encoding utf8
+}
 $Pkgconf = Join-Path $Installed 'x64-windows/tools/pkgconf/pkgconf.exe'
 if (-not (Test-Path $Pkgconf)) { throw 'The pinned host pkgconf executable was not installed.' }
 
@@ -160,6 +173,12 @@ foreach ($Tool in @('ffmpeg.exe', 'ffprobe.exe')) {
 Copy-Item -Path (Join-Path $DependencyPrefix 'include/*') -Destination (Join-Path $InstallRoot 'include') -Recurse -Force
 
 $Licenses = Join-Path $InstallRoot 'licenses'
+$ColorLicenses = Join-Path $Licenses "static-color"
+New-Item -ItemType Directory -Force -Path $ColorLicenses | Out-Null
+foreach ($Port in (Get-ChildItem -LiteralPath (Join-Path $ColorPrefix "share") -Directory)) {
+    $Notice = Join-Path $Port.FullName "copyright"
+    if (Test-Path $Notice) { Copy-Item $Notice (Join-Path $ColorLicenses "$($Port.Name).txt") -Force }
+}
 New-Item -ItemType Directory -Force -Path $Licenses | Out-Null
 Copy-Item -LiteralPath (Join-Path $MltSource 'COPYING') -Destination (Join-Path $Licenses 'mlt-LGPL.txt') -Force
 Copy-Item (Join-Path $MltSource 'GPL') (Join-Path $Licenses 'mlt-openfx-GPL.txt') -Force
@@ -226,7 +245,7 @@ $BuildRecord = [ordered]@{
 $RuntimeManifest = Join-Path $InstallRoot 'dependency-manifest.json'
 $BuildRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $RuntimeManifest -Encoding utf8
 # A binary cache hit need not download any source. Independently collect exactly
-# the six runtime ports using their pinned recipes and upstream SHA512 values.
+# the runtime and static color ports using their pinned recipes and upstream SHA512 values.
 $SourceBundle = Join-Path $BuildRoot 'dependency-sources'
 $SourceTool = Join-Path $ProjectRoot 'tools/dependency_sources.py'
 Invoke-Checked $Python @(

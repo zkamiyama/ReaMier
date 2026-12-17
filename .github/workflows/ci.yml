@@ -116,7 +116,7 @@ jobs:
           path: |
             ${{ runner.temp }}/reamier-deps/binary-cache
             ${{ runner.temp }}/reamier-deps/vcpkg/downloads
-          key: msvc-v143-mlt-${{ hashFiles('tools/build_mlt_windows.ps1', 'cmake/mlt-runtime/**') }}
+          key: msvc-v143-mlt-${{ hashFiles('tools/build_mlt_windows.ps1', 'cmake/mlt-runtime/**', 'cmake/color/**') }}
           restore-keys: |
             msvc-v143-mlt-
       - name: Build pinned MLT and FFmpeg with MSVC
@@ -124,7 +124,7 @@ jobs:
         run: ./tools/build_mlt_windows.ps1 -BuildRoot "$env:RUNNER_TEMP/reamier-deps" -Jobs 4
       - name: Configure
         shell: pwsh
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON "-DMLT_ROOT=$env:MLT_ROOT" "-DMLT_DEPENDENCY_INCLUDE_DIR=$env:MLT_DEPENDENCY_INCLUDE_DIR"
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON  "-DCMAKE_PREFIX_PATH=$env:REAMIER_COLOR_PREFIX" -DREAMIER_REQUIRE_OCIO_GPU=ON "-DMLT_ROOT=$env:MLT_ROOT" "-DMLT_DEPENDENCY_INCLUDE_DIR=$env:MLT_DEPENDENCY_INCLUDE_DIR"
       - name: Build
         run: cmake --build build --parallel 4
       - name: Test
