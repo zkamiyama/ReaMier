@@ -33,7 +33,11 @@ public:
     std::array<unsigned,5> textures{};
     int width=0,height=0;
     int depth=4;
-    void initialize(GpuInfo& info,bool software){vk.initialize(info,software);}
+    int row=0,fullHeight=0,rowLimit=0;
+    void initialize(GpuInfo& info,bool software,bool force,int rows){
+        rowLimit=rows;
+        vk.initialize(info,software,force);
+    }
     void prepare_canvas(int w,int h){
         if(w!=width||h!=height){
             vk.reset();
@@ -73,7 +77,7 @@ public:
         if(hdr) std::memcpy(vk.data(source),image.linear_premultiplied.data(),bytes);
         else std::memcpy(vk.data(source),image.rgba.data(),bytes);
         double sx = static_cast<double>(width) / image.width;
-        double sy = static_cast<double>(height) / image.height;
+        double sy = static_cast<double>(fullHeight) / image.height;
         if (mode == FitMode::contain) sx = sy = std::min(sx, sy);
         else if (mode == FitMode::cover) sx = sy = std::max(sx, sy);
         else if (mode == FitMode::original) sx = sy = 1;
@@ -90,11 +94,13 @@ public:
             }
             return result;
         };
-        const auto x = coverage(width, image.width, sx), y = coverage(height, image.height, sy);
+        const auto x = coverage(width, image.width, sx), y = coverage(fullHeight, image.height, sy);
+        p.translation[0]=float(row); p.translation[1]=float(fullHeight);
         p.bounds[0]=x.first; p.bounds[1]=y.first; p.bounds[2]=x.second; p.bounds[3]=y.second;
         p.source_size[0]=image.width; p.source_size[1]=image.height;
         p.inverse_scale[0]=static_cast<float>(1 / sx); p.inverse_scale[1]=static_cast<float>(1 / sy);
         pass(hdr?10:0, source, 0, target,1,hdr?4:depth);
+        p.translation[0]=p.translation[1]=0;
     }
 
     void apply_opacity(unsigned& texture, unsigned& scratch, double value) {
@@ -268,7 +274,33 @@ public:
 
     Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) {
         vk.beginFrame();
-        prepare_canvas(scene.width, scene.height);
+        fullHeight=scene.height;
+        bool local=!sink && !scene.placebo_finish && scene.ocio_config.empty();
+        auto pointwise=[](const auto& effects){
+            return std::all_of(effects.begin(),effects.end(),[](const auto& fx){
+                return !fx.enabled || fx.service=="reamier.brightness" ||
+                    fx.service=="reamier.opacity" || fx.service=="reamier.time_remap";
+            });
+        };
+        for(const auto& track:scene.tracks){
+            local=local && pointwise(track.effects);
+            for(const auto& c:track.clips)
+                local=local && c.parent.empty() && pointwise(c.effects) && c.boundary!=display_view;
+        }
+        for(const auto& entry:scene.working) if(entry.second.space==4) local=false;
+        const int limit=rowLimit>0?rowLimit:int((64ULL<<20)/(16ULL*scene.width));
+        const int step=stripe_rows(fullHeight,limit,local);
+        Frame result;
+        if(!sink) result={scene.width,fullHeight,std::vector<std::uint8_t>(std::size_t(scene.width)*fullHeight*4)};
+        for(row=0;row<fullHeight;row+=step){
+            vk.nextTile();
+            prepare_canvas(scene.width,std::min(step,fullHeight-row));
+            renderStrip(scene,time,decode,callback,sink,result);
+        }
+        return result;
+    }
+    void renderStrip(const Scene& scene,Time time,const DecodeClip& decode,const Bridge& callback,
+                     const PreviewSink& sink,Frame& result){
         bridge=&callback;
         struct Reset { const Bridge*& p; ~Reset(){p=nullptr;} } reset{bridge};
         p.managed=!scene.working.empty();
@@ -289,12 +321,9 @@ public:
 
         if(direct_preview(bool(sink),true,true)){
             sink(vk.preview(201),width,height);
-            return {};
+            return;
         }
-        Frame frame{width, height, std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * 4)};
-
-        std::memcpy(frame.rgba.data(),vk.data(201),frame.rgba.size());
-        return frame;
+        std::memcpy(result.rgba.data()+std::size_t(row)*width*4,vk.data(201),std::size_t(width)*height*4);
     }
 };
 } // namespace
@@ -305,14 +334,14 @@ void inject_gpu_failure_for_testing(int passes_before_failure) { test_passes_unt
 
 class GpuCompositor::Impl {
 public:
-    explicit Impl(bool allow_software) {
+    explicit Impl(bool allow_software,bool force,int rows) {
         std::promise<void> initialized;
         auto ready = initialized.get_future();
-        worker = std::thread([this, allow_software, done = std::move(initialized)]() mutable {
+        worker = std::thread([this, allow_software, force, rows, done = std::move(initialized)]() mutable {
             std::unique_ptr<Engine> engine;
             try {
                 engine = std::make_unique<Engine>();
-                engine->initialize(info, allow_software);
+                engine->initialize(info, allow_software,force,rows);
             } catch (const std::exception& error) {
                 info.error = error.what(); info.available = false; engine.reset();
             } catch (...) {
@@ -356,7 +385,7 @@ public:
     bool stopping = false;
 };
 
-GpuCompositor::GpuCompositor(bool allow_software) : impl_(std::make_unique<Impl>(allow_software)) {}
+GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows) : impl_(std::make_unique<Impl>(allow_software,force,rows)) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
 Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) { return impl_->render(scene, time, decode,callback,sink); }

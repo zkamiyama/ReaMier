@@ -1461,6 +1461,10 @@ RendererOptions initial_renderer_options() {
     if (!configured || !*configured) configured = GetExtState("ReaMier", "renderer");
     RendererOptions options;
     options.backend = parse_backend(configured).value_or(RenderBackend::automatic);
+    if(configured && std::strcmp(configured,"software")==0) {
+        options.backend=RenderBackend::gpu;
+        options.software_only=true;
+    }
     const char* software = std::getenv("REAMIER_GPU_ALLOW_SOFTWARE");
     options.allow_software_vulkan = software && std::strcmp(software, "1") == 0;
     return options;
@@ -1470,6 +1474,7 @@ bool set_renderer_backend(const char* name) {
     if (!backend || !worker) return false;
     auto options = worker->configuration();
     options.backend = *backend;
+    options.software_only=false;
     worker->configure(options);
     SetExtState("ReaMier", "renderer", backend_name(*backend), true);
     UpdateArrange();
@@ -1487,7 +1492,9 @@ const char* get_render_diagnostics() {
                   {"vk_vendor", diagnostic.vk_vendor}, {"vk_renderer", diagnostic.vk_renderer},
                   {"vk_version", diagnostic.vk_version}, {"fallback_reason", diagnostic.fallback_reason},
                   {"gpu_frames", diagnostic.gpu_frames}, {"cpu_frames", diagnostic.cpu_frames},
-                  {"gpu_attempts", diagnostic.gpu_attempts}}.dump();
+                  {"sample_hits",diagnostic.sample_hits},{"gpu_tiles",diagnostic.gpu_tiles},{"gpu_submissions",diagnostic.gpu_submissions},
+                  {"gpu_dispatches",diagnostic.gpu_dispatches},{"gpu_storage_mask",diagnostic.gpu_storage_mask},
+                  {"software_only",configured.software_only},{"gpu_attempts", diagnostic.gpu_attempts}}.dump();
     return output.c_str();
 }
 const char* get_decoder_capabilities() {

@@ -145,3 +145,14 @@ constexpr bool flush_batch(unsigned count,unsigned capacity,bool host) {
     return count && (host || count>=capacity);
 }
 }
+namespace reamier {
+constexpr int stripe_rows(int remaining,int limit,bool local) {
+    return local?std::min(remaining,std::max(1,limit)):remaining;
+}
+constexpr bool device_allowed(bool cpu,bool force,bool opt) { return force?cpu:(!cpu||opt); }
+}
+namespace reamier {
+constexpr bool reuse_sample(bool valid,bool mapped,bool previous,std::int64_t i,std::int64_t j) {
+    return valid && mapped==previous && i==j;
+}
+}

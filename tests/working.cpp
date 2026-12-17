@@ -4,6 +4,9 @@
 #include <cmath>
 using namespace reamier;
 int main(){
+    assert(!reuse_sample(true,true,true,1,2) && reuse_sample(true,true,true,5,5));
+    assert(stripe_rows(17,5,true)==5 && stripe_rows(17,5,false)==17);
+    assert(!device_allowed(false,true,true));
     assert(pixel_bytes(1)==4 && pixel_bytes(2)==8 && pixel_bytes(3)==8 && pixel_bytes(4)==16);
     assert(!can_reserve(UINT64_MAX,1,UINT64_MAX));
     assert(!flush_batch(2,16,false) && flush_batch(2,16,true));

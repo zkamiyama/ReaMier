@@ -217,6 +217,12 @@ int main() {
         } else if (op=="route") {
             std::cin>>a>>v;
             ok=gpu_route(a&1,a&2,a&4,a&8,a&16)==v;
+        } else if (op=="reuseframe") {
+            std::cin>>a>>b>>c>>v; ok=reuse_sample(a&1,a&2,a&4,b,c)==v;
+        } else if (op=="stripe") {
+            std::cin>>a>>b>>c>>v; ok=stripe_rows(a,b,c)==v;
+        } else if (op=="device") {
+            std::cin>>a>>v; ok=device_allowed(a&1,a&2,a&4)==v;
         } else if (op=="storage") {
             int fits,flush;
             std::cin>>a>>b>>c>>v>>fits>>flush;
@@ -233,5 +239,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=3723;
+    return errors || cases!=4239;
 }

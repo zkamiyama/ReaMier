@@ -123,11 +123,13 @@ void main() {
     if(operation==9){ write_pixel(index,color); return; }
     vec4 result;
     if (operation == 0 || operation == 10) {
+        // Fit coordinates use the full canvas even for a partial last strip.
+        pixel.y+=int(translation.x);
         if (pixel.x < fit_bounds.x || pixel.y < fit_bounds.y ||
             pixel.x >= fit_bounds.z || pixel.y >= fit_bounds.w) {
             result = vec4(0.0);
         } else {
-            vec2 p = ((vec2(pixel)+0.5) - canvas_size * 0.5) * inverse_scale
+            vec2 p = ((vec2(pixel)+0.5) - vec2(canvas_size.x,translation.y) * 0.5) * inverse_scale
                      + vec2(source_size) * 0.5 - 0.5;
             result = bilinear(p, true);
         }

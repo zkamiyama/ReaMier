@@ -454,3 +454,28 @@ theorem reserve_limit (l s b : Nat) (h : canReserve l s b = true) : l+s ≤ b :=
 theorem host_flush (n k : Nat) : flushBatch (n+1) k true = true := by simp [flushBatch]
 theorem empty_batch (k : Nat) (h : Bool) : flushBatch 0 k h = false := by simp [flushBatch]
 end ReaMier
+
+namespace ReaMier
+def stripeRows (remaining limit : Nat) (localOnly : Bool) :=
+  if localOnly then min remaining (max 1 limit) else remaining
+theorem stripe_bound (n k : Nat) (b : Bool) : stripeRows n k b ≤ n := by
+  unfold stripeRows
+  split
+  · exact Nat.min_le_left _ _
+  · exact Nat.le_refl _
+theorem stripe_progress (n k : Nat) (b : Bool) (h : 0 < n) : 0 < stripeRows n k b := by
+  unfold stripeRows
+  split <;> omega
+theorem full_region (n k : Nat) : stripeRows n k false = n := by simp [stripeRows]
+def deviceAllowed (cpu force opt : Bool) := if force then cpu else (!cpu || opt)
+theorem software_only (opt : Bool) : deviceAllowed false true opt = false := rfl
+end ReaMier
+
+namespace ReaMier
+def reuseSample (valid mapped previous : Bool) (sample cached : Int) :=
+  valid && mapped == previous && sample == cached
+theorem sample_identity (v m p : Bool) (i j : Int) (h : reuseSample v m p i j = true) : i = j := by
+  simp [reuseSample] at h
+  exact h.2
+theorem evicted_sample (a b : Bool) (i j : Int) : reuseSample false a b i j = false := by simp [reuseSample]
+end ReaMier

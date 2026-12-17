@@ -182,6 +182,9 @@ void opacity(Surface& surface, double amount) {
 }
 
 struct Decoder {
+    std::optional<DecodedFrame> sample;
+    std::int64_t last_index=-1;
+    bool last_mapped=false;
     mlt_profile profile = nullptr;
     mlt_producer producer = nullptr;
     std::string asset_id;
@@ -620,6 +623,12 @@ public:
         if (frame_index < 0 || frame_index > std::numeric_limits<mlt_position>::max()
             || frame_index >= mlt_producer_get_length(stored->producer))
             throw RenderError(RenderErrorCode::decode_failed, "Requested source frame is outside decoded media");
+        // Bound the extra sample cache by the existing decoder pixel budget.
+        // Path, stream, hash, mtime and size were validated above.
+        if(reuse_sample(bool(stored->sample),mapped,stored->last_mapped,frame_index,stored->last_index)){
+            ++diagnostic.sample_hits;
+            return *stored->sample;
+        }
         auto input=stored->producer;
         auto position=static_cast<mlt_position>(frame_index);
 #if LIBMLT_VERSION_MINOR >= 42
@@ -666,6 +675,9 @@ public:
         const auto byte_count = checked_source_bytes(width, height);
         DecodedFrame result{width, height, {}};
         result.rgba.assign(pixels, pixels + byte_count); // Owned before frame close.
+        stored->sample=result;
+        stored->last_index=frame_index;
+        stored->last_mapped=mapped;
         return result;
     }
 
@@ -1009,7 +1021,7 @@ public:
                 if (!gpu) {
                     ++diagnostic.gpu_attempts;
                     gpu = std::make_unique<detail::GpuCompositor>(
-                        options.backend == RenderBackend::gpu && options.allow_software_vulkan);
+                        options.backend == RenderBackend::gpu && options.allow_software_vulkan,options.software_only,options.tile_rows);
                     const auto& info = gpu->info();
                     diagnostic.vk_vendor = info.vendor; diagnostic.vk_renderer = info.renderer;
                     diagnostic.vk_version = info.version; diagnostic.software_vulkan = info.software;
@@ -1047,6 +1059,7 @@ public:
                     return decode_clip(scene,clip,at);
                 },bridge,sink);
                 diagnostic.hardware_accelerated = gpu->info().hardware;
+                diagnostic.gpu_tiles=gpu->info().tiles;
                 diagnostic.gpu_dispatches=gpu->info().dispatches;
                 diagnostic.gpu_submissions=gpu->info().submissions;
                 diagnostic.gpu_storage_mask=gpu->info().storage_mask;

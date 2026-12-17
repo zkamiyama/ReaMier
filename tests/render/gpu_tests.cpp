@@ -339,6 +339,20 @@ int main(int argc, char** argv) {
             uniform(compare(cpu,*gpu,hdr,0,"FP32 EXR"),{188,0,0,255},"EXR retains highlights");
         }
 #endif
+        if (device=="software") {
+            RendererOptions tileOptions{RenderBackend::gpu,true};
+            tileOptions.software_only=true; tileOptions.tile_rows=5;
+            Renderer tiled(tileOptions);
+            auto patterned=scene(root); patterned.tracks.front().clips.front().source_id="pattern";
+            auto ref=cpu.render(patterned,0);
+            auto stripes=tiled.render(patterned,0);
+            require(tiled.diagnostics().gpu_tiles==4 && tiled.diagnostics().software_vulkan,"software tile path not used");
+            require(tiled.diagnostics().sample_hits==3,"repeat source samples decoded separately");
+            for(std::size_t i=0;i<ref.rgba.size();i++) require(std::abs(int(ref.rgba[i])-int(stripes.rgba.at(i)))<=1,"tile seam");
+            patterned.tracks.front().clips.front().effects={effect("reamier.transform",{{"translate_y",3}})};
+            tiled.render(patterned,0);
+            require(tiled.diagnostics().gpu_tiles==1,"unsafe transform tiled");
+        }
         const auto completed = gpu->diagnostics();
         if (device != "optional")
             require(completed.gpu_frames == static_cast<std::uint64_t>(cases) && completed.cpu_frames == 0

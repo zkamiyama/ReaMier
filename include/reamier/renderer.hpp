@@ -49,6 +49,8 @@ struct RendererOptions {
     // Explicit test/development opt-in; automatic mode always rejects a
     // software Vulkan implementation. Software Vulkan is never reported as GPU hardware.
     bool allow_software_vulkan = false;
+    bool software_only = false;
+    int tile_rows = 0; // Zero selects a bounded automatic strip height.
 };
 
 struct RendererDiagnostics {
@@ -60,7 +62,8 @@ struct RendererDiagnostics {
     bool software_vulkan = false;
     std::string vk_vendor, vk_renderer, vk_version;
     std::string fallback_reason;
-    std::uint64_t gpu_dispatches=0, gpu_submissions=0, gpu_storage_mask=0;
+    std::uint64_t sample_hits=0;
+    std::uint64_t gpu_dispatches=0, gpu_submissions=0, gpu_storage_mask=0, gpu_tiles=0;
     std::uint64_t gpu_frames = 0, cpu_frames = 0, gpu_attempts = 0;
     std::uint64_t direct_presentations = 0;
 };

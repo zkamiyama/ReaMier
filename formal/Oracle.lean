@@ -112,3 +112,13 @@ def main : IO Unit := do
     for n in [:18] do
       for h in [:2] do
         IO.println s!"storage {d} {n} {h} {pixelBytes d} {bit (canReserve n (pixelBytes d) 16)} {bit (flushBatch n 16 (h == 1))}"
+  for n in [:19] do
+    for k in [:10] do
+      for b in [:2] do
+        IO.println s!"stripe {n} {k} {b} {stripeRows n k (b == 1)}"
+  for n in [:8] do
+    IO.println s!"device {n} {bit (deviceAllowed (n.testBit 0) (n.testBit 1) (n.testBit 2))}"
+  for f in [:8] do
+    for i in [:4] do
+      for j in [:4] do
+        IO.println s!"reuseframe {f} {i} {j} {bit (reuseSample (f.testBit 0) (f.testBit 1) (f.testBit 2) i j)}"

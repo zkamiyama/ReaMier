@@ -108,9 +108,9 @@ public:
         }
         if(instance) vkDestroyInstance(instance,nullptr);
     }
-    void initialize(GpuInfo& info,bool software){
+    void initialize(GpuInfo& info,bool software,bool force){
         stats=&info;
-        if(!borrow()){
+        if(force || !borrow()){
             VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
             check(vkCreateInstance(&ic,nullptr,&instance));
             uint32_t count=0;
@@ -124,7 +124,7 @@ public:
                 int rank=props.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU?3:
                     props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU?2:
                     props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU?1:0;
-                if(rank<=best) continue;
+                if(rank<=best || (force && rank!=1)) continue;
                 vkGetPhysicalDeviceQueueFamilyProperties(candidate,&count,nullptr);
                 std::vector<VkQueueFamilyProperties> families(count);
                 vkGetPhysicalDeviceQueueFamilyProperties(candidate,&count,families.data());
@@ -144,7 +144,7 @@ public:
         info.renderer=caps.deviceName;
         info.version=std::to_string(VK_VERSION_MAJOR(caps.apiVersion))+"."+std::to_string(VK_VERSION_MINOR(caps.apiVersion));
         info.software=caps.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU;
-        if(info.software&&!software) throw GpuError("Software Vulkan disabled");
+        if(!device_allowed(info.software,force,software)) throw GpuError("Software Vulkan disabled");
         if(!info.software && caps.deviceType!=VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
            caps.deviceType!=VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) throw GpuError("Unknown Vulkan device");
         info.shared=context!=nullptr;
@@ -186,8 +186,9 @@ public:
     void beginFrame(){
         if(count) check(vkResetCommandBuffer(cmd,0));
         count=0;
-        stats->storage_mask=stats->submissions=stats->dispatches=0;
+        stats->tiles=stats->storage_mask=stats->submissions=stats->dispatches=0;
     }
+    void nextTile(){ ++stats->tiles; }
     void reset(){
         for(auto& b:buffers) release(b);
         buffers.clear();
