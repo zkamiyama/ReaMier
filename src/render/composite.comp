@@ -116,6 +116,7 @@ vec4 bilinear(vec2 p, bool source) {
                 + fetch_pixel(base + ivec2(1, 1), source) * f.x;
     return top * (1.0 - f.y) + bottom * f.y;
 }
+vec4 applyView(vec4 value){return value;}
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if(any(greaterThanEqual(pixel,ivec2(canvas_size)))) return;
@@ -141,6 +142,9 @@ void main() {
     } else {
         vec4 a = read_pixel(index);
         if (operation == 8) result=convert_pixel(a);
+        else if(operation==11) {
+            result=a.a>0. ? vec4(applyView(vec4(a.rgb/a.a,1.)).rgb*a.a,a.a) : vec4(0.);
+        }
         else if (operation == 1) result = a * amount;
         else if (operation == 2) result = vec4(managed!=0 ? a.rgb*amount : min(a.rgb * amount, vec3(a.a)), a.a);
         else if (operation == 4) result = a * (1.0 - amount) + read_other(index) * amount;

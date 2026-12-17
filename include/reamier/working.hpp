@@ -156,3 +156,8 @@ constexpr bool reuse_sample(bool valid,bool mapped,bool previous,std::int64_t i,
     return valid && mapped==previous && i==j;
 }
 }
+namespace reamier {
+constexpr bool shader_view(bool aces,bool sdr,bool uniforms,bool textures) {
+    return aces && sdr && !uniforms && !textures;
+}
+}

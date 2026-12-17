@@ -29,7 +29,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libopenexr-dev libopencolorio-dev ffmpeg libavdevice-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libavfilter-dev libswresample-dev libxml2-dev libplacebo-dev libvulkan-dev mesa-vulkan-drivers glslang-tools
+          sudo apt-get install -y ninja-build libopenexr-dev libopencolorio-dev ffmpeg libavdevice-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libavfilter-dev libswresample-dev libxml2-dev libplacebo-dev libvulkan-dev mesa-vulkan-drivers glslang-tools glslang-dev spirv-tools
       - name: Build MLT fork with avformat and placebo
         run: |
           git clone https://github.com/zkamiyama/mlt.git "$RUNNER_TEMP/mlt"
@@ -46,7 +46,7 @@ jobs:
           sudo ldconfig
           melt -query filters | grep placebo.render
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON -DREAMIER_REQUIRE_OCIO_GPU=ON
       - name: Build
         run: cmake --build build --parallel 4
       - name: Test core, decoder, normalization and bridge
@@ -181,4 +181,3 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: gh release create "$RELEASE_TAG" release/* --verify-tag --draft --title "ReaMier $RELEASE_TAG" --notes-file docs/release-notes.md
-

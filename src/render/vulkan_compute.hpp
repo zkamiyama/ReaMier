@@ -3,6 +3,9 @@
 #include "gpu_compositor.hpp"
 #include <vulkan/vulkan.h>
 #include "compute_spv.h"
+#ifdef REAMIER_OCIO_GPU
+#include "view_shader.hpp"
+#endif
 extern "C" {
 #include <framework/mlt_factory.h>
 #include <framework/mlt_filter.h>
@@ -69,6 +72,8 @@ class Compute {
     GpuInfo* stats=nullptr;
     VkPipelineLayout pipelineLayout{};
     VkPipeline pipeline{};
+    VkPipeline viewPipeline{};
+    std::string viewKey;
     VkShaderModule shader{};
     VkFence fence{};
     VkPhysicalDeviceProperties caps{};
@@ -100,6 +105,7 @@ public:
             vkDestroyFence(device,fence,nullptr);
             vkDestroyCommandPool(device,pool,nullptr);
             vkDestroyPipeline(device,pipeline,nullptr);
+            vkDestroyPipeline(device,viewPipeline,nullptr);
             vkDestroyShaderModule(device,shader,nullptr);
             vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
             vkDestroyDescriptorPool(device,descriptors,nullptr);
@@ -186,9 +192,48 @@ public:
     void beginFrame(){
         if(count) check(vkResetCommandBuffer(cmd,0));
         count=0;
-        stats->tiles=stats->storage_mask=stats->submissions=stats->dispatches=0;
+        stats->views=stats->tiles=stats->storage_mask=stats->submissions=stats->dispatches=0;
     }
     void nextTile(){ ++stats->tiles; }
+    bool prepareView(const Scene& scene,int src,Working dst){
+#ifdef REAMIER_OCIO_GPU
+        if(src!=4 || dst.space!=1 || scene.ocio_config.empty()) return false;
+        namespace ocio=OCIO_NAMESPACE;
+        auto config=ocio::Config::CreateFromFile(scene.ocio_config.c_str());
+        auto processor=config->getProcessor("ACEScg",scene.ocio_display.c_str(),scene.ocio_view.c_str(),
+                                            ocio::TRANSFORM_DIR_FORWARD)->getDefaultGPUProcessor();
+        const std::string key=processor->getCacheID();
+        if(viewPipeline && key==viewKey) return true;
+        auto desc=ocio::GpuShaderDesc::CreateShaderDesc();
+        desc->setLanguage(ocio::GPU_LANGUAGE_GLSL_4_0);
+        desc->setFunctionName("applyView");
+        processor->extractGpuShaderInfo(desc);
+        if(!shader_view(src==4,dst.space==1,desc->getNumUniforms(),
+                        desc->getNumTextures() || desc->getNum3DTextures())) return false;
+        auto binary=compile_view(desc->getShaderText());
+        if(binary.empty()) return false;
+        flush();
+        VkShaderModuleCreateInfo sc{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        sc.codeSize=binary.size()*sizeof(unsigned); sc.pCode=binary.data();
+        VkShaderModule module{};
+        check(vkCreateShaderModule(device,&sc,nullptr,&module));
+        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cp.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; cp.stage.module=module; cp.stage.pName="main";
+        cp.layout=pipelineLayout;
+        VkPipeline next{};
+        auto result=vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&next);
+        vkDestroyShaderModule(device,module,nullptr);
+        check(result);
+        vkDestroyPipeline(device,viewPipeline,nullptr);
+        viewPipeline=next;
+        viewKey=key;
+        return true;
+#else
+        (void)scene; (void)src; (void)dst;
+        return false;
+#endif
+    }
     void reset(){
         for(auto& b:buffers) release(b);
         buffers.clear();
@@ -263,7 +308,8 @@ public:
         barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
         barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
-        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
+        if(p.operation==11) ++stats->views;
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,p.operation==11?viewPipeline:pipeline);
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&set,0,nullptr);
         vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(cmd,(unsigned(p.canvas[0])+7)/8,(unsigned(p.canvas[1])+7)/8,1);

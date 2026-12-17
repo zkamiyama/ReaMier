@@ -4,6 +4,7 @@
 #include <cmath>
 using namespace reamier;
 int main(){
+    assert(shader_view(true,true,false,false) && !shader_view(true,true,false,true));
     assert(!reuse_sample(true,true,true,1,2) && reuse_sample(true,true,true,5,5));
     assert(stripe_rows(17,5,true)==5 && stripe_rows(17,5,false)==17);
     assert(!device_allowed(false,true,true));

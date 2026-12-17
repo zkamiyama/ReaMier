@@ -353,6 +353,35 @@ int main(int argc, char** argv) {
             tiled.render(patterned,0);
             require(tiled.diagnostics().gpu_tiles==1,"unsafe transform tiled");
         }
+#ifdef REAMIER_OCIO_GPU
+        if(initial.gpu_frames) {
+            auto view=scene(root);
+            view.working[""]={4,4};
+            view.ocio_config=(root/"test.ocio").string();
+            view.ocio_display="sRGB";
+            view.ocio_view="Test";
+            std::ofstream(view.ocio_config) << R"(ocio_profile_version: 2
+roles:
+  default: ACEScg
+  scene_linear: ACEScg
+displays:
+  sRGB:
+    - !<View> {name: Test, colorspace: output}
+colorspaces:
+  - !<ColorSpace>
+    name: ACEScg
+    bitdepth: 32f
+    isdata: false
+  - !<ColorSpace>
+    name: output
+    bitdepth: 32f
+    isdata: false
+    from_scene_reference: !<MatrixTransform> {matrix: [0.5,0,0,0,0,0.5,0,0,0,0,0.5,0,0,0,0,1]}
+)";
+            compare(cpu,*gpu,view,0,"OCIO GPU view");
+            require(gpu->diagnostics().gpu_views==1,"OCIO silently used CPU");
+        }
+#endif
         const auto completed = gpu->diagnostics();
         if (device != "optional")
             require(completed.gpu_frames == static_cast<std::uint64_t>(cases) && completed.cpu_frames == 0

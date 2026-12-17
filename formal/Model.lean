@@ -479,3 +479,9 @@ theorem sample_identity (v m p : Bool) (i j : Int) (h : reuseSample v m p i j = 
   exact h.2
 theorem evicted_sample (a b : Bool) (i j : Int) : reuseSample false a b i j = false := by simp [reuseSample]
 end ReaMier
+
+namespace ReaMier
+def shaderView (aces sdr dynamic textures : Bool) := aces && sdr && !dynamic && !textures
+theorem reject_unbound_textures (a b c : Bool) : shaderView a b c true = false := by simp [shaderView]
+theorem reject_dynamic_uniforms (a b c : Bool) : shaderView a b true c = false := by simp [shaderView]
+end ReaMier

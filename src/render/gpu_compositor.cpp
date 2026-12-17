@@ -110,6 +110,7 @@ public:
     }
 
     const Bridge* bridge=nullptr;
+    const Scene* active=nullptr;
     void bridge_pass(unsigned target,Time at,const Effect* fx,int src,Working dst) {
         if (!bridge || !*bridge) throw GpuError("No CPU bridge");
         if (!can_reserve(vk.used(),48ULL*width*height,RendererLimits::max_working_buffer_bytes))
@@ -125,6 +126,11 @@ public:
     }
     void convert(unsigned& target,unsigned& scratch,int src,Working dst,Boundary mode=automatic_view) {
         if (needs_view(src,dst.space,mode)) {
+            if(vk.prepareView(*active,src,dst)){
+                pass(11,target,0,scratch,1,dst.depth);
+                std::swap(target,scratch);
+                return;
+            }
             bridge_pass(target,{},nullptr,src,dst);
             return;
         }
@@ -274,6 +280,7 @@ public:
 
     Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) {
         vk.beginFrame();
+        active=&scene;
         fullHeight=scene.height;
         bool local=!sink && !scene.placebo_finish && scene.ocio_config.empty();
         auto pointwise=[](const auto& effects){

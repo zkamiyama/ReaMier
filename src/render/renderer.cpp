@@ -1059,6 +1059,7 @@ public:
                     return decode_clip(scene,clip,at);
                 },bridge,sink);
                 diagnostic.hardware_accelerated = gpu->info().hardware;
+                diagnostic.gpu_views=gpu->info().views;
                 diagnostic.gpu_tiles=gpu->info().tiles;
                 diagnostic.gpu_dispatches=gpu->info().dispatches;
                 diagnostic.gpu_submissions=gpu->info().submissions;

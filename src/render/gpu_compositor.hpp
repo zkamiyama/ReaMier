@@ -10,7 +10,7 @@ namespace reamier::detail {
 struct GpuError : std::runtime_error { using std::runtime_error::runtime_error; };
 
 struct GpuInfo {
-    std::uint64_t dispatches=0, submissions=0, storage_mask=0, tiles=0;
+    std::uint64_t dispatches=0, submissions=0, storage_mask=0, tiles=0, views=0;
     bool shared = false, available = false, hardware = false, software = false;
     std::string vendor, renderer, version, error;
 };
