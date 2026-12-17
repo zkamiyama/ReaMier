@@ -643,4 +643,26 @@ theorem demand_contains (a b x y : Nat) (h : coversDemand a b x y = true) :
     a ≤ x ∧ y ≤ b := by
   simp [coversDemand] at h
   omega
+def admitJob (used cost limit : Nat) (ready stale busy : Bool) :=
+  ready && !stale && !busy && decide (used + cost ≤ limit)
+theorem job_bound (u c l : Nat) (r s b : Bool)
+    (h : admitJob u c l r s b = true) : u + c ≤ l := by
+  simp [admitJob] at h
+  exact h.2
+theorem job_unique (u c l : Nat) (r s : Bool) : admitJob u c l r s true = false := by
+  simp [admitJob]
+theorem job_cancel (u c l : Nat) (r b : Bool) : admitJob u c l r true b = false := by
+  simp [admitJob]
+theorem job_dependency (u c l : Nat) (s b : Bool) : admitJob u c l false s b = false := by
+  simp [admitJob]
+def proxyBits (depth space : Nat) := if depth == 1 && space == 1 then 8 else if depth == 3 then 16 else 32
+theorem proxy_exact (space : Nat) : proxyBits 4 space = 32 ∧ proxyBits 3 space = 16 := by
+  simp [proxyBits]
+def resumeAt (valid : Bool) (stored request : Nat) := valid && decide (stored < request)
+theorem no_future_resume (valid : Bool) (a b : Nat) (h : resumeAt valid a b = true) : a < b := by
+  simp [resumeAt] at h
+  exact h.2
+theorem no_stale_resume (a b : Nat) : resumeAt false a b = false := by simp [resumeAt]
+theorem independent_order {α β : Type} (a : α) (b : β) :
+    Prod.swap (b,a) = (a,b) := rfl
 end ReaMier

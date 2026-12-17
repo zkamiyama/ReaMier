@@ -5,6 +5,8 @@
 #include <cmath>
 using namespace reamier;
 int main(){
+    assert(!admit_job(1,~0ULL,4,true,false,false));
+    assert(proxy_bits(3,4)==16 && proxy_bits(4,2)==32);
     {detail::DemandGraph<int> graph; detail::DemandKey key{"clip",1,Time(1),8,8,1,1,0,0,8,8};
      int calls=0; auto get=[&]{return ++calls;};
      assert(*graph.pull(key,{1,1,5,5},{0,0,8,8},4,16,get)==1);

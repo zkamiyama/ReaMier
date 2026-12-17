@@ -243,6 +243,12 @@ int main() {
             std::cin>>a>>b>>c>>d>>v; ok=next_bank(a&1)==c && wait_resource(a&1,a&2,a&4)==d && trim_bytes(5,b,3)==v;
         } else if (op=="paired") {
             std::cin>>a>>v; ok=pair_frames(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="job") {
+            std::cin>>a>>b>>v; ok=admit_job(2,b,5,a&1,a&2,a&4)==v;
+        } else if (op=="resume") {
+            std::cin>>a>>b>>v; ok=resume_at(a&1,b,3)==v;
+        } else if (op=="bits") {
+            std::cin>>a>>b>>v; ok=proxy_bits(a,b)==v;
         } else if (op=="edge") {
             std::cin>>a>>v; ok=demand_edge(a&1,a&2,a&4)==v;
         } else if (op=="covers") {
@@ -277,5 +283,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=5278;
+    return errors || cases!=5399;
 }

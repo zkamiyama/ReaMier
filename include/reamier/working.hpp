@@ -2,11 +2,17 @@
 // Earlier portions remain available under LICENSE.Unlicense.
 #pragma once
 #include <algorithm>
+#include <cstdint>
 #include <cmath>
 #include <string>
 #include <stdexcept>
 
 namespace reamier {
+constexpr int proxy_bits(int d,int s){return d==1 && s==1?8:d==3?16:32;}
+constexpr bool admit_job(std::uint64_t u,std::uint64_t c,std::uint64_t l,bool ready,bool stale,bool busy){
+    return ready && !stale && !busy && u<=l && c<=l-u;
+}
+constexpr bool resume_at(bool valid,std::int64_t stored,std::int64_t at){return valid && stored<at;}
 struct Working {
     int depth = 0, space = 0;
 };

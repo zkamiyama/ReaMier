@@ -178,3 +178,10 @@ def main : IO Unit := do
   for x in [:7] do
     for y in [:7] do
       IO.println s!"covers {x} {y} {bit (coversDemand 1 5 x y)}"
+  for f in [:8] do
+    for cost in [:6] do
+      IO.println s!"job {f} {cost} {bit (admitJob 2 cost 5 (f.testBit 0) (f.testBit 1) (f.testBit 2))}"
+      IO.println s!"resume {f} {cost} {bit (resumeAt (f.testBit 0) cost 3)}"
+  for d in [:5] do
+    for s in [:5] do
+      IO.println s!"bits {d} {s} {proxyBits d s}"
