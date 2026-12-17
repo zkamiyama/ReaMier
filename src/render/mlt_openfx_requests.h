@@ -9,6 +9,10 @@
 // fetch runs synchronously before Render under the filter lock. Never reenter
 // the same filter. Return immutable tightly packed top-down source storage,
 // valid until get_image returns. ROI is a canonical hint; supply full frames.
+// "mlt.openfx.request.v2" uses this same layout. roi contains exact integer
+// OFX pixel bounds (lower-left inclusive, upper-right exclusive). Supply
+// packed top-down rows of that rectangle; width/height remain canvas dimensions.
+// The returned memory must survive until the next strip's first fetch.
 typedef struct {
     int tile_rows;
     void *opaque;

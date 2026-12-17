@@ -15,7 +15,7 @@ struct Region {
 };
 // Lifetime is one immutable scene evaluation (including a paired render).
 // A key identifies the output after exactly prefix enabled or bypassed stages.
-using DemandKey=std::tuple<std::string,std::size_t,Time,int,int,int,int>;
+using DemandKey=std::tuple<std::string,std::size_t,Time,int,int,int,int,int,int,int,int>;
 template<class T> class DemandGraph {
     struct Entry { Region bounds; std::shared_ptr<const T> data; std::size_t bytes; };
     std::map<DemandKey,Entry> ready;

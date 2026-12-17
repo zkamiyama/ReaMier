@@ -295,6 +295,10 @@ void effect_tests(Renderer& renderer, const std::filesystem::path& root) {
     solid(tiled.render_frame(scene,1),{128,0,0,255},"previous frame includes upstream brightness",1);
     scene.tracks[0].clips[0].effects.insert(scene.tracks[0].clips[0].effects.begin(),effect("previous2",service,{}));
     solid(tiled.render_frame(scene,2),{128,0,0,255},"two temporal filters recurse across frames",1);
+    scene.tracks[0].clips[0].effects={effect("offset","reamier.transform",{{"translate_y",5}})};
+    const auto expected_strip=renderer.render_frame(scene,0);
+    scene.tracks[0].clips[0].effects.push_back(effect("fixture",service,{}));
+    require(tiled.render_frame(scene,1).rgba==expected_strip.rgba,"OFX strips preserve vertical origin and partial last row");
 #endif
     red.effects = {effect("brightness", "reamier.brightness", {{"gain", 0.5}}),
                    effect("opacity", "reamier.opacity", {{"value", 0.5}})};

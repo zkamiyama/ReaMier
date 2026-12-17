@@ -5,7 +5,7 @@
 #include <cmath>
 using namespace reamier;
 int main(){
-    {detail::DemandGraph<int> graph; detail::DemandKey key{"clip",1,Time(1),8,8,1,1};
+    {detail::DemandGraph<int> graph; detail::DemandKey key{"clip",1,Time(1),8,8,1,1,0,0,8,8};
      int calls=0; auto get=[&]{return ++calls;};
      assert(*graph.pull(key,{1,1,5,5},{0,0,8,8},4,16,get)==1);
      assert(*graph.pull(key,{2,2,4,4},{0,0,8,8},4,16,get)==1);

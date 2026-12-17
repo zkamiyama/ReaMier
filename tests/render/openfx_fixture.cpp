@@ -67,17 +67,18 @@ static OfxStatus entry(const char* action,const void* instance,OfxPropertySetHan
         images->clipGetHandle(effect,"Source",&source,nullptr);
         if (images->clipGetImage(source,time+7,nullptr,&old)!=kOfxStatFailed) return kOfxStatFailed;
         void* prior=nullptr;
-        int step=0;
+        int step=0,area[4]{};
         if (time>=1) {
             if (images->clipGetImage(source,time-1,nullptr,&old)!=kOfxStatOK) return kOfxStatFailed;
             props->propGetPointer(old,kOfxImagePropData,0,&prior);
             props->propGetInt(old,kOfxImagePropRowBytes,0,&step);
-            if (!prior) return kOfxStatFailed;
+            props->propGetIntN(old,kOfxImagePropBounds,4,area);
+            if (!prior || std::memcmp(area,window,sizeof area)) return kOfxStatFailed;
         }
         if (base) for (int y=window[1];y<window[3];++y) {
             auto row=static_cast<unsigned char*>(base)+y*stride;
             for (int x=0;x<bounds[2]-bounds[0];++x,row+=4) {
-                if (prior) { std::memcpy(row,static_cast<unsigned char*>(prior)+y*step+4*x,4); continue; }
+                if (prior) { std::memcpy(row,static_cast<unsigned char*>(prior)+(y-area[1])*step+4*(x-area[0]),4); continue; }
                 row[0]=row[2]=0; row[1]=row[3]=255;
             }
         }

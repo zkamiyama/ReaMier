@@ -150,8 +150,9 @@ Pixel bilinear(double x, double y, const Fetch& fetch) {
                mix(fetch(left, top + 1), fetch(left + 1, top + 1), fx), fy);
 }
 
-Surface fit_image(const DecodedFrame& straight, int width, int height, FitMode fit) {
-    Surface result(width, height);
+Surface fit_image(const DecodedFrame& straight, int width, int height, FitMode fit,detail::Region part={}) {
+    if (!part.right) part={0,0,width,height};
+    Surface result(part.right-part.x,part.bottom-part.y);
     double sx = static_cast<double>(width) / straight.width;
     double sy = static_cast<double>(height) / straight.height;
     if (fit == FitMode::contain) sx = sy = std::min(sx, sy);
@@ -166,13 +167,13 @@ Surface fit_image(const DecodedFrame& straight, int width, int height, FitMode f
                      straight.rgba[offset + 1] / 255.0f * alpha,
                      straight.rgba[offset + 2] / 255.0f * alpha, alpha};
     };
-    for (int y = 0; y < height; ++y) {
+    for (int y = part.y; y < part.bottom; ++y) {
         const double source_y = (y + 0.5 - height * 0.5) / sy + straight.height * 0.5 - 0.5;
-        for (int x = 0; x < width; ++x) {
+        for (int x = part.x; x < part.right; ++x) {
             const double source_x = (x + 0.5 - width * 0.5) / sx + straight.width * 0.5 - 0.5;
             if (source_x >= -0.5 && source_x < straight.width - 0.5
                 && source_y >= -0.5 && source_y < straight.height - 0.5)
-                result.pixels[static_cast<std::size_t>(y) * width + x] = bilinear(source_x, source_y, fetch);
+                result.pixels[static_cast<std::size_t>(y-part.y) * result.width + (x-part.x)] = bilinear(source_x, source_y, fetch);
         }
     }
     return result;
@@ -441,30 +442,34 @@ public:
                     && !std::strcmp(depth,"OfxBitDepthByte")
                     && w==ctx.scene->width && h==ctx.scene->height) {
                     const int index=static_cast<int>(t);
-                    auto it=ctx.samples.find(index);
-                    if (it==ctx.samples.end()) {
-                        const auto at=Time(index)/ctx.scene->frame_rate;
-                        const auto bytes=std::uint64_t(w)*h*4;
-                        if (!ofx_sample(ctx.clip!=nullptr,ctx.clip && ctx.clip->range.contains(at),
-                                        (at*ctx.scene->frame_rate)==Time(index),
-                                        bytes<=ctx.self->options.buffer_limit/(ctx.samples.size()+1)))
-                            throw std::runtime_error("unsupported OFX sample");
-                        auto stages=evaluated(*ctx.scene,ctx.clip->effects,at);
-                        auto edge=std::find_if(stages.begin(),stages.end(),[&](const Effect& e){return e.id==ctx.consumer->id;});
-                        if(edge==stages.end()) throw std::runtime_error("Missing temporal edge");
-                        detail::Region request{0,0,w,h};
-                        if(roi) {
-                            auto bound=[](double x,int m){return std::clamp(x,0.,double(m));};
-                            detail::Region r{int(bound(std::floor(roi[0]),w)),h-int(bound(std::ceil(roi[3]),h)),
-                                             int(bound(std::ceil(roi[2]),w)),h-int(bound(std::floor(roi[1]),h))};
-                            if(request.contains(r)) request=r;
+                    if (!roi) throw std::runtime_error("Missing OFX pixel bounds");
+                    detail::Region request{int(roi[0]),h-int(roi[3]),int(roi[2]),h-int(roi[1])};
+                    const auto at=Time(index)/ctx.scene->frame_rate;
+                    const auto bytes=std::size_t(request.right-request.x)*(request.bottom-request.y)*4;
+                    auto& storage=ctx.samples[index];
+                    std::size_t remaining=ctx.self->options.buffer_limit;
+                    for(const auto& sample:ctx.samples)
+                        if(sample.first!=index) remaining-=std::min(remaining,sample.second.size());
+                    if (!ofx_sample(ctx.clip!=nullptr,ctx.clip && ctx.clip->range.contains(at),
+                                    (at*ctx.scene->frame_rate)==Time(index),bytes<=remaining))
+                        throw std::runtime_error("unsupported OFX sample");
+                    auto stages=evaluated(*ctx.scene,ctx.clip->effects,at);
+                    auto edge=std::find_if(stages.begin(),stages.end(),[&](const Effect& e){return e.id==ctx.consumer->id;});
+                    if(edge==stages.end()) throw std::runtime_error("Missing temporal edge");
+                    auto src=ctx.self->pull(*ctx.scene,*ctx.clip,at,std::size_t(edge-stages.begin()),request);
+                    storage.resize(bytes);
+                    auto dst=storage.data();
+                    auto q=[](float v){return static_cast<uint8_t>(std::clamp(v,0.f,1.f)*255.f+.5f);};
+                    for(int y=request.y;y<request.bottom;++y) {
+                        auto row=std::size_t(src->height==h?y:y-request.y)*src->width;
+                        for(int x=request.x;x<request.right;++x) {
+                            auto p=src->pixels[row+(src->width==w?x:x-request.x)];
+                            float inv=p.a>0?1.f/p.a:0.f;
+                            *dst++=q(p.r*inv); *dst++=q(p.g*inv); *dst++=q(p.b*inv); *dst++=q(p.a);
                         }
-                        auto src=ctx.self->pull(*ctx.scene,*ctx.clip,at,std::size_t(edge-stages.begin()),request);
-                        Image<uint8_t> image(*src,*ctx.scene,at,mlt_image_rgba,nullptr);
-                        it=ctx.samples.emplace(index,std::move(image.data)).first;
                     }
-                    *size=it->second.size();
-                    return it->second.data();
+                    *size=storage.size();
+                    return storage.data();
                 }
             } catch (...) {
                 // Never unwind through the C host.
@@ -511,7 +516,7 @@ public:
         mltofx_request request{options.tile_rows,&temporal,TemporalInput::fetch};
         Image<Channel> image(surface,scene,time,format,MLT_FILTER_SERVICE(filter),cut);
         if (name.rfind("openfx.",0)==0)
-            mlt_properties_set_data(MLT_FRAME_PROPERTIES(image.frame),"mlt.openfx.request.v1",&request,0,nullptr,nullptr);
+            mlt_properties_set_data(MLT_FRAME_PROPERTIES(image.frame),"mlt.openfx.request.v2",&request,0,nullptr,nullptr);
         if (name=="placebo.render") mlt_properties_set_int(MLT_FRAME_PROPERTIES(image.frame),"reamier.depth",1);
         if (mlt_filter_process(entry.convert.get(),image.frame)!=image.frame ||
             (!cut && mlt_filter_process(filter,image.frame)!=image.frame))
@@ -929,13 +934,29 @@ public:
     std::shared_ptr<const Surface> pull(const Scene& scene,const Clip& clip,Time at,
                                         std::size_t count,detail::Region roi) {
         auto profile=scene.profile(clip.owner);
-        auto bytes=std::size_t(scene.width)*scene.height*sizeof(Pixel);
-        // OFX V1 supplies full addressable scanlines, including for tiled outputs.
-        return demand.pull({clip.id,count,at,scene.width,scene.height,profile.depth,profile.space},
-            roi,{0,0,scene.width,scene.height},bytes,std::min<std::size_t>(options.buffer_limit/4,128ULL<<20),[&]{
+        detail::Region actual{0,0,scene.width,scene.height};
+        bool local=false;
+        if (!count && clip.kind==LayerKind::media) {
+            const auto& asset=find_media(scene,clip.source_id);
+            local=!direct_exr(!scene.working.empty(),asset.state==MediaState::ready,
+                              asset.is_still_image,!asset.exr_path.empty());
+            if(local) actual=roi;
+        }
+        const int width=actual.right-actual.x,height=actual.bottom-actual.y;
+        auto bytes=std::size_t(width)*height*sizeof(Pixel);
+        return demand.pull({clip.id,count,at,scene.width,scene.height,profile.depth,profile.space,
+                            actual.x,actual.y,actual.right,actual.bottom},
+            roi,actual,bytes,std::min<std::size_t>(options.buffer_limit/4,128ULL<<20),[&]{
                 auto stages=evaluated(scene,clip.effects,at);
                 if(!demand_edge(false,count<stages.size(),false)) throw std::runtime_error("Invalid upstream stage");
                 stages.resize(count);
+                if(local) {
+                    auto decoded=decode_clip(scene,clip,at);
+                    if(!decoded) return Surface(width,height);
+                    auto tile=fit_image(*decoded,scene.width,scene.height,clip.fit,actual);
+                    if (!scene.working.empty()) transfer(tile,scene,1,profile);
+                    return tile;
+                }
                 FrameCache cache;
                 int visits=0;
                 return compute_prefix(scene,clip,at,stages,0,visits,cache);
