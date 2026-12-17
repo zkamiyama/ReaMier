@@ -1,0 +1,17 @@
+#include "reamier/working.hpp"
+#include <cassert>
+#include <cmath>
+using namespace reamier;
+int main(){
+    Working w{3,4};
+    assert(!parse_working("8,bad",w) && w.depth==3 && w.space==4);
+    assert(!parse_working("inherit,inherit",w,true));
+    assert(parse_working("32f,acescg",w) && w.depth==4 && w.space==4);
+    assert(parse_working("inherit,srgb",w) && w.depth==0 && w.space==1);
+    assert(resolve_working({2,3},w).depth==2);
+    assert(sample_depth(1.5f,4)==1.5f && sample_depth(1.5f,3)==1.5f);
+    assert(sample_depth(-1.f,1)==0 && sample_depth(2.f,2)==1);
+    assert(sample_depth(1.00048828125f,3)==1);
+    assert(std::abs(linear_srgb(0.5f)-0.21404114f)<1e-6f);
+    assert(std::abs(encoded_srgb(linear_srgb(.63f))-.63f)<1e-6f);
+}

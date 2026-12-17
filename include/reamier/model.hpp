@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Unlicense
 #pragma once
+#include "working.hpp"
 
 #include <array>
 #include <cstdint>
@@ -187,6 +188,13 @@ struct Scene {
     std::vector<MediaAsset> media;
     std::vector<VideoTrack> tracks; // Front to back, matching Arrange order.
     ParameterEvaluator animation{};
+    std::map<std::string,Working> working{}; // Empty key holds project defaults.
+    Working profile(const std::string& id) const {
+        auto root=working.find("");
+        auto local=working.find(id);
+        return resolve_working(root==working.end() ? Working{1,1} : root->second,
+                               local==working.end() ? Working{} : local->second);
+    }
 };
 
 VideoTrack scoped_track(const VideoTrack&, const std::string&);

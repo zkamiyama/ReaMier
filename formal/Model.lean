@@ -377,3 +377,17 @@ theorem midpoint_frame (n : Nat) : midpointTick n / 2 = n := by
   unfold midpointTick
   omega
 end ReaMier
+
+namespace ReaMier
+-- Zero denotes inheritance only on overrides. Reject malformed updates atomically.
+def workingValue (root localValue : Nat) :=
+  if localValue = 0 then root else localValue
+
+def updateWorking (old depth space : Nat × Nat) (valid : Bool) :=
+  if valid then (depth.1, space.2) else old
+
+theorem working_root (r : Nat) : workingValue r 0 = r := by simp [workingValue]
+theorem working_explicit (r s v : Nat) (h : v ≠ 0) :
+    workingValue r v = v ∧ workingValue s v = v := by simp [workingValue,h]
+theorem working_reject (o d s : Nat × Nat) : updateWorking o d s false = o := rfl
+end ReaMier

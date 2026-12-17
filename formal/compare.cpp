@@ -204,12 +204,16 @@ int main() {
             clips[1].kind=(a&8) ? LayerKind::solid : LayerKind::adjustment;
             reconcile_automatic_dissolves(scene.tracks.front());
             ok=int(scene.tracks.front().dissolves.size())==v;
+        } else if (op=="working") {
+            std::cin>>a>>b>>c>>v;
+            auto w=resolve_working({int(a),int(5-a)},{int(b),int(c)});
+            ok=w.depth*10+w.space==v;
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=2662;
+    return errors || cases!=2762;
 }
 

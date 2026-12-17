@@ -89,3 +89,7 @@ def main : IO Unit := do
   for n in [0,1,2,29,30,999,1000000,2147483646] do
     for fps in [24,25,30,60,240] do
       IO.println s!"mid {n} {fps} {midpointTick n / 2}"
+  for r in [1,2,3,4] do
+    for d in [:5] do
+      for s in [:5] do
+        IO.println s!"working {r} {d} {s} {workingValue r d * 10 + workingValue (5-r) s}"

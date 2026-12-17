@@ -4,6 +4,8 @@ cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export LEAN_PATH="$tmp"
+"${CXX:-c++}" -std=c++17 -I../include ../tests/working.cpp -o "$tmp/working"
+"$tmp/working"
 lean -DwarningAsError=true -o "$tmp/Model.olean" Model.lean
 python3 audit.py "$tmp"
 lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases"
