@@ -184,6 +184,7 @@ struct VideoTrack {
 };
 
 struct Scene {
+    using Bake = std::function<std::vector<std::uint8_t>(const Clip&,Time,int&,int&)>;
     int width = 1920;
     int height = 1080;
     Rational frame_rate{25};
@@ -194,6 +195,8 @@ struct Scene {
     bool placebo_finish = false;
     std::string ocio_config{}, ocio_display{}, ocio_view{};
     std::map<std::string,Working> working{}; // Empty key holds project defaults.
+    std::string bake_owner{};
+    Bake baked{}; // Straight RGBA8 in sRGB, empty on cache miss.
     Working profile(const std::string& id) const {
         auto root=working.find("");
         auto local=working.find(id.empty() ? viewed_source : id);

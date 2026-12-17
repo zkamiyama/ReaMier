@@ -1,3 +1,5 @@
+#include "comp_bake.hpp"
+#include <chrono>
 #include "preview_archive.hpp"
 // SPDX-License-Identifier: Unlicense
 #include "runtime.hpp"
@@ -10,6 +12,26 @@ using namespace reamier::host;
 void check(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
 int main() {
     try {
+        {
+            CompBake b;
+            b.folder=std::filesystem::temp_directory_path()/("rm-bake-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            check(std::filesystem::create_directory(b.folder),"test directory");
+            Clip c; c.composition_length=b.length=Time(1);
+            Frame f; f.width=3; f.height=1; f.rgba={128,0,0,128,0,0,0,0,0,255,0,255};
+            b.width=2; b.height=1; b.scale=2; b.master=true;
+            b.write(0,shrink_bake(f,2));
+            int w=0,h=0;
+            check(b.read(c,{},true,w,h)==std::vector<std::uint8_t>({255,0,0,64,0,255,0,255}),"odd edge and alpha");
+            check(b.read(c,{},false,w,h).empty(),"export must bypass half resolution");
+            b.scale=1; b.width=3;
+            check(b.read(c,{},true,w,h).empty(),"mismatched dimensions");
+            b.write(0,f);
+            check(b.read(c,{},false,w,h).size()==12,"full proxy for export");
+            check(b.read(c,Time(1,25),true,w,h).empty(),"missing frame");
+            std::filesystem::resize_file(b.path(0),3);
+            check(b.read(c,{},true,w,h).empty(),"damaged file");
+            std::filesystem::remove_all(b.folder);
+        }
         SampledParameter envelope{"opacity", "value", -1,
             std::make_shared<const std::vector<double>>(std::initializer_list<double>{0., .5, 1.})};
         check(envelope.sample(-.5) == .25 && envelope.sample(.25) == .625 &&

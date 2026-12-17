@@ -286,7 +286,10 @@ public:
                     clear(target,float(c.rgb>>16 & 255)/255,float(c.rgb>>8 & 255)/255,float(c.rgb & 255)/255,1);
                 } else {
                     const auto local = video_source_time(scene,c,time);
-                    child(scene,c,c.composition_start+local,decode,base+offset,visits);
+                    DecodedFrame cached;
+                    if(scene.baked) cached.rgba=scene.baked(c,local,cached.width,cached.height);
+                    if(!cached.rgba.empty()) fit(cached,FitMode::stretch,target);
+                    else child(scene,c,c.composition_start+local,decode,base+offset,visits);
                 }
                 if (!scene.working.empty()) {
                     const bool child=c.kind==LayerKind::composition;
@@ -430,9 +433,9 @@ public:
         p.managed=!scene.working.empty();
         int visits = 0;
         graphs.begin_frame(scene);
-        group(scene,time,decode,"","",0,visits);
+        group(scene,time,decode,scene.bake_owner,"",0,visits);
         unsigned output = textures[0], scratch = textures[4];
-        if (!scene.working.empty()) convert(output,scratch,scene.profile("").space,{1,1});
+        if (!scene.working.empty()) convert(output,scratch,scene.profile(scene.bake_owner).space,{1,1});
         if(scene.placebo_finish){
             Effect finish;
             finish.id="output:placebo";

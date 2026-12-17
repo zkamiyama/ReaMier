@@ -941,6 +941,16 @@ public:
                 auto generate = [&]() {
                     if (clip.kind == LayerKind::composition) {
                         auto offset = video_source_time(scene, clip, time);
+                        if(scene.baked) {
+                            DecodedFrame cached;
+                            cached.rgba=scene.baked(clip,offset,cached.width,cached.height);
+                            if(!cached.rgba.empty()) {
+                                auto image=fit_image(cached,scene.width,scene.height,FitMode::stretch);
+                                if(!scene.working.empty())
+                                    transfer(image,scene,1,scene.profile(owner),clip.boundary);
+                                return image;
+                            }
+                        }
                         auto child=child_frame(scene,clip.composition_start + offset,clip,depth+1,visits,cache);
                         if (!scene.working.empty())
                             transfer(child,scene,scene.profile(clip.source_id).space,scene.profile(owner),clip.boundary);
@@ -1153,8 +1163,8 @@ public:
         int visits = 0;
         graphs.begin_frame(scene);
         FrameCache cache;
-        auto output = group(scene,time,"","",0,visits,cache);
-        if (!scene.working.empty()) transfer(output,scene,scene.profile("").space,{1,1});
+        auto output = group(scene,time,scene.bake_owner,"",0,visits,cache);
+        if (!scene.working.empty()) transfer(output,scene,scene.profile(scene.bake_owner).space,{1,1});
         if (scene.placebo_finish) {
             if (options.backend==RenderBackend::cpu)
                 throw std::invalid_argument("Disable the placebo finish or enable GPU rendering");

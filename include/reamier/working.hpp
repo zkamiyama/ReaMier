@@ -240,3 +240,8 @@ constexpr bool ofx_sample(bool first,bool inside,bool exact,bool budget) {
     return first && inside && exact && budget;
 }
 }
+namespace reamier {
+constexpr bool use_bake(bool preview,bool enabled,bool valid,bool full,bool allow) {
+    return enabled && valid && (preview || (full && allow));
+}
+}

@@ -4,6 +4,7 @@
 #include <cmath>
 using namespace reamier;
 int main(){
+    assert(!reamier::use_bake(false,true,true,false,true));
     assert(lut_supported(0,1,33) && !lut_supported(1,1,33));
     assert(allow_local(6,8,1) && !allow_local(7,8,1));
     assert(!reuse_node(true,true,false,true) && !reuse_node(false,true,true,true));

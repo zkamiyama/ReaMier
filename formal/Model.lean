@@ -625,4 +625,11 @@ def ofxSample (first inside exact budget : Bool) := first && inside && exact && 
 theorem ofx_sample_sound (a b c d : Bool) (ok : ofxSample a b c d = true) :
     a = true ∧ b = true ∧ c = true ∧ d = true := by
   simpa [ofxSample,and_assoc] using ok
+def useBake (preview enabled valid full allow : Bool) :=
+  enabled && valid && (preview || (full && allow))
+theorem bake_master (e v f a : Bool) (h : useBake false e v f a = true) :
+    e = true ∧ v = true ∧ f = true ∧ a = true := by
+  simpa [useBake,and_assoc] using h
+theorem bake_missing (p e f a : Bool) : useBake p e false f a = false := by
+  simp [useBake]
 end ReaMier

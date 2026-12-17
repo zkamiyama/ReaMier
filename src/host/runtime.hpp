@@ -38,6 +38,7 @@ struct PreparedProject {
     bool pending = false;
     void isolate_unavailable_media();
     std::map<std::string,std::string> proxies;
+    Scene::Bake preview_bake{}, export_bake{};
     std::string video_source(const std::string& clip, const std::string& master, bool preview) const {
         if (preview) {
             auto found=proxies.find(clip);
