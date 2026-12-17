@@ -18,7 +18,7 @@ jobs:
   formal:
     uses: ./.github/workflows/formal.yml
   linux:
-    name: Linux / MLT / host / software OpenGL
+    name: Linux / MLT / host / software Vulkan
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -29,18 +29,34 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libmlt-dev libmlt-data melt ffmpeg libegl1 libgl1 libgl1-mesa-dri
+          sudo apt-get install -y ninja-build libopenexr-dev libopencolorio-dev ffmpeg libavdevice-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libavfilter-dev libswresample-dev libxml2-dev libplacebo-dev libvulkan-dev mesa-vulkan-drivers glslang-tools
+      - name: Build MLT fork with avformat and placebo
+        run: |
+          git clone https://github.com/zkamiyama/mlt.git "$RUNNER_TEMP/mlt"
+          cd "$RUNNER_TEMP/mlt"
+          git checkout --detach "$(cat "$GITHUB_WORKSPACE/mlt/fork.sha")"
+          options=()
+          while read -r mod; do
+            case "$mod" in MOD_CORE|MOD_AVFORMAT|MOD_PLACEBO|MOD_XML) continue;; esac
+            options+=("-D$mod=OFF")
+          done < <(sed -nE 's/^option\((MOD_[A-Z0-9_]+) .*/\1/p' CMakeLists.txt)
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMOD_AVFORMAT=ON -DMOD_PLACEBO=ON -DBUILD_TESTING=OFF "${options[@]}"
+          cmake --build build --parallel 4
+          sudo cmake --install build
+          sudo ldconfig
+          melt -query filters | grep placebo.render
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON
       - name: Build
         run: cmake --build build --parallel 4
       - name: Test core, decoder, normalization and bridge
         run: ctest --test-dir build --output-on-failure --output-junit test-results.xml
-      - name: Compare OpenGL shaders against CPU with software Mesa
+      - name: Compare Vulkan shaders against CPU with software Mesa
         env:
-          EGL_PLATFORM: surfaceless
-          LIBGL_ALWAYS_SOFTWARE: 'true'
           GALLIUM_DRIVER: llvmpipe
+          MLT_VULKAN_VENDOR_ID: "0x10005"
+          MLT_VULKAN_DEVICE_ID: "0"
+          REAMIER_REQUIRE_MLT_VULKAN: "1"
         run: python3 tests/render/run_gpu_tests.py build/reamier_gpu_tests --device software --diagnostics build/gpu-software-diagnostics.json
       - name: Stage extension and JSFX
         run: cmake --install build --prefix build/package
@@ -87,6 +103,12 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          choco install vulkan-sdk -y --no-progress
+          $sdk = (Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
       - name: Cache dependency source archives and MSVC binaries
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:

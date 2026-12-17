@@ -377,3 +377,65 @@ theorem midpoint_frame (n : Nat) : midpointTick n / 2 = n := by
   unfold midpointTick
   omega
 end ReaMier
+
+namespace ReaMier
+-- Zero denotes inheritance only on overrides. Reject malformed updates atomically.
+def workingValue (root localValue : Nat) :=
+  if localValue = 0 then root else localValue
+
+def updateWorking (old depth space : Nat × Nat) (valid : Bool) :=
+  if valid then (depth.1, space.2) else old
+
+theorem working_root (r : Nat) : workingValue r 0 = r := by simp [workingValue]
+theorem working_explicit (r s v : Nat) (h : v ≠ 0) :
+    workingValue r v = v ∧ workingValue s v = v := by simp [workingValue,h]
+theorem working_reject (o d s : Nat × Nat) : updateWorking o d s false = o := rfl
+end ReaMier
+
+namespace ReaMier
+def needsView (src dst mode : Nat) : Bool :=
+  mode == 2 || (mode == 0 && src == 4 && (dst == 1 || dst == 3))
+theorem bypass_view (a b : Nat) : needsView a b 3 = false := by simp [needsView]
+theorem scene_view : needsView 4 1 0 = true := rfl
+theorem same_scene : needsView 4 4 0 = false := rfl
+end ReaMier
+
+namespace ReaMier
+-- Per-render reuse. The whole map is discarded before the next scene snapshot.
+def frameKey (source tick depth space : Nat) := (source,tick,depth,space)
+theorem frame_precision (s t a b x y : Nat)
+    (h : frameKey s t a x = frameKey s t b y) : a = b ∧ x = y := by
+  simpa [frameKey] using h
+end ReaMier
+
+namespace ReaMier
+def directExr (managed ready still exr : Bool) := managed && ready && still && exr
+theorem exr_requires_source (a b c d : Bool) (h : directExr a b c d = true) :
+    b = true ∧ c = true ∧ d = true := by
+  cases a <;> cases b <;> cases c <;> cases d <;> simp_all [directExr]
+end ReaMier
+
+namespace ReaMier
+-- A CPU bridge may run only when explicitly provided. No implicit HDR → byte conversion.
+def gpuRoute (managed _exr finish byteFx high : Bool) : Nat :=
+  if byteFx && managed && high then 3
+  else if byteFx || finish then 2 else 1
+theorem finish_cpu (a b d : Bool) : gpuRoute a b true false d = 2 := by simp [gpuRoute]
+theorem exr_gpu (a h : Bool) : gpuRoute a true false false h = 1 := by simp [gpuRoute]
+theorem reject_lossy_fx : gpuRoute true false false true true = 3 := rfl
+theorem hybrid_fx : gpuRoute true false false true false = 2 := rfl
+end ReaMier
+
+namespace ReaMier
+def directPreview (requested gpu ready : Bool) := requested && gpu && ready
+theorem no_unready_preview (r g : Bool) : directPreview r g false = false := by simp [directPreview]
+theorem no_cpu_preview_handle (r ok : Bool) : directPreview r false ok = false := by simp [directPreview]
+end ReaMier
+
+namespace ReaMier
+def safeDispatch (a b mask dst : Nat) : Bool :=
+  dst != 0 && dst != a && dst != b && dst != mask
+theorem no_feedback (a b mask : Nat) : safeDispatch a b mask a = false := by simp [safeDispatch]
+theorem no_mask_alias (a b mask : Nat) : safeDispatch a b mask mask = false := by simp [safeDispatch]
+theorem no_null_output (a b mask : Nat) : safeDispatch a b mask 0 = false := by simp [safeDispatch]
+end ReaMier

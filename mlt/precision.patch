@@ -1,0 +1,24 @@
+--- a/src/modules/placebo/color_space.c
++++ b/src/modules/placebo/color_space.c
+@@ -192,7 +192,20 @@
+     enum pl_color_transfer transfer;
+ 
+     placebo_tex_encoding(gpu, frame, color, fmt);
+-    if (requested == mlt_image_rgba64) {
++    // ReaMier extension. Missing precision must not silently clip an HDR frame.
++    int depth = frame ? mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "reamier.depth") : 0;
++    if (depth) {
++        switch (depth) {
++        case 1: *fmt = placebo_rgba8_format(gpu); break;
++        case 2: *fmt = placebo_rgba16_format(gpu); break;
++        case 3: *fmt = placebo_linear_format(gpu); break;
++        case 4: *fmt = gpu ? pl_find_named_fmt(gpu, "rgba32f") : NULL; break;
++        default: *fmt = NULL; break;
++        }
++        if (*fmt && (!((*fmt)->caps & PL_FMT_CAP_SAMPLEABLE)
++                     || !((*fmt)->caps & PL_FMT_CAP_RENDERABLE)))
++            *fmt = NULL;
++    } else if (requested == mlt_image_rgba64) {
+         rgba16 = placebo_rgba16_format(gpu);
+         if (rgba16)
+             *fmt = rgba16;

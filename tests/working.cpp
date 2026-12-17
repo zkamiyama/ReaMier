@@ -1,0 +1,45 @@
+#include "reamier/working.hpp"
+#include "reamier/model.hpp"
+#include <cassert>
+#include <cmath>
+using namespace reamier;
+int main(){
+    Scene scene;
+    scene.working[""]={1,1};
+    scene.working["cg"]={4,4};
+    scene.viewed_source="cg";
+    assert(scene.profile("").depth==4 && scene.profile("sibling").depth==1);
+    assert(direct_exr(true,true,true,true) && !direct_exr(true,false,true,true));
+    assert(gpu_route(true,true,false,false,true)==gpu_path);
+    assert(gpu_route(true,true,true,false,true)==cpu_bridge);
+    assert(gpu_route(true,false,false,true,true)==3);
+    assert(!direct_preview(true,true,false));
+    Working w{3,4};
+    assert(!parse_working("8,bad",w) && w.depth==3 && w.space==4);
+    assert(!parse_working("inherit,inherit",w,true));
+    assert(parse_working("32f,acescg",w) && w.depth==4 && w.space==4);
+    assert(parse_working("inherit,srgb",w) && w.depth==0 && w.space==1);
+    assert(resolve_working({2,3},w).depth==2);
+    assert(sample_depth(1.5f,4)==1.5f && sample_depth(1.5f,3)==1.5f);
+    assert(sample_depth(-1.f,1)==0 && sample_depth(2.f,2)==1);
+    assert(sample_depth(1.00048828125f,3)==1);
+    assert(std::abs(linear_srgb(0.5f)-0.21404114f)<1e-6f);
+    assert(std::abs(encoded_srgb(linear_srgb(.63f))-.63f)<1e-6f);
+    assert(needs_view(4,1,0) && !needs_view(4,4,0) && !needs_view(4,1,3));
+    float rgb[]={.25f,.1f,0.f};
+    convert_rgb(rgb,1,2);
+    assert(std::abs(rgb[0]-.050876f)<1e-5f);
+    convert_rgb(rgb,2,4);
+    convert_rgb(rgb,4,1);
+    assert(std::abs(rgb[0]-.25f)<1e-5f && std::abs(rgb[1]-.1f)<1e-5f);
+    for(int d=1;d<=4;d++){
+        PackedChannels cache(d,4);
+        assert(cache.bytes()==(d==1 ? 4u : d==4 ? 16u : 8u));
+        int i=0;
+        for(float v:{-2.f,.23f,0x1p-24f,2.5f}){
+            cache.set(i,v);
+            assert(cache.get(i)==sample_depth(v,d));
+            ++i;
+        }
+    }
+}

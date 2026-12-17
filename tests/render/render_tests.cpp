@@ -1,5 +1,8 @@
 // This is free and unencumbered software released into the public domain.
 
+#ifdef REAMIER_EXR
+#include <OpenEXR/ImfRgbaFile.h>
+#endif
 #include "reamier/renderer.hpp"
 
 #include <algorithm>
@@ -476,6 +479,20 @@ void adjustment_tests(Renderer& renderer, const std::filesystem::path& root) {
     scene.tracks[0].clips.push_back(comp);
     solid(renderer.render(scene,2),{0,0,0,0},"composition members hidden");
     solid(renderer.render(scene,6),{255,255,255,255},"composition local time");
+    {
+        auto configured=scene;
+        configured.working[""]={1,1};
+        configured.working["nested"]={4,2};
+        auto& source=configured.tracks[2].clips[0];
+        source.effects={effect("half","reamier.brightness",{{"gain",.5}})};
+        solid(renderer.render(configured,6),{188,188,188,255},"linear composition into sRGB",1);
+        configured.tracks[0].clips[0].boundary=bypass_color;
+        solid(renderer.render(configured,6),{128,128,128,255},"instance bypass",1);
+        configured.tracks[0].clips[0].boundary=automatic_view;
+        source.effects={effect("up","reamier.brightness",{{"gain",4}}),
+                        effect("down","reamier.brightness",{{"gain",.125}})};
+        solid(renderer.render(configured,6),{188,188,188,255},"preserve float highlights",1);
+    }
     scene.tracks[2].clips[0].owner.clear();
     scene.tracks[0].clips.clear();
     scene.tracks[1].clips = {adjustment};
@@ -508,6 +525,27 @@ int main(int argc, char** argv) {
         if (argc != 2) throw std::runtime_error("Fixture directory argument is required");
         const std::filesystem::path root(argv[1]);
         Renderer renderer;
+#ifdef REAMIER_EXR
+        {
+            auto scene=scene_for(root);
+            const auto path=(root/"highlights.exr").string();
+            {
+                Imf::Rgba pixels[256];
+                for(auto& p:pixels) p=Imf::Rgba(4.f,0.f,0.f,1.f);
+                Imf::RgbaOutputFile file(path.c_str(),16,16,Imf::WRITE_RGBA);
+                file.setFrameBuffer(pixels,1,16);
+                file.writePixels(16);
+            }
+            scene.working[""]={4,2};
+            auto& asset=scene.media.front();
+            asset.is_still_image=true;
+            asset.exr_path=path;
+            auto layer=clip("hdr",asset.id);
+            layer.effects={effect("exposure","reamier.brightness",{{"gain",.125}})};
+            scene.tracks.front().clips={layer};
+            solid(renderer.render(scene,0),{188,0,0,255},"EXR retains highlight above one",1);
+        }
+#endif
         effect_tests(renderer, root);
         adjustment_tests(renderer, root);
         time_and_decode_tests(renderer, root);

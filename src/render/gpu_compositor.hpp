@@ -1,5 +1,6 @@
 #pragma once
-// SPDX-License-Identifier: Unlicense
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Earlier portions remain available under LICENSE.Unlicense.
 #include "reamier/renderer.hpp"
 #include <functional>
 #include <optional>
@@ -9,13 +10,14 @@ namespace reamier::detail {
 struct GpuError : std::runtime_error { using std::runtime_error::runtime_error; };
 
 struct GpuInfo {
-    bool available = false, hardware = false, software = false;
+    bool shared = false, available = false, hardware = false, software = false;
     std::string vendor, renderer, version, error;
 };
 
 // The callback performs only serialized decoding, not any host API call.
 // nullopt means a transparent source-time gap. Source timing is resolved once
 // in Renderer, shared by both composition backends.
+using Bridge = std::function<void(std::vector<float>&,Time,const Effect*,int,Working)>;
 using DecodeClip = std::function<std::optional<DecodedFrame>(const Clip&, Time)>;
 
 #if defined(REAMIER_GPU_TEST_HOOKS)
@@ -31,7 +33,7 @@ public:
     GpuCompositor(const GpuCompositor&) = delete;
     GpuCompositor& operator=(const GpuCompositor&) = delete;
     const GpuInfo& info() const noexcept;
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode);
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& bridge={},const PreviewSink& sink={});
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;

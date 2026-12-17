@@ -1,9 +1,14 @@
-// SPDX-License-Identifier: Unlicense
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Earlier portions remain available under LICENSE.Unlicense.
 #include "reamier/renderer.hpp"
 #include "gpu_compositor.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#ifdef REAMIER_EXR
+#include <OpenEXR/ImfRgbaFile.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -31,10 +36,10 @@ void report(const std::filesystem::path& path, const RendererDiagnostics& d, boo
         << ",\n  \"active_backend\": " << quoted(d.active_backend)
         << ",\n  \"gpu_available\": " << (d.gpu_available ? "true" : "false")
         << ",\n  \"hardware_accelerated\": " << (d.hardware_accelerated ? "true" : "false")
-        << ",\n  \"software_gl\": " << (d.software_gl ? "true" : "false")
-        << ",\n  \"gl_vendor\": " << quoted(d.gl_vendor)
-        << ",\n  \"gl_renderer\": " << quoted(d.gl_renderer)
-        << ",\n  \"gl_version\": " << quoted(d.gl_version)
+        << ",\n  \"software_vulkan\": " << (d.software_vulkan ? "true" : "false")
+        << ",\n  \"vk_vendor\": " << quoted(d.vk_vendor)
+        << ",\n  \"vk_renderer\": " << quoted(d.vk_renderer)
+        << ",\n  \"vk_version\": " << quoted(d.vk_version)
         << ",\n  \"fallback_reason\": " << quoted(d.fallback_reason)
         << ",\n  \"gpu_frames\": " << d.gpu_frames << ",\n  \"cpu_frames\": " << d.cpu_frames
         << ",\n  \"gpu_attempts\": " << d.gpu_attempts
@@ -98,10 +103,40 @@ int main(int argc, char** argv) {
         auto value = scene(root);
         uniform(compare(cpu, *gpu, value, Time(0), "opaque source"), {255, 0, 0, 255}, "red");
         const auto initial = gpu->diagnostics();
+        if (initial.gpu_frames) {
+            detail::GpuCompositor mixed(device=="software");
+            if(std::getenv("REAMIER_REQUIRE_MLT_VULKAN")) require(mixed.info().shared,"Missing shared MLT Vulkan device");
+            auto input=scene(root);
+            auto& layer=input.tracks.front().clips.front();
+            layer.kind=LayerKind::solid;
+            layer.rgb=0xff0000;
+            layer.effects={effect("openfx.fixture",{}),effect("reamier.opacity",{{"value",.5}})};
+            int bridges=0;
+            auto result=mixed.render(input,0,{},[&](std::vector<float>& pixels,Time,const Effect* fx,int,Working){
+                require(fx && fx->service=="openfx.fixture" && pixels.at(0)==1.f,"incorrect bridge input");
+                for (std::size_t i=0;i<pixels.size();i+=4) std::swap(pixels[i],pixels[i+1]);
+                ++bridges;
+            });
+            require(bridges==1,"CPU island repeated");
+            uniform(result,{0,128,0,128},"GPU resumed after CPU filter");
+        }
+        {
+            int calls=0;
+            auto sink=[&](VulkanPreview texture,int w,int h) {
+                require(texture.device && texture.buffer && w==16 && h==16,"invalid borrowed preview texture");
+                ++calls;
+            };
+            require(!cpu.present(value,0,sink) && !calls,"CPU exposed a Vulkan texture");
+            if (initial.gpu_frames)
+                require(gpu->present(value,0,sink) && calls==1,"direct preview did not deliver once");
+            if (initial.gpu_frames) require(gpu->diagnostics().gpu_frames==initial.gpu_frames &&
+                gpu->diagnostics().direct_presentations==1,"preview counted as an owned frame");
+        }
         if (device != "optional") {
-            require(initial.gpu_frames == 1 && initial.cpu_frames == 0, "The requested OpenGL shader path did not execute: " + initial.fallback_reason);
-            require(device == "software" ? initial.software_gl && !initial.hardware_accelerated : initial.hardware_accelerated && !initial.software_gl,
-                    "OpenGL device does not match the requested test category");
+            require(initial.active_backend == std::string("vulkan-")+device,"Vulkan compute backend required");
+            require(initial.gpu_frames == 1 && initial.cpu_frames == 0, "The requested Vulkan shader path did not execute: " + initial.fallback_reason);
+            require(device == "software" ? initial.software_vulkan && !initial.hardware_accelerated : initial.hardware_accelerated && !initial.software_vulkan,
+                    "Vulkan device does not match the requested test category");
         }
 
         {
@@ -138,6 +173,14 @@ int main(int argc, char** argv) {
             nested.tracks.front().clips.front().owner = "sub";
             auto actual = compare(cpu,*gpu,nested,0,"nested mask and folder");
             require(actual.rgba[2] == 255 && actual.rgba[62] == 128,"mask regions");
+            for (int depth=1;depth<=4;++depth) {
+                auto managed=nested;
+                managed.working[""]={1,1};
+                managed.working["sub"]={depth,2};
+                const auto before=gpu->diagnostics().gpu_frames;
+                compare(cpu,*gpu,managed,0,"managed linear masked precomp");
+                if (initial.gpu_frames) require(gpu->diagnostics().gpu_frames==before+1,"managed scene fell back");
+            }
             auto& pivot = nested.tracks.front().clips.front();
             pivot.effects.front().parameters={{"translate_x",2},{"rotation_degrees",32},{"scale_x",.5},{"scale_y",1.5}};
             auto& mask = nested.tracks.back().clips.back();
@@ -213,17 +256,17 @@ int main(int argc, char** argv) {
         value.width = 128; value.height = 72; compare(cpu, *gpu, value, Time(1, 2), "resize larger");
         value.width = 17; value.height = 29; compare(cpu, *gpu, value, Time(1, 2), "resize portrait");
 
-        // A second GL context must not terminate the first one's EGL display.
-        if (gpu->diagnostics().software_gl) {
+        // Device lifetimes must be independent.
+        if (gpu->diagnostics().software_vulkan) {
             {
                 Renderer automatic(RendererOptions{RenderBackend::automatic, true});
                 const auto expected = cpu.render(value, Time(1, 3));
                 require(automatic.render(value, Time(1, 3)).rgba == expected.rgba, "Software auto fallback is not same-frame CPU output");
                 const auto d = automatic.diagnostics();
-                software_rejected = d.active_backend == "cpu" && d.software_gl && !d.hardware_accelerated && !d.fallback_reason.empty();
-                require(software_rejected, "Automatic mode accepted software GL");
+                software_rejected = d.active_backend == "cpu" && d.software_vulkan && !d.hardware_accelerated && !d.fallback_reason.empty();
+                require(software_rejected, "Automatic mode accepted software Vulkan");
             }
-            compare(cpu, *gpu, value, Time(1, 3), "surviving EGL display owner");
+            compare(cpu, *gpu, value, Time(1, 3), "surviving Vulkan device owner");
         }
         auto owned = compare(cpu, *gpu, value, Time(1, 3), "owned readback");
         const auto retained = owned.rgba;
@@ -276,6 +319,24 @@ int main(int argc, char** argv) {
             require(gpu->diagnostics().gpu_attempts == before.gpu_attempts, "Initialization failure retried");
             fallback_verified = true;
         }
+#ifdef REAMIER_EXR
+        {
+            auto hdr=scene(root);
+            auto& media=hdr.media.front();
+            media.exr_path=(root/"gpu_highlights.exr").string();
+            media.is_still_image=true;
+            {
+                Imf::Rgba pixels[256];
+                for(auto& pixel:pixels) pixel=Imf::Rgba(4.f,0.f,0.f,1.f);
+                Imf::RgbaOutputFile file(media.exr_path.c_str(),16,16,Imf::WRITE_RGBA);
+                file.setFrameBuffer(pixels,1,16);
+                file.writePixels(16);
+            }
+            hdr.working[""]={4,2};
+            hdr.tracks.front().clips.front().effects={effect("reamier.brightness",{{"gain",.125}})};
+            uniform(compare(cpu,*gpu,hdr,0,"FP32 EXR"),{188,0,0,255},"EXR retains highlights");
+        }
+#endif
         const auto completed = gpu->diagnostics();
         if (device != "optional")
             require(completed.gpu_frames == static_cast<std::uint64_t>(cases) && completed.cpu_frames == 0
@@ -284,8 +345,8 @@ int main(int argc, char** argv) {
         require(cpu.diagnostics().gpu_attempts == 0 && cpu.diagnostics().gpu_frames == 0,
                 "The reference renderer unexpectedly attempted GPU execution");
         report(diagnostics_path, completed, true, "", fallback_verified, software_rejected);
-        std::cout << cases << " composition cases; " << checks << " checks; maximum CPU/OpenGL byte difference " << maximum_error
-                  << "; backend=" << gpu->diagnostics().active_backend << "; renderer=" << gpu->diagnostics().gl_renderer << '\n';
+        std::cout << cases << " composition cases; " << checks << " checks; maximum CPU/Vulkan byte difference " << maximum_error
+                  << "; backend=" << gpu->diagnostics().active_backend << "; renderer=" << gpu->diagnostics().vk_renderer << '\n';
         return 0;
     } catch (const std::exception& error) {
         report(diagnostics_path, gpu ? gpu->diagnostics() : RendererDiagnostics{}, false, error.what(), fallback_verified, software_rejected);

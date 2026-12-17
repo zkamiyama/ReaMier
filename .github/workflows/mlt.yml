@@ -1,0 +1,29 @@
+name: MLT fork integration
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vulkan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Read fork pin
+        id: pin
+        run: |
+          grep -Eq '^[0-9a-f]{40}$' mlt/fork.sha
+          echo "sha=$(cat mlt/fork.sha)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zkamiyama/mlt
+          ref: ${{ steps.pin.outputs.sha }}
+          path: fork
+          persist-credentials: false
+      - name: Install libplacebo and software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config libplacebo-dev libvulkan-dev mesa-vulkan-drivers libxml2-dev
+      - name: Compile patched MLT and allocate all four Vulkan formats
+        run: bash tools/mlt_integration.sh fork

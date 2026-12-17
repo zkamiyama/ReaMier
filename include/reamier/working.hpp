@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Earlier portions remain available under LICENSE.Unlicense.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <stdexcept>
+
+namespace reamier {
+struct Working {
+    int depth = 0, space = 0;
+};
+inline constexpr const char* depths[]{"inherit","8","16","16f","32f"};
+inline constexpr const char* spaces[]{"inherit","srgb","linear","rec709","acescg"};
+
+inline bool parse_working(const std::string& text, Working& result, bool root=false) {
+    for (int d=root; d<=4; ++d)
+        for (int s=root; s<=4; ++s)
+            if (text==std::string(depths[d])+","+spaces[s]) {
+                result={d,s};
+                return true;
+            }
+    return false;
+}
+inline Working resolve_working(Working root, Working local) {
+    return {local.depth ? local.depth : root.depth,local.space ? local.space : root.space};
+}
+inline float sample_depth(float x,int depth) {
+    if (depth==4) return x;
+    if (depth==3) {
+        const float a=std::min(std::abs(x),65504.f);
+        const int exponent=a<0x1p-14f ? -24 : std::ilogb(a)-10;
+        return std::copysign(std::ldexp(std::nearbyint(std::ldexp(a,-exponent)),exponent),x);
+    }
+    const float max=depth==1 ? 255.f : 65535.f;
+    return std::round(std::clamp(x,0.f,1.f)*max)/max;
+}
+inline float linear_srgb(float x) {
+    return x<=.04045f ? x/12.92f : std::pow((x+.055f)/1.055f,2.4f);
+}
+inline float encoded_srgb(float x) {
+    return x<=.0031308f ? x*12.92f : 1.055f*std::pow(x,1.f/2.4f)-.055f;
+}
+}
+
+namespace reamier {
+enum Boundary { automatic_view, color_only, display_view, bypass_color };
+inline bool needs_view(int src,int dst,int mode) {
+    return mode==display_view || (mode==automatic_view && src==4 && (dst==1 || dst==3));
+}
+// Straight RGB. AP1 D60 <-> linear sRGB D65 including chromatic adaptation.
+inline void convert_rgb(float* v,int src,int dst) {
+    if (src==dst) return;
+    for (int i=0;i<3;++i) {
+        float x=v[i];
+        if (src==1) v[i]=linear_srgb(x);
+        if (src==3) v[i]=x<.081f ? x/4.5f : std::pow((x+.099f)/1.099f,1.f/.45f);
+    }
+    const float r=v[0],g=v[1],b=v[2];
+    if (src==4) {
+        v[0]=1.70505154f*r-.62179068f*g-.08325840f*b;
+        v[1]=-.13025714f*r+1.14080269f*g-.01054853f*b;
+        v[2]=-.02400328f*r-.12896898f*g+1.15297175f*b;
+    } else if (dst==4) {
+        v[0]=.61309740f*r+.33952315f*g+.04737945f*b;
+        v[1]=.07019372f*r+.91635388f*g+.01345240f*b;
+        v[2]=.02061559f*r+.10956977f*g+.86981463f*b;
+    }
+    for (int i=0;i<3;++i) {
+        float x=v[i];
+        if (dst==1) v[i]=encoded_srgb(x);
+        if (dst==3) v[i]=x<.018f ? 4.5f*x : 1.099f*std::pow(x,.45f)-.099f;
+    }
+}
+}
+
+#include <cstdint>
+#include <cstring>
+#include <vector>
+namespace reamier {
+// Cache channels in straight-alpha form to avoid rounding premultiplied RGB twice.
+class PackedChannels {
+    int depth_;
+    std::vector<std::uint8_t> data_;
+public:
+    static std::size_t stride(int d) { return d==4 ? 4 : d==1 ? 1 : 2; }
+    PackedChannels(int depth,std::size_t count):depth_(depth),data_(stride(depth)*count) {}
+    std::size_t bytes() const { return data_.size(); }
+    void set(std::size_t i,float x) {
+        auto* dst=data_.data()+i*stride(depth_);
+        if (!std::isfinite(x)) throw std::invalid_argument("Nonfinite cache channel");
+        float value=sample_depth(x,depth_);
+        if (depth_==4) { std::memcpy(dst,&value,4); return; }
+        if (depth_==1) { *dst=static_cast<std::uint8_t>(std::round(value*255)); return; }
+        std::uint16_t word;
+        if (depth_==2) word=static_cast<std::uint16_t>(std::round(value*65535));
+        else {
+            float a=std::abs(value);
+            int exp=a<0x1p-14f ? 0 : std::ilogb(a)+15;
+            int frac=exp ? int(std::ldexp(a,25-exp))-1024 : int(std::ldexp(a,24));
+            word=static_cast<std::uint16_t>((std::signbit(value) ? 32768 : 0)+exp*1024+frac);
+        }
+        std::memcpy(dst,&word,2);
+    }
+    float get(std::size_t i) const {
+        const auto* src=data_.data()+i*stride(depth_);
+        if (depth_==4) { float value; std::memcpy(&value,src,4); return value; }
+        if (depth_==1) return *src/255.f;
+        std::uint16_t word;
+        std::memcpy(&word,src,2);
+        if (depth_==2) return word/65535.f;
+        const int exp=(word>>10)&31;
+        float v=std::ldexp(float((word&1023)+(exp ? 1024 : 0)),exp ? exp-25 : -24);
+        return word&32768 ? -v : v;
+    }
+};
+}
+
+namespace reamier {
+inline bool direct_exr(bool managed,bool ready,bool still,bool exr) {
+    return managed && ready && still && exr;
+}
+}
+
+namespace reamier {
+enum Route { cpu_path, gpu_path, cpu_bridge, incompatible_fx };
+inline Route gpu_route(bool managed,bool exr,bool finish,bool byte_fx,bool high) {
+    (void)exr;
+    if (byte_fx && managed && high) return incompatible_fx;
+    return (byte_fx || finish) ? cpu_bridge : gpu_path;
+}
+}
+
+namespace reamier {
+inline bool safe_dispatch(unsigned a,unsigned b,unsigned mask,unsigned dst) { return dst && dst!=a && dst!=b && dst!=mask; }
+inline bool direct_preview(bool requested,bool gpu,bool ready) { return requested && gpu && ready; }
+}

@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "gpu_compositor.hpp"
+#include <vulkan/vulkan.h>
+#include "compute_spv.h"
+extern "C" {
+#include <framework/mlt_factory.h>
+#include <framework/mlt_filter.h>
+#include <framework/mlt_profile.h>
+#include <framework/mlt_version.h>
+}
+#include <deque>
+#include <cstring>
+#include <array>
+namespace reamier::detail {
+struct Constants {
+    float color[4], inverse_transform[4];
+    int bounds[4];
+    float canvas[2];
+    int source_size[2];
+    float inverse_scale[2],translation[2],parent_offset[2];
+    int operation;
+    float amount;
+    int in_space,out_space,depth_code,managed;
+};
+static_assert(sizeof(Constants)==112);
+class Compute {
+    VkInstance instance{};
+    VkPhysicalDevice physical{};
+    VkDevice device{};
+    VkQueue queue{};
+    using QueueLock=void (*)(void*,uint32_t,uint32_t);
+    QueueLock lock{},unlock{};
+    void* context{};
+    uint32_t family{};
+    bool pending=false;
+    // Renderer keeps the MLT factory alive until all worker resources are gone.
+    bool borrow(){
+#if LIBMLT_VERSION_MINOR >= 43
+        auto profile=mlt_profile_init(nullptr);
+        if(!profile) return false;
+        auto filter=mlt_factory_filter(profile,"placebo.render",nullptr);
+        if(filter) mlt_filter_close(filter);
+        mlt_profile_close(profile);
+        auto props=static_cast<mlt_properties>(mlt_properties_get_data(mlt_global_properties(),"placebo.vulkan",nullptr));
+        if(!props || mlt_properties_get_int(props,"queue_compute_count")<1) return false;
+        auto get=[&](const char* key){return mlt_properties_get_data(props,key,nullptr);};
+        if(!get("lock_ctx")||!get("lock_queue")||!get("unlock_queue")||!get("device")||!get("phys_dev")) return false;
+        context=get("lock_ctx");
+        lock=reinterpret_cast<QueueLock>(get("lock_queue"));
+        unlock=reinterpret_cast<QueueLock>(get("unlock_queue"));
+        family=mlt_properties_get_int(props,"queue_compute_index");
+        physical=static_cast<VkPhysicalDevice>(get("phys_dev"));
+        device=static_cast<VkDevice>(get("device"));
+        vkGetPhysicalDeviceProperties(physical,&caps);
+        return true;
+#else
+        return false;
+#endif
+    }
+    VkCommandPool pool{};
+    VkCommandBuffer cmd{};
+    VkDescriptorPool descriptors{};
+    VkDescriptorSetLayout layout{};
+    VkDescriptorSet set{};
+    VkPipelineLayout pipelineLayout{};
+    VkPipeline pipeline{};
+    VkShaderModule shader{};
+    VkFence fence{};
+    VkPhysicalDeviceProperties caps{};
+    struct Buffer {
+        VkBuffer buffer{};
+        VkDeviceMemory memory{};
+        void* mapped{};
+        VkDeviceSize size{};
+    };
+    std::deque<Buffer> buffers;
+    static void check(VkResult result) {
+        if(result!=VK_SUCCESS) throw GpuError("Vulkan failure "+std::to_string(result));
+    }
+    void release(Buffer& b) {
+        if(b.mapped) vkUnmapMemory(device,b.memory);
+        vkDestroyBuffer(device,b.buffer,nullptr);
+        vkFreeMemory(device,b.memory,nullptr);
+        b={};
+    }
+public:
+    Constants p{};
+    Compute()=default;
+    Compute(const Compute&)=delete;
+    ~Compute(){
+        if(device){
+            if(pending) vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX);
+            for(auto& b:buffers) release(b);
+            vkDestroyFence(device,fence,nullptr);
+            vkDestroyCommandPool(device,pool,nullptr);
+            vkDestroyPipeline(device,pipeline,nullptr);
+            vkDestroyShaderModule(device,shader,nullptr);
+            vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
+            vkDestroyDescriptorPool(device,descriptors,nullptr);
+            vkDestroyDescriptorSetLayout(device,layout,nullptr);
+            if(!context) vkDestroyDevice(device,nullptr);
+        }
+        if(instance) vkDestroyInstance(instance,nullptr);
+    }
+    void initialize(GpuInfo& info,bool software){
+        if(!borrow()){
+            VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+            check(vkCreateInstance(&ic,nullptr,&instance));
+            uint32_t count=0;
+            check(vkEnumeratePhysicalDevices(instance,&count,nullptr));
+            std::vector<VkPhysicalDevice> devices(count);
+            check(vkEnumeratePhysicalDevices(instance,&count,devices.data()));
+            int best=0;
+            for(auto candidate:devices){
+                VkPhysicalDeviceProperties props;
+                vkGetPhysicalDeviceProperties(candidate,&props);
+                int rank=props.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU?3:
+                    props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU?2:
+                    props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU?1:0;
+                if(rank<=best) continue;
+                vkGetPhysicalDeviceQueueFamilyProperties(candidate,&count,nullptr);
+                std::vector<VkQueueFamilyProperties> families(count);
+                vkGetPhysicalDeviceQueueFamilyProperties(candidate,&count,families.data());
+                for(uint32_t i=0;i<count;i++) if(families[i].queueFlags&VK_QUEUE_COMPUTE_BIT){
+                    physical=candidate; family=i; caps=props; best=rank; break;
+                }
+            }
+            if(!physical) throw GpuError("No Vulkan compute queue");
+            float priority=1;
+            VkDeviceQueueCreateInfo qc{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+            qc.queueFamilyIndex=family; qc.queueCount=1; qc.pQueuePriorities=&priority;
+            VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+            dc.queueCreateInfoCount=1; dc.pQueueCreateInfos=&qc;
+            check(vkCreateDevice(physical,&dc,nullptr,&device));
+        }
+        info.vendor=std::to_string(caps.vendorID);
+        info.renderer=caps.deviceName;
+        info.version=std::to_string(VK_VERSION_MAJOR(caps.apiVersion))+"."+std::to_string(VK_VERSION_MINOR(caps.apiVersion));
+        info.software=caps.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU;
+        if(info.software&&!software) throw GpuError("Software Vulkan disabled");
+        if(!info.software && caps.deviceType!=VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
+           caps.deviceType!=VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) throw GpuError("Unknown Vulkan device");
+        info.shared=context!=nullptr;
+        vkGetDeviceQueue(device,family,0,&queue);
+        VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pc.queueFamilyIndex=family; pc.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        check(vkCreateCommandPool(device,&pc,nullptr,&pool));
+        VkCommandBufferAllocateInfo ac{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ac.commandPool=pool; ac.commandBufferCount=1;
+        check(vkAllocateCommandBuffers(device,&ac,&cmd));
+        VkDescriptorSetLayoutBinding bindings[4]{};
+        for(uint32_t i=0;i<4;i++) bindings[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
+        VkDescriptorSetLayoutCreateInfo lc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        lc.bindingCount=4; lc.pBindings=bindings;
+        check(vkCreateDescriptorSetLayout(device,&lc,nullptr,&layout));
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,4};
+        VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dp.maxSets=1; dp.poolSizeCount=1; dp.pPoolSizes=&size;
+        check(vkCreateDescriptorPool(device,&dp,nullptr,&descriptors));
+        VkDescriptorSetAllocateInfo sa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        sa.descriptorPool=descriptors; sa.descriptorSetCount=1; sa.pSetLayouts=&layout;
+        check(vkAllocateDescriptorSets(device,&sa,&set));
+        VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p)};
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount=1; pl.pSetLayouts=&layout; pl.pushConstantRangeCount=1; pl.pPushConstantRanges=&range;
+        check(vkCreatePipelineLayout(device,&pl,nullptr,&pipelineLayout));
+        VkShaderModuleCreateInfo sc{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        sc.codeSize=sizeof(reamier_shader); sc.pCode=reamier_shader;
+        check(vkCreateShaderModule(device,&sc,nullptr,&shader));
+        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cp.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; cp.stage.module=shader; cp.stage.pName="main";
+        cp.layout=pipelineLayout;
+        check(vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&pipeline));
+        VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        check(vkCreateFence(device,&fc,nullptr,&fence));
+        info.hardware=!info.software; info.available=true;
+    }
+    void reset(){
+        for(auto& b:buffers) release(b);
+        buffers.clear();
+    }
+    void allocate(unsigned id,VkDeviceSize bytes){
+        if(!bytes||bytes>caps.limits.maxStorageBufferRange) throw GpuError("Vulkan storage range exceeded");
+        if(id>=buffers.size()) buffers.resize(id+1);
+        auto& b=buffers[id];
+        if(b.size==bytes) return;
+        release(b);
+        VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bc.size=bytes; bc.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        check(vkCreateBuffer(device,&bc,nullptr,&b.buffer));
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(device,b.buffer,&req);
+        VkPhysicalDeviceMemoryProperties mem;
+        vkGetPhysicalDeviceMemoryProperties(physical,&mem);
+        constexpr auto flags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        for(uint32_t i=0;i<mem.memoryTypeCount;i++){
+            if(!(req.memoryTypeBits&(1u<<i))||(mem.memoryTypes[i].propertyFlags&flags)!=flags) continue;
+            VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            ma.allocationSize=req.size; ma.memoryTypeIndex=i;
+            check(vkAllocateMemory(device,&ma,nullptr,&b.memory));
+            check(vkBindBufferMemory(device,b.buffer,b.memory,0));
+            check(vkMapMemory(device,b.memory,0,bytes,0,&b.mapped));
+            b.size=bytes;
+            return;
+        }
+        throw GpuError("No coherent Vulkan memory");
+    }
+    void* data(unsigned id){return buffers.at(id).mapped;}
+    VulkanPreview preview(unsigned id){return {device,buffers.at(id).buffer};}
+    void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target){
+        unsigned ids[]={a,b,mask,target};
+        VkDescriptorBufferInfo bi[4]{};
+        for(int i=0;i<4;i++){
+            auto& buf=buffers.at(ids[i]?ids[i]:target);
+            bi[i]={buf.buffer,0,buf.size};
+        }
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet=set; write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.descriptorCount=4; write.pBufferInfo=bi;
+        vkUpdateDescriptorSets(device,1,&write,0,nullptr);
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        check(vkBeginCommandBuffer(cmd,&begin));
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
+        vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&set,0,nullptr);
+        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(cmd,(unsigned(p.canvas[0])+7)/8,(unsigned(p.canvas[1])+7)/8,1);
+        barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+        check(vkEndCommandBuffer(cmd));
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount=1; submit.pCommandBuffers=&cmd;
+        check(vkResetFences(device,1,&fence));
+        if(context) lock(context,family,0);
+        auto submitted=vkQueueSubmit(queue,1,&submit,fence);
+        if(context) unlock(context,family,0);
+        check(submitted);
+        pending=true;
+        check(vkWaitForFences(device,1,&fence,VK_TRUE,2000000000ULL));
+        pending=false;
+    }
+};
+}

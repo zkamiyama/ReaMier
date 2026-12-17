@@ -1,6 +1,7 @@
 #pragma once
 
-// This is free and unencumbered software released into the public domain.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Earlier portions remain available under LICENSE.Unlicense.
 
 #include "reamier/model.hpp"
 
@@ -12,6 +13,10 @@
 #include <vector>
 
 namespace reamier {
+// Borrowed VkDevice and VkBuffer (RGBA32F, tightly packed) after fence completion.
+// Finish access during the callback. Do not reenter the renderer.
+struct VulkanPreview { void* device; void* buffer; };
+using PreviewSink=std::function<void(VulkanPreview texture,int width,int height)>;
 
 Affine compose(const Affine&, const Affine&);
 Affine inverse(const Affine&);
@@ -29,12 +34,12 @@ struct Frame {
     std::size_t stride() const noexcept { return static_cast<std::size_t>(width) * 4; }
 };
 
-// Decoder output is straight (unassociated) RGBA8. It is deliberately a
+// Either straight RGBA8 or linear premultiplied RGBA32F for EXR. This is a
 // different type from the premultiplied composited Frame above.
 struct DecodedFrame {
-    int width = 0;
-    int height = 0;
+    int width = 0, height = 0;
     std::vector<std::uint8_t> rgba;
+    std::vector<float> linear_premultiplied;
 };
 
 enum class RenderBackend { automatic, cpu, gpu };
@@ -42,8 +47,8 @@ enum class RenderBackend { automatic, cpu, gpu };
 struct RendererOptions {
     RenderBackend backend = RenderBackend::cpu;
     // Explicit test/development opt-in; automatic mode always rejects a
-    // software OpenGL implementation. Software GL is never reported as GPU hardware.
-    bool allow_software_gl = false;
+    // software Vulkan implementation. Software Vulkan is never reported as GPU hardware.
+    bool allow_software_vulkan = false;
 };
 
 struct RendererDiagnostics {
@@ -52,10 +57,11 @@ struct RendererDiagnostics {
     std::string active_backend = "cpu";
     bool gpu_available = false;
     bool hardware_accelerated = false;
-    bool software_gl = false;
-    std::string gl_vendor, gl_renderer, gl_version;
+    bool software_vulkan = false;
+    std::string vk_vendor, vk_renderer, vk_version;
     std::string fallback_reason;
     std::uint64_t gpu_frames = 0, cpu_frames = 0, gpu_attempts = 0;
+    std::uint64_t direct_presentations = 0;
 };
 
 enum class RenderErrorCode {
@@ -95,7 +101,7 @@ struct DecoderCacheStats {
     std::uint64_t evicted_decoders = 0;
 };
 
-// MLT performs silent source decoding. CPU and optional OpenGL compositors use
+// MLT performs silent source decoding. CPU and optional Vulkan compositors use
 // the same encoded-RGB, premultiplied fit/effect/dissolve/source-over semantics.
 // MLT access (including destruction and lazy get_image) is globally serialized.
 // A GPU failure disables that backend and recomputes the same scene and time
@@ -111,6 +117,8 @@ public:
     Renderer& operator=(Renderer&&) = delete;
 
     Frame render(const Scene& scene, Time absolute_project_time);
+    // False requests the normal host frame path. No CPU image is allocated for presentation.
+    bool present(const Scene&,Time,const PreviewSink&);
     // A preview may omit unavailable sources. The supplied scene is a private
     // per-frame copy. Export and callers of render() remain strict.
     Frame preview(Scene& scene, Time time, std::string& warning);

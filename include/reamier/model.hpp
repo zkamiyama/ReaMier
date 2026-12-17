@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Unlicense
 #pragma once
+#include "working.hpp"
 
 #include <array>
 #include <cstdint>
@@ -100,6 +101,7 @@ struct MediaAsset {
     std::optional<Time> hold_last_frame_until = std::nullopt; // Exclusive original source end for a finite post-video hold.
     std::int64_t normalized_frame_count = 0; // Stored CFR frame count; required for a finite last-frame hold.
     std::optional<std::int64_t> verified_mtime = std::nullopt; // Ephemeral cache stamp, not persisted in RPP.
+    std::string exr_path{};
 };
 
 Time normalized_source_time(const MediaAsset& asset, const SourceMapping& mapping, Time time);
@@ -150,6 +152,7 @@ struct Clip {
     std::map<double,Affine> parent_keys{};
     bool mask_transform = false;
     bool bypass = false;
+    Boundary boundary = automatic_view;
     bool reverse_composition = false;
     Time composition_start{}, composition_length{};
 };
@@ -187,6 +190,16 @@ struct Scene {
     std::vector<MediaAsset> media;
     std::vector<VideoTrack> tracks; // Front to back, matching Arrange order.
     ParameterEvaluator animation{};
+    std::string viewed_source{};
+    bool placebo_finish = false;
+    std::string ocio_config{}, ocio_display{}, ocio_view{};
+    std::map<std::string,Working> working{}; // Empty key holds project defaults.
+    Working profile(const std::string& id) const {
+        auto root=working.find("");
+        auto local=working.find(id.empty() ? viewed_source : id);
+        return resolve_working(root==working.end() ? Working{1,1} : root->second,
+                               local==working.end() ? Working{} : local->second);
+    }
 };
 
 VideoTrack scoped_track(const VideoTrack&, const std::string&);

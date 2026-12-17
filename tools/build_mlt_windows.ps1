@@ -9,6 +9,7 @@ param(
     [string]$BuildRoot = (Join-Path $PSScriptRoot '../.deps/windows'),
     [string]$InstallRoot = '',
     [string]$Python = 'python',
+    [string]$PlaceboPrefix = '',
     [ValidateRange(1, 64)][int]$Jobs = 4
 )
 
@@ -16,7 +17,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'This dependency build requires native Windows x64.' }
 
-$MltRevision = '11e84ecf42e1a7bc885953afa58ba35d228a76ad' # MLT 7.42.0
+$MltRevision = 'df82068ce0319c9b60c8387f86df7d95ed6ab6b0' # MLT 7.43.0
 $VcpkgRevision = '3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6'
 $Triplet = 'reamier-x64-windows'
 $Configuration = 'RelWithDebInfo'
@@ -71,7 +72,7 @@ $OverlayTriplets = Join-Path $ManifestRoot 'triplets'
 $Manifest = Get-Content -Raw (Join-Path $ManifestRoot 'vcpkg.json') | ConvertFrom-Json
 if ($Manifest.'builtin-baseline' -ne $VcpkgRevision) { throw 'The script and vcpkg manifest pins disagree.' }
 Get-PinnedSource $VcpkgSource 'https://github.com/microsoft/vcpkg.git' $VcpkgRevision
-Get-PinnedSource $MltSource 'https://github.com/mltframework/mlt.git' $MltRevision
+Get-PinnedSource $MltSource 'https://github.com/zkamiyama/mlt.git' $MltRevision
 $env:VCPKG_ROOT = $VcpkgSource
 
 Invoke-Checked (Join-Path $VcpkgSource 'bootstrap-vcpkg.bat') @('-disableMetrics')
@@ -131,12 +132,18 @@ $Options = @(
 )
 foreach ($Module in @(
     'DECKLINK', 'FREI0R', 'GDK', 'GLAXNIMATE_QT6', 'JACKRACK', 'KDENLIVE', 'MOVIT', 'NDI',
-    'NORMALIZE', 'OLDFILM', 'OPENCV', 'PLACEBO', 'PLUS', 'PLUSGPL', 'QT6', 'RESAMPLE',
+    'NORMALIZE', 'OLDFILM', 'OPENCV', 'PLUS', 'PLUSGPL', 'QT6', 'RESAMPLE',
     'RTAUDIO', 'RUBBERBAND', 'RNNOISE', 'SDL1', 'SDL2', 'SOX', 'SPATIALAUDIO', 'VIDSTAB', 'VORBIS', 'XINE', 'XML'
 )) { $Options += "-DMOD_$Module=OFF" }
 foreach ($Binding in @('CSHARP', 'JAVA', 'LUA', 'NODEJS', 'PERL', 'PHP', 'PYTHON', 'RUBY', 'TCL')) {
     $Options += "-DSWIG_$Binding=OFF"
 }
+if ($PlaceboPrefix) {
+    $PlaceboPrefix = (Resolve-Path -LiteralPath $PlaceboPrefix).Path
+    if (-not (Test-Path "$PlaceboPrefix/lib/pkgconfig/libplacebo.pc")) { throw "Missing libplacebo.pc" }
+    $env:PKG_CONFIG_PATH = "$PlaceboPrefix/lib/pkgconfig;$env:PKG_CONFIG_PATH"
+    $Options += '-DMOD_PLACEBO=ON'
+} else { $Options += '-DMOD_PLACEBO=OFF' }
 Invoke-Checked 'cmake' $Options
 Invoke-Checked 'cmake' @('--build', $MltBuild, '--config', $Configuration, '--parallel', "$Jobs")
 Invoke-Checked 'cmake' @('--install', $MltBuild, '--config', $Configuration)
@@ -161,6 +168,10 @@ foreach ($Port in (Get-ChildItem -LiteralPath (Join-Path $DependencyPrefix 'shar
     if (Test-Path $Copyright) { Copy-Item -LiteralPath $Copyright -Destination (Join-Path $Licenses "$($Port.Name).txt") -Force }
 }
 
+if ($PlaceboPrefix) {
+    Copy-Item "$PlaceboPrefix/bin/*.dll" $RuntimeBin -Force
+    Copy-Item "$PlaceboPrefix/licenses/*" $Licenses -Recurse -Force
+}
 $env:PATH = "$RuntimeBin;$env:PATH"
 $env:MLT_REPOSITORY = Join-Path $InstallRoot 'lib/mlt'
 $env:MLT_DATA = Join-Path $InstallRoot 'share/mlt'
@@ -174,6 +185,10 @@ $BuildConf = Read-Command $Ffmpeg @('-hide_banner', '-buildconf')
 if ($BuildConf -match '--enable-(gpl|nonfree|version3)\b') { throw 'Unexpected FFmpeg license-altering feature in the minimal build.' }
 $Encoders = Read-Command $Ffmpeg @('-hide_banner', '-encoders')
 if ($Encoders -notmatch '\bffv1\b' -or $Encoders -notmatch '\bpng\b') { throw 'Required FFV1/PNG fixture encoders are absent.' }
+if ($PlaceboPrefix) {
+    $Filters = Read-Command (Join-Path $RuntimeBin 'melt.exe') @('-repository', $env:MLT_REPOSITORY, '-query', 'filters')
+    if ($Filters -notmatch 'placebo[.]render') { throw 'MLT placebo.render unavailable' }
+}
 $Producers = Read-Command (Join-Path $RuntimeBin 'melt.exe') @('-repository', $env:MLT_REPOSITORY, '-query', 'producers')
 if ($Producers -notmatch '\bavformat\b') { throw 'The installed MLT avformat module could not load.' }
 # melt itself is GPL even when MLT's optional GPL modules are disabled. Keep the
@@ -192,7 +207,7 @@ $BuildRecord = [ordered]@{
     compiler = 'MSVC v143'
     compiler_file_version = (Get-Item (Get-Command 'cl.exe').Source).VersionInfo.FileVersion
     mlt_revision = $MltRevision
-    mlt_version = '7.42.0'
+    mlt_version = '7.43.0'
     mlt_modules = @('core', 'avformat', 'openfx')
     mlt_gpl = $true
     vcpkg_revision = $VcpkgRevision
@@ -205,7 +220,7 @@ $BuildRecord = [ordered]@{
     ninja_version = Read-Command 'ninja' @('--version')
     mlt_configure_argv = $Options
     runtime_files = @($Files)
-    upstream_mlt = "https://github.com/mltframework/mlt/tree/$MltRevision"
+    upstream_mlt = "https://github.com/zkamiyama/mlt/tree/$MltRevision"
     upstream_vcpkg = "https://github.com/microsoft/vcpkg/tree/$VcpkgRevision"
 }
 $RuntimeManifest = Join-Path $InstallRoot 'dependency-manifest.json'
