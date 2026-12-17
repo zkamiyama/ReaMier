@@ -330,6 +330,22 @@ def _picture_filters(metadata: dict[str, Any], staging: Path) -> list[str]:
     return filters
 
 
+def _transcode(argv, output, staging, backend, codec):
+    # Keep the normalizer's exact CPU filter and FFV1/BGRA output contract.
+    # Only decoding of the original compressed stream is eligible.
+    if backend != "none" and codec in {"h264", "hevc", "av1", "vp9", "mpeg2video"}:
+        i = argv.index("-i")
+        accelerated = argv[:i] + ["-hwaccel", backend] + argv[i:]
+        try:
+            _run(accelerated, cwd=staging)
+            return accelerated
+        except NormalizationError:
+            # output is inside this job's exclusive temporary directory.
+            output.unlink(missing_ok=True)
+    _run(argv, cwd=staging)
+    return argv
+
+
 def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str = "25/1",
               video_stream: int = 0, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe", *, repair_cache: bool = False) -> Path:
     source = Path(source).resolve(strict=True)
@@ -346,7 +362,13 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
     version = _run([ffmpeg, "-version"]).decode("utf-8", errors="replace")
     probe_version = _run([ffprobe, "-version"]).decode("utf-8", errors="replace")
     source_hash = _sha256(source)
+    backend = os.environ.get("REAMIER_HWACCEL", "auto").lower()
+    if os.environ.get("REAMIER_RENDERER") in ("cpu", "software"):
+        backend = "none"
+    if backend not in {"auto", "none", "d3d11va", "cuda", "vaapi", "vulkan", "videotoolbox", "qsv"}:
+        raise NormalizationError("Unknown REAMIER_HWACCEL decoder")
     key_data = {
+        "hardware_decode": backend,
         "pipeline": PIPELINE_VERSION, "source_sha256": source_hash,
         "video_stream_ordinal": video_stream, "fps": _ratio(fps),
         "ffmpeg_build_sha256": hashlib.sha256(version.encode("utf-8")).hexdigest(),
@@ -410,7 +432,7 @@ def normalize(source: str | Path, output_root: str | Path, fps: Fraction | str =
         if is_still_image:
             argv += ["-frames:v", "1"]
         argv.append(str(output))
-        _run(argv, cwd=staging)
+        argv = _transcode(argv, output, staging, backend, stream.get("codec_name"))
         (staging / "hdr.cube").unlink(missing_ok=True)
         check = json.loads(_run([
             ffprobe, "-v", "error", "-count_frames", "-show_streams", "-show_packets",

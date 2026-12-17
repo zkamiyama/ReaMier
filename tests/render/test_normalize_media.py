@@ -31,6 +31,19 @@ def decode(path):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg and ffprobe required")
 class NormalizationTests(unittest.TestCase):
+    def test_hardware_decode_fallback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dst = Path(folder) / "prepared.mkv"
+            cmd = ["ffmpeg", "-i", "video", str(dst)]
+            with mock.patch.object(normalizer, "_run", side_effect=[normalizer.NormalizationError("busy"), b""]) as call:
+                actual = normalizer._transcode(cmd, dst, Path(folder), "auto", "h264")
+                self.assertEqual(call.call_args_list[0].args[0][1:3], ["-hwaccel", "auto"])
+                self.assertEqual(call.call_count, 2)
+                self.assertEqual(actual, cmd)
+            with mock.patch.object(normalizer, "_run") as call:
+                self.assertEqual(normalizer._transcode(cmd, dst, Path(folder), "auto", "ffv1"), cmd)
+                self.assertEqual(call.call_count, 1)
+                self.assertEqual(normalizer._transcode(cmd, dst, Path(folder), "none", "hevc"), cmd)
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="reamier-normalize-")
         self.root = Path(self.temp.name)

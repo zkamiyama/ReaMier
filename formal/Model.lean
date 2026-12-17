@@ -600,3 +600,15 @@ theorem lut_buffer_bound (u n : Nat) (ok : lutFits u n = true) :
   simp [lutFits] at ok
   exact ok.2
 end ReaMier
+
+namespace ReaMier
+def waitResource (recorded pending referenced : Bool) := hostWait (recorded || pending) referenced
+theorem submitted_stays_live (r : Bool) : waitResource r true true = true := by
+  simp [waitResource,hostWait]
+def nextBank (bank : Bool) := !bank
+theorem bank_exclusive (b : Bool) : nextBank b ≠ b := by cases b <;> decide
+def trimBytes (limit available reserve : Nat) := min limit (available - reserve)
+theorem protect_other_apps (l a r : Nat) (h : a ≤ r) : trimBytes l a r = 0 := by
+  unfold trimBytes
+  omega
+end ReaMier

@@ -65,11 +65,12 @@ class Compute {
 #endif
     }
     VkCommandPool pool{};
-    VkCommandBuffer cmd{};
+    VkCommandBuffer cmd{},spare{};
+    bool bank=false;
     VkDescriptorPool descriptors{};
     VkDescriptorSetLayout layout{};
     static constexpr unsigned capacity=64;
-    VkDescriptorSet sets[capacity]{};
+    VkDescriptorSet sets[2*capacity]{};
     unsigned count=0;
     GpuInfo* stats=nullptr;
     VkPipelineLayout pipelineLayout{};
@@ -184,14 +185,15 @@ public:
         VkCommandBufferAllocateInfo ac{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         ac.commandPool=pool; ac.commandBufferCount=1;
         check(vkAllocateCommandBuffers(device,&ac,&cmd));
+        check(vkAllocateCommandBuffers(device,&ac,&spare));
         VkDescriptorSetLayoutBinding bindings[4]{};
         for(uint32_t i=0;i<4;i++) bindings[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
         VkDescriptorSetLayoutCreateInfo lc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         lc.bindingCount=4; lc.pBindings=bindings;
         check(vkCreateDescriptorSetLayout(device,&lc,nullptr,&layout));
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,4*capacity};
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,8*capacity};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dp.maxSets=capacity; dp.poolSizeCount=1; dp.pPoolSizes=&size;
+        dp.maxSets=2*capacity; dp.poolSizeCount=1; dp.pPoolSizes=&size;
         check(vkCreateDescriptorPool(device,&dp,nullptr,&descriptors));
         VkDescriptorSetAllocateInfo sa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         sa.descriptorPool=descriptors; sa.descriptorSetCount=1; sa.pSetLayouts=&layout;
@@ -213,6 +215,7 @@ public:
         info.hardware=!info.software; info.available=true;
     }
     void abandon(){
+        drain();
         if(count) check(vkResetCommandBuffer(cmd,0));
         count=0;
     }
@@ -227,7 +230,24 @@ public:
         flush();
         for(unsigned i=160;i<168 && i<buffers.size();++i) release(buffers[i]);
     }
+    bool pressured() const {
+        if(!getHeaps || !used()) return false;
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+        properties.pNext=&budget;
+        getHeaps(physical,&properties);
+        const auto& mem=properties.memoryProperties;
+        for(unsigned i=0;i<mem.memoryHeapCount;++i)
+            if((mem.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+               budget.heapBudget[i] && !allow_local(budget.heapUsage[i],budget.heapBudget[i],0)) return true;
+        return false;
+    }
+    void dropInputs(){
+        flush();
+        for(unsigned id:{6u,203u}) if(id<buffers.size()) release(buffers[id]);
+    }
     void beginFrame(){
+        drain();
         if(count) check(vkResetCommandBuffer(cmd,0));
         count=0;
         stats->node_hits=stats->uploads=stats->spills=stats->retries=0;
@@ -301,7 +321,7 @@ public:
         if(b.size==bytes && (b.mapped||!host)){ b.format=format; return; }
         if(!can_reserve(used()-b.size,bytes,limit))
             throw GpuCapacity("Vulkan working buffer budget exceeded");
-        if(host_wait(count!=0,b.referenced)) flush();
+        if(wait_resource(count!=0,pending,b.referenced)) flush();
         release(b);
         VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bc.size=bytes; bc.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -349,17 +369,17 @@ public:
         throw GpuCapacity("No compatible Vulkan heap available");
     }
     void* data(unsigned id){
-        if(host_wait(count!=0,buffers.at(id).referenced)) flush();
+        if(wait_resource(count!=0,pending,buffers.at(id).referenced)) flush();
         if(!buffers.at(id).mapped) throw GpuError("Unmapped Vulkan transfer");
         return buffers[id].mapped;
     }
     VulkanPreview preview(unsigned id){return {device,buffers.at(id).buffer};}
     void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target,int depth){
-        if(flush_batch(count,capacity,false)) flush();
+        if(flush_batch(count,capacity,false)) submitBatch();
         allocate(target,VkDeviceSize(p.canvas[0])*VkDeviceSize(p.canvas[1])*pixel_bytes(depth),depth,target>=200);
         stats->storage_mask|=1u<<depth;
         ++stats->dispatches;
-        auto set=sets[count];
+        auto set=sets[unsigned(bank)*capacity+count];
         unsigned ids[]={a,(p.operation==11 && hasCube)?202u:b,mask,target};
         VkDescriptorBufferInfo bi[4]{};
         for(int i=0;i<4;i++){
@@ -385,8 +405,19 @@ public:
         vkCmdDispatch(cmd,(unsigned(p.canvas[0])+7)/8,(unsigned(p.canvas[1])+7)/8,1);
         ++count;
     }
+    void drain(){
+        if(!pending) return;
+        check(vkWaitForFences(device,1,&fence,VK_TRUE,2000000000ULL));
+        pending=false;
+    }
     void flush(){
-        if(!flush_batch(count,capacity,true)) return;
+        if(flush_batch(count,capacity,true)) submitBatch();
+        drain();
+        for(auto& b:buffers) b.referenced=false;
+    }
+    // Record into the spare command buffer while the queue executes the
+    // previous one. Works on a borrowed device without timeline features.
+    void submitBatch(){
         VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
         barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
@@ -394,15 +425,16 @@ public:
         check(vkEndCommandBuffer(cmd));
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount=1; submit.pCommandBuffers=&cmd;
+        drain();
         check(vkResetFences(device,1,&fence));
         if(context) lock(context,family,0);
         auto submitted=vkQueueSubmit(queue,1,&submit,fence);
         if(context) unlock(context,family,0);
         check(submitted);
         pending=true;
-        check(vkWaitForFences(device,1,&fence,VK_TRUE,2000000000ULL));
-        pending=false; count=0; ++stats->submissions;
-        for(auto& b:buffers) b.referenced=false;
+        count=0; ++stats->submissions;
+        std::swap(cmd,spare);
+        bank=next_bank(bank);
     }
 };
 }

@@ -221,3 +221,12 @@ constexpr bool lut_fits(std::uint64_t used,std::uint64_t next){
     return next && can_reserve(used,next,16777216);
 }
 }
+namespace reamier {
+constexpr bool next_bank(bool b){return !b;}
+constexpr bool wait_resource(bool recorded,bool pending,bool referenced){
+    return host_wait(recorded || pending,referenced);
+}
+constexpr std::uint64_t trim_bytes(std::uint64_t limit,std::uint64_t available,std::uint64_t reserve){
+    return available>reserve?std::min(limit,available-reserve):0;
+}
+}

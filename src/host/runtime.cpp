@@ -7,6 +7,53 @@
 #include <filesystem>
 #include <stdexcept>
 
+#ifdef __linux__
+#include <sched.h>
+#endif
+#include <fstream>
+namespace {
+class PreviewPriority {
+#ifdef _WIN32
+    int priority=THREAD_PRIORITY_ERROR_RETURN;
+#elif defined(__linux__)
+    bool changed=false;
+#endif
+public:
+    explicit PreviewPriority(bool active){
+        if(!active) return;
+#ifdef _WIN32
+        priority=GetThreadPriority(GetCurrentThread());
+        if(priority!=THREAD_PRIORITY_ERROR_RETURN && priority>THREAD_PRIORITY_BELOW_NORMAL)
+            SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__linux__)
+        sched_param p{};
+        changed=sched_getscheduler(0)==SCHED_OTHER && sched_setscheduler(0,SCHED_BATCH,&p)==0;
+#endif
+    }
+    ~PreviewPriority(){
+#ifdef _WIN32
+        if(priority!=THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(),priority);
+#elif defined(__linux__)
+        sched_param p{};
+        if(changed) sched_setscheduler(0,SCHED_OTHER,&p);
+#endif
+    }
+};
+std::uint64_t available_memory(){
+#ifdef _WIN32
+    MEMORYSTATUSEX info{};
+    info.dwLength=sizeof(info);
+    if(GlobalMemoryStatusEx(&info)) return info.ullAvailPhys;
+#elif defined(__linux__)
+    std::ifstream mem("/proc/meminfo");
+    std::string key,unit;
+    std::uint64_t kb;
+    while(mem>>key>>kb>>unit) if(key=="MemAvailable:") return kb*1024;
+#endif
+    return UINT64_MAX;
+}
+}
+
 namespace reamier::host {
 std::optional<double> SampledParameter::sample(double frame) const {
     if (!values || values->empty() || !std::isfinite(frame)) return std::nullopt;
@@ -94,7 +141,7 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
     if(!frame) return;
     const auto cost=frame->rgba.size();
     // Always allow delivery of one completed image, even with history disabled.
-    const auto limit=std::max<std::uint64_t>(cost,cache_share(options_.preview_bytes));
+    const auto limit=std::max<std::uint64_t>(cost,cache_share(job.options.preview_bytes));
     while(!hot_.empty() && !preview_admission(bytes_,cost,limit)){
         auto victim=std::min_element(hot_.begin(),hot_.end(),[](const auto& a,const auto& b){
             return a.second.touch<b.second.touch;
@@ -234,6 +281,7 @@ static bool current_sources(const Scene& scene) {
 }
 void RenderWorker::run() {
     PreviewArchive archive;
+    bool pressure=false;
     std::unique_ptr<Job> ahead;
     std::optional<Frame> predicted;
     std::shared_ptr<const PreparedProject> owner;
@@ -266,10 +314,17 @@ void RenderWorker::run() {
             }
         }
         try {
+            PreviewPriority priority(job->epoch!=0);
             if(job->epoch){
-                if(archive.epoch()!=job->epoch)
+                const auto available=available_memory();
+                // Disable history under pressure, with hysteresis before resuming.
+                auto keep=trim_bytes(job->options.preview_bytes,available,pressure?3ULL<<30:2ULL<<30);
+                bool low=keep<job->options.preview_bytes;
+                if(low) job->options.preview_bytes=0;
+                if(archive.epoch()!=job->epoch || pressure!=low)
                     archive.reset(job->epoch,cache_share(job->options.preview_bytes),
                                   job->options.disk_bytes,job->options.compress_preview);
+                pressure=low;
                 if(auto cached=archive.load(job->epoch,job->time)){
                     finish_preview(*job,std::move(cached),{});
                     evicted_.clear();
@@ -379,7 +434,7 @@ void RenderWorker::run() {
             }
             if(job->epoch){
                 finish_preview(*job,std::make_shared<const Frame>(std::move(frame)),warning);
-                for(const auto& e:evicted_){
+                if(!pressure) for(const auto& e:evicted_){
                     {
                         std::lock_guard<std::mutex> guard(mutex_);
                         if(stopping_ || pending_ || !jobs_.empty() || epoch_!=job->epoch) break;

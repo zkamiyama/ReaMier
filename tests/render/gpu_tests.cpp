@@ -462,6 +462,17 @@ colorspaces:
             require(gpu->diagnostics().gpu_views==1,"compound LUT ran on CPU");
         }
 #endif
+        // Bank reuse must survive more than two full command buffers.
+        if(initial.gpu_frames){
+            auto chain=scene(root);
+            for(int i=0;i<136;++i){
+                auto gain=effect("reamier.brightness",{{"gain",1.0}});
+                gain.id="chain"+std::to_string(i);
+                chain.tracks.front().clips.front().effects.push_back(gain);
+            }
+            compare(cpu,*gpu,chain,0,"descriptor bank rotation");
+            require(gpu->diagnostics().gpu_submissions>=3,"command banks did not rotate");
+        }
         const auto completed = gpu->diagnostics();
         if (device != "optional")
             require(completed.gpu_frames == static_cast<std::uint64_t>(cases) && completed.cpu_frames == 0

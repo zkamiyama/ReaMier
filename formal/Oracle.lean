@@ -164,3 +164,6 @@ def main : IO Unit := do
   for u in [0,1,16777215,16777216] do
     for n in [0,1,2,16777216] do
       IO.println s!"lutbuffer {u} {n} {bit (lutFits u n)}"
+  for f in [:8] do
+    for a in [:12] do
+      IO.println s!"bank {f} {a} {bit (nextBank (f.testBit 0))} {bit (waitResource (f.testBit 0) (f.testBit 1) (f.testBit 2))} {trimBytes 5 a 3}"

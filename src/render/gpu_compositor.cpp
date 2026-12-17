@@ -144,6 +144,12 @@ public:
 
         pass(1,target,0,200,1,4);
         std::memcpy(pixels.data(),vk.data(200),pixels.size()*sizeof(float));
+        if(fx){
+            // The plugin owns its internal allocations. Only drop our copies
+            // of source data after the queue has completed all readers.
+            vk.dropInputs();
+            uploaded={}; victim=0;
+        }
         (*bridge)(pixels,at,fx,src,dst);
         if(pixels.size()!=std::size_t(width)*height*4) throw GpuError("Invalid bridge output");
         std::memcpy(vk.data(200),pixels.data(),pixels.size()*sizeof(float));
@@ -335,6 +341,7 @@ public:
 
     Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) {
         vk.beginFrame();
+        if(vk.pressured()) width=0;
         active=&scene;
         fullHeight=scene.height;
         references.clear();

@@ -124,7 +124,7 @@ jobs:
         shell: pwsh
         run: ./tools/build_mlt_windows.ps1 -BuildRoot "$env:RUNNER_TEMP/reamier-deps" -Jobs 4
       - name: Save compiled dependency cache
-        if: steps.deps.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |

@@ -17,13 +17,27 @@ foreach ($key in @('CC','CXX','INCLUDE','LIB','PATH')) {$Old[$key]=[Environment]
 try {
     $env:CC='clang-cl'
     $env:CXX='clang-cl'
+    # clang-cl relies on LIB for the Windows SDK and vcpkg import search.
+    # Meson's Unix-style static library detection misses these .lib files.
+    $Common="$Src/src/meson.build"
+    $Code=(Get-Content -Raw $Common).Replace("cc.find_library('shlwapi', required: true)","declare_dependency(link_args: ['shlwapi.lib', 'dbghelp.lib'])")
+    Set-Content $Common $Code -Encoding utf8
+    $Glsl="$Src/src/glsl/meson.build"
+    $Code=Get-Content -Raw $Glsl
+    $Start=$Code.IndexOf('glslang = disabler()')
+    $End=$Code.IndexOf("components.set('glslang'")
+    if($Start -lt 0 -or $End -le $Start){throw 'Unexpected libplacebo glslang recipe'}
+    $Libs=@(Get-ChildItem "$Colors/lib/*.lib" | Where-Object { $_.BaseName -match '^(glslang.*|SPIRV.*|GenericCodeGen|OSDependent|MachineIndependent|OGLCompiler)$' } | ForEach-Object {"'"+$_.FullName.Replace('\','/')+"'"})
+    if($Libs.Count -lt 2){throw 'Missing glslang libraries'}
+    $Code=$Code.Substring(0,$Start)+"glslang = declare_dependency(link_args: ["+($Libs -join ',')+"])`n"+$Code.Substring($End)
+    Set-Content $Glsl $Code -Encoding utf8
     $env:INCLUDE="$Colors/include;$env:VULKAN_SDK/Include;$env:INCLUDE"
     $env:LIB="$Colors/lib;$env:VULKAN_SDK/Lib;$env:LIB"
     $env:PATH="$env:VULKAN_SDK/Bin;$env:PATH"
     $Registry=(Get-ChildItem $env:VULKAN_SDK -Recurse -Filter vk.xml | Select-Object -First 1).FullName
     if(!$Registry){throw 'Missing Vulkan SDK vk.xml'}
     $Setup=@('-m','mesonbuild.mesonmain','setup',$Bin,$Src,"--prefix=$Prefix",'--libdir=lib','--buildtype=release',
-        '-Db_vscrt=md','-Ddefault_library=shared','-Dprefer_static=true','-Dauto_features=disabled',
+        '-Db_vscrt=md','-Ddefault_library=shared','-Dprefer_static=false','-Dauto_features=disabled',
         '-Dvulkan=enabled','-Dvk-proc-addr=enabled',"-Dvulkan-registry=$Registry",'-Dglslang=enabled','-Ddemos=false')
     if(Test-Path "$Bin/meson-private/coredata.dat") {$Setup+='--wipe'}
     Invoke-Checked $PythonExe $Setup
