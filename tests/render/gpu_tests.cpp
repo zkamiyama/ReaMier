@@ -135,6 +135,7 @@ int main(int argc, char** argv) {
         if (device != "optional") {
             require(initial.active_backend == std::string("vulkan-")+device,"Vulkan compute backend required");
             require(initial.gpu_submissions < initial.gpu_dispatches,"no Vulkan batching");
+            require(initial.gpu_submissions==1,"fresh source unnecessarily split the queue");
             require(initial.gpu_frames == 1 && initial.cpu_frames == 0, "The requested Vulkan shader path did not execute: " + initial.fallback_reason);
             require(device == "software" ? initial.software_vulkan && !initial.hardware_accelerated : initial.hardware_accelerated && !initial.software_vulkan,
                     "Vulkan device does not match the requested test category");
@@ -347,6 +348,12 @@ int main(int argc, char** argv) {
             hdr.working[""]={4,2};
             hdr.tracks.front().clips.front().effects={effect("reamier.brightness",{{"gain",.125}})};
             uniform(compare(cpu,*gpu,hdr,0,"FP32 EXR"),{188,0,0,255},"EXR retains highlights");
+            if(device=="software"){
+                RendererOptions opts{RenderBackend::gpu,true}; opts.tile_rows=5;
+                Renderer strips(opts); auto output=strips.render(hdr,0);
+                uniform(output,{188,0,0,255},"strip EXR highlights");
+                require(strips.diagnostics().gpu_tiles==4 && strips.diagnostics().gpu_uploads==1,"EXR reread for every strip");
+            }
         }
 #endif
         if (device=="software") {
@@ -359,6 +366,12 @@ int main(int argc, char** argv) {
             require(tiled.diagnostics().gpu_tiles==4 && tiled.diagnostics().software_vulkan,"software tile path not used");
             require(tiled.diagnostics().sample_hits==3,"repeat source samples decoded separately");
             require(tiled.diagnostics().gpu_uploads==1,"tile repeated the same host upload");
+            auto layers=patterned; VideoTrack over; over.id="top"; over.clips.push_back(clip("half-red","overlay"));
+            layers.tracks.push_back(over);
+            auto expected=cpu.render(layers,0); auto actual=tiled.render(layers,0);
+            for(std::size_t i=0;i<expected.rgba.size();++i)
+                require(std::abs(int(expected.rgba[i])-int(actual.rgba.at(i)))<=1,"two-source seam");
+            require(tiled.diagnostics().gpu_tiles==4 && tiled.diagnostics().gpu_uploads<=2,"alternating sources uploaded per strip");
             for(std::size_t i=0;i<ref.rgba.size();i++) require(std::abs(int(ref.rgba[i])-int(stripes.rgba.at(i)))<=1,"tile seam");
             patterned.tracks.front().clips.front().effects={effect("reamier.transform",{{"translate_y",3}})};
             tiled.render(patterned,0);

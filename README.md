@@ -74,6 +74,18 @@ WindowsのMLTデコードでは、REAPER内に既に読み込まれたFFmpegのD
 
 GPUが担当するのはOpacity、Brightness、Transform、レイヤー合成、マスク、ディゾルブ、作業色空間の変換です。MLTによるデコードと素材準備は引き続きCPUで行います。MLT 7.43のplacebo.renderが公開するVulkanデバイスを優先し、共有できない場合はReaMierがデバイスを作成します。ハードウェアデコードやGPUエンコードは含みません。
 
+環境変数 `REAMIER_RENDERER=software` でCPU上のVulkan実装を選べます。Lavapipeなどを別途インストールしてください。OCIOのGPU変換にはglslangが必要です。対応する単一の3D LUTや行列変換はGPUで処理し、未対応の変換はCPU経路を使います。
+
+### REAPERでの一括書き出し（実験的）
+
+プロジェクトに単一ファイルのレンダー設定を保存し、未作成の出力先を指定します。
+
+```sh
+python tools/render_project.py shot.rpp /tmp/shot.mp4 --backend software
+```
+
+このコマンドはREAPERを別インスタンスで起動します。第2引数は保存済みの出力先と一致する必要があります。実行ファイルを指定する場合は `--reaper` を使います。プラグインのダイアログなどで操作が必要になる場合があります。
+
 実際の処理経路は`ReaMier_GetRenderDiagnostics()`で確認できます。GPUの障害を検出した後は同じRendererで再試行を繰り返しません。GPUを再試行するときは、いったん`cpu`に切り替えてから`auto`または`gpu`に戻します。ソフトウェアVulkanは通常の自動選択から除外しており、試験で使うときだけ`gpu`と`REAMIER_GPU_ALLOW_SOFTWARE=1`を指定します。
 
 ## 基本操作
@@ -161,7 +173,11 @@ Videoトラック上で元映像を指定していない音声ファイルとMID
 
 ストレッチマーカーの位置と区間の速度変化を映像の再生時刻に反映します。PNGとJPEGの静止画はアイテム全体に表示します。複数フレームのGIF・APNGではファイル内のループ回数を解釈しません。
 
-キャンバスは各辺4,096ピクセル以下、合計4,096×2,304ピクセル以下です。CPU合成の作業バッファ、GPUの作業用バッファ、保持するデコーダー数に上限を設けています。4Kでのリアルタイム再生速度を保証するものではありません。完成フレームのキャッシュ、GPUとCPUの間の画素転送の削減は今後の最適化対象です。物理GPUでの動作と速度の測定は、ソフトウェアVulkanでの画素比較とは別に行う必要があります。
+CPU合成の上限は各辺4,096ピクセル、合計4,096×2,304ピクセルです。Vulkanで横帯に分割できる構成では、各辺8,192ピクセル、合計8,192×4,608ピクセルまでの出力を受け付けます。素材のデコード上限は変わりません。Transform、親子付け、外部エフェクト、OCIOなどを使う構成には通常の上限が適用されます。CPUの上限を超える出力ではGPU障害時にCPUで再試行できません。
+
+Vulkanの中間バッファはコンポジションの精度に合わせます。メモリが不足すると、利用可能なシステムメモリのヒープを試し、分割できる場合は横帯の高さを半分にして再試行します。元画像、最終出力、エフェクトの作業領域も必要になるため、すべてのプロジェクトが収まる保証はありません。
+
+オフライン出力では条件を満たす場合に次の1フレームを先読みします。診断情報の `ahead_hits` は先読みの再利用回数です。`gpu_node_hits` は同じ時刻と範囲のプリコンポを再利用した回数、`gpu_retries` は分割の再試行回数を示します。
 
 プロジェクトと異なるFPSでも書き出せます。フレームの間にある時刻のEnvelope値は線形補間します。出力FPSを上げても、変換済み素材のコマ数は増えません。レンダー中に発生したデコードエラーをREAPERの出力ファイル作成そのものへ取り消しとして伝えるAPIは、この実装では使用していません。書き出し後にエラーが報告された出力は完成品として扱わないでください。
 
@@ -178,7 +194,7 @@ MasterのVideo BridgeとVideoトラック末尾のAudio Gateは内部処理用�
 Linuxの例です。
 
 ```bash
-sudo apt-get install ninja-build libmlt-dev libmlt-data ffmpeg libvulkan-dev glslang-tools mesa-vulkan-drivers
+sudo apt-get install ninja-build libmlt-dev libmlt-data ffmpeg libopenexr-dev libopencolorio-dev libvulkan-dev glslang-tools glslang-dev spirv-tools mesa-vulkan-drivers
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure

@@ -229,6 +229,8 @@ int main() {
             std::cin>>a>>v; ok=reuse_node(a&1,a&2,a&4,a&8)==v;
         } else if (op=="localheap") {
             std::cin>>a>>b>>v; ok=allow_local(a,b,2)==v;
+        } else if (op=="hostwait") {
+            std::cin>>a>>v; ok=host_wait(a&1,a&2)==v;
         } else if (op=="lut") {
             std::cin>>a>>b>>c>>v; ok=lut_supported(a,b,c)==v;
         } else if (op=="stripe") {
@@ -251,5 +253,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=4725;
+    return errors || cases!=4729;
 }

@@ -143,3 +143,5 @@ def main : IO Unit := do
     for b in [:3] do
       for e in [0,1,2,33,128,129] do
         IO.println s!"lut {a} {b} {e} {bit (lutSupported a b e)}"
+  for f in [:4] do
+    IO.println s!"hostwait {f} {bit (hostWait (f.testBit 0) (f.testBit 1))}"

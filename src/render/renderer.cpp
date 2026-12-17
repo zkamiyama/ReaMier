@@ -182,7 +182,7 @@ void opacity(Surface& surface, double amount) {
 }
 
 struct Decoder {
-    std::optional<DecodedFrame> sample;
+    std::shared_ptr<const DecodedFrame> sample;
     std::int64_t last_index=-1;
     bool last_mapped=false;
     mlt_profile profile = nullptr;
@@ -550,7 +550,7 @@ public:
         if (--runtime_users == 0) { mlt_factory_close(); runtime_repository.clear(); }
     }
 
-    DecodedFrame decode(const MediaAsset& asset, std::int64_t frame_index, [[maybe_unused]] bool mapped) {
+    std::shared_ptr<const DecodedFrame> decode(const MediaAsset& asset, std::int64_t frame_index, [[maybe_unused]] bool mapped) {
         if (asset.state != MediaState::ready)
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
         std::error_code error;
@@ -627,7 +627,7 @@ public:
         // Path, stream, hash, mtime and size were validated above.
         if(reuse_sample(bool(stored->sample),mapped,stored->last_mapped,frame_index,stored->last_index)){
             ++diagnostic.sample_hits;
-            return *stored->sample;
+            return stored->sample;
         }
         auto input=stored->producer;
         auto position=static_cast<mlt_position>(frame_index);
@@ -676,13 +676,13 @@ public:
         DecodedFrame result{width, height, {}};
         result.rgba.assign(pixels, pixels + byte_count); // Owned before frame close.
         result.sample_token=std::make_shared<const int>(0);
-        stored->sample=result;
+        stored->sample=std::make_shared<const DecodedFrame>(std::move(result));
         stored->last_index=frame_index;
         stored->last_mapped=mapped;
-        return result;
+        return stored->sample;
     }
 
-    std::optional<DecodedFrame> decode_clip(const Scene& scene, const Clip& clip, Time time) {
+    std::shared_ptr<const DecodedFrame> decode_clip(const Scene& scene, const Clip& clip, Time time) {
         const auto& asset = find_media(scene, clip.source_id);
         if (asset.state != MediaState::ready)
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
@@ -702,9 +702,9 @@ public:
                 index = asset.normalized_frame_count - 1;
             } else if (!hold_first) {
                 if (asset.logical_extent && !asset.logical_extent->contains(source_time))
-                    return std::nullopt;
+                    return nullptr;
                 const auto local = source_time - asset.normalization_start;
-                if (local < Rational(0)) return std::nullopt;
+                if (local < Rational(0)) return nullptr;
                 index = (local * asset.frame_rate).floor();
             }
         }
@@ -1049,15 +1049,25 @@ public:
                         data[4*i]=p.r; data[4*i+1]=p.g; data[4*i+2]=p.b; data[4*i+3]=p.a;
                     }
                 };
+#ifdef REAMIER_EXR
+                // The immutable scene owns the asset for this synchronous request.
+                const MediaAsset* still=nullptr;
+                std::shared_ptr<const DecodedFrame> stillSample;
+#endif
                 auto frame = gpu->render(scene,time,[&](const Clip& clip,Time at){
 #ifdef REAMIER_EXR
                     const auto& asset=find_media(scene,clip.source_id);
                     if(direct_exr(!scene.working.empty(),asset.state==MediaState::ready,asset.is_still_image,!asset.exr_path.empty())) {
+                        if(still==&asset) return stillSample;
+                        stillSample.reset();
                         auto pixels=exr_pixels(asset);
                         DecodedFrame frame{asset.width,asset.height,{},{}};
                         frame.linear_premultiplied.resize(pixels.size()*4);
                         std::memcpy(frame.linear_premultiplied.data(),pixels.data(),pixels.size()*sizeof(Pixel));
-                        return std::optional<DecodedFrame>(std::move(frame));
+                        frame.sample_token=std::make_shared<const int>(0);
+                        still=&asset;
+                        stillSample=std::make_shared<const DecodedFrame>(std::move(frame));
+                        return stillSample;
                     }
 #endif
                     return decode_clip(scene,clip,at);

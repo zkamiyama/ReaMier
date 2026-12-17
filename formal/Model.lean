@@ -537,3 +537,10 @@ theorem lut_extent (a b c : Nat) (h : lutSupported a b c = true) :
   simp [lutSupported] at h
   exact ⟨h.1,h.2.1,h.2.2.2⟩
 end ReaMier
+
+namespace ReaMier
+def hostWait (recording referenced : Bool) := recording && referenced
+theorem preserve_upload (a b : Bool) (r : a = true) (s : b = true) :
+    hostWait a b = true := by simp [hostWait,r,s]
+theorem fresh_upload (a : Bool) : hostWait a false = false := by simp [hostWait]
+end ReaMier

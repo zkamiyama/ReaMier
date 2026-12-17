@@ -29,8 +29,8 @@ public:
 
     Compute vk;
     Constants& p=vk.p;
-    unsigned source=6,mask_slot=0;
-    std::shared_ptr<const int> uploaded;
+    unsigned mask_slot=0, victim=0;
+    std::array<std::shared_ptr<const int>,2> uploaded{};
     std::array<unsigned,5> textures{};
     int width=0,height=0;
     int depth=4;
@@ -42,7 +42,7 @@ public:
     void prepare_canvas(int w,int h){
         if(w!=width){
             vk.reset();
-            uploaded.reset();
+            uploaded={}; victim=0;
             extra.clear();
             textures={1,2,3,4,5};
         }
@@ -72,11 +72,19 @@ public:
         const auto bytes=hdr ? image.linear_premultiplied.size()*sizeof(float) : image.rgba.size();
         if ((hdr?image.linear_premultiplied.size():image.rgba.size()) != static_cast<std::size_t>(image.width) * image.height * 4)
             throw RenderError(RenderErrorCode::decode_failed, "Decoded frame has an invalid RGBA byte count");
-        if(!image.sample_token || image.sample_token!=uploaded){
+        // A second bounded staging slot lets two layers share one submission.
+        unsigned slot=victim;
+        if(image.sample_token && uploaded[0]==image.sample_token) slot=0;
+        else if(image.sample_token && uploaded[1]==image.sample_token) slot=1;
+        else if(bytes>(32ULL<<20) || !memo || vk.limit<(128ULL<<20)) slot=0;
+        const unsigned source=slot?203:6;
+        victim=1-slot;
+        if(!image.sample_token || image.sample_token!=uploaded[slot]){
+            uploaded[slot].reset();
             vk.allocate(source,bytes,hdr?4:1);
             if(hdr) std::memcpy(vk.data(source),image.linear_premultiplied.data(),bytes);
             else std::memcpy(vk.data(source),image.rgba.data(),bytes);
-            uploaded=image.sample_token;
+            uploaded[slot]=image.sample_token;
             vk.uploaded();
         }
         double sx = static_cast<double>(width) / image.width;
@@ -360,7 +368,7 @@ public:
                 vk.retry();
                 memo=false;
                 width=0;
-                uploaded.reset();
+                uploaded={}; victim=0;
             }
         }
         return result;

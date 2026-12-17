@@ -86,6 +86,7 @@ class Compute {
         void* mapped{};
         VkDeviceSize size{};
         int format=4;
+        bool referenced=false;
     };
     std::deque<Buffer> buffers;
     static void check(VkResult result) {
@@ -310,7 +311,7 @@ public:
         if(b.size==bytes && (b.mapped||!host)){ b.format=format; return; }
         if(!can_reserve(used()-b.size,bytes,limit))
             throw GpuCapacity("Vulkan working buffer budget exceeded");
-        if(b.size) flush();
+        if(host_wait(count!=0,b.referenced)) flush();
         release(b);
         VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bc.size=bytes; bc.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -358,7 +359,7 @@ public:
         throw GpuCapacity("No compatible Vulkan heap available");
     }
     void* data(unsigned id){
-        flush();
+        if(host_wait(count!=0,buffers.at(id).referenced)) flush();
         if(!buffers.at(id).mapped) throw GpuError("Unmapped Vulkan transfer");
         return buffers[id].mapped;
     }
@@ -373,6 +374,7 @@ public:
         VkDescriptorBufferInfo bi[4]{};
         for(int i=0;i<4;i++){
             auto& buf=buffers.at(ids[i]?ids[i]:target);
+            buf.referenced=true;
             p.formats[i]=buf.format;
             bi[i]={buf.buffer,0,buf.size};
         }
@@ -410,6 +412,7 @@ public:
         pending=true;
         check(vkWaitForFences(device,1,&fence,VK_TRUE,2000000000ULL));
         pending=false; count=0; ++stats->submissions;
+        for(auto& b:buffers) b.referenced=false;
     }
 };
 }

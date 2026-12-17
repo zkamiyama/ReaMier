@@ -192,3 +192,8 @@ constexpr bool lut_supported(unsigned textures,unsigned cubes,unsigned edge) {
     return !textures && cubes==1 && edge>=2 && edge<=128;
 }
 }
+namespace reamier {
+constexpr bool host_wait(bool recording,bool referenced) {
+    return recording && referenced;
+}
+}
