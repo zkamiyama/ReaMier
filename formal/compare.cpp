@@ -229,6 +229,8 @@ int main() {
             std::cin>>a>>v; ok=reuse_node(a&1,a&2,a&4,a&8)==v;
         } else if (op=="localheap") {
             std::cin>>a>>b>>v; ok=allow_local(a,b,2)==v;
+        } else if (op=="join") {
+            std::cin>>a>>v; ok=take_prediction(a&1,a&2,a&4,a&8,a&16)==v;
         } else if (op=="hostwait") {
             std::cin>>a>>v; ok=host_wait(a&1,a&2)==v;
         } else if (op=="lut") {
@@ -253,5 +255,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=4729;
+    return errors || cases!=4761;
 }

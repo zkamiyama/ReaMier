@@ -169,7 +169,13 @@ void RenderWorker::run() {
             std::unique_lock<std::mutex> lock(mutex_);
             if(!ahead) wake_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
             if (stopping_ && jobs_.empty()) return;
-            if(jobs_.empty()) job=std::move(ahead);
+            // If the matching request arrived before we woke up, keep the
+            // prediction and let the queued job consume it after validation.
+            const Job* front=jobs_.empty()?nullptr:jobs_.front().get();
+            if(ahead && take_prediction(front!=nullptr,front && front->offline,
+                    front && front->project==ahead->project,front && front->time==ahead->time,
+                    front && front->configuration_generation==ahead->configuration_generation))
+                job=std::move(ahead);
             else {
                 job=std::move(jobs_.front());
                 jobs_.pop_front();

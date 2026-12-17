@@ -82,6 +82,14 @@ int main() {
         check(next.width==8 && worker.diagnostics().ahead_hits==1,"offline prediction not reused");
         check(worker.render(second,2.0/fps,fps,true).width==16,"stale snapshot reused");
         check(worker.diagnostics().ahead_hits==1,"stale prediction counted");
+        for(int i=3;i<20;++i) {
+            auto at=frame_time(i,second->scene.frame_rate).to_double();
+            check(worker.render(second,at,fps,true).width==16,"wrong output during sequential export");
+        }
+        check(worker.diagnostics().ahead_hits==18,"queued request discarded a matching prediction");
+        worker.reset_renderer();
+        worker.render(second,frame_time(20,second->scene.frame_rate).to_double(),fps,true);
+        check(worker.diagnostics().ahead_hits==18,"old settings reused after reset");
         std::cout << "Runtime snapshot lifetime and generation checks passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

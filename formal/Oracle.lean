@@ -145,3 +145,5 @@ def main : IO Unit := do
         IO.println s!"lut {a} {b} {e} {bit (lutSupported a b e)}"
   for f in [:4] do
     IO.println s!"hostwait {f} {bit (hostWait (f.testBit 0) (f.testBit 1))}"
+  for f in [:32] do
+    IO.println s!"join {f} {bit (takePrediction (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3) (f.testBit 4))}"

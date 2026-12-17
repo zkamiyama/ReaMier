@@ -544,3 +544,12 @@ theorem preserve_upload (a b : Bool) (r : a = true) (s : b = true) :
     hostWait a b = true := by simp [hostWait,r,s]
 theorem fresh_upload (a : Bool) : hostWait a false = false := by simp [hostWait]
 end ReaMier
+
+namespace ReaMier
+def takePrediction (queued offline sameOwner sameRequest sameConfig : Bool) :=
+  !queued || hitAhead offline sameOwner sameRequest sameConfig
+theorem demand_priority (o a b c : Bool) (h : hitAhead o a b c = false) :
+    takePrediction true o a b c = false := by simp [takePrediction,h]
+theorem join_prediction (o a b c : Bool) (h : hitAhead o a b c = true) :
+    takePrediction true o a b c = true := by simp [takePrediction,h]
+end ReaMier
