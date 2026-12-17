@@ -95,6 +95,18 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
         solid(renderer.render_frame(history,1),{128,128,0,255},"feedback reverse seek",1);
         solid(renderer.render_frame(history,0),{255,0,0,255},"feedback seed");
         solid(renderer.render_frame(history,2),{64,64,128,255},"feedback repeat",1);
+        history.snapshot=std::make_shared<int>(1);
+        solid(renderer.render_frame(history,1),{128,128,0,255},"checkpoint",1);
+        solid(renderer.render_frame(history,2),{64,64,128,255},"resume",1);
+        history.tracks[0].clips[0].effects[0].parameters["decay"]=1.;
+        history.snapshot=std::make_shared<int>(2);
+        solid(renderer.render_frame(history,3),{255,0,0,255},"invalidate after edit",1);
+        history.preview_history=true;
+        history.tracks[0].clips[0].effects[0].parameters["decay"]=.5;
+        solid(renderer.render_frame(history,2),{64,64,128,255},"preview history",1);
+        history.preview_history=false;
+        history.tracks[0].clips[0].effects[0].parameters["decay"]=1.;
+        solid(renderer.render_frame(history,3),{255,0,0,255},"isolate export history",1);
         renderer.render(scene,0);
     }
     const auto builds=renderer.diagnostics().cpu_tractor_builds;

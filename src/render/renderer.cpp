@@ -425,6 +425,14 @@ public:
     }
 #endif
     detail::DemandGraph<Surface> demand;
+    struct Checkpoint {
+        std::weak_ptr<const void> snapshot;
+        std::string clip,effect;
+        bool preview;
+        Time start,time;
+        Surface image;
+    };
+    std::optional<Checkpoint> checkpoint;
     std::size_t active_filters=0;
     struct TemporalInput {
         Impl* self;
@@ -539,8 +547,17 @@ public:
         auto start=time-frame_time(n,scene.frame_rate);
         if(!demand_edge(start<time,false,true)) throw std::runtime_error("Invalid feedback time");
         const detail::Region full{0,0,scene.width,scene.height};
-        Surface state=*pull(scene,*input,start,prefix,full);
-        for(std::int64_t j=1;j<=n;++j) {
+        // One bounded checkpoint. A new edit, source mode, subframe phase or
+        // output size cannot inherit history from a different evaluation.
+        const bool save=scene.snapshot && input->kind==LayerKind::media && !prefix &&
+            now.pixels.size()<=options.buffer_limit/8/sizeof(Pixel);
+        const bool resume=save && checkpoint && checkpoint->snapshot.lock()==scene.snapshot &&
+            checkpoint->clip==input->id && checkpoint->effect==fx.id &&
+            checkpoint->preview==scene.preview_history && checkpoint->start==start &&
+            checkpoint->time<time && checkpoint->image.width==scene.width && checkpoint->image.height==scene.height;
+        const auto first=resume ? ((checkpoint->time-start)*scene.frame_rate).floor()+1 : 1;
+        Surface state=resume ? checkpoint->image : *pull(scene,*input,start,prefix,full);
+        for(std::int64_t j=first;j<=n;++j) {
             auto t=start+step*Time(j);
             auto sample=j==n?std::shared_ptr<const Surface>{}:pull(scene,*input,t,prefix,full);
             const auto& pixels=sample?sample->pixels:now.pixels;
@@ -552,6 +569,7 @@ public:
                    a.b*keep+b.b*(1-keep),a.a*keep+b.a*(1-keep)};
             }
         }
+        if(save) checkpoint=Checkpoint{scene.snapshot,input->id,fx.id,scene.preview_history,start,time,state};
         now=std::move(state);
     }
     void apply_effects(const Scene& scene,Time time,Surface& surface, const std::vector<Effect>& effects, [[maybe_unused]] bool adjustment=false,Working profile={},const Clip* input=nullptr) {

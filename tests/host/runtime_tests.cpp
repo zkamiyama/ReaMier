@@ -32,6 +32,17 @@ int main() {
             check(b.read(c,Time(1,25),true,w,h).empty(),"missing frame");
             std::filesystem::resize_file(b.path(0),3);
             check(b.read(c,{},true,w,h).empty(),"damaged file");
+            f.width=b.width=128; f.height=b.height=128;
+            f.rgba.resize(128*128*4);
+            std::uint32_t noise=1;
+            for(auto& v:f.rgba){noise=noise*1664525u+1013904223u; v=std::uint8_t(noise>>24);}
+            b.write(0,f);
+            f.rgba[128]^=1;
+            b.write(1,f);
+            check(std::filesystem::file_size(b.path(1))<4096 && b.load(1)==f.rgba,"lossless temporal dictionary");
+            b.write(12,f);
+            std::filesystem::resize_file(b.path(0),3);
+            check(b.load(1).empty() && b.load(12)==f.rgba,"damaged reference stops at keyframe");
             std::filesystem::remove_all(b.folder);
         }
         SampledParameter envelope{"opacity", "value", -1,

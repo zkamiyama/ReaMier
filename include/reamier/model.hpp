@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -197,6 +198,9 @@ struct Scene {
     std::map<std::string,Working> working{}; // Empty key holds project defaults.
     std::string bake_owner{};
     Bake baked{}; // Straight RGBA8 in sRGB, empty on cache miss.
+    // Only callers with immutable, versioned inputs may opt into replay reuse.
+    std::shared_ptr<const void> snapshot{};
+    bool preview_history=false;
     Working profile(const std::string& id) const {
         auto root=working.find("");
         auto local=working.find(id.empty() ? viewed_source : id);

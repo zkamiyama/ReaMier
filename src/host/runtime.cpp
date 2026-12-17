@@ -346,6 +346,8 @@ void RenderWorker::run() {
             const auto& prepared = *job->project;
             if (!prepared.error.empty()) throw std::runtime_error(prepared.error);
             Scene scene = prepared.scene;
+            scene.snapshot=job->project;
+            scene.preview_history=job->preview;
             scene.baked=job->preview ? prepared.preview_bake : prepared.export_bake;
             if (job->preview && !prepared.proxies.empty())
                 for (auto& track : scene.tracks) for (auto& clip : track.clips)
