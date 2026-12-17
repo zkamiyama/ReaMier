@@ -217,6 +217,46 @@ int main() {
         } else if (op=="route") {
             std::cin>>a>>v;
             ok=gpu_route(a&1,a&2,a&4,a&8,a&16)==v;
+        } else if (op=="reuseframe") {
+            std::cin>>a>>b>>c>>v; ok=reuse_sample(a&1,a&2,a&4,b,c)==v;
+        } else if (op=="shaderview") {
+            std::cin>>a>>v; ok=shader_view(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="ahead") {
+            std::cin>>a>>b>>v; ok=permit_ahead(a&1,a&2,a&4,a&8)==b && hit_ahead(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="canvas") {
+            std::cin>>a>>b>>c>>v>>d; ok=canvas_fits(a,b,c)==v && retry_rows(b,c)==d;
+        } else if (op=="reusenode") {
+            std::cin>>a>>v; ok=reuse_node(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="localheap") {
+            std::cin>>a>>b>>v; ok=allow_local(a,b,2)==v;
+        } else if (op=="playback") {
+            std::cin>>a>>b>>v; ok=playback_route(a&1,a&2,a&4)==b && publish_preview(a&1,a&2,a&4)==v;
+        } else if (op=="admission") {
+            std::cin>>a>>b>>v; ok=preview_admission(a,b,8)==v;
+        } else if (op=="cachelevel") {
+            std::cin>>a>>b>>c>>d>>v; ok=preview_edge(b,4,a&1)==c && cache_share(b)==d && archive_hit(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="roi") {
+            std::cin>>a>>b>>c>>v; ok=roi_start(a,b)==c && roi_end(a,5,b,16)==v;
+        } else if (op=="lutbuffer") {
+            std::cin>>a>>b>>v; ok=lut_fits(a,b)==v;
+        } else if (op=="bank") {
+            std::cin>>a>>b>>c>>d>>v; ok=next_bank(a&1)==c && wait_resource(a&1,a&2,a&4)==d && trim_bytes(5,b,3)==v;
+        } else if (op=="paired") {
+            std::cin>>a>>v; ok=pair_frames(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="join") {
+            std::cin>>a>>v; ok=take_prediction(a&1,a&2,a&4,a&8,a&16)==v;
+        } else if (op=="hostwait") {
+            std::cin>>a>>v; ok=host_wait(a&1,a&2)==v;
+        } else if (op=="lut") {
+            std::cin>>a>>b>>c>>v; ok=lut_supported(a,b,c)==v;
+        } else if (op=="stripe") {
+            std::cin>>a>>b>>c>>v; ok=stripe_rows(a,b,c)==v;
+        } else if (op=="device") {
+            std::cin>>a>>v; ok=device_allowed(a&1,a&2,a&4)==v;
+        } else if (op=="storage") {
+            int fits,flush;
+            std::cin>>a>>b>>c>>v>>fits>>flush;
+            ok=pixel_bytes(a)==v && can_reserve(b,pixel_bytes(a),16)==fits && flush_batch(b,16,c)==flush;
         } else if (op=="dispatch") {
             std::cin>>a>>b>>c>>d>>v;
             ok=safe_dispatch(a,b,c,d)==v;
@@ -229,6 +269,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=3507;
+    return errors || cases!=5173;
 }
-

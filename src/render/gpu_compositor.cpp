@@ -29,32 +29,50 @@ public:
 
     Compute vk;
     Constants& p=vk.p;
-    unsigned source=6,mask_slot=0;
+    unsigned mask_slot=0, victim=0;
+    std::array<std::shared_ptr<const int>,2> uploaded{};
     std::array<unsigned,5> textures{};
     int width=0,height=0;
-    std::size_t source_bytes=0;
-    void initialize(GpuInfo& info,bool software){vk.initialize(info,software);}
+    int depth=4;
+    int halo=0,needed=0,outputRow=0,outputRows=0;
+    // A full-width tile needs bounds only along y. The maximum of an
+    // affine displacement on a rectangle occurs at a corner. Sum across
+    // passes conservatively, including chained transforms and masks.
+    void affineFootprint(){
+        p.bounds[0]=row; p.bounds[1]=fullHeight;
+        if(height==fullHeight) return;
+        const double a=p.inverse_transform[2], b=p.inverse_transform[3];
+        const double shift=p.parent_offset[1]-a*p.translation[0]-b*p.translation[1];
+        const double span=std::abs(a)*width*.5+std::abs(b-1)*fullHeight*.5+std::abs(shift);
+        const int radius=std::isfinite(span) && span<fullHeight ? int(std::ceil(span))+1 : fullHeight;
+        needed=std::min(fullHeight,needed+radius);
+    }
+    int row=0,fullHeight=0,rowLimit=0;
+    void initialize(GpuInfo& info,bool software,bool force,int rows,std::uint64_t limit){
+        rowLimit=rows; vk.limit=std::min<std::uint64_t>(limit,RendererLimits::max_working_buffer_bytes);
+        vk.initialize(info,software,force);
+    }
     void prepare_canvas(int w,int h){
-        if(w!=width||h!=height){
+        if(w!=width){
             vk.reset();
+            uploaded={}; victim=0;
             extra.clear();
-            source_bytes=0;
             textures={1,2,3,4,5};
-            for(auto t:textures) vk.allocate(t,16ULL*w*h);
-            width=w; height=h;
         }
+        width=w; height=h;
         p.canvas[0]=float(w); p.canvas[1]=float(h);
     }
     void clear(unsigned target,float r=0,float g=0,float b=0,float a=0){
         p.color[0]=r; p.color[1]=g; p.color[2]=b; p.color[3]=a;
         pass(9,0,0,target);
     }
-    void pass(int operation,unsigned a,unsigned b,unsigned target,float amount=1){
+    void pass(int operation,unsigned a,unsigned b,unsigned target,float amount=1,int format=0){
         unsigned mask=operation==7?mask_slot:0;
         if(!safe_dispatch(a,b,mask,target)) throw GpuError("Vulkan buffer feedback");
+        if(operation==3) affineFootprint();
         p.operation=operation;
         p.amount=amount;
-        vk.dispatch(a,b,mask,target);
+        vk.dispatch(a,b,mask,target,format?format:depth);
 #if defined(REAMIER_GPU_TEST_HOOKS)
         if (test_passes_until_failure.load() >= 0 && test_passes_until_failure.fetch_sub(1) == 0)
             throw GpuError("Injected Vulkan failure after a render pass");
@@ -68,15 +86,23 @@ public:
         const auto bytes=hdr ? image.linear_premultiplied.size()*sizeof(float) : image.rgba.size();
         if ((hdr?image.linear_premultiplied.size():image.rgba.size()) != static_cast<std::size_t>(image.width) * image.height * 4)
             throw RenderError(RenderErrorCode::decode_failed, "Decoded frame has an invalid RGBA byte count");
-        if ((textures.size()+extra.size())*16ULL*width*height + bytes >
-            RendererLimits::max_working_buffer_bytes) throw GpuError("Source and group textures exceed budget");
-
-        vk.allocate(source,bytes);
-        source_bytes=bytes;
-        if(hdr) std::memcpy(vk.data(source),image.linear_premultiplied.data(),bytes);
-        else std::memcpy(vk.data(source),image.rgba.data(),bytes);
+        // A second bounded staging slot lets two layers share one submission.
+        unsigned slot=victim;
+        if(image.sample_token && uploaded[0]==image.sample_token) slot=0;
+        else if(image.sample_token && uploaded[1]==image.sample_token) slot=1;
+        else if(bytes>(32ULL<<20) || !memo || vk.limit<(128ULL<<20)) slot=0;
+        const unsigned source=slot?203:6;
+        victim=1-slot;
+        if(!image.sample_token || image.sample_token!=uploaded[slot]){
+            uploaded[slot].reset();
+            vk.allocate(source,bytes,hdr?4:1);
+            if(hdr) std::memcpy(vk.data(source),image.linear_premultiplied.data(),bytes);
+            else std::memcpy(vk.data(source),image.rgba.data(),bytes);
+            uploaded[slot]=image.sample_token;
+            vk.uploaded();
+        }
         double sx = static_cast<double>(width) / image.width;
-        double sy = static_cast<double>(height) / image.height;
+        double sy = static_cast<double>(fullHeight) / image.height;
         if (mode == FitMode::contain) sx = sy = std::min(sx, sy);
         else if (mode == FitMode::cover) sx = sy = std::max(sx, sy);
         else if (mode == FitMode::original) sx = sy = 1;
@@ -93,11 +119,13 @@ public:
             }
             return result;
         };
-        const auto x = coverage(width, image.width, sx), y = coverage(height, image.height, sy);
+        const auto x = coverage(width, image.width, sx), y = coverage(fullHeight, image.height, sy);
+        p.translation[0]=float(row); p.translation[1]=float(fullHeight);
         p.bounds[0]=x.first; p.bounds[1]=y.first; p.bounds[2]=x.second; p.bounds[3]=y.second;
         p.source_size[0]=image.width; p.source_size[1]=image.height;
         p.inverse_scale[0]=static_cast<float>(1 / sx); p.inverse_scale[1]=static_cast<float>(1 / sy);
-        pass(hdr?10:0, source, 0, target);
+        pass(hdr?10:0, source, 0, target,1,hdr?4:depth);
+        p.translation[0]=p.translation[1]=0;
     }
 
     void apply_opacity(unsigned& texture, unsigned& scratch, double value) {
@@ -107,19 +135,33 @@ public:
     }
 
     const Bridge* bridge=nullptr;
+    const Scene* active=nullptr;
     void bridge_pass(unsigned target,Time at,const Effect* fx,int src,Working dst) {
         if (!bridge || !*bridge) throw GpuError("No CPU bridge");
-        if ((textures.size()+extra.size()+2)*16ULL*width*height + source_bytes > RendererLimits::max_working_buffer_bytes)
+        if (!can_reserve(vk.used(),48ULL*width*height,RendererLimits::max_working_buffer_bytes))
             throw GpuError("CPU bridge exceeds working memory");
         std::vector<float> pixels(std::size_t(width)*height*4);
 
-        std::memcpy(pixels.data(),vk.data(target),pixels.size()*sizeof(float));
+        pass(1,target,0,200,1,4);
+        std::memcpy(pixels.data(),vk.data(200),pixels.size()*sizeof(float));
+        if(fx){
+            // The plugin owns its internal allocations. Only drop our copies
+            // of source data after the queue has completed all readers.
+            vk.dropInputs();
+            uploaded={}; victim=0;
+        }
         (*bridge)(pixels,at,fx,src,dst);
         if(pixels.size()!=std::size_t(width)*height*4) throw GpuError("Invalid bridge output");
-        std::memcpy(vk.data(target),pixels.data(),pixels.size()*sizeof(float));
+        std::memcpy(vk.data(200),pixels.data(),pixels.size()*sizeof(float));
+        pass(1,200,0,target,1,dst.depth);
     }
     void convert(unsigned& target,unsigned& scratch,int src,Working dst,Boundary mode=automatic_view) {
         if (needs_view(src,dst.space,mode)) {
+            if(vk.prepareView(*active,src,dst)){
+                pass(11,target,0,scratch,1,dst.depth);
+                std::swap(target,scratch);
+                return;
+            }
             bridge_pass(target,{},nullptr,src,dst);
             return;
         }
@@ -172,15 +214,41 @@ public:
         if (index < textures.size()) return textures[index];
         const auto n = index - textures.size();
         while (extra.size() <= n) {
-            if ((textures.size()+extra.size()+1ULL)*width*height*16 +
-                source_bytes > RendererLimits::max_working_buffer_bytes)
-                throw GpuError("Nested texture budget exceeded");
-
             unsigned id=unsigned(extra.size())+7;
-            vk.allocate(id,16ULL*width*height);
+
             extra.push_back(id);
         }
         return extra[n];
+    }
+    // Slots 1..155 are the recursive stack. 160..167 hold immutable child
+    // results within one requested strip, prior to instance-specific effects.
+    struct Node {
+        std::string source;
+        Time time;
+        int y,rows;
+        unsigned buffer;
+    };
+    std::vector<Node> nodes;
+    std::map<std::string,int> references;
+    bool memo=false;
+    void child(const Scene& scene,const Clip& c,Time at,const DecodeClip& decode,
+               std::size_t base,int& visits){
+        const bool candidate=memo && references[c.source_id]>1;
+        const auto fmt=p.managed?scene.profile(c.source_id).depth:4;
+        for(const auto& node:nodes){
+            if(reuse_node(candidate,node.source==c.source_id,node.time==at,node.y==row && node.rows==height)){
+                pass(1,node.buffer,0,slot(base),1,fmt);
+                vk.reused();
+                return;
+            }
+        }
+        group(scene,at,decode,c.source_id,"",base,visits);
+        const auto bytes=std::uint64_t(width)*height*pixel_bytes(fmt);
+        if(candidate && nodes.size()<8 && can_reserve(vk.used(),bytes,vk.limit/2)){
+            unsigned id=160+unsigned(nodes.size());
+            pass(1,slot(base),0,id,1,fmt);
+            nodes.push_back({c.source_id,at,row,height,id});
+        }
     }
     void group(const Scene& scene, Time time, const DecodeClip& decode,
                const std::string& owner, const std::string& folder, std::size_t base, int& visits) {
@@ -191,6 +259,8 @@ public:
         auto& second = slot(base+3);
         auto& scratch = slot(base+4);
         const auto work=scene.profile(owner);
+        struct Restore { int& current; int previous; ~Restore(){current=previous;} } restore{depth,depth};
+        depth=p.managed?work.depth:4;
         clear(output);
         pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
             const auto& item=*node.track;
@@ -216,7 +286,7 @@ public:
                     clear(target,float(c.rgb>>16 & 255)/255,float(c.rgb>>8 & 255)/255,float(c.rgb & 255)/255,1);
                 } else {
                     const auto local = video_source_time(scene,c,time);
-                    group(scene,c.composition_start+local,decode,c.source_id,"",base+offset,visits);
+                    child(scene,c,c.composition_start+local,decode,base+offset,visits);
                 }
                 if (!scene.working.empty()) {
                     const bool child=c.kind==LayerKind::composition;
@@ -269,8 +339,92 @@ public:
         if (folder.empty() && !scene.working.empty()) convert(output,scratch,work.space,work);
     }
 
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) {
-        prepare_canvas(scene.width, scene.height);
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next) {
+        vk.beginFrame();
+        if(vk.pressured()) width=0;
+        active=&scene;
+        fullHeight=scene.height;
+        references.clear();
+        memo=!scene.placebo_finish;
+        auto pure=[](const auto& effects){
+            for(const auto& fx:effects) if(fx.enabled && fx.service.rfind("reamier.",0)!=0) return false;
+            return true;
+        };
+        bool local=!sink && !scene.placebo_finish && scene.ocio_config.empty();
+        auto bounded=[](const auto& effects){
+            return std::all_of(effects.begin(),effects.end(),[](const auto& fx){
+                return !fx.enabled || fx.service=="reamier.brightness" ||
+                    fx.service=="reamier.opacity" || fx.service=="reamier.time_remap" ||
+                    fx.service=="reamier.transform" || fx.service=="reamier.parent";
+            });
+        };
+        for(const auto& track:scene.tracks){
+            local=local && bounded(track.effects);
+            memo=memo && pure(track.effects);
+            for(const auto& clip:track.clips){
+                memo=memo && pure(clip.effects);
+                if(clip.kind==LayerKind::composition) ++references[clip.source_id];
+            }
+            for(const auto& c:track.clips)
+                local=local && bounded(c.effects) && c.boundary!=display_view;
+        }
+        for(const auto& entry:scene.working) if(entry.second.space==4) local=false;
+        const int limit=rowLimit>0?rowLimit:int((64ULL<<20)/(16ULL*scene.width));
+        if(!local && !canvas_fits(scene.width,scene.height,false))
+            throw RenderError(RenderErrorCode::invalid_scene,"Large output requires strip-compatible effects");
+        int step=stripe_rows(fullHeight,limit,local);
+        Frame result;
+        if(!sink) result={scene.width,fullHeight,std::vector<std::uint8_t>(std::size_t(scene.width)*fullHeight*4)};
+        halo=0;
+        for(outputRow=0;outputRow<fullHeight;){
+            outputRows=std::min(step,fullHeight-outputRow);
+            needed=0;
+            row=roi_start(outputRow,halo);
+            const int rows=roi_end(outputRow,outputRows,halo,fullHeight)-row;
+            try {
+                nodes.clear();
+                prepare_canvas(scene.width,rows);
+                const auto cost=std::uint64_t(width)*height*4;
+                if(pair_frames(next!=nullptr,local && memo,rows==fullHeight,
+                               cost<=vk.limit/32 && !vk.pressured())){
+                    // Submit A and immediately prepare B. A and B share one
+                    // ordered queue and have separate host-visible outputs.
+                    renderStrip(scene,time,decode,callback,sink,result,true);
+                    nodes.clear();
+                    try {
+                        Frame other{width,height,std::vector<std::uint8_t>(cost)};
+                        renderStrip(scene,following,decode,callback,sink,other);
+                        *next=std::move(other);
+                    } catch(const GpuCapacity&){
+                        vk.abandon();
+                    } catch(const GpuError&){
+                        throw;
+                    } catch(const std::exception&){
+                        // Future media can be unavailable or out of range.
+                        vk.abandon();
+                    }
+                    std::memcpy(result.rgba.data(),vk.data(204),cost);
+                } else renderStrip(scene,time,decode,callback,sink,result);
+                if(!nodes.empty()) vk.releaseNodes();
+                if(needed>halo){
+                    halo=needed;
+                    continue;
+                }
+                vk.nextTile();
+                outputRow+=outputRows;
+            } catch(const GpuCapacity&){
+                step=retry_rows(outputRows,local);
+                if(!step) throw;
+                vk.retry();
+                memo=false;
+                width=0;
+                uploaded={}; victim=0;
+            }
+        }
+        return result;
+    }
+    void renderStrip(const Scene& scene,Time time,const DecodeClip& decode,const Bridge& callback,
+                     const PreviewSink& sink,Frame& result,bool defer=false){
         bridge=&callback;
         struct Reset { const Bridge*& p; ~Reset(){p=nullptr;} } reset{bridge};
         p.managed=!scene.working.empty();
@@ -286,17 +440,18 @@ public:
             bridge_pass(output,time,&finish,1,{1,1});
         }
         // Explicit half-up byte quantization and canonical transparent pixels.
-        pass(5, output, 0, scratch); std::swap(output, scratch);
+        pass(5,output,0,defer?204:201,1,sink?4:1);
+        if(defer){ vk.submitBatch(); return; }
+        vk.flush();
 
         if(direct_preview(bool(sink),true,true)){
-            sink(vk.preview(output),width,height);
-            return {};
+            sink(vk.preview(201),width,height);
+            return;
         }
-        Frame frame{width, height, std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * 4)};
-
-        auto* values=static_cast<const float*>(vk.data(output));
-        for(std::size_t i=0;i<frame.rgba.size();++i) frame.rgba[i]=std::uint8_t(values[i]*255.f+.5f);
-        return frame;
+        if(needed>halo) return;
+        auto* pixels=static_cast<const std::uint8_t*>(vk.data(201));
+        std::memcpy(result.rgba.data()+std::size_t(outputRow)*width*4,
+                    pixels+std::size_t(outputRow-row)*width*4,std::size_t(width)*outputRows*4);
     }
 };
 } // namespace
@@ -307,14 +462,14 @@ void inject_gpu_failure_for_testing(int passes_before_failure) { test_passes_unt
 
 class GpuCompositor::Impl {
 public:
-    explicit Impl(bool allow_software) {
+    explicit Impl(bool allow_software,bool force,int rows,std::uint64_t limit) {
         std::promise<void> initialized;
         auto ready = initialized.get_future();
-        worker = std::thread([this, allow_software, done = std::move(initialized)]() mutable {
+        worker = std::thread([this, allow_software, force, rows, limit, done = std::move(initialized)]() mutable {
             std::unique_ptr<Engine> engine;
             try {
                 engine = std::make_unique<Engine>();
-                engine->initialize(info, allow_software);
+                engine->initialize(info, allow_software,force,rows,limit);
             } catch (const std::exception& error) {
                 info.error = error.what(); info.available = false; engine.reset();
             } catch (...) {
@@ -341,10 +496,10 @@ public:
         changed.notify_one();
         if (worker.joinable()) worker.join();
     }
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) {
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next) {
         if (!info.available) throw GpuError(info.error);
         auto task = std::make_shared<std::packaged_task<Frame(Engine&)>>(
-            [&](Engine& engine) { return engine.render(scene, time, decode,callback,sink); });
+            [&](Engine& engine) { return engine.render(scene, time, decode,callback,sink,following,next); });
         auto result = task->get_future();
         { std::lock_guard<std::mutex> lock(mutex); jobs.emplace_back([task](Engine& engine) { (*task)(engine); }); }
         changed.notify_one();
@@ -358,9 +513,8 @@ public:
     bool stopping = false;
 };
 
-GpuCompositor::GpuCompositor(bool allow_software) : impl_(std::make_unique<Impl>(allow_software)) {}
+GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows,std::uint64_t limit) : impl_(std::make_unique<Impl>(allow_software,force,rows,limit)) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
-Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) { return impl_->render(scene, time, decode,callback,sink); }
+Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next) { return impl_->render(scene, time, decode,callback,sink,following,next); }
 } // namespace reamier::detail
-

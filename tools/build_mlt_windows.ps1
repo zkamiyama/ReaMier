@@ -88,6 +88,19 @@ Invoke-Checked $Vcpkg @(
     '--clean-buildtrees-after-build', '--clean-packages-after-build'
 )
 $DependencyPrefix = Join-Path $Installed $Triplet
+# Static color and EXR dependencies avoid binding unrelated DLLs in the REAPER process.
+$ColorRoot = Join-Path $BuildRoot 'color-installed'
+$ColorManifest = Join-Path $ProjectRoot 'cmake/color'
+$ColorTriplet = 'reamier-static'
+Invoke-Checked $Vcpkg @(
+    'install', "--x-manifest-root=$ColorManifest", "--x-install-root=$ColorRoot",
+    "--triplet=$ColorTriplet", '--host-triplet=x64-windows', "--overlay-triplets=$OverlayTriplets",
+    '--clean-buildtrees-after-build', '--clean-packages-after-build'
+)
+$ColorPrefix = Join-Path $ColorRoot $ColorTriplet
+if ($env:GITHUB_ENV) {
+    Add-Content -LiteralPath $env:GITHUB_ENV -Value "REAMIER_COLOR_PREFIX=$ColorPrefix" -Encoding utf8
+}
 $Pkgconf = Join-Path $Installed 'x64-windows/tools/pkgconf/pkgconf.exe'
 if (-not (Test-Path $Pkgconf)) { throw 'The pinned host pkgconf executable was not installed.' }
 
@@ -114,6 +127,19 @@ Set-Content $Factory $Code -Encoding utf8
 $Module = Join-Path $Patched 'src/modules/openfx/CMakeLists.txt'
 $Code = (Get-Content -Raw $Module).Replace('GPL AND TARGET PkgConfig::glib','GPL').Replace('PkgConfig::glib','shell32')
 Set-Content $Module $Code -Encoding utf8
+# MSVC exposes the mode bits, but not the POSIX predicate macros.
+$PlaceboFactory = Join-Path $Patched 'src/modules/placebo/factory.c'
+$Stat = @'
+#include <sys/stat.h>
+#ifndef S_ISDIR
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
+#ifndef S_ISREG
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
+'@
+$Code = (Get-Content -Raw $PlaceboFactory).Replace('#include <sys/stat.h>', $Stat)
+Set-Content $PlaceboFactory $Code -Encoding utf8
 $Options = @(
     '-S', $Patched, '-B', $MltBuild, '-G', 'Ninja',
     "-DCMAKE_TOOLCHAIN_FILE=$VcpkgSource/scripts/buildsystems/vcpkg.cmake",
@@ -138,6 +164,10 @@ foreach ($Module in @(
 foreach ($Binding in @('CSHARP', 'JAVA', 'LUA', 'NODEJS', 'PERL', 'PHP', 'PYTHON', 'RUBY', 'TCL')) {
     $Options += "-DSWIG_$Binding=OFF"
 }
+if (!$PlaceboPrefix) {
+    & "$PSScriptRoot/build_placebo.ps1" -Root $BuildRoot -Colors $ColorPrefix -PythonExe $Python
+    $PlaceboPrefix=Join-Path $BuildRoot 'placebo-prefix'
+}
 if ($PlaceboPrefix) {
     $PlaceboPrefix = (Resolve-Path -LiteralPath $PlaceboPrefix).Path
     if (-not (Test-Path "$PlaceboPrefix/lib/pkgconfig/libplacebo.pc")) { throw "Missing libplacebo.pc" }
@@ -160,6 +190,12 @@ foreach ($Tool in @('ffmpeg.exe', 'ffprobe.exe')) {
 Copy-Item -Path (Join-Path $DependencyPrefix 'include/*') -Destination (Join-Path $InstallRoot 'include') -Recurse -Force
 
 $Licenses = Join-Path $InstallRoot 'licenses'
+$ColorLicenses = Join-Path $Licenses "static-color"
+New-Item -ItemType Directory -Force -Path $ColorLicenses | Out-Null
+foreach ($Port in (Get-ChildItem -LiteralPath (Join-Path $ColorPrefix "share") -Directory)) {
+    $Notice = Join-Path $Port.FullName "copyright"
+    if (Test-Path $Notice) { Copy-Item $Notice (Join-Path $ColorLicenses "$($Port.Name).txt") -Force }
+}
 New-Item -ItemType Directory -Force -Path $Licenses | Out-Null
 Copy-Item -LiteralPath (Join-Path $MltSource 'COPYING') -Destination (Join-Path $Licenses 'mlt-LGPL.txt') -Force
 Copy-Item (Join-Path $MltSource 'GPL') (Join-Path $Licenses 'mlt-openfx-GPL.txt') -Force
@@ -177,7 +213,7 @@ $env:MLT_REPOSITORY = Join-Path $InstallRoot 'lib/mlt'
 $env:MLT_DATA = Join-Path $InstallRoot 'share/mlt'
 $env:MLT_ROOT = $InstallRoot
 $env:MLT_DEPENDENCY_INCLUDE_DIR = Join-Path $InstallRoot 'include'
-foreach ($Required in @('bin/mlt-7.dll', 'lib/mlt-7.lib', 'include/mlt-7/framework/mlt_export.h', 'lib/mlt/mltavformat.dll', 'lib/mlt/mltopenfx.dll')) {
+foreach ($Required in @('bin/mlt-7.dll', 'lib/mlt-7.lib', 'include/mlt-7/framework/mlt_export.h', 'lib/mlt/mltavformat.dll', 'lib/mlt/mltplacebo.dll', 'lib/mlt/mltopenfx.dll')) {
     if (-not (Test-Path (Join-Path $InstallRoot $Required))) { throw "Expected MSVC MLT artifact is missing: $Required" }
 }
 $Ffmpeg = Join-Path $RuntimeBin 'ffmpeg.exe'
@@ -226,7 +262,7 @@ $BuildRecord = [ordered]@{
 $RuntimeManifest = Join-Path $InstallRoot 'dependency-manifest.json'
 $BuildRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $RuntimeManifest -Encoding utf8
 # A binary cache hit need not download any source. Independently collect exactly
-# the six runtime ports using their pinned recipes and upstream SHA512 values.
+# the runtime and static color ports using their pinned recipes and upstream SHA512 values.
 $SourceBundle = Join-Path $BuildRoot 'dependency-sources'
 $SourceTool = Join-Path $ProjectRoot 'tools/dependency_sources.py'
 Invoke-Checked $Python @(

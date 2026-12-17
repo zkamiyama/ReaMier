@@ -108,3 +108,64 @@ def main : IO Unit := do
       for mask in [:5] do
         for dst in [:5] do
           IO.println s!"dispatch {a} {b} {mask} {dst} {bit (safeDispatch a b mask dst)}"
+  for d in [:6] do
+    for n in [:18] do
+      for h in [:2] do
+        IO.println s!"storage {d} {n} {h} {pixelBytes d} {bit (canReserve n (pixelBytes d) 16)} {bit (flushBatch n 16 (h == 1))}"
+  for n in [:19] do
+    for k in [:10] do
+      for b in [:2] do
+        IO.println s!"stripe {n} {k} {b} {stripeRows n k (b == 1)}"
+  for n in [:8] do
+    IO.println s!"device {n} {bit (deviceAllowed (n.testBit 0) (n.testBit 1) (n.testBit 2))}"
+  for f in [:8] do
+    for i in [:4] do
+      for j in [:4] do
+        IO.println s!"reuseframe {f} {i} {j} {bit (reuseSample (f.testBit 0) (f.testBit 1) (f.testBit 2) i j)}"
+  for f in [:16] do
+    IO.println s!"shaderview {f} {bit (shaderView (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"
+  for f in [:16] do
+    let a := f.testBit 0
+    let b := f.testBit 1
+    let c := f.testBit 2
+    let d := f.testBit 3
+    IO.println s!"ahead {f} {bit (permitAhead a b c d)} {bit (hitAhead a b c d)}"
+  for w in [0,1,4096,4097,8192,8193] do
+    for h in [1,2304,2305,4608,4609] do
+      for b in [:2] do
+        IO.println s!"canvas {w} {h} {b} {bit (canvasFits w h (b == 1))} {retryRows h (b == 1)}"
+  for f in [:16] do
+    IO.println s!"reusenode {f} {bit (reuseNode (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"
+  for b in [:18] do
+    for u in [:19] do
+      IO.println s!"localheap {u} {b} {bit (allowLocal u b 2)}"
+  for a in [:2] do
+    for b in [:3] do
+      for e in [0,1,2,33,128,129] do
+        IO.println s!"lut {a} {b} {e} {bit (lutSupported a b e)}"
+  for f in [:4] do
+    IO.println s!"hostwait {f} {bit (hostWait (f.testBit 0) (f.testBit 1))}"
+  for f in [:32] do
+    IO.println s!"join {f} {bit (takePrediction (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3) (f.testBit 4))}"
+  for f in [:8] do
+    let a := f.testBit 0
+    let b := f.testBit 1
+    let c := f.testBit 2
+    IO.println s!"playback {f} {playbackRoute a b c} {bit (publishPreview a b c)}"
+  for u in [:10] do
+    for n in [:10] do
+      IO.println s!"admission {u} {n} {bit (admission u n 8)}"
+  for f in [:16] do
+    for n in [1,7,8,9,4095,4096] do
+      IO.println s!"cachelevel {f} {n} {previewEdge n 4 (f.testBit 0)} {cacheShare n} {bit (archiveHit (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"
+  for y in [:16] do
+    for h in [0,1,3,8,16] do
+      IO.println s!"roi {y} {h} {roiStart y h} {roiEnd y 5 h 16}"
+  for u in [0,1,16777215,16777216] do
+    for n in [0,1,2,16777216] do
+      IO.println s!"lutbuffer {u} {n} {bit (lutFits u n)}"
+  for f in [:8] do
+    for a in [:12] do
+      IO.println s!"bank {f} {a} {bit (nextBank (f.testBit 0))} {bit (waitResource (f.testBit 0) (f.testBit 1) (f.testBit 2))} {trimBytes 5 a 3}"
+  for f in [:16] do
+    IO.println s!"paired {f} {bit (pairFrames (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"

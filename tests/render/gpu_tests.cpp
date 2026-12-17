@@ -134,6 +134,8 @@ int main(int argc, char** argv) {
         }
         if (device != "optional") {
             require(initial.active_backend == std::string("vulkan-")+device,"Vulkan compute backend required");
+            require(initial.gpu_submissions < initial.gpu_dispatches,"no Vulkan batching");
+            require(initial.gpu_submissions==1,"fresh source unnecessarily split the queue");
             require(initial.gpu_frames == 1 && initial.cpu_frames == 0, "The requested Vulkan shader path did not execute: " + initial.fallback_reason);
             require(device == "software" ? initial.software_vulkan && !initial.hardware_accelerated : initial.hardware_accelerated && !initial.software_vulkan,
                     "Vulkan device does not match the requested test category");
@@ -180,6 +182,7 @@ int main(int argc, char** argv) {
                 const auto before=gpu->diagnostics().gpu_frames;
                 compare(cpu,*gpu,managed,0,"managed linear masked precomp");
                 if (initial.gpu_frames) require(gpu->diagnostics().gpu_frames==before+1,"managed scene fell back");
+                if (initial.gpu_frames) require(gpu->diagnostics().gpu_storage_mask & (1u<<depth),"missing working format");
             }
             auto& pivot = nested.tracks.front().clips.front();
             pivot.effects.front().parameters={{"translate_x",2},{"rotation_degrees",32},{"scale_x",.5},{"scale_y",1.5}};
@@ -196,6 +199,16 @@ int main(int argc, char** argv) {
             nested.tracks.back().clips.front().source_id="sequence";
             nested.tracks.front().clips.back().mapping.source_origin=Time(1,25);
             uniform(compare(cpu,*gpu,nested,0,"nested media seek"),{0,255,0,255},"local time decode");
+            auto shared=nested;
+            auto instance=shared.tracks.front().clips.back();
+            instance.id=instance.take_id=instance.participant_id="instance2";
+            VideoTrack top; top.id="second"; top.clips={instance};
+            shared.tracks.push_back(top);
+            compare(cpu,*gpu,shared,0,"same time instance reuse");
+            if(initial.gpu_frames) require(gpu->diagnostics().gpu_node_hits==1,"pure instance was re-evaluated");
+            shared.tracks.back().clips.front().mapping.source_origin=Time(0);
+            compare(cpu,*gpu,shared,0,"distinct remapped instance");
+            if(initial.gpu_frames) require(!gpu->diagnostics().gpu_node_hits,"remap reused wrong sample");
             if (initial.gpu_frames) require(gpu->diagnostics().cpu_frames==0,"nested layers bypassed GPU");
         }
         value.tracks.clear(); uniform(compare(cpu, *gpu, value, Time(0), "empty scene"), {0, 0, 0, 0}, "transparent gap");
@@ -203,6 +216,23 @@ int main(int argc, char** argv) {
         uniform(compare(cpu, *gpu, value, Time(0), "hidden straight RGB"), {0, 0, 0, 0}, "canonical transparent source");
         value = scene(root); value.tracks[0].clips[0].source_id = "sequence";
         uniform(compare(cpu, *gpu, value, Time(1, 25), "exact frame selection"), {0, 255, 0, 255}, "sequence green");
+        if(initial.gpu_frames){
+            Renderer pair(options);
+            Frame next;
+            auto first=pair.render_pair(value,Time(0),Time(1,25),next);
+            require(first.rgba==cpu.render(value,0).rgba,"paired first frame changed");
+            uniform(next,{0,255,0,255},"paired frame order");
+            require(next.width==16 && pair.diagnostics().gpu_submissions>=2,"paired execution missing");
+            auto bad=value;
+            auto later=clip("absent","absent");
+            later.range={Time(1,25),Time(2,25)};
+            auto missing=bad.media.front(); missing.id="absent"; missing.state=MediaState::missing;
+            bad.media.push_back(missing);
+            VideoTrack track; track.id="missing"; track.clips.push_back(later);
+            bad.tracks.push_back(track);
+            auto retained=pair.render_pair(bad,Time(0),Time(1,25),next);
+            require(retained.rgba==first.rgba && next.rgba.empty(),"future failure broke current frame");
+        }
         value.tracks[0].clips[0].mapping.source_origin = Time(1, 25);
         uniform(compare(cpu, *gpu, value, Time(1, 25), "source offset"), {0, 0, 255, 255}, "offset blue");
         value.tracks[0].clips[0].mapping.rate = Rational(2);
@@ -335,8 +365,131 @@ int main(int argc, char** argv) {
             hdr.working[""]={4,2};
             hdr.tracks.front().clips.front().effects={effect("reamier.brightness",{{"gain",.125}})};
             uniform(compare(cpu,*gpu,hdr,0,"FP32 EXR"),{188,0,0,255},"EXR retains highlights");
+            if(device=="software"){
+                RendererOptions opts{RenderBackend::gpu,true}; opts.tile_rows=5;
+                Renderer strips(opts); auto output=strips.render(hdr,0);
+                uniform(output,{188,0,0,255},"strip EXR highlights");
+                require(strips.diagnostics().gpu_tiles==4 && strips.diagnostics().gpu_uploads==1,"EXR reread for every strip");
+            }
         }
 #endif
+        if (device=="software") {
+            RendererOptions tileOptions{RenderBackend::gpu,true};
+            tileOptions.software_only=true; tileOptions.tile_rows=5;
+            Renderer tiled(tileOptions);
+            auto patterned=scene(root); patterned.tracks.front().clips.front().source_id="pattern";
+            auto ref=cpu.render(patterned,0);
+            auto stripes=tiled.render(patterned,0);
+            require(tiled.diagnostics().gpu_tiles==4 && tiled.diagnostics().software_vulkan,"software tile path not used");
+            require(tiled.diagnostics().sample_hits==3,"repeat source samples decoded separately");
+            require(tiled.diagnostics().gpu_uploads==1,"tile repeated the same host upload");
+            auto layers=patterned; VideoTrack over; over.id="top"; over.clips.push_back(clip("half-red","overlay"));
+            layers.tracks.push_back(over);
+            auto expected=cpu.render(layers,0); auto actual=tiled.render(layers,0);
+            for(std::size_t i=0;i<expected.rgba.size();++i)
+                require(std::abs(int(expected.rgba[i])-int(actual.rgba.at(i)))<=1,"two-source seam");
+            require(tiled.diagnostics().gpu_tiles==4 && tiled.diagnostics().gpu_uploads<=2,"alternating sources uploaded per strip");
+            for(std::size_t i=0;i<ref.rgba.size();i++) require(std::abs(int(ref.rgba[i])-int(stripes.rgba.at(i)))<=1,"tile seam");
+            patterned.tracks.front().clips.front().effects={effect("reamier.transform",{{"translate_y",3}})};
+            auto moved=tiled.render(patterned,0);
+            auto full=cpu.render(patterned,0);
+            require(tiled.diagnostics().gpu_tiles==4,"affine ROI skipped");
+            for(std::size_t i=0;i<full.rgba.size();++i) require(std::abs(int(full.rgba[i])-int(moved.rgba.at(i)))<=1,"affine stripe seam");
+            patterned.tracks.front().clips.front().effects.front().parameters["rotation_degrees"]=11;
+            moved=tiled.render(patterned,0); full=cpu.render(patterned,0);
+            for(std::size_t i=0;i<full.rgba.size();++i) require(std::abs(int(full.rgba[i])-int(moved.rgba.at(i)))<=1,"rotation seam");
+            auto wide=scene(root); wide.width=8192; wide.height=9;
+            auto& solidLayer=wide.tracks.front().clips.front();
+            solidLayer.kind=LayerKind::solid; solidLayer.rgb=0x336699;
+            uniform(tiled.render(wide,0),{51,102,153,255},"wide strip output");
+            require(tiled.diagnostics().gpu_tiles==2,"wide frame not split");
+            RendererOptions low=tileOptions; low.tile_rows=0; low.buffer_limit=6500;
+            Renderer bounded(low);
+            patterned.tracks.front().clips.front().effects.clear();
+            const auto reduced=bounded.render(patterned,0);
+            const auto memory=bounded.diagnostics();
+            require(memory.gpu_retries>0 && memory.gpu_peak_bytes<=6500 && memory.gpu_frames==1,"budget retry failed");
+            require(reduced.rgba==stripes.rgba,"budget retry changed output");
+        }
+#ifdef REAMIER_OCIO_GPU
+        if(initial.gpu_frames) {
+            auto view=scene(root);
+            view.working[""]={4,4};
+            view.ocio_config=(root/"test.ocio").string();
+            view.ocio_display="sRGB";
+            view.ocio_view="Test";
+            std::ofstream(view.ocio_config) << R"(ocio_profile_version: 2
+roles:
+  default: ACEScg
+  scene_linear: ACEScg
+displays:
+  sRGB:
+    - !<View> {name: Test, colorspace: output}
+colorspaces:
+  - !<ColorSpace>
+    name: ACEScg
+    bitdepth: 32f
+    isdata: false
+  - !<ColorSpace>
+    name: output
+    bitdepth: 32f
+    isdata: false
+    from_scene_reference: !<MatrixTransform> {matrix: [0.5,0,0,0,0,0.5,0,0,0,0,0.5,0,0,0,0,1]}
+)";
+            compare(cpu,*gpu,view,0,"OCIO GPU view");
+            require(gpu->diagnostics().gpu_views==1,"OCIO silently used CPU");
+            view.ocio_config=(root/"cube.ocio").string();
+            std::ofstream(root/"view.cube") << "LUT_3D_SIZE 2\n0 0 0\n0 1 0\n1 0 0\n1 1 0\n0 0 1\n0 1 1\n1 0 1\n1 1 1\n";
+            std::ofstream(view.ocio_config) << R"(ocio_profile_version: 2
+search_path: .
+roles:
+  default: ACEScg
+  scene_linear: ACEScg
+displays:
+  sRGB:
+    - !<View> {name: Test, colorspace: output}
+colorspaces:
+  - !<ColorSpace>
+    name: ACEScg
+    bitdepth: 32f
+    isdata: false
+  - !<ColorSpace>
+    name: output
+    bitdepth: 32f
+    isdata: false
+    from_scene_reference: !<FileTransform> {src: view.cube, interpolation: linear}
+)";
+            view.tracks.front().clips.front().source_id="pattern";
+            compare(cpu,*gpu,view,0,"OCIO trilinear 3D LUT");
+            require(gpu->diagnostics().gpu_views==1,"LUT ran on CPU");
+            compare(cpu,*gpu,view,0,"cached OCIO pipeline");
+            require(gpu->diagnostics().gpu_views==1,"LUT cache missed GPU path");
+            std::ofstream(root/"ramp.cube") << "LUT_1D_SIZE 3\n0 0 0\n0.25 0.5 0.7\n1 1 1\n";
+            std::ifstream previous(view.ocio_config);
+            std::string config((std::istreambuf_iterator<char>(previous)),{});
+            config.resize(config.find("    from_scene_reference:"));
+            view.ocio_config=(root/"compound.ocio").string();
+            std::ofstream(view.ocio_config)<<config<<R"(    from_scene_reference: !<GroupTransform>
+      children:
+        - !<FileTransform> {src: ramp.cube, interpolation: linear}
+        - !<FileTransform> {src: view.cube, interpolation: linear}
+        - !<FileTransform> {src: ramp.cube, interpolation: linear}
+)";
+            compare(cpu,*gpu,view,0,"compound OCIO textures");
+            require(gpu->diagnostics().gpu_views==1,"compound LUT ran on CPU");
+        }
+#endif
+        // Bank reuse must survive more than two full command buffers.
+        if(initial.gpu_frames){
+            auto chain=scene(root);
+            for(int i=0;i<136;++i){
+                auto gain=effect("reamier.brightness",{{"gain",1.0}});
+                gain.id="chain"+std::to_string(i);
+                chain.tracks.front().clips.front().effects.push_back(gain);
+            }
+            compare(cpu,*gpu,chain,0,"descriptor bank rotation");
+            require(gpu->diagnostics().gpu_submissions>=3,"command banks did not rotate");
+        }
         const auto completed = gpu->diagnostics();
         if (device != "optional")
             require(completed.gpu_frames == static_cast<std::uint64_t>(cases) && completed.cpu_frames == 0

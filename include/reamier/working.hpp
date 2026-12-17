@@ -135,3 +135,103 @@ namespace reamier {
 inline bool safe_dispatch(unsigned a,unsigned b,unsigned mask,unsigned dst) { return dst && dst!=a && dst!=b && dst!=mask; }
 inline bool direct_preview(bool requested,bool gpu,bool ready) { return requested && gpu && ready; }
 }
+
+namespace reamier {
+constexpr unsigned pixel_bytes(int d) { return d==1?4:(d==2||d==3)?8:16; }
+constexpr bool can_reserve(std::uint64_t live,std::uint64_t bytes,std::uint64_t limit) {
+    return live<=limit && bytes<=limit-live;
+}
+constexpr bool flush_batch(unsigned count,unsigned capacity,bool host) {
+    return count && (host || count>=capacity);
+}
+
+constexpr int stripe_rows(int remaining,int limit,bool local) {
+    return local?std::min(remaining,std::max(1,limit)):remaining;
+}
+constexpr bool device_allowed(bool cpu,bool force,bool opt) { return force?cpu:(!cpu||opt); }
+
+constexpr bool reuse_sample(bool valid,bool mapped,bool previous,std::int64_t i,std::int64_t j) {
+    return valid && mapped==previous && i==j;
+}
+
+constexpr bool shader_view(bool aces,bool sdr,bool uniforms,bool textures) {
+    return aces && sdr && !uniforms && !textures;
+}
+
+constexpr bool permit_ahead(bool offline,bool grid,bool pure,bool assets) {
+    return offline && grid && pure && assets;
+}
+constexpr bool hit_ahead(bool eligible,bool snapshot,bool time,bool settings) {
+    return eligible && snapshot && time && settings;
+}
+
+constexpr int retry_rows(int rows,bool local) {return local?rows/2:0;}
+constexpr bool canvas_fits(int width,int height,bool gpu) {
+    const int edge=gpu?8192:4096;
+    return width>0 && height>0 && width<=edge && height<=edge &&
+        width*height<=(gpu?8192*4608:4096*2304);
+}
+
+constexpr bool reuse_node(bool pure,bool source,bool time,bool region) {
+    return pure && source && time && region;
+}
+
+constexpr bool allow_local(std::uint64_t usage,std::uint64_t budget,std::uint64_t bytes) {
+    return can_reserve(usage,bytes,budget-budget/8);
+}
+
+constexpr bool lut_supported(unsigned textures,unsigned cubes,unsigned edge) {
+    return !textures && cubes==1 && edge>=2 && edge<=128;
+}
+
+constexpr bool host_wait(bool recording,bool referenced) {
+    return recording && referenced;
+}
+
+constexpr bool take_prediction(bool queued,bool offline,bool owner,bool request,bool config) {
+    return !queued || hit_ahead(offline,owner,request,config);
+}
+}
+namespace reamier {
+constexpr int playback_route(bool offline,bool exact,bool prior) {
+    return offline?0:exact?1:prior?2:3;
+}
+constexpr bool publish_preview(bool owner,bool config,bool requested) {
+    return owner && config && requested;
+}
+constexpr bool preview_admission(std::uint64_t used,std::uint64_t incoming,std::uint64_t limit) {
+    return used<=limit && incoming<=limit-used;
+}
+}
+namespace reamier {
+constexpr int preview_edge(int p,int divisor,bool live) {
+    return live && divisor>1 ? p/divisor+int(p%divisor!=0) : p;
+}
+constexpr bool archive_hit(bool live,bool epoch,bool time,bool valid) {
+    return live && epoch && time && valid;
+}
+constexpr std::uint64_t cache_share(std::uint64_t n){return n/2;}
+}
+namespace reamier {
+constexpr int roi_start(int row,int halo){return std::max(0,row-halo);}
+constexpr int roi_end(int row,int rows,int halo,int height){return std::min(height,row+rows+halo);}
+}
+namespace reamier {
+constexpr bool lut_fits(std::uint64_t used,std::uint64_t next){
+    return next && can_reserve(used,next,16777216);
+}
+}
+namespace reamier {
+constexpr bool next_bank(bool b){return !b;}
+constexpr bool wait_resource(bool recorded,bool pending,bool referenced){
+    return host_wait(recorded || pending,referenced);
+}
+constexpr std::uint64_t trim_bytes(std::uint64_t limit,std::uint64_t available,std::uint64_t reserve){
+    return available>reserve?std::min(limit,available-reserve):0;
+}
+}
+namespace reamier {
+constexpr bool pair_frames(bool eligible,bool independent,bool whole,bool budget) {
+    return eligible && independent && whole && budget;
+}
+}

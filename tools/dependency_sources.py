@@ -14,10 +14,11 @@ import subprocess
 import tarfile
 import tempfile
 
-PORTS = frozenset({"dirent", "dlfcn-win32", "ffmpeg", "libiconv", "pthreads", "zlib"})
+PORTS = frozenset({"dirent", "dlfcn-win32", "ffmpeg", "libiconv", "pthreads", "zlib", "opencolorio", "openexr", "imath", "expat", "minizip-ng", "pystring", "yaml-cpp", "libdeflate", "openjph", "zstd", "glslang"})
 RECIPES = (
-    "tools/build_mlt_windows.ps1", "tools/dependency_sources.py",
+    "tools/build_mlt_windows.ps1", "tools/build_placebo.ps1", "tools/dependency_sources.py",
     "cmake/mlt-runtime/vcpkg.json", "cmake/mlt-runtime/triplets/reamier-x64-windows.cmake",
+    "cmake/color/vcpkg.json", "cmake/mlt-runtime/triplets/reamier-static.cmake",
 )
 MANIFEST = "source-manifest.json"
 
@@ -47,7 +48,7 @@ def revision(repository: Path) -> str:
 
 
 def source_spec(port: str, metadata: bytes, portfile: bytes, sourceforge_helper: bytes) -> dict:
-    """Read the three download forms used by the pinned six ports, failing closed."""
+    """Read the three download forms used by the pinned ports, failing closed."""
     info = json.loads(metadata)
     version = info.get("version", info.get("version-semver", info.get("version-string")))
     if info.get("name") != port or not isinstance(version, str):
@@ -71,6 +72,8 @@ def source_spec(port: str, metadata: bytes, portfile: bytes, sourceforge_helper:
         raise ValueError(f"The source recipe for {port} lacks an exact SHA512")
     if method == "from_github":
         repo, ref = field("REPO"), field("REF")
+        if port=="expat" and ref=="${REF}":
+            ref="R_"+version.replace(".","_")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or "${" in ref:
             raise ValueError(f"Unsupported GitHub reference for {port}")
         filename = f"{repo.replace('/', '-')}-{ref.replace('/', '_-')}.tar.gz"
@@ -129,7 +132,7 @@ def verify_bundle(bundle: Path, runtime_manifest: Path, require_binding: bool = 
                 raise ValueError(f"{name} source archive does not match the runtime's pinned commit")
     archives = record.get("archives", [])
     if len(archives) != len(PORTS) or {item.get("port") for item in archives} != PORTS:
-        raise ValueError("Exactly six runtime dependency source archives are required")
+        raise ValueError("Source inventory must match all pinned runtime and color ports")
     helper_name = "scripts/cmake/vcpkg_download_sourceforge.cmake"
     wanted = {helper_name} | {f"ports/{port}/{name}" for port in PORTS for name in ("vcpkg.json", "portfile.cmake")}
     contents = {}

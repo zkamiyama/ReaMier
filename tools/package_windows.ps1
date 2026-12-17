@@ -38,13 +38,13 @@ ReaMier dependency sources
 The dependency-manifest.json in UserPlugins/ReaMier/runtime records exact revisions,
 compiler information and FFmpeg configuration. Extract vcpkg-source.tar.gz and
 mlt-source.tar.gz into separate source directories. downloads/ contains the source
-archives for dirent, dlfcn-win32, ffmpeg, libiconv, pthreads and zlib. Each archive's
+archives for the MLT runtime and static color libraries. Each archive's
 SHA512 matches the included pinned port recipe. source-manifest.json records the
 SHA256, size, version, source URLs and recipe hashes; the runtime manifest binds it.
 The vcpkg source contains the patches applied by these ports.
 
 recipe/ contains the matching tools/build_mlt_windows.ps1, source collector and
-cmake/mlt-runtime manifest/triplet. The script fetches the recorded commits, verifies pins and
+cmake/mlt-runtime and cmake/color manifests and triplets. The script fetches the recorded commits, verifies pins and
 uses MSVC with /MD. Place the included downloads in the vcpkg downloads directory
 to reuse them. You can replace the dynamic libraries in UserPlugins/ReaMier/runtime
 with ABI-compatible modified builds; ReaMier does not verify their signatures or

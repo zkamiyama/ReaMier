@@ -1,3 +1,4 @@
+#include "preview_archive.hpp"
 // SPDX-License-Identifier: Unlicense
 #include "runtime.hpp"
 #include <future>
@@ -14,10 +15,51 @@ int main() {
         check(envelope.sample(-.5) == .25 && envelope.sample(.25) == .625 &&
               envelope.sample(1) == 1 && !envelope.sample(1.1), "Subframe interpolation or endpoint failed");
         RenderWorker worker;
+        {
+            PreviewArchive cache;
+            Frame solid{64,64,std::vector<std::uint8_t>(16384,42)};
+            cache.reset(1,512,0,true);
+            cache.store(1.0,solid);
+            check(cache.used()>0 && cache.used()<512,"LZ4 did not compress constant image");
+            check(cache.load(1,1.0)->rgba==solid.rgba && !cache.load(2,1.0),"archive revision mismatch");
+            cache.reset(2,0,32768,false);
+            cache.store(1,solid); cache.store(2,solid); cache.store(3,solid);
+            check(!cache.load(2,1) && cache.load(2,3)->rgba==solid.rgba,"disk ring eviction failed");
+            cache.reset(3,0,0,false);
+            check(!cache.load(3,3),"archive persisted across revisions");
+        }
         int project_identity = 0;
         auto first = std::make_shared<PreparedProject>();
         first->scene.width = 8; first->scene.height = 8;
         first->scene.frame_rate = {30000,1001}; first->revision = 1;
+        {
+            std::promise<void> entered, resume;
+            auto gate=resume.get_future().share();
+            std::atomic<int> calls{0};
+            RendererOptions cfg;
+            cfg.preview_bytes=256;
+            cfg.preview_divisor=4;
+            RenderWorker live(cfg,[&]{
+                if(++calls==1){ entered.set_value(); gate.wait(); }
+            });
+            live.publish(&project_identity,first);
+            auto lookup=[&](int n){ return live.preview_now(&project_identity,first,n/30.); };
+            auto cold=lookup(0);
+            auto started=entered.get_future().wait_for(std::chrono::seconds(3));
+            auto seek=std::async(std::launch::async,[&]{lookup(1);return lookup(2);});
+            bool ready=seek.wait_for(std::chrono::seconds(1))==std::future_status::ready;
+            resume.set_value();
+            check(!cold && started==std::future_status::ready && ready && !seek.get(),"preview waited on blocked renderer");
+            auto until=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+            while(!live.take_refresh() && std::chrono::steady_clock::now()<until) std::this_thread::yield();
+            auto latest=lookup(2);
+            check(latest && latest->width==2 && calls==2,"scrub request not coalesced");
+            check(live.preview_size()<=256,"RAM cache overflow");
+            check(live.diagnostics().preview_hits==1 && live.diagnostics().preview_drops==1,"preview coalescing metrics");
+            check(live.render(first,0,30,true).width==8,"preview scale reached export");
+            live.publish(&project_identity,std::make_shared<PreparedProject>(*first));
+            check(!lookup(2) && live.preview_size()==0 && latest->width==2,"stale result or invalid lease");
+        }
         worker.publish(&project_identity, first);
         auto acquired = worker.snapshot(&project_identity);
         auto second = std::make_shared<PreparedProject>(*first);
@@ -76,6 +118,20 @@ int main() {
         worker.configure({RenderBackend::cpu, false});
         check(worker.render(acquired, 0, first->scene.frame_rate.to_double()).rgba == retained.rgba,
               "Returning to CPU changed the captured transparent frame");
+        const double fps=first->scene.frame_rate.to_double();
+        worker.render(first,0,fps,true);
+        auto next=worker.render(first,1.0/fps,fps,true);
+        check(next.width==8 && worker.diagnostics().ahead_hits==1,"offline prediction not reused");
+        check(worker.render(second,2.0/fps,fps,true).width==16,"stale snapshot reused");
+        check(worker.diagnostics().ahead_hits==1,"stale prediction counted");
+        for(int i=3;i<20;++i) {
+            auto at=frame_time(i,second->scene.frame_rate).to_double();
+            check(worker.render(second,at,fps,true).width==16,"wrong output during sequential export");
+        }
+        check(worker.diagnostics().ahead_hits==18,"queued request discarded a matching prediction");
+        worker.reset_renderer();
+        worker.render(second,frame_time(20,second->scene.frame_rate).to_double(),fps,true);
+        check(worker.diagnostics().ahead_hits==18,"old settings reused after reset");
         std::cout << "Runtime snapshot lifetime and generation checks passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

@@ -26,6 +26,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <cstdio>
 #include <utility>
 
 namespace {
@@ -491,8 +492,7 @@ int native_project_dimension(ReaProject* project, const char* name, int fallback
 }
 bool set_video_size(ReaProject* project, int width, int height) {
     if (!project) project = EnumProjects(-1, nullptr, 0);
-    if (width <= 0 || height <= 0 || width > 4096 || height > 4096 ||
-        static_cast<std::int64_t>(width) * height > 4096 * 2304) return false;
+    if (!canvas_fits(width,height,worker && worker->configuration().backend!=RenderBackend::cpu)) return false;
     int width_size = 0, height_size = 0;
     const int width_offset = projectconfig_var_getoffs("projvidw", &width_size);
     const int height_offset = projectconfig_var_getoffs("projvidh", &height_size);
@@ -1387,6 +1387,7 @@ void timer() {
     for (auto it = curve_cache.begin(); it != curve_cache.end();) {
         if (it->second.values.expired()) it = curve_cache.erase(it); else ++it;
     }
+    if(worker->take_refresh() && !(GetPlayStateEx(nullptr)&1)) UpdateArrange();
     in_update = false;
 }
 
@@ -1406,14 +1407,16 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
         if (snapshot->scene.tracks.empty() && snapshot->native_background) return REAMIER_FRAME_EMPTY;
         std::string warning;
         const bool offline = (request->flags & REAMIER_REQUEST_OFFLINE) != 0;
-        auto frame = std::make_unique<Frame>(frame_worker->render(snapshot, request->project_time,
-            request->frame_rate, offline, &warning));
-        if (!warning.empty()) frame_worker->error(request->project_context, warning);
+        std::shared_ptr<const Frame> frame;
+        if(playback_route(offline,false,false)==0)
+            frame=std::make_shared<const Frame>(frame_worker->render(snapshot,request->project_time,request->frame_rate,true,&warning));
+        else frame=frame_worker->preview_now(request->project_context,snapshot,request->project_time);
+        if(!frame) return REAMIER_FRAME_EMPTY;
         response->width = static_cast<uint32_t>(frame->width);
         response->height = static_cast<uint32_t>(frame->height);
         response->stride_bytes = static_cast<uint32_t>(frame->stride());
         response->rgba = frame->rgba.data();
-        response->lease = frame.release();
+        response->lease = new std::shared_ptr<const Frame>(std::move(frame));
         return REAMIER_FRAME_OK;
     } catch (const std::exception& error) {
         if (frame_worker && request) frame_worker->error(request->project_context, error.what());
@@ -1422,7 +1425,7 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
 }
 void release_frame(void*, ReaMierFrameV1* frame) noexcept {
     if (!frame) return;
-    delete static_cast<Frame*>(frame->lease);
+    delete static_cast<std::shared_ptr<const Frame>*>(frame->lease);
     frame->lease = nullptr; frame->rgba = nullptr;
 }
 void report_error(void*, void* project, uint32_t code, const char* message) noexcept {
@@ -1456,12 +1459,30 @@ std::optional<RenderBackend> parse_backend(const char* value) {
     if (std::strcmp(value, "gpu") == 0) return RenderBackend::gpu;
     return std::nullopt;
 }
+bool parse_performance(const char* value,RendererOptions& options){
+    int ram=0,disk=0,compression=0,scale=0,gpu=0;
+    char extra=0;
+    if(!value || std::sscanf(value,"%6d,%6d,%1d,%1d,%6d%c",&ram,&disk,&compression,&scale,&gpu,&extra)!=5 ||
+       ram<0 || disk<0 || (compression!=0 && compression!=1) ||
+       (scale!=1 && scale!=2 && scale!=3 && scale!=4 && scale!=8) || gpu<16 || gpu>1024) return false;
+    options.preview_bytes=std::uint64_t(ram)<<20;
+    options.disk_bytes=std::uint64_t(disk)<<20;
+    options.compress_preview=compression!=0;
+    options.preview_divisor=scale;
+    options.buffer_limit=std::uint64_t(gpu)<<20;
+    return true;
+}
 RendererOptions initial_renderer_options() {
     const char* configured = std::getenv("REAMIER_RENDERER");
     if (!configured || !*configured) configured = GetExtState("ReaMier", "renderer");
     RendererOptions options;
     options.backend = parse_backend(configured).value_or(RenderBackend::automatic);
+    if(configured && std::strcmp(configured,"software")==0) {
+        options.backend=RenderBackend::gpu;
+        options.software_only=true;
+    }
     const char* software = std::getenv("REAMIER_GPU_ALLOW_SOFTWARE");
+    parse_performance(GetExtState("ReaMier","performance"),options);
     options.allow_software_vulkan = software && std::strcmp(software, "1") == 0;
     return options;
 }
@@ -1470,6 +1491,7 @@ bool set_renderer_backend(const char* name) {
     if (!backend || !worker) return false;
     auto options = worker->configuration();
     options.backend = *backend;
+    options.software_only=false;
     worker->configure(options);
     SetExtState("ReaMier", "renderer", backend_name(*backend), true);
     UpdateArrange();
@@ -1487,7 +1509,16 @@ const char* get_render_diagnostics() {
                   {"vk_vendor", diagnostic.vk_vendor}, {"vk_renderer", diagnostic.vk_renderer},
                   {"vk_version", diagnostic.vk_version}, {"fallback_reason", diagnostic.fallback_reason},
                   {"gpu_frames", diagnostic.gpu_frames}, {"cpu_frames", diagnostic.cpu_frames},
-                  {"gpu_attempts", diagnostic.gpu_attempts}}.dump();
+                  {"preview_hits",diagnostic.preview_hits},{"preview_drops",diagnostic.preview_drops},
+                  {"preview_fallbacks",diagnostic.preview_fallbacks},{"archive_hits",diagnostic.archive_hits},
+                  {"hot_bytes",diagnostic.hot_bytes},{"preview_divisor",configured.preview_divisor},
+                  {"preview_budget",configured.preview_bytes},{"disk_budget",configured.disk_bytes},
+                  {"gpu_budget",configured.buffer_limit},{"compress_preview",configured.compress_preview},
+                  {"ahead_hits",diagnostic.ahead_hits},{"sample_hits",diagnostic.sample_hits},{"gpu_node_hits",diagnostic.gpu_node_hits},{"gpu_uploads",diagnostic.gpu_uploads},{"gpu_peak_bytes",diagnostic.gpu_peak_bytes},
+                  {"gpu_spills",diagnostic.gpu_spills},{"gpu_retries",diagnostic.gpu_retries},
+                  {"gpu_views",diagnostic.gpu_views},{"gpu_tiles",diagnostic.gpu_tiles},{"gpu_submissions",diagnostic.gpu_submissions},
+                  {"gpu_dispatches",diagnostic.gpu_dispatches},{"gpu_storage_mask",diagnostic.gpu_storage_mask},
+                  {"software_only",configured.software_only},{"gpu_attempts", diagnostic.gpu_attempts}}.dump();
     return output.c_str();
 }
 const char* get_decoder_capabilities() {
@@ -1558,7 +1589,7 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, render_backend };
+enum class Command { root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_PROJECT_PROFILE","ReaMier: Set Root working precision and color space",Command::root_profile},
@@ -1615,6 +1646,7 @@ Action actions[] = {
     {"REAMIER_STATUS", "ReaMier: Show video preparation status", Command::status},
     {"REAMIER_CANCEL_RENDER_PREPARATION", "ReaMier: Cancel opening Render after preparation", Command::cancel_render},
     {"REAMIER_VIDEO_SIZE", "ReaMier: Set project video dimensions", Command::video_size},
+    {"REAMIER_PERFORMANCE", "ReaMier: Preview and memory settings", Command::performance},
     {"REAMIER_RENDER_BACKEND", "ReaMier: Set rendering backend (auto, cpu, gpu)", Command::render_backend},
 };
 bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
@@ -1646,7 +1678,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         }
         return true;
     }
-    bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::native_chain && action->command != Command::status && action->command != Command::cancel_render && action->command != Command::render_backend;
+    bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::native_chain && action->command != Command::status && action->command != Command::cancel_render && action->command != Command::performance && action->command != Command::render_backend;
     if (undo) { Undo_BeginBlock2(project); PreventUIRefresh(1); }
     try {
         const auto op = action->command;
@@ -1922,7 +1954,17 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 const int width = std::stoi(text.substr(0, comma), &width_end);
                 const int height = std::stoi(text.substr(comma + 1), &height_end);
                 if (width_end != comma || height_end != text.size() - comma - 1 || !set_video_size(project, width, height))
-                    throw std::runtime_error("Supported dimensions are at most 4096 on either side and 4096 x 2304 pixels in total");
+                    throw std::runtime_error("Canvas exceeds the selected renderer limit (CPU 4096 x 2304, Vulkan up to 8192 x 4608 pixels)");
+            }
+        } else if (action->command == Command::performance) {
+            auto cfg=worker->configuration();
+            char value[256]{};
+            std::snprintf(value,sizeof(value),"%d,%d,%d,%d,%d",int(cfg.preview_bytes>>20),int(cfg.disk_bytes>>20),
+                          int(cfg.compress_preview),cfg.preview_divisor,int(cfg.buffer_limit>>20));
+            if(GetUserInputs("Preview and memory",5,"RAM MiB,Disk MiB (0 off),LZ4 (0/1),Preview divisor (1/2/3/4/8),GPU MiB (16-1024)",value,sizeof(value))){
+                if(!parse_performance(value,cfg)) throw std::runtime_error("Invalid memory or preview setting");
+                worker->configure(cfg);
+                SetExtState("ReaMier","performance",value,true);
             }
         } else if (action->command == Command::render_backend) {
             char value[32]{};
@@ -2056,7 +2098,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         }
         if (action->command != Command::prepare_render && action->command != Command::status &&
             action->command != Command::cancel_render && action->command != Command::native_chain &&
-            action->command != Command::render_backend)
+            action->command != Command::performance && action->command != Command::render_backend)
             capture_project(project, true, action->command == Command::refresh);
     } catch (const std::exception& error) {
         worker->error(project, error.what());
@@ -2124,6 +2166,7 @@ bool on_main_action(int command, int flag) {
     // The immediate-render action is synchronous for scripts. The interactive
     // Render dialog uses the cancellable, nonblocking preparation above.
     if (!prepare_project(project)) {
+        if(std::getenv("REAMIER_CLI_STATUS")) return true;
         ShowMessageBox(get_last_error(project), "ReaMier: video preparation failed", 0);
         return true;
     }
@@ -2131,7 +2174,7 @@ bool on_main_action(int command, int flag) {
     Main_OnCommandEx(command, flag, project);
     in_native_render_command = false;
     const auto error = worker->last_error(project);
-    if (!error.empty()) ShowMessageBox(error.c_str(), "ReaMier: export contains a video error", 0);
+    if (!error.empty() && !std::getenv("REAMIER_CLI_STATUS")) ShowMessageBox(error.c_str(), "ReaMier: export contains a video error", 0);
     return true;
 }
 bool on_keyboard_action(KbdSectionInfo* section, int command, int, int, int, HWND) {

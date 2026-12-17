@@ -439,3 +439,186 @@ theorem no_feedback (a b mask : Nat) : safeDispatch a b mask a = false := by sim
 theorem no_mask_alias (a b mask : Nat) : safeDispatch a b mask mask = false := by simp [safeDispatch]
 theorem no_null_output (a b mask : Nat) : safeDispatch a b mask 0 = false := by simp [safeDispatch]
 end ReaMier
+
+namespace ReaMier
+def pixelBytes (depth : Nat) : Nat :=
+  if depth == 1 then 4 else if depth == 2 || depth == 3 then 8 else 16
+def canReserve (live size limit : Nat) : Bool := decide (live + size ≤ limit)
+def flushBatch (count capacity : Nat) (host : Bool) : Bool :=
+  count != 0 && (host || decide (capacity ≤ count))
+theorem packed_bound (d : Nat) : pixelBytes d ≤ 16 := by
+  unfold pixelBytes
+  split <;> first | decide | (split <;> decide)
+theorem reserve_limit (l s b : Nat) (h : canReserve l s b = true) : l+s ≤ b := by
+  simpa [canReserve] using h
+theorem host_flush (n k : Nat) : flushBatch (n+1) k true = true := by simp [flushBatch]
+theorem empty_batch (k : Nat) (h : Bool) : flushBatch 0 k h = false := by simp [flushBatch]
+end ReaMier
+
+namespace ReaMier
+def stripeRows (remaining limit : Nat) (localOnly : Bool) :=
+  if localOnly then min remaining (max 1 limit) else remaining
+theorem stripe_bound (n k : Nat) (b : Bool) : stripeRows n k b ≤ n := by
+  unfold stripeRows
+  split
+  · exact Nat.min_le_left _ _
+  · exact Nat.le_refl _
+theorem stripe_progress (n k : Nat) (b : Bool) (h : 0 < n) : 0 < stripeRows n k b := by
+  unfold stripeRows
+  split <;> omega
+theorem full_region (n k : Nat) : stripeRows n k false = n := by simp [stripeRows]
+def deviceAllowed (cpu force opt : Bool) := if force then cpu else (!cpu || opt)
+theorem software_only (opt : Bool) : deviceAllowed false true opt = false := rfl
+end ReaMier
+
+namespace ReaMier
+def reuseSample (valid mapped previous : Bool) (sample cached : Int) :=
+  valid && mapped == previous && sample == cached
+theorem sample_identity (v m p : Bool) (i j : Int) (h : reuseSample v m p i j = true) : i = j := by
+  simp [reuseSample] at h
+  exact h.2
+theorem evicted_sample (a b : Bool) (i j : Int) : reuseSample false a b i j = false := by simp [reuseSample]
+end ReaMier
+
+namespace ReaMier
+def shaderView (aces sdr dynamic textures : Bool) := aces && sdr && !dynamic && !textures
+theorem reject_unbound_textures (a b c : Bool) : shaderView a b c true = false := by simp [shaderView]
+theorem reject_dynamic_uniforms (a b c : Bool) : shaderView a b true c = false := by simp [shaderView]
+end ReaMier
+
+namespace ReaMier
+def permitAhead (offline grid pure assets : Bool) := offline && grid && pure && assets
+def hitAhead (eligible sameSnapshot sameTime sameSettings : Bool) :=
+  eligible && sameSnapshot && sameTime && sameSettings
+theorem avoid_stateful (a b c : Bool) : permitAhead a b false c = false := by simp [permitAhead]
+theorem avoid_preview (a b c : Bool) : permitAhead false a b c = false := by simp [permitAhead]
+theorem no_old_snapshot (a b c : Bool) : hitAhead a false b c = false := by simp [hitAhead]
+theorem no_old_settings (a b c : Bool) : hitAhead a b c false = false := by simp [hitAhead]
+theorem no_wrong_time (a b c : Bool) : hitAhead a b false c = false := by simp [hitAhead]
+end ReaMier
+
+namespace ReaMier
+def retryRows (rows : Nat) (localOnly : Bool) := if localOnly then rows / 2 else 0
+theorem retry_decreases (n : Nat) (h : n > 0) (b : Bool) : retryRows n b < n := by
+  unfold retryRows
+  split <;> omega
+theorem no_partial_retry (n : Nat) : retryRows n false = 0 := rfl
+def canvasFits (w h : Nat) (gpu : Bool) : Bool :=
+  let edge := if gpu then 8192 else 4096
+  let limit := if gpu then 8192 * 4608 else 4096 * 2304
+  decide (0 < w ∧ 0 < h ∧ w ≤ edge ∧ h ≤ edge ∧ w * h ≤ limit)
+theorem output_bounded (w h : Nat) (ok : canvasFits w h true = true) : w * h ≤ 37748736 := by
+  simp [canvasFits] at ok
+  exact ok.2.2.2.2
+end ReaMier
+
+namespace ReaMier
+def reuseNode (pure sameSource sameTime sameRegion : Bool) :=
+  pure && sameSource && sameTime && sameRegion
+theorem same_node (p s t r : Bool) (h : reuseNode p s t r = true) :
+    p = true ∧ s = true ∧ t = true ∧ r = true := by
+  simpa [reuseNode, and_assoc] using h
+end ReaMier
+
+namespace ReaMier
+def allowLocal (usage budget bytes : Nat) :=
+  decide (usage + bytes ≤ budget - budget / 8)
+theorem local_headroom (u b s : Nat) (h : allowLocal u b s = true) :
+    u + s + b / 8 ≤ b := by
+  simp [allowLocal] at h
+  omega
+end ReaMier
+
+namespace ReaMier
+def lutSupported (oneD threeD edge : Nat) :=
+  decide (oneD = 0 ∧ threeD = 1 ∧ 2 ≤ edge ∧ edge ≤ 128)
+theorem lut_extent (a b c : Nat) (h : lutSupported a b c = true) :
+    a = 0 ∧ b = 1 ∧ c ≤ 128 := by
+  simp [lutSupported] at h
+  exact ⟨h.1,h.2.1,h.2.2.2⟩
+end ReaMier
+
+namespace ReaMier
+def hostWait (recording referenced : Bool) := recording && referenced
+theorem preserve_upload (a b : Bool) (r : a = true) (s : b = true) :
+    hostWait a b = true := by simp [hostWait,r,s]
+theorem fresh_upload (a : Bool) : hostWait a false = false := by simp [hostWait]
+end ReaMier
+
+namespace ReaMier
+def takePrediction (queued offline sameOwner sameRequest sameConfig : Bool) :=
+  !queued || hitAhead offline sameOwner sameRequest sameConfig
+theorem demand_priority (o a b c : Bool) (h : hitAhead o a b c = false) :
+    takePrediction true o a b c = false := by simp [takePrediction,h]
+theorem join_prediction (o a b c : Bool) (h : hitAhead o a b c = true) :
+    takePrediction true o a b c = true := by simp [takePrediction,h]
+end ReaMier
+
+namespace ReaMier
+-- 0 waits for exact export, 1 exact preview, 2 prior preview, 3 transparent.
+def playbackRoute (offline exactFrame prior : Bool) : Nat :=
+  if offline then 0 else if exactFrame then 1 else if prior then 2 else 3
+theorem playback_never_waits (a b : Bool) : playbackRoute false a b ≠ 0 := by
+  cases a <;> cases b <;> decide
+theorem export_never_substitutes (a b : Bool) : playbackRoute true a b = 0 := rfl
+def publishPreview (owner config requested : Bool) := owner && config && requested
+theorem no_stale_completion (a b : Bool) : publishPreview a b false = false := by
+  simp [publishPreview]
+def admission (used incoming limit : Nat) := decide (used + incoming ≤ limit)
+theorem cache_bounded (u n l : Nat) (h : admission u n l = true) : u + n ≤ l := by
+  simpa [admission] using h
+end ReaMier
+
+namespace ReaMier
+def previewEdge (pixels divisor : Nat) (live : Bool) :=
+  if live && divisor > 1 then (pixels + divisor - 1) / divisor else pixels
+theorem export_full_size (p d : Nat) : previewEdge p d false = p := by simp [previewEdge]
+def archiveHit (preview sameEpoch exactTime validLength : Bool) :=
+  preview && sameEpoch && exactTime && validLength
+theorem export_bypasses_archive (a b c : Bool) : archiveHit false a b c = false := rfl
+theorem reject_old_cache (a b c : Bool) : archiveHit a false b c = false := by simp [archiveHit]
+def cacheShare (budget : Nat) := budget / 2
+theorem split_budget (n : Nat) : cacheShare n + cacheShare n ≤ n := by unfold cacheShare; omega
+end ReaMier
+
+namespace ReaMier
+def roiStart (row halo : Nat) := row - halo
+def roiEnd (row rows halo height : Nat) := min height (row + rows + halo)
+theorem roi_contains (row rows halo height y : Nat)
+    (h : y < height) (a : row ≤ y + halo) (b : y < row + rows + halo) :
+    roiStart row halo ≤ y ∧ y < roiEnd row rows halo height := by
+  unfold roiStart roiEnd
+  omega
+theorem halo_composes (x y z a b : Nat) (p : x ≤ y + a) (q : y ≤ z + b) :
+    x ≤ z + (a+b) := by omega
+end ReaMier
+
+namespace ReaMier
+def lutFits (used next : Nat) := decide (0 < next ∧ used + next ≤ 16777216)
+theorem lut_buffer_bound (u n : Nat) (ok : lutFits u n = true) :
+    u + n ≤ 16777216 := by
+  simp [lutFits] at ok
+  exact ok.2
+end ReaMier
+
+namespace ReaMier
+def waitResource (recorded pending referenced : Bool) := hostWait (recorded || pending) referenced
+theorem submitted_stays_live (r : Bool) : waitResource r true true = true := by
+  simp [waitResource,hostWait]
+def nextBank (bank : Bool) := !bank
+theorem bank_exclusive (b : Bool) : nextBank b ≠ b := by cases b <;> decide
+def trimBytes (limit available reserve : Nat) := min limit (available - reserve)
+theorem protect_other_apps (l a r : Nat) (h : a ≤ r) : trimBytes l a r = 0 := by
+  unfold trimBytes
+  omega
+end ReaMier
+
+namespace ReaMier
+def pairFrames (eligible independent whole budget : Bool) :=
+  eligible && independent && whole && budget
+theorem pair_independent (e i w b : Bool) (ok : pairFrames e i w b = true) :
+    e = true ∧ i = true ∧ w = true ∧ b = true := by
+  simpa [pairFrames,and_assoc] using ok
+theorem no_pair_under_pressure (a b c : Bool) : pairFrames a b c false = false := by
+  simp [pairFrames]
+end ReaMier

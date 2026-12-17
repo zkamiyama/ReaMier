@@ -40,6 +40,8 @@ struct DecodedFrame {
     int width = 0, height = 0;
     std::vector<std::uint8_t> rgba;
     std::vector<float> linear_premultiplied;
+    // Identity of an immutable, validated decoded sample. Never keyed by time alone.
+    std::shared_ptr<const int> sample_token;
 };
 
 enum class RenderBackend { automatic, cpu, gpu };
@@ -49,6 +51,13 @@ struct RendererOptions {
     // Explicit test/development opt-in; automatic mode always rejects a
     // software Vulkan implementation. Software Vulkan is never reported as GPU hardware.
     bool allow_software_vulkan = false;
+    bool software_only = false;
+    int tile_rows = 0; // Zero selects a bounded automatic strip height.
+    std::uint64_t buffer_limit=1024ULL*1024*1024;
+    std::uint64_t preview_bytes=512ULL<<20;
+    std::uint64_t disk_bytes=0;
+    bool compress_preview=true;
+    int preview_divisor=1;
 };
 
 struct RendererDiagnostics {
@@ -60,6 +69,10 @@ struct RendererDiagnostics {
     bool software_vulkan = false;
     std::string vk_vendor, vk_renderer, vk_version;
     std::string fallback_reason;
+    std::uint64_t ahead_hits=0;
+    std::uint64_t preview_hits=0,preview_drops=0,preview_fallbacks=0,archive_hits=0,hot_bytes=0;
+    std::uint64_t sample_hits=0, gpu_uploads=0, gpu_node_hits=0, gpu_peak_bytes=0, gpu_spills=0, gpu_retries=0;
+    std::uint64_t gpu_dispatches=0, gpu_submissions=0, gpu_storage_mask=0, gpu_tiles=0, gpu_views=0;
     std::uint64_t gpu_frames = 0, cpu_frames = 0, gpu_attempts = 0;
     std::uint64_t direct_presentations = 0;
 };
@@ -122,6 +135,8 @@ public:
     // A preview may omit unavailable sources. The supplied scene is a private
     // per-frame copy. Export and callers of render() remain strict.
     Frame preview(Scene& scene, Time time, std::string& warning);
+    // A speculative failure leaves next empty. The requested frame stays strict.
+    Frame render_pair(const Scene&,Time,Time following,Frame& next);
     Frame render_frame(const Scene& scene, std::int64_t frame_index);
     void clear_cache();
     DecoderCacheStats decoder_cache_stats() const;
@@ -134,4 +149,3 @@ private:
 };
 
 } // namespace reamier
-

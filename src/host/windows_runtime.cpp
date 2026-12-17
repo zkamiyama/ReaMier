@@ -187,7 +187,7 @@ public:
         std::lock_guard<std::mutex> lock(loader_mutex);
         if (loader_active) throw std::runtime_error("A ReaMier Windows runtime is already active");
         try {
-            libraries_.reserve(ffmpeg_specs.size() + 3);
+            libraries_.reserve(ffmpeg_specs.size() + 5);
             directories_.reserve(3);
             const auto physical_root = fs::canonical(fs::u8path(prefix));
             const auto root = compatible_module_root(physical_root);
@@ -207,13 +207,13 @@ public:
             // A shared FFmpeg may itself load dependencies. It must not replace
             // MLT's runtime or bind a different build of another bundled DLL.
             check_non_ffmpeg_conflicts(bin, modules);
-            for (const auto& dll : {bin / L"mlt-7.dll", modules / L"mltcore.dll", modules / L"mltavformat.dll", modules / L"mltopenfx.dll"}) {
+            for (const auto& dll : {bin / L"mlt-7.dll", modules / L"mltcore.dll", modules / L"mltavformat.dll", modules / L"mltopenfx.dll", modules / L"mltplacebo.dll"}) {
                 const auto module = LoadLibraryExW(dll.c_str(), nullptr,
                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
                 if (!module) throw std::runtime_error("Cannot load " + dll.u8string() + ": " + windows_error(GetLastError()));
                 libraries_.push_back(module);
             }
-            // Explicitly preload both modules with the above flags: upstream
+            // Explicitly preload the modules with the above flags: upstream
             // dlfcn uses LOAD_WITH_ALTERED_SEARCH_PATH for its later dlopen, which
             // does not by itself adopt this AddDllDirectory search policy.
             repository_ = modules.u8string();

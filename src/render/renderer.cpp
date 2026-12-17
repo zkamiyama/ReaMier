@@ -182,6 +182,9 @@ void opacity(Surface& surface, double amount) {
 }
 
 struct Decoder {
+    std::shared_ptr<const DecodedFrame> sample;
+    std::int64_t last_index=-1;
+    bool last_mapped=false;
     mlt_profile profile = nullptr;
     mlt_producer producer = nullptr;
     std::string asset_id;
@@ -547,7 +550,7 @@ public:
         if (--runtime_users == 0) { mlt_factory_close(); runtime_repository.clear(); }
     }
 
-    DecodedFrame decode(const MediaAsset& asset, std::int64_t frame_index, [[maybe_unused]] bool mapped) {
+    std::shared_ptr<const DecodedFrame> decode(const MediaAsset& asset, std::int64_t frame_index, [[maybe_unused]] bool mapped) {
         if (asset.state != MediaState::ready)
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
         std::error_code error;
@@ -620,6 +623,12 @@ public:
         if (frame_index < 0 || frame_index > std::numeric_limits<mlt_position>::max()
             || frame_index >= mlt_producer_get_length(stored->producer))
             throw RenderError(RenderErrorCode::decode_failed, "Requested source frame is outside decoded media");
+        // Bound the extra sample cache by the existing decoder pixel budget.
+        // Path, stream, hash, mtime and size were validated above.
+        if(reuse_sample(bool(stored->sample),mapped,stored->last_mapped,frame_index,stored->last_index)){
+            ++diagnostic.sample_hits;
+            return stored->sample;
+        }
         auto input=stored->producer;
         auto position=static_cast<mlt_position>(frame_index);
 #if LIBMLT_VERSION_MINOR >= 42
@@ -666,10 +675,14 @@ public:
         const auto byte_count = checked_source_bytes(width, height);
         DecodedFrame result{width, height, {}};
         result.rgba.assign(pixels, pixels + byte_count); // Owned before frame close.
-        return result;
+        result.sample_token=std::make_shared<const int>(0);
+        stored->sample=std::make_shared<const DecodedFrame>(std::move(result));
+        stored->last_index=frame_index;
+        stored->last_mapped=mapped;
+        return stored->sample;
     }
 
-    std::optional<DecodedFrame> decode_clip(const Scene& scene, const Clip& clip, Time time) {
+    std::shared_ptr<const DecodedFrame> decode_clip(const Scene& scene, const Clip& clip, Time time) {
         const auto& asset = find_media(scene, clip.source_id);
         if (asset.state != MediaState::ready)
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
@@ -689,9 +702,9 @@ public:
                 index = asset.normalized_frame_count - 1;
             } else if (!hold_first) {
                 if (asset.logical_extent && !asset.logical_extent->contains(source_time))
-                    return std::nullopt;
+                    return nullptr;
                 const auto local = source_time - asset.normalization_start;
-                if (local < Rational(0)) return std::nullopt;
+                if (local < Rational(0)) return nullptr;
                 index = (local * asset.frame_rate).floor();
             }
         }
@@ -942,13 +955,15 @@ public:
         std::size_t pixels;
         Frame output;
         std::exception_ptr failure;
+        Time following{};
+        Frame* next=nullptr;
 
         static int image(mlt_frame frame, uint8_t** bytes, mlt_image_format* format,
                          int* width, int* height, int) noexcept {
             auto* request=static_cast<OutputRequest*>(mlt_frame_pop_service(frame));
             if (!request) return 1;
             try {
-                request->output=request->renderer.compose_frame(request->scene,request->time,request->pixels);
+                request->output=request->renderer.compose_frame(request->scene,request->time,request->pixels,{},request->following,request->next);
                 auto& result=request->output;
                 *format=mlt_image_rgba;
                 *width=result.width;
@@ -963,12 +978,15 @@ public:
         }
     };
 
-    Frame render(const Scene& scene, Time time) {
+    Frame render(const Scene& scene, Time time,Time following={},Frame* next=nullptr) {
         std::lock_guard<std::mutex> guard(mlt_mutex);
-        const auto canvas_pixels = checked_canvas_pixels(scene.width, scene.height);
+        const bool use_gpu=options.backend!=RenderBackend::cpu && !gpu_disabled;
+        if(!canvas_fits(scene.width,scene.height,use_gpu))
+            throw RenderError(RenderErrorCode::invalid_scene,"Unsupported render size");
+        const auto canvas_pixels=std::size_t(scene.width)*scene.height;
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
-        OutputRequest request{*this,scene,time,canvas_pixels,{},{}};
+        OutputRequest request{*this,scene,time,canvas_pixels,{},{},following,next};
         FrameGuard output_frame;
         output_frame.frame=mlt_frame_init(nullptr);
         if (!output_frame.frame) throw std::bad_alloc();
@@ -998,7 +1016,7 @@ public:
         return delivered;
     }
 
-    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={}) {
+    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={},Time following={},Frame* next=nullptr) {
         const bool exr=std::any_of(scene.media.begin(),scene.media.end(),[](const auto& a){
             return direct_exr(true,a.state==MediaState::ready,a.is_still_image,!a.exr_path.empty());
         });
@@ -1009,7 +1027,7 @@ public:
                 if (!gpu) {
                     ++diagnostic.gpu_attempts;
                     gpu = std::make_unique<detail::GpuCompositor>(
-                        options.backend == RenderBackend::gpu && options.allow_software_vulkan);
+                        options.backend == RenderBackend::gpu && options.allow_software_vulkan,options.software_only,options.tile_rows,options.buffer_limit);
                     const auto& info = gpu->info();
                     diagnostic.vk_vendor = info.vendor; diagnostic.vk_renderer = info.renderer;
                     diagnostic.vk_version = info.version; diagnostic.software_vulkan = info.software;
@@ -1033,20 +1051,40 @@ public:
                         data[4*i]=p.r; data[4*i+1]=p.g; data[4*i+2]=p.b; data[4*i+3]=p.a;
                     }
                 };
+#ifdef REAMIER_EXR
+                // The immutable scene owns the asset for this synchronous request.
+                const MediaAsset* still=nullptr;
+                std::shared_ptr<const DecodedFrame> stillSample;
+#endif
                 auto frame = gpu->render(scene,time,[&](const Clip& clip,Time at){
 #ifdef REAMIER_EXR
                     const auto& asset=find_media(scene,clip.source_id);
                     if(direct_exr(!scene.working.empty(),asset.state==MediaState::ready,asset.is_still_image,!asset.exr_path.empty())) {
+                        if(still==&asset) return stillSample;
+                        stillSample.reset();
                         auto pixels=exr_pixels(asset);
                         DecodedFrame frame{asset.width,asset.height,{},{}};
                         frame.linear_premultiplied.resize(pixels.size()*4);
                         std::memcpy(frame.linear_premultiplied.data(),pixels.data(),pixels.size()*sizeof(Pixel));
-                        return std::optional<DecodedFrame>(std::move(frame));
+                        frame.sample_token=std::make_shared<const int>(0);
+                        still=&asset;
+                        stillSample=std::make_shared<const DecodedFrame>(std::move(frame));
+                        return stillSample;
                     }
 #endif
                     return decode_clip(scene,clip,at);
-                },bridge,sink);
+                },bridge,sink,following,next);
                 diagnostic.hardware_accelerated = gpu->info().hardware;
+                diagnostic.gpu_node_hits=gpu->info().node_hits;
+                diagnostic.gpu_uploads=gpu->info().uploads;
+                diagnostic.gpu_peak_bytes=gpu->info().peak_bytes;
+                diagnostic.gpu_spills=gpu->info().spills;
+                diagnostic.gpu_retries=gpu->info().retries;
+                diagnostic.gpu_views=gpu->info().views;
+                diagnostic.gpu_tiles=gpu->info().tiles;
+                diagnostic.gpu_dispatches=gpu->info().dispatches;
+                diagnostic.gpu_submissions=gpu->info().submissions;
+                diagnostic.gpu_storage_mask=gpu->info().storage_mask;
                 diagnostic.active_backend = diagnostic.hardware_accelerated ? "vulkan-hardware" : "vulkan-software";
                 if (sink) ++diagnostic.direct_presentations;
                 else ++diagnostic.gpu_frames;
@@ -1059,6 +1097,7 @@ public:
 #endif
         }
         if (sink) return {};
+        checked_canvas_pixels(scene.width,scene.height);
         // CPU fallback always resolves and renders this same immutable scene
         // at this same exact time. A previous frame is never substituted.
         int visits = 0;
@@ -1154,6 +1193,10 @@ Frame Renderer::preview(Scene& scene, Time time, std::string& warning) {
             if (warning.empty()) warning = error.what();
         }
     }
+}
+Frame Renderer::render_pair(const Scene& scene,Time time,Time following,Frame& next){
+    next={};
+    return impl_->render(scene,time,following,&next);
 }
 Frame Renderer::render_frame(const Scene& scene, std::int64_t index) {
     try { return render(scene, frame_time(index, scene.frame_rate)); }

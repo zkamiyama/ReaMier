@@ -1,9 +1,58 @@
 // SPDX-License-Identifier: Unlicense
 #include "runtime.hpp"
+#include "preview_archive.hpp"
 #include "edit_policy.hpp"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <stdexcept>
+
+#ifdef __linux__
+#include <sched.h>
+#endif
+#include <fstream>
+namespace {
+class PreviewPriority {
+#ifdef _WIN32
+    int priority=THREAD_PRIORITY_ERROR_RETURN;
+#elif defined(__linux__)
+    bool changed=false;
+#endif
+public:
+    explicit PreviewPriority(bool active){
+        if(!active) return;
+#ifdef _WIN32
+        priority=GetThreadPriority(GetCurrentThread());
+        if(priority!=THREAD_PRIORITY_ERROR_RETURN && priority>THREAD_PRIORITY_BELOW_NORMAL)
+            SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__linux__)
+        sched_param p{};
+        changed=sched_getscheduler(0)==SCHED_OTHER && sched_setscheduler(0,SCHED_BATCH,&p)==0;
+#endif
+    }
+    ~PreviewPriority(){
+#ifdef _WIN32
+        if(priority!=THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(),priority);
+#elif defined(__linux__)
+        sched_param p{};
+        if(changed) sched_setscheduler(0,SCHED_OTHER,&p);
+#endif
+    }
+};
+std::uint64_t available_memory(){
+#ifdef _WIN32
+    MEMORYSTATUSEX info{};
+    info.dwLength=sizeof(info);
+    if(GlobalMemoryStatusEx(&info)) return info.ullAvailPhys;
+#elif defined(__linux__)
+    std::ifstream mem("/proc/meminfo");
+    std::string key,unit;
+    std::uint64_t kb;
+    while(mem>>key>>kb>>unit) if(key=="MemAvailable:") return kb*1024;
+#endif
+    return UINT64_MAX;
+}
+}
 
 namespace reamier::host {
 std::optional<double> SampledParameter::sample(double frame) const {
@@ -36,7 +85,80 @@ void PreparedProject::isolate_unavailable_media() {
     }
 }
 
-RenderWorker::RenderWorker(RendererOptions options) : options_(options), thread_([this] { run(); }) {
+void RenderWorker::invalidate_preview(){
+    ++epoch_;
+    pending_.reset();
+    hot_.clear();
+    bytes_=0;
+    active_=nullptr;
+    refresh_=false;
+}
+std::uint64_t RenderWorker::preview_size(){
+    std::lock_guard<std::mutex> lock(mutex_);
+    return bytes_;
+}
+std::shared_ptr<const Frame> RenderWorker::preview_now(void* id,
+        const std::shared_ptr<const PreparedProject>& snapshot,double time){
+    if(!snapshot || !std::isfinite(time)) return {};
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it=projects_.find(id);
+    if(stopping_ || it==projects_.end() || it->second!=snapshot) return {};
+    if(active_!=snapshot.get()){
+        invalidate_preview();
+        active_=snapshot.get();
+    }
+    requested_=time;
+    auto exact=hot_.find(time);
+    auto prior=hot_.upper_bound(time);
+    bool recent=prior!=hot_.begin() && time-std::prev(prior)->first<=0.5;
+    if(playback_route(false,exact!=hot_.end(),recent)==1){
+        if(pending_) ++preview_drops_;
+        pending_.reset();
+        ++preview_hits_;
+        exact->second.touch=++tick_;
+        return exact->second.frame;
+    }
+    ++preview_fallbacks_;
+    if(pending_ && pending_->time!=time) ++preview_drops_;
+    if(running_==epoch_ && running_time_==time) pending_.reset();
+    else if(!pending_ || pending_->time!=time){
+        auto job=std::make_unique<Job>();
+        job->project=snapshot;
+        job->time=time;
+        job->id=id;
+        job->epoch=epoch_;
+        job->preview=true;
+        job->options=options_;
+        job->configuration_generation=configuration_generation_;
+        pending_=std::move(job);
+        wake_.notify_one();
+    }
+    return recent?std::prev(prior)->second.frame:nullptr;
+}
+void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> frame,const std::string& warning){
+    std::lock_guard<std::mutex> lock(mutex_);
+    running_=0;
+    if(stopping_ || job.epoch!=epoch_ || job.configuration_generation!=configuration_generation_) return;
+    const bool current=publish_preview(active_==job.project.get(),
+        job.configuration_generation==configuration_generation_,requested_==job.time);
+    if(current && !warning.empty()) errors_[job.id]=warning.substr(0,4096);
+    if(!frame) return;
+    const auto cost=frame->rgba.size();
+    // Always allow delivery of one completed image, even with history disabled.
+    const auto limit=std::max<std::uint64_t>(cost,cache_share(job.options.preview_bytes));
+    while(!hot_.empty() && !preview_admission(bytes_,cost,limit)){
+        auto victim=std::min_element(hot_.begin(),hot_.end(),[](const auto& a,const auto& b){
+            return a.second.touch<b.second.touch;
+        });
+        bytes_-=victim->second.frame->rgba.size();
+        evicted_.emplace_back(victim->first,std::move(victim->second.frame));
+        hot_.erase(victim);
+    }
+    if(hot_.emplace(job.time,Entry{std::move(frame),++tick_}).second) bytes_+=cost;
+    if(current) refresh_=true;
+}
+
+RenderWorker::RenderWorker(RendererOptions options,std::function<void()> hook) : options_(options), before_preview_(std::move(hook)), thread_([this] { run(); }) {
     diagnostics_.requested_backend = options.backend;
     diagnostics_.fallback_reason = "Renderer has not rendered a frame yet";
 }
@@ -54,10 +176,13 @@ void RenderWorker::publish(void* project, std::shared_ptr<const PreparedProject>
     const auto last = errors_.find(project);
     if (old != projects_.end() && last != errors_.end() && state->export_error.empty() &&
         last->second == old->second->export_error) errors_.erase(last);
+    if(old!=projects_.end() && old->second.get()==active_ && old->second!=state) invalidate_preview();
     projects_[project] = std::move(state);
 }
 void RenderWorker::forget(void* project) {
     std::lock_guard<std::mutex> lock(mutex_);
+    auto old=projects_.find(project);
+    if(old!=projects_.end() && old->second.get()==active_) invalidate_preview();
     projects_.erase(project);
     errors_.erase(project);
 }
@@ -80,6 +205,7 @@ Frame RenderWorker::render(std::shared_ptr<const PreparedProject> project, doubl
         if (!project->error.empty()) throw std::runtime_error(project->error);
         throw std::runtime_error(project->export_error.empty() ? "Video preparation is still in progress" : project->export_error);
     }
+    job->offline=offline;
     job->preview = !offline && warning;
     auto result = job->result.get_future();
     {
@@ -111,12 +237,17 @@ void RenderWorker::clear_error(void* project) {
 }
 void RenderWorker::reset_renderer() {
     std::lock_guard<std::mutex> lock(mutex_);
+    invalidate_preview();
     ++configuration_generation_;
 }
 void RenderWorker::configure(RendererOptions options) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (options_.backend == options.backend && options_.allow_software_vulkan == options.allow_software_vulkan) return;
+    if (options_.backend == options.backend && options_.allow_software_vulkan == options.allow_software_vulkan &&
+        options_.software_only==options.software_only && options_.tile_rows==options.tile_rows && options_.buffer_limit==options.buffer_limit && options_.preview_bytes==options.preview_bytes &&
+        options_.disk_bytes==options.disk_bytes && options_.compress_preview==options.compress_preview &&
+        options_.preview_divisor==options.preview_divisor) return;
     options_ = options;
+    invalidate_preview();
     ++configuration_generation_;
 }
 RendererOptions RenderWorker::configuration() {
@@ -125,21 +256,93 @@ RendererOptions RenderWorker::configuration() {
 }
 RendererDiagnostics RenderWorker::diagnostics() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return diagnostics_;
+    auto result=diagnostics_;
+    result.preview_hits=preview_hits_;
+    result.preview_drops=preview_drops_;
+    result.preview_fallbacks=preview_fallbacks_;
+    result.archive_hits=archive_hits_;
+    result.hot_bytes=bytes_;
+    return result;
+}
+// Prediction is only safe for immutable snapshots with point-in-time effects.
+// Each clip resolves its own source time (including reverse and remapped time).
+static bool predictable(const Scene& scene) {
+    if(scene.placebo_finish || !scene.ocio_config.empty()) return false;
+    auto known=[](const auto& effects){
+        for(const auto& fx:effects)
+            if(fx.enabled && fx.service!="reamier.brightness" && fx.service!="reamier.opacity" &&
+               fx.service!="reamier.transform" && fx.service!="reamier.time_remap") return false;
+        return true;
+    };
+    for(const auto& track:scene.tracks){
+        if(!known(track.effects)) return false;
+        for(const auto& clip:track.clips) if(!known(clip.effects)) return false;
+    }
+    return true;
+}
+static bool current_sources(const Scene& scene) {
+    for(const auto& asset:scene.media){
+        if(!asset.verified_mtime || !asset.exr_path.empty()) return false;
+        std::error_code ec;
+        auto stamp=std::filesystem::last_write_time(std::filesystem::u8path(asset.path),ec);
+        if(ec || stamp.time_since_epoch().count()!=*asset.verified_mtime) return false;
+    }
+    return true;
 }
 void RenderWorker::run() {
+    PreviewArchive archive;
+    bool pressure=false;
+    std::unique_ptr<Job> ahead;
+    std::optional<Frame> predicted;
+    std::shared_ptr<const PreparedProject> owner;
+    Time predicted_time;
+    std::uint64_t settings=0,hits=0;
     std::unique_ptr<Renderer> renderer;
     std::uint64_t renderer_generation = 0;
     for (;;) {
         std::unique_ptr<Job> job;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+            if(!ahead) wake_.wait(lock, [this] { return stopping_ || pending_ || !jobs_.empty(); });
             if (stopping_ && jobs_.empty()) return;
-            job = std::move(jobs_.front());
-            jobs_.pop_front();
+            // If the matching request arrived before we woke up, keep the
+            // prediction and let the queued job consume it after validation.
+            const Job* front=jobs_.empty()?nullptr:jobs_.front().get();
+            if(!front && pending_){
+                ahead.reset();
+                job=std::move(pending_);
+                running_=job->epoch;
+                running_time_=job->time;
+            } else if(ahead && take_prediction(front!=nullptr,front && front->offline,
+                    front && front->project==ahead->project,front && front->time==ahead->time,
+                    front && front->configuration_generation==ahead->configuration_generation))
+                job=std::move(ahead);
+            else {
+                job=std::move(jobs_.front());
+                jobs_.pop_front();
+                ahead.reset();
+            }
         }
         try {
+            PreviewPriority priority(job->epoch!=0);
+            if(job->epoch){
+                const auto available=available_memory();
+                // Disable history under pressure, with hysteresis before resuming.
+                auto keep=trim_bytes(job->options.preview_bytes,available,pressure?3ULL<<30:2ULL<<30);
+                bool low=keep<job->options.preview_bytes;
+                if(low) job->options.preview_bytes=0;
+                if(archive.epoch()!=job->epoch || pressure!=low)
+                    archive.reset(job->epoch,cache_share(job->options.preview_bytes),
+                                  job->options.disk_bytes,job->options.compress_preview);
+                pressure=low;
+                if(auto cached=archive.load(job->epoch,job->time)){
+                    {std::lock_guard<std::mutex> guard(mutex_); ++archive_hits_;}
+                    finish_preview(*job,std::move(cached),{});
+                    evicted_.clear();
+                    continue;
+                }
+                if(before_preview_) before_preview_();
+            }
             const auto& prepared = *job->project;
             if (!prepared.error.empty()) throw std::runtime_error(prepared.error);
             Scene scene = prepared.scene;
@@ -147,6 +350,16 @@ void RenderWorker::run() {
                 for (auto& track : scene.tracks) for (auto& clip : track.clips)
                     if (clip.kind==LayerKind::media)
                         clip.source_id=prepared.video_source(clip.id,clip.source_id,job->preview);
+            // Unknown effects and original-pixel fits keep their full coordinate system.
+            int divisor=1;
+            if(job->epoch && job->options.preview_divisor>1 && predictable(scene)){
+                bool scalable=true;
+                for(const auto& tr:scene.tracks) for(const auto& c:tr.clips)
+                    if(c.fit==FitMode::original || !c.parent.empty() || !c.parent_keys.empty()) scalable=false;
+                if(scalable) divisor=job->options.preview_divisor;
+            }
+            scene.width=preview_edge(scene.width,divisor,job->epoch!=0);
+            scene.height=preview_edge(scene.height,divisor,job->epoch!=0);
             const auto fps = scene.frame_rate.to_double();
             const double grid = job->time * fps;
             if (std::abs(grid) > 1e12)
@@ -157,7 +370,11 @@ void RenderWorker::run() {
             scene.animation = [&](const std::string& id, const std::string& param, Time time) -> std::optional<double> {
                 for (const auto& curve : prepared.automation)
                     if (curve.effect_id == id && curve.parameter_id == param)
-                        return curve.sample(time.to_double() * fps);
+                    {
+                        auto value=curve.sample(time.to_double()*fps);
+                        if(value && (param=="translate_x" || param=="translate_y")) *value/=divisor;
+                        return value;
+                    }
                 return std::nullopt;
             };
             auto apply = [&](std::vector<Effect>& effects) {
@@ -174,30 +391,102 @@ void RenderWorker::run() {
                 for (auto& clip : track.clips) if (clip.owner.empty() && clip.range.contains(render_time))
                     apply(clip.effects);
             }
+            if(divisor>1){
+                auto scale=[&](auto& effects){
+                    for(auto& fx:effects) if(fx.service=="reamier.transform")
+                        for(auto& kv:fx.parameters) if(kv.first=="translate_x" || kv.first=="translate_y") kv.second/=divisor;
+                };
+                for(auto& tr:scene.tracks){
+                    scale(tr.effects);
+                    for(auto& c:tr.clips) scale(c.effects);
+                }
+            }
             if (!renderer || renderer_generation != job->configuration_generation) {
                 renderer.reset();
                 renderer = std::make_unique<Renderer>(job->options);
                 renderer_generation = job->configuration_generation;
             }
             std::string warning;
-            auto frame = job->preview ? renderer->preview(scene, render_time, warning)
-                                      : renderer->render(scene, render_time);
+            bool eligible=job->offline && on_grid && permit_ahead(job->offline,on_grid,
+                                      predictable(scene),current_sources(scene));
+            bool hit=hit_ahead(eligible && predicted.has_value(),owner==job->project,
+                               render_time==predicted_time,settings==job->configuration_generation);
+            Frame frame;
+            if(hit){ frame=std::move(*predicted); ++hits; }
+            predicted.reset();
+            owner.reset();
+            bool paired=false;
+            if(!hit && eligible && !job->speculative && prepared.automation.empty() &&
+               job->options.backend!=RenderBackend::cpu){
+                Frame following;
+                auto nextTime=frame_time(index+1,scene.frame_rate);
+                frame=renderer->render_pair(scene,render_time,nextTime,following);
+                if(!following.rgba.empty()){
+                    paired=true;
+                    predicted=std::move(following);
+                    owner=job->project;
+                    predicted_time=nextTime;
+                    settings=job->configuration_generation;
+                }
+            } else if(!hit) frame=job->preview ? renderer->preview(scene,render_time,warning)
+                                        : renderer->render(scene,render_time);
+            if(job->speculative){
+                if(eligible){
+                    predicted=std::move(frame);
+                    owner=job->project;
+                    predicted_time=render_time;
+                    settings=job->configuration_generation;
+                }
+                continue;
+            }
+            if(!paired && eligible && frame.rgba.size()<=(64ULL<<20)){
+                auto next=std::make_unique<Job>();
+                next->time=frame_time(index+1,scene.frame_rate).to_double();
+                next->project=job->project;
+                next->configuration_generation=job->configuration_generation;
+                next->options=job->options;
+                next->offline=next->speculative=true;
+                next->preview=false;
+                ahead=std::move(next);
+            }
             {
+                auto report=renderer->diagnostics();
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (may_report(bool(renderer), job->configuration_generation, configuration_generation_))
-                    diagnostics_ = renderer->diagnostics();
+                    diagnostics_ = std::move(report);
+                diagnostics_.ahead_hits=hits;
+            }
+            if(job->epoch){
+                finish_preview(*job,std::make_shared<const Frame>(std::move(frame)),warning);
+                if(!pressure) for(const auto& e:evicted_){
+                    {
+                        std::lock_guard<std::mutex> guard(mutex_);
+                        if(stopping_ || pending_ || !jobs_.empty() || epoch_!=job->epoch) break;
+                    }
+                    try { archive.store(e.first,*e.second); }
+                    catch(const std::bad_alloc&){break;}
+                }
+                evicted_.clear();
+                continue;
             }
             job->result.set_value({std::move(frame), std::move(warning)});
         } catch (...) {
+            if(job->epoch){
+                try { throw; }
+                catch(const std::exception& e){finish_preview(*job,{},e.what());}
+                catch(...){finish_preview(*job,{},"Preview failed");}
+                continue;
+            }
+            if(job->speculative) { predicted.reset(); owner.reset(); continue; }
             if (renderer) {
+                auto report=renderer->diagnostics();
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (may_report(bool(renderer), job->configuration_generation, configuration_generation_))
-                    diagnostics_ = renderer->diagnostics();
+                    diagnostics_ = std::move(report);
+                diagnostics_.ahead_hits=hits;
             }
             job->result.set_exception(std::current_exception());
         }
     }
 }
 } // namespace reamier::host
-
-

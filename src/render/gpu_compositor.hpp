@@ -9,16 +9,19 @@ namespace reamier::detail {
 
 struct GpuError : std::runtime_error { using std::runtime_error::runtime_error; };
 
+struct GpuCapacity : GpuError { using GpuError::GpuError; };
 struct GpuInfo {
+    std::uint64_t uploads=0, node_hits=0, peak_bytes=0, spills=0, retries=0;
+    std::uint64_t dispatches=0, submissions=0, storage_mask=0, tiles=0, views=0;
     bool shared = false, available = false, hardware = false, software = false;
     std::string vendor, renderer, version, error;
 };
 
 // The callback performs only serialized decoding, not any host API call.
-// nullopt means a transparent source-time gap. Source timing is resolved once
+// nullptr means a transparent source-time gap. Source timing is resolved once
 // in Renderer, shared by both composition backends.
 using Bridge = std::function<void(std::vector<float>&,Time,const Effect*,int,Working)>;
-using DecodeClip = std::function<std::optional<DecodedFrame>(const Clip&, Time)>;
+using DecodeClip = std::function<std::shared_ptr<const DecodedFrame>(const Clip&, Time)>;
 
 #if defined(REAMIER_GPU_TEST_HOOKS)
 // Compiled only in test builds. Forces a recoverable failure after actual
@@ -28,12 +31,12 @@ void inject_gpu_failure_for_testing(int passes_before_failure);
 
 class GpuCompositor {
 public:
-    explicit GpuCompositor(bool allow_software);
+    explicit GpuCompositor(bool allow_software,bool force=false,int rows=0,std::uint64_t limit=RendererLimits::max_working_buffer_bytes);
     ~GpuCompositor();
     GpuCompositor(const GpuCompositor&) = delete;
     GpuCompositor& operator=(const GpuCompositor&) = delete;
     const GpuInfo& info() const noexcept;
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& bridge={},const PreviewSink& sink={});
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& bridge={},const PreviewSink& sink={},Time following={},Frame* next=nullptr);
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;
