@@ -3,13 +3,12 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 src=$(realpath "${1:?pass a clean MLT checkout}")
-test "$(git -C "$src" rev-parse HEAD)" = "$(cat "$root/mlt/upstream.sha")"
+test "$(git -C "$src" rev-parse HEAD)" = "$(cat "$root/mlt/fork.sha")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 git -C "$src" archive HEAD | tar -x -C "$work"
 cd "$work"
-git apply --check "$root/mlt/precision.patch"
-git apply "$root/mlt/precision.patch"
+git apply --reverse --check "$root/mlt/precision.patch"
 options=()
 while read -r mod; do
     if [[ $mod != MOD_PLACEBO ]]; then options+=("-D$mod=OFF"); fi
