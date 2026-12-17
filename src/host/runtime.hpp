@@ -72,6 +72,7 @@ private:
         std::shared_ptr<const PreparedProject> project;
         double time;
         bool preview;
+        bool offline=false, speculative=false;
         RendererOptions options;
         std::uint64_t configuration_generation = 0;
         std::promise<std::pair<Frame, std::string>> result;

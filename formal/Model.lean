@@ -485,3 +485,14 @@ def shaderView (aces sdr dynamic textures : Bool) := aces && sdr && !dynamic && 
 theorem reject_unbound_textures (a b c : Bool) : shaderView a b c true = false := by simp [shaderView]
 theorem reject_dynamic_uniforms (a b c : Bool) : shaderView a b true c = false := by simp [shaderView]
 end ReaMier
+
+namespace ReaMier
+def permitAhead (offline grid pure assets : Bool) := offline && grid && pure && assets
+def hitAhead (eligible sameSnapshot sameTime sameSettings : Bool) :=
+  eligible && sameSnapshot && sameTime && sameSettings
+theorem avoid_stateful (a b c : Bool) : permitAhead a b false c = false := by simp [permitAhead]
+theorem avoid_preview (a b c : Bool) : permitAhead false a b c = false := by simp [permitAhead]
+theorem no_old_snapshot (a b c : Bool) : hitAhead a false b c = false := by simp [hitAhead]
+theorem no_old_settings (a b c : Bool) : hitAhead a b c false = false := by simp [hitAhead]
+theorem no_wrong_time (a b c : Bool) : hitAhead a b false c = false := by simp [hitAhead]
+end ReaMier

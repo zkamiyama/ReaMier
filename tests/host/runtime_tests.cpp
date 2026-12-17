@@ -76,6 +76,12 @@ int main() {
         worker.configure({RenderBackend::cpu, false});
         check(worker.render(acquired, 0, first->scene.frame_rate.to_double()).rgba == retained.rgba,
               "Returning to CPU changed the captured transparent frame");
+        const double fps=first->scene.frame_rate.to_double();
+        worker.render(first,0,fps,true);
+        auto next=worker.render(first,1.0/fps,fps,true);
+        check(next.width==8 && worker.diagnostics().ahead_hits==1,"offline prediction not reused");
+        check(worker.render(second,2.0/fps,fps,true).width==16,"stale snapshot reused");
+        check(worker.diagnostics().ahead_hits==1,"stale prediction counted");
         std::cout << "Runtime snapshot lifetime and generation checks passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

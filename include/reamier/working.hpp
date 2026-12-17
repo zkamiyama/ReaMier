@@ -161,3 +161,11 @@ constexpr bool shader_view(bool aces,bool sdr,bool uniforms,bool textures) {
     return aces && sdr && !uniforms && !textures;
 }
 }
+namespace reamier {
+constexpr bool permit_ahead(bool offline,bool grid,bool pure,bool assets) {
+    return offline && grid && pure && assets;
+}
+constexpr bool hit_ahead(bool eligible,bool snapshot,bool time,bool settings) {
+    return eligible && snapshot && time && settings;
+}
+}

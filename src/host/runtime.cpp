@@ -3,6 +3,7 @@
 #include "edit_policy.hpp"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <stdexcept>
 
 namespace reamier::host {
@@ -80,6 +81,7 @@ Frame RenderWorker::render(std::shared_ptr<const PreparedProject> project, doubl
         if (!project->error.empty()) throw std::runtime_error(project->error);
         throw std::runtime_error(project->export_error.empty() ? "Video preparation is still in progress" : project->export_error);
     }
+    job->offline=offline;
     job->preview = !offline && warning;
     auto result = job->result.get_future();
     {
@@ -128,17 +130,51 @@ RendererDiagnostics RenderWorker::diagnostics() {
     std::lock_guard<std::mutex> lock(mutex_);
     return diagnostics_;
 }
+// Prediction is only safe for immutable snapshots with point-in-time effects.
+// Each clip resolves its own source time (including reverse and remapped time).
+static bool predictable(const Scene& scene) {
+    if(scene.placebo_finish || !scene.ocio_config.empty()) return false;
+    auto known=[](const auto& effects){
+        for(const auto& fx:effects)
+            if(fx.enabled && fx.service!="reamier.brightness" && fx.service!="reamier.opacity" &&
+               fx.service!="reamier.transform" && fx.service!="reamier.time_remap") return false;
+        return true;
+    };
+    for(const auto& track:scene.tracks){
+        if(!known(track.effects)) return false;
+        for(const auto& clip:track.clips) if(!known(clip.effects)) return false;
+    }
+    return true;
+}
+static bool current_sources(const Scene& scene) {
+    for(const auto& asset:scene.media){
+        if(!asset.verified_mtime || !asset.exr_path.empty()) return false;
+        std::error_code ec;
+        auto stamp=std::filesystem::last_write_time(std::filesystem::u8path(asset.path),ec);
+        if(ec || stamp.time_since_epoch().count()!=*asset.verified_mtime) return false;
+    }
+    return true;
+}
 void RenderWorker::run() {
+    std::unique_ptr<Job> ahead;
+    std::optional<Frame> predicted;
+    std::shared_ptr<const PreparedProject> owner;
+    Time predicted_time;
+    std::uint64_t settings=0,hits=0;
     std::unique_ptr<Renderer> renderer;
     std::uint64_t renderer_generation = 0;
     for (;;) {
         std::unique_ptr<Job> job;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+            if(!ahead) wake_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
             if (stopping_ && jobs_.empty()) return;
-            job = std::move(jobs_.front());
-            jobs_.pop_front();
+            if(jobs_.empty()) job=std::move(ahead);
+            else {
+                job=std::move(jobs_.front());
+                jobs_.pop_front();
+                ahead.reset();
+            }
         }
         try {
             const auto& prepared = *job->project;
@@ -181,19 +217,49 @@ void RenderWorker::run() {
                 renderer_generation = job->configuration_generation;
             }
             std::string warning;
-            auto frame = job->preview ? renderer->preview(scene, render_time, warning)
-                                      : renderer->render(scene, render_time);
+            bool eligible=job->offline && on_grid && permit_ahead(job->offline,on_grid,
+                                      predictable(scene),current_sources(scene));
+            bool hit=hit_ahead(eligible && predicted.has_value(),owner==job->project,
+                               render_time==predicted_time,settings==job->configuration_generation);
+            Frame frame;
+            if(hit){ frame=std::move(*predicted); ++hits; }
+            predicted.reset();
+            owner.reset();
+            if(!hit) frame=job->preview ? renderer->preview(scene,render_time,warning)
+                                        : renderer->render(scene,render_time);
+            if(job->speculative){
+                if(eligible){
+                    predicted=std::move(frame);
+                    owner=job->project;
+                    predicted_time=render_time;
+                    settings=job->configuration_generation;
+                }
+                continue;
+            }
+            if(eligible && frame.rgba.size()<=(64ULL<<20)){
+                auto next=std::make_unique<Job>();
+                next->time=frame_time(index+1,scene.frame_rate).to_double();
+                next->project=job->project;
+                next->configuration_generation=job->configuration_generation;
+                next->options=job->options;
+                next->offline=next->speculative=true;
+                next->preview=false;
+                ahead=std::move(next);
+            }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (may_report(bool(renderer), job->configuration_generation, configuration_generation_))
                     diagnostics_ = renderer->diagnostics();
+                diagnostics_.ahead_hits=hits;
             }
             job->result.set_value({std::move(frame), std::move(warning)});
         } catch (...) {
+            if(job->speculative) { predicted.reset(); owner.reset(); continue; }
             if (renderer) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (may_report(bool(renderer), job->configuration_generation, configuration_generation_))
                     diagnostics_ = renderer->diagnostics();
+                diagnostics_.ahead_hits=hits;
             }
             job->result.set_exception(std::current_exception());
         }

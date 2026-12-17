@@ -124,3 +124,9 @@ def main : IO Unit := do
         IO.println s!"reuseframe {f} {i} {j} {bit (reuseSample (f.testBit 0) (f.testBit 1) (f.testBit 2) i j)}"
   for f in [:16] do
     IO.println s!"shaderview {f} {bit (shaderView (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"
+  for f in [:16] do
+    let a := f.testBit 0
+    let b := f.testBit 1
+    let c := f.testBit 2
+    let d := f.testBit 3
+    IO.println s!"ahead {f} {bit (permitAhead a b c d)} {bit (hitAhead a b c d)}"

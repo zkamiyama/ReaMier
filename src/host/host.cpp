@@ -1492,7 +1492,7 @@ const char* get_render_diagnostics() {
                   {"vk_vendor", diagnostic.vk_vendor}, {"vk_renderer", diagnostic.vk_renderer},
                   {"vk_version", diagnostic.vk_version}, {"fallback_reason", diagnostic.fallback_reason},
                   {"gpu_frames", diagnostic.gpu_frames}, {"cpu_frames", diagnostic.cpu_frames},
-                  {"sample_hits",diagnostic.sample_hits},{"gpu_views",diagnostic.gpu_views},{"gpu_tiles",diagnostic.gpu_tiles},{"gpu_submissions",diagnostic.gpu_submissions},
+                  {"ahead_hits",diagnostic.ahead_hits},{"sample_hits",diagnostic.sample_hits},{"gpu_views",diagnostic.gpu_views},{"gpu_tiles",diagnostic.gpu_tiles},{"gpu_submissions",diagnostic.gpu_submissions},
                   {"gpu_dispatches",diagnostic.gpu_dispatches},{"gpu_storage_mask",diagnostic.gpu_storage_mask},
                   {"software_only",configured.software_only},{"gpu_attempts", diagnostic.gpu_attempts}}.dump();
     return output.c_str();
@@ -2131,6 +2131,7 @@ bool on_main_action(int command, int flag) {
     // The immediate-render action is synchronous for scripts. The interactive
     // Render dialog uses the cancellable, nonblocking preparation above.
     if (!prepare_project(project)) {
+        if(std::getenv("REAMIER_CLI_STATUS")) return true;
         ShowMessageBox(get_last_error(project), "ReaMier: video preparation failed", 0);
         return true;
     }
@@ -2138,7 +2139,7 @@ bool on_main_action(int command, int flag) {
     Main_OnCommandEx(command, flag, project);
     in_native_render_command = false;
     const auto error = worker->last_error(project);
-    if (!error.empty()) ShowMessageBox(error.c_str(), "ReaMier: export contains a video error", 0);
+    if (!error.empty() && !std::getenv("REAMIER_CLI_STATUS")) ShowMessageBox(error.c_str(), "ReaMier: export contains a video error", 0);
     return true;
 }
 bool on_keyboard_action(KbdSectionInfo* section, int command, int, int, int, HWND) {
