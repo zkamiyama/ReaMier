@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Unlicense
 #include "runtime.hpp"
+#include "preview_archive.hpp"
 #include "edit_policy.hpp"
 #include <algorithm>
 #include <cmath>
@@ -93,12 +94,13 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
     if(!frame) return;
     const auto cost=frame->rgba.size();
     // Always allow delivery of one completed image, even with history disabled.
-    const auto limit=std::max<std::uint64_t>(cost,options_.preview_bytes);
+    const auto limit=std::max<std::uint64_t>(cost,cache_share(options_.preview_bytes));
     while(!hot_.empty() && !preview_admission(bytes_,cost,limit)){
         auto victim=std::min_element(hot_.begin(),hot_.end(),[](const auto& a,const auto& b){
             return a.second.touch<b.second.touch;
         });
         bytes_-=victim->second.frame->rgba.size();
+        evicted_.emplace_back(victim->first,std::move(victim->second.frame));
         hot_.erase(victim);
     }
     if(hot_.emplace(job.time,Entry{std::move(frame),++tick_}).second) bytes_+=cost;
@@ -190,7 +192,9 @@ void RenderWorker::reset_renderer() {
 void RenderWorker::configure(RendererOptions options) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (options_.backend == options.backend && options_.allow_software_vulkan == options.allow_software_vulkan &&
-        options_.software_only==options.software_only && options_.tile_rows==options.tile_rows && options_.buffer_limit==options.buffer_limit && options_.preview_bytes==options.preview_bytes) return;
+        options_.software_only==options.software_only && options_.tile_rows==options.tile_rows && options_.buffer_limit==options.buffer_limit && options_.preview_bytes==options.preview_bytes &&
+        options_.disk_bytes==options.disk_bytes && options_.compress_preview==options.compress_preview &&
+        options_.preview_divisor==options.preview_divisor) return;
     options_ = options;
     invalidate_preview();
     ++configuration_generation_;
@@ -229,6 +233,7 @@ static bool current_sources(const Scene& scene) {
     return true;
 }
 void RenderWorker::run() {
+    PreviewArchive archive;
     std::unique_ptr<Job> ahead;
     std::optional<Frame> predicted;
     std::shared_ptr<const PreparedProject> owner;
@@ -261,7 +266,17 @@ void RenderWorker::run() {
             }
         }
         try {
-            if(job->epoch && before_preview_) before_preview_();
+            if(job->epoch){
+                if(archive.epoch()!=job->epoch)
+                    archive.reset(job->epoch,cache_share(job->options.preview_bytes),
+                                  job->options.disk_bytes,job->options.compress_preview);
+                if(auto cached=archive.load(job->epoch,job->time)){
+                    finish_preview(*job,std::move(cached),{});
+                    evicted_.clear();
+                    continue;
+                }
+                if(before_preview_) before_preview_();
+            }
             const auto& prepared = *job->project;
             if (!prepared.error.empty()) throw std::runtime_error(prepared.error);
             Scene scene = prepared.scene;
@@ -269,6 +284,16 @@ void RenderWorker::run() {
                 for (auto& track : scene.tracks) for (auto& clip : track.clips)
                     if (clip.kind==LayerKind::media)
                         clip.source_id=prepared.video_source(clip.id,clip.source_id,job->preview);
+            // Unknown effects and original-pixel fits keep their full coordinate system.
+            int divisor=1;
+            if(job->epoch && job->options.preview_divisor>1 && predictable(scene)){
+                bool scalable=true;
+                for(const auto& tr:scene.tracks) for(const auto& c:tr.clips)
+                    if(c.fit==FitMode::original || !c.parent.empty() || !c.parent_keys.empty()) scalable=false;
+                if(scalable) divisor=job->options.preview_divisor;
+            }
+            scene.width=preview_edge(scene.width,divisor,job->epoch!=0);
+            scene.height=preview_edge(scene.height,divisor,job->epoch!=0);
             const auto fps = scene.frame_rate.to_double();
             const double grid = job->time * fps;
             if (std::abs(grid) > 1e12)
@@ -279,7 +304,11 @@ void RenderWorker::run() {
             scene.animation = [&](const std::string& id, const std::string& param, Time time) -> std::optional<double> {
                 for (const auto& curve : prepared.automation)
                     if (curve.effect_id == id && curve.parameter_id == param)
-                        return curve.sample(time.to_double() * fps);
+                    {
+                        auto value=curve.sample(time.to_double()*fps);
+                        if(value && (param=="translate_x" || param=="translate_y")) *value/=divisor;
+                        return value;
+                    }
                 return std::nullopt;
             };
             auto apply = [&](std::vector<Effect>& effects) {
@@ -295,6 +324,16 @@ void RenderWorker::run() {
                 apply(track.effects);
                 for (auto& clip : track.clips) if (clip.owner.empty() && clip.range.contains(render_time))
                     apply(clip.effects);
+            }
+            if(divisor>1){
+                auto scale=[&](auto& effects){
+                    for(auto& fx:effects) if(fx.service=="reamier.transform")
+                        for(auto& kv:fx.parameters) if(kv.first=="translate_x" || kv.first=="translate_y") kv.second/=divisor;
+                };
+                for(auto& tr:scene.tracks){
+                    scale(tr.effects);
+                    for(auto& c:tr.clips) scale(c.effects);
+                }
             }
             if (!renderer || renderer_generation != job->configuration_generation) {
                 renderer.reset();
@@ -340,6 +379,15 @@ void RenderWorker::run() {
             }
             if(job->epoch){
                 finish_preview(*job,std::make_shared<const Frame>(std::move(frame)),warning);
+                for(const auto& e:evicted_){
+                    {
+                        std::lock_guard<std::mutex> guard(mutex_);
+                        if(stopping_ || pending_ || !jobs_.empty() || epoch_!=job->epoch) break;
+                    }
+                    try { archive.store(e.first,*e.second); }
+                    catch(const std::bad_alloc&){break;}
+                }
+                evicted_.clear();
                 continue;
             }
             job->result.set_value({std::move(frame), std::move(warning)});

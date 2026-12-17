@@ -55,6 +55,9 @@ struct RendererOptions {
     int tile_rows = 0; // Zero selects a bounded automatic strip height.
     std::uint64_t buffer_limit=1024ULL*1024*1024;
     std::uint64_t preview_bytes=512ULL<<20;
+    std::uint64_t disk_bytes=0;
+    bool compress_preview=true;
+    int preview_divisor=1;
 };
 
 struct RendererDiagnostics {

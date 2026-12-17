@@ -233,6 +233,8 @@ int main() {
             std::cin>>a>>b>>v; ok=playback_route(a&1,a&2,a&4)==b && publish_preview(a&1,a&2,a&4)==v;
         } else if (op=="admission") {
             std::cin>>a>>b>>v; ok=preview_admission(a,b,8)==v;
+        } else if (op=="cachelevel") {
+            std::cin>>a>>b>>c>>d>>v; ok=preview_edge(b,4,a&1)==c && cache_share(b)==d && archive_hit(a&1,a&2,a&4,a&8)==v;
         } else if (op=="join") {
             std::cin>>a>>v; ok=take_prediction(a&1,a&2,a&4,a&8,a&16)==v;
         } else if (op=="hostwait") {
@@ -259,5 +261,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=4869;
+    return errors || cases!=4965;
 }

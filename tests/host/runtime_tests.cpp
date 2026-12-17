@@ -1,3 +1,4 @@
+#include "preview_archive.hpp"
 // SPDX-License-Identifier: Unlicense
 #include "runtime.hpp"
 #include <future>
@@ -14,6 +15,19 @@ int main() {
         check(envelope.sample(-.5) == .25 && envelope.sample(.25) == .625 &&
               envelope.sample(1) == 1 && !envelope.sample(1.1), "Subframe interpolation or endpoint failed");
         RenderWorker worker;
+        {
+            PreviewArchive cache;
+            Frame solid{64,64,std::vector<std::uint8_t>(16384,42)};
+            cache.reset(1,512,0,true);
+            cache.store(1.0,solid);
+            check(cache.used()>0 && cache.used()<512,"LZ4 did not compress constant image");
+            check(cache.load(1,1.0)->rgba==solid.rgba && !cache.load(2,1.0),"archive revision mismatch");
+            cache.reset(2,0,32768,false);
+            cache.store(1,solid); cache.store(2,solid); cache.store(3,solid);
+            check(!cache.load(2,1) && cache.load(2,3)->rgba==solid.rgba,"disk ring eviction failed");
+            cache.reset(3,0,0,false);
+            check(!cache.load(3,3),"archive persisted across revisions");
+        }
         int project_identity = 0;
         auto first = std::make_shared<PreparedProject>();
         first->scene.width = 8; first->scene.height = 8;
@@ -24,6 +38,7 @@ int main() {
             std::atomic<int> calls{0};
             RendererOptions cfg;
             cfg.preview_bytes=256;
+            cfg.preview_divisor=4;
             RenderWorker live(cfg,[&]{
                 if(++calls==1){ entered.set_value(); gate.wait(); }
             });
@@ -38,10 +53,11 @@ int main() {
             auto until=std::chrono::steady_clock::now()+std::chrono::seconds(4);
             while(!live.take_refresh() && std::chrono::steady_clock::now()<until) std::this_thread::yield();
             auto latest=lookup(2);
-            check(latest && latest->width==8 && calls==2,"scrub request not coalesced");
+            check(latest && latest->width==2 && calls==2,"scrub request not coalesced");
             check(live.preview_size()<=256,"RAM cache overflow");
+            check(live.render(first,0,30,true).width==8,"preview scale reached export");
             live.publish(&project_identity,std::make_shared<PreparedProject>(*first));
-            check(!lookup(2) && live.preview_size()==0 && latest->width==8,"stale result or invalid lease");
+            check(!lookup(2) && live.preview_size()==0 && latest->width==2,"stale result or invalid lease");
         }
         worker.publish(&project_identity, first);
         auto acquired = worker.snapshot(&project_identity);

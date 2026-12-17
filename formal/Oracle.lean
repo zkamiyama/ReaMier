@@ -155,3 +155,6 @@ def main : IO Unit := do
   for u in [:10] do
     for n in [:10] do
       IO.println s!"admission {u} {n} {bit (admission u n 8)}"
+  for f in [:16] do
+    for n in [1,7,8,9,4095,4096] do
+      IO.println s!"cachelevel {f} {n} {previewEdge n 4 (f.testBit 0)} {cacheShare n} {bit (archiveHit (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"

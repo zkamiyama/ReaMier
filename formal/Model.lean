@@ -568,3 +568,15 @@ def admission (used incoming limit : Nat) := decide (used + incoming ≤ limit)
 theorem cache_bounded (u n l : Nat) (h : admission u n l = true) : u + n ≤ l := by
   simpa [admission] using h
 end ReaMier
+
+namespace ReaMier
+def previewEdge (pixels divisor : Nat) (live : Bool) :=
+  if live && divisor > 1 then (pixels + divisor - 1) / divisor else pixels
+theorem export_full_size (p d : Nat) : previewEdge p d false = p := by simp [previewEdge]
+def archiveHit (preview sameEpoch exactTime validLength : Bool) :=
+  preview && sameEpoch && exactTime && validLength
+theorem export_bypasses_archive (a b c : Bool) : archiveHit false a b c = false := rfl
+theorem reject_old_cache (a b c : Bool) : archiveHit a false b c = false := by simp [archiveHit]
+def cacheShare (budget : Nat) := budget / 2
+theorem split_budget (n : Nat) : cacheShare n + cacheShare n ≤ n := by unfold cacheShare; omega
+end ReaMier

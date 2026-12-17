@@ -203,3 +203,12 @@ constexpr bool preview_admission(std::uint64_t used,std::uint64_t incoming,std::
     return used<=limit && incoming<=limit-used;
 }
 }
+namespace reamier {
+constexpr int preview_edge(int p,int divisor,bool live) {
+    return live && divisor>1 ? p/divisor+int(p%divisor!=0) : p;
+}
+constexpr bool archive_hit(bool live,bool epoch,bool time,bool valid) {
+    return live && epoch && time && valid;
+}
+constexpr std::uint64_t cache_share(std::uint64_t n){return n/2;}
+}

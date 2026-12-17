@@ -98,6 +98,7 @@ private:
     void finish_preview(const Job&,std::shared_ptr<const Frame>,const std::string&);
     struct Entry { std::shared_ptr<const Frame> frame; std::uint64_t touch; };
     std::map<double,Entry> hot_;
+    std::vector<std::pair<double,std::shared_ptr<const Frame>>> evicted_;
     const PreparedProject* active_=nullptr;
     std::uint64_t epoch_=1,running_=0,tick_=0,bytes_=0;
     double requested_=0,running_time_=0;
