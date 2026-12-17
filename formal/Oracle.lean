@@ -108,3 +108,7 @@ def main : IO Unit := do
       for mask in [:5] do
         for dst in [:5] do
           IO.println s!"dispatch {a} {b} {mask} {dst} {bit (safeDispatch a b mask dst)}"
+  for d in [:6] do
+    for n in [:18] do
+      for h in [:2] do
+        IO.println s!"storage {d} {n} {h} {pixelBytes d} {bit (canReserve n (pixelBytes d) 16)} {bit (flushBatch n 16 (h == 1))}"

@@ -4,6 +4,9 @@
 #include <cmath>
 using namespace reamier;
 int main(){
+    assert(pixel_bytes(1)==4 && pixel_bytes(2)==8 && pixel_bytes(3)==8 && pixel_bytes(4)==16);
+    assert(!can_reserve(UINT64_MAX,1,UINT64_MAX));
+    assert(!flush_batch(2,16,false) && flush_batch(2,16,true));
     Scene scene;
     scene.working[""]={1,1};
     scene.working["cg"]={4,4};

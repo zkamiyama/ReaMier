@@ -217,6 +217,10 @@ int main() {
         } else if (op=="route") {
             std::cin>>a>>v;
             ok=gpu_route(a&1,a&2,a&4,a&8,a&16)==v;
+        } else if (op=="storage") {
+            int fits,flush;
+            std::cin>>a>>b>>c>>v>>fits>>flush;
+            ok=pixel_bytes(a)==v && can_reserve(b,pixel_bytes(a),16)==fits && flush_batch(b,16,c)==flush;
         } else if (op=="dispatch") {
             std::cin>>a>>b>>c>>d>>v;
             ok=safe_dispatch(a,b,c,d)==v;
@@ -229,6 +233,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=3507;
+    return errors || cases!=3723;
 }
-

@@ -60,6 +60,7 @@ struct RendererDiagnostics {
     bool software_vulkan = false;
     std::string vk_vendor, vk_renderer, vk_version;
     std::string fallback_reason;
+    std::uint64_t gpu_dispatches=0, gpu_submissions=0, gpu_storage_mask=0;
     std::uint64_t gpu_frames = 0, cpu_frames = 0, gpu_attempts = 0;
     std::uint64_t direct_presentations = 0;
 };
@@ -134,4 +135,3 @@ private:
 };
 
 } // namespace reamier
-

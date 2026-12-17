@@ -22,8 +22,9 @@ struct Constants {
     int operation;
     float amount;
     int in_space,out_space,depth_code,managed;
+    int formats[4];
 };
-static_assert(sizeof(Constants)==112);
+static_assert(sizeof(Constants)==128);
 class Compute {
     VkInstance instance{};
     VkPhysicalDevice physical{};
@@ -62,7 +63,10 @@ class Compute {
     VkCommandBuffer cmd{};
     VkDescriptorPool descriptors{};
     VkDescriptorSetLayout layout{};
-    VkDescriptorSet set{};
+    static constexpr unsigned capacity=64;
+    VkDescriptorSet sets[capacity]{};
+    unsigned count=0;
+    GpuInfo* stats=nullptr;
     VkPipelineLayout pipelineLayout{};
     VkPipeline pipeline{};
     VkShaderModule shader{};
@@ -73,6 +77,7 @@ class Compute {
         VkDeviceMemory memory{};
         void* mapped{};
         VkDeviceSize size{};
+        int format=4;
     };
     std::deque<Buffer> buffers;
     static void check(VkResult result) {
@@ -104,6 +109,7 @@ public:
         if(instance) vkDestroyInstance(instance,nullptr);
     }
     void initialize(GpuInfo& info,bool software){
+        stats=&info;
         if(!borrow()){
             VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
             check(vkCreateInstance(&ic,nullptr,&instance));
@@ -154,13 +160,13 @@ public:
         VkDescriptorSetLayoutCreateInfo lc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         lc.bindingCount=4; lc.pBindings=bindings;
         check(vkCreateDescriptorSetLayout(device,&lc,nullptr,&layout));
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,4};
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,4*capacity};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dp.maxSets=1; dp.poolSizeCount=1; dp.pPoolSizes=&size;
+        dp.maxSets=capacity; dp.poolSizeCount=1; dp.pPoolSizes=&size;
         check(vkCreateDescriptorPool(device,&dp,nullptr,&descriptors));
         VkDescriptorSetAllocateInfo sa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         sa.descriptorPool=descriptors; sa.descriptorSetCount=1; sa.pSetLayouts=&layout;
-        check(vkAllocateDescriptorSets(device,&sa,&set));
+        for(auto& set:sets) check(vkAllocateDescriptorSets(device,&sa,&set));
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p)};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount=1; pl.pSetLayouts=&layout; pl.pushConstantRangeCount=1; pl.pPushConstantRanges=&range;
@@ -177,15 +183,28 @@ public:
         check(vkCreateFence(device,&fc,nullptr,&fence));
         info.hardware=!info.software; info.available=true;
     }
+    void beginFrame(){
+        if(count) check(vkResetCommandBuffer(cmd,0));
+        count=0;
+        stats->storage_mask=stats->submissions=stats->dispatches=0;
+    }
     void reset(){
         for(auto& b:buffers) release(b);
         buffers.clear();
     }
-    void allocate(unsigned id,VkDeviceSize bytes){
+    VkDeviceSize used() const {
+        VkDeviceSize total=0;
+        for(const auto& b:buffers) total+=b.size;
+        return total;
+    }
+    void allocate(unsigned id,VkDeviceSize bytes,int format=4,bool host=true){
         if(!bytes||bytes>caps.limits.maxStorageBufferRange) throw GpuError("Vulkan storage range exceeded");
         if(id>=buffers.size()) buffers.resize(id+1);
         auto& b=buffers[id];
-        if(b.size==bytes) return;
+        if(b.size==bytes && (b.mapped||!host)){ b.format=format; return; }
+        if(!can_reserve(used()-b.size,bytes,RendererLimits::max_working_buffer_bytes))
+            throw GpuError("Vulkan working buffer budget exceeded");
+        if(b.size) flush();
         release(b);
         VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bc.size=bytes; bc.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -195,25 +214,42 @@ public:
         VkPhysicalDeviceMemoryProperties mem;
         vkGetPhysicalDeviceMemoryProperties(physical,&mem);
         constexpr auto flags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        // Prefer device memory for intermediates. Retry compatible host memory on OOM.
+        for(int tier=host?1:0;tier<=1;++tier)
         for(uint32_t i=0;i<mem.memoryTypeCount;i++){
-            if(!(req.memoryTypeBits&(1u<<i))||(mem.memoryTypes[i].propertyFlags&flags)!=flags) continue;
+            auto required=tier?flags:VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            if(!(req.memoryTypeBits&(1u<<i))||(mem.memoryTypes[i].propertyFlags&required)!=required) continue;
             VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             ma.allocationSize=req.size; ma.memoryTypeIndex=i;
-            check(vkAllocateMemory(device,&ma,nullptr,&b.memory));
+            VkDeviceMemory memory{};
+            auto result=vkAllocateMemory(device,&ma,nullptr,&memory);
+            if(result==VK_ERROR_OUT_OF_DEVICE_MEMORY || result==VK_ERROR_OUT_OF_HOST_MEMORY) continue;
+            check(result);
+            b.memory=memory;
             check(vkBindBufferMemory(device,b.buffer,b.memory,0));
-            check(vkMapMemory(device,b.memory,0,bytes,0,&b.mapped));
-            b.size=bytes;
+            if(host) check(vkMapMemory(device,b.memory,0,bytes,0,&b.mapped));
+            b.size=bytes; b.format=format;
             return;
         }
         throw GpuError("No coherent Vulkan memory");
     }
-    void* data(unsigned id){return buffers.at(id).mapped;}
+    void* data(unsigned id){
+        flush();
+        if(!buffers.at(id).mapped) throw GpuError("Unmapped Vulkan transfer");
+        return buffers[id].mapped;
+    }
     VulkanPreview preview(unsigned id){return {device,buffers.at(id).buffer};}
-    void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target){
+    void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target,int depth){
+        if(flush_batch(count,capacity,false)) flush();
+        allocate(target,VkDeviceSize(p.canvas[0])*VkDeviceSize(p.canvas[1])*pixel_bytes(depth),depth,target>=200);
+        stats->storage_mask|=1u<<depth;
+        ++stats->dispatches;
+        auto set=sets[count];
         unsigned ids[]={a,b,mask,target};
         VkDescriptorBufferInfo bi[4]{};
         for(int i=0;i<4;i++){
             auto& buf=buffers.at(ids[i]?ids[i]:target);
+            p.formats[i]=buf.format;
             bi[i]={buf.buffer,0,buf.size};
         }
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -221,7 +257,7 @@ public:
         write.descriptorCount=4; write.pBufferInfo=bi;
         vkUpdateDescriptorSets(device,1,&write,0,nullptr);
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        check(vkBeginCommandBuffer(cmd,&begin));
+        if(!count) check(vkBeginCommandBuffer(cmd,&begin));
         VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
         barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
@@ -230,6 +266,12 @@ public:
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&set,0,nullptr);
         vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(cmd,(unsigned(p.canvas[0])+7)/8,(unsigned(p.canvas[1])+7)/8,1);
+        ++count;
+    }
+    void flush(){
+        if(!flush_batch(count,capacity,true)) return;
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
         barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,nullptr,0,nullptr);
         check(vkEndCommandBuffer(cmd));
@@ -242,7 +284,7 @@ public:
         check(submitted);
         pending=true;
         check(vkWaitForFences(device,1,&fence,VK_TRUE,2000000000ULL));
-        pending=false;
+        pending=false; count=0; ++stats->submissions;
     }
 };
 }

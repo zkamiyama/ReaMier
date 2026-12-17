@@ -1047,6 +1047,9 @@ public:
                     return decode_clip(scene,clip,at);
                 },bridge,sink);
                 diagnostic.hardware_accelerated = gpu->info().hardware;
+                diagnostic.gpu_dispatches=gpu->info().dispatches;
+                diagnostic.gpu_submissions=gpu->info().submissions;
+                diagnostic.gpu_storage_mask=gpu->info().storage_mask;
                 diagnostic.active_backend = diagnostic.hardware_accelerated ? "vulkan-hardware" : "vulkan-software";
                 if (sink) ++diagnostic.direct_presentations;
                 else ++diagnostic.gpu_frames;

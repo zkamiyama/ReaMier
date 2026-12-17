@@ -10,13 +10,56 @@ layout(push_constant) uniform Parameters {
     int operation;
     float amount;
     int in_space,out_space,depth_code,managed;
+    ivec4 formats;
 };
 layout(std430,binding=0) readonly buffer A { uint raw[]; };
-layout(std430,binding=1) readonly buffer B { vec4 other[]; };
-layout(std430,binding=2) readonly buffer Mask { vec4 mask_data[]; };
-layout(std430,binding=3) writeonly buffer OutputPixels { vec4 output_data[]; };
+layout(std430,binding=1) readonly buffer B { uint other[]; };
+layout(std430,binding=2) readonly buffer Mask { uint mask_data[]; };
+layout(std430,binding=3) writeonly buffer OutputPixels { uint output_data[]; };
+
+vec4 unpack_pixel(uvec4 v,int depth) {
+    if(depth==1) return unpackUnorm4x8(v.x);
+    if(depth==2) return vec4(unpackUnorm2x16(v.x),unpackUnorm2x16(v.y));
+    if(depth==3) return vec4(unpackHalf2x16(v.x),unpackHalf2x16(v.y));
+    return uintBitsToFloat(v);
+}
+void write_pixel(int i,vec4 v) {
+    int d=formats.w;
+    if(d==1) { output_data[i]=packUnorm4x8(v); return; }
+    if(d==2) {
+        output_data[2*i]=packUnorm2x16(v.xy);
+        output_data[2*i+1]=packUnorm2x16(v.zw);
+    } else if(d==3) {
+        v=clamp(v,-65504.,65504.);
+        output_data[2*i]=packHalf2x16(v.xy);
+        output_data[2*i+1]=packHalf2x16(v.zw);
+    } else {
+        for(int j=0;j<4;j++) output_data[4*i+j]=floatBitsToUint(v[j]);
+    }
+}
+
 vec4 read_pixel(int i) {
-    return uintBitsToFloat(uvec4(raw[i*4],raw[i*4+1],raw[i*4+2],raw[i*4+3]));
+    int d=formats[0];
+    int stride=d==1?1:d==4?4:2;
+    uvec4 words=uvec4(0);
+    for(int j=0;j<stride;j++) words[j]=raw[stride*i+j];
+    return unpack_pixel(words,d);
+}
+
+vec4 read_other(int i) {
+    int d=formats[1];
+    int stride=d==1?1:d==4?4:2;
+    uvec4 words=uvec4(0);
+    for(int j=0;j<stride;j++) words[j]=other[stride*i+j];
+    return unpack_pixel(words,d);
+}
+
+vec4 read_mask(int i) {
+    int d=formats[2];
+    int stride=d==1?1:d==4?4:2;
+    uvec4 words=uvec4(0);
+    for(int j=0;j<stride;j++) words[j]=mask_data[stride*i+j];
+    return unpack_pixel(words,d);
 }
 float decode_channel(float x) {
     if (in_space==1) return x<=0.04045 ? x/12.92 : pow((x+.055)/1.055,2.4);
@@ -77,7 +120,7 @@ void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if(any(greaterThanEqual(pixel,ivec2(canvas_size)))) return;
     int index=pixel.y*int(canvas_size.x)+pixel.x;
-    if(operation==9){ output_data[index]=color; return; }
+    if(operation==9){ write_pixel(index,color); return; }
     vec4 result;
     if (operation == 0 || operation == 10) {
         if (pixel.x < fit_bounds.x || pixel.y < fit_bounds.y ||
@@ -98,13 +141,13 @@ void main() {
         if (operation == 8) result=convert_pixel(a);
         else if (operation == 1) result = a * amount;
         else if (operation == 2) result = vec4(managed!=0 ? a.rgb*amount : min(a.rgb * amount, vec3(a.a)), a.a);
-        else if (operation == 4) result = a * (1.0 - amount) + other[index] * amount;
-        else if (operation == 7) result = mix(a, other[index], amount * mask_data[index].a);
-        else if (operation == 6) result = a + other[index] * (1.0 - a.a);
+        else if (operation == 4) result = a * (1.0 - amount) + read_other(index) * amount;
+        else if (operation == 7) result = mix(a, read_other(index), amount * read_mask(index).a);
+        else if (operation == 6) result = a + read_other(index) * (1.0 - a.a);
         else {
             vec4 q = floor(clamp(a, 0.0, 1.0) * 255.0 + 0.5);
             result = vec4(min(q.rgb, vec3(q.a)), q.a) / 255.0;
         }
     }
-    output_data[index]=result;
+    write_pixel(index,result);
 }

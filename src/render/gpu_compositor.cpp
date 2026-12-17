@@ -32,15 +32,15 @@ public:
     unsigned source=6,mask_slot=0;
     std::array<unsigned,5> textures{};
     int width=0,height=0;
-    std::size_t source_bytes=0;
+    int depth=4;
     void initialize(GpuInfo& info,bool software){vk.initialize(info,software);}
     void prepare_canvas(int w,int h){
         if(w!=width||h!=height){
             vk.reset();
             extra.clear();
-            source_bytes=0;
+
             textures={1,2,3,4,5};
-            for(auto t:textures) vk.allocate(t,16ULL*w*h);
+
             width=w; height=h;
         }
         p.canvas[0]=float(w); p.canvas[1]=float(h);
@@ -49,12 +49,12 @@ public:
         p.color[0]=r; p.color[1]=g; p.color[2]=b; p.color[3]=a;
         pass(9,0,0,target);
     }
-    void pass(int operation,unsigned a,unsigned b,unsigned target,float amount=1){
+    void pass(int operation,unsigned a,unsigned b,unsigned target,float amount=1,int format=0){
         unsigned mask=operation==7?mask_slot:0;
         if(!safe_dispatch(a,b,mask,target)) throw GpuError("Vulkan buffer feedback");
         p.operation=operation;
         p.amount=amount;
-        vk.dispatch(a,b,mask,target);
+        vk.dispatch(a,b,mask,target,format?format:depth);
 #if defined(REAMIER_GPU_TEST_HOOKS)
         if (test_passes_until_failure.load() >= 0 && test_passes_until_failure.fetch_sub(1) == 0)
             throw GpuError("Injected Vulkan failure after a render pass");
@@ -68,11 +68,8 @@ public:
         const auto bytes=hdr ? image.linear_premultiplied.size()*sizeof(float) : image.rgba.size();
         if ((hdr?image.linear_premultiplied.size():image.rgba.size()) != static_cast<std::size_t>(image.width) * image.height * 4)
             throw RenderError(RenderErrorCode::decode_failed, "Decoded frame has an invalid RGBA byte count");
-        if ((textures.size()+extra.size())*16ULL*width*height + bytes >
-            RendererLimits::max_working_buffer_bytes) throw GpuError("Source and group textures exceed budget");
+        vk.allocate(source,bytes,hdr?4:1);
 
-        vk.allocate(source,bytes);
-        source_bytes=bytes;
         if(hdr) std::memcpy(vk.data(source),image.linear_premultiplied.data(),bytes);
         else std::memcpy(vk.data(source),image.rgba.data(),bytes);
         double sx = static_cast<double>(width) / image.width;
@@ -97,7 +94,7 @@ public:
         p.bounds[0]=x.first; p.bounds[1]=y.first; p.bounds[2]=x.second; p.bounds[3]=y.second;
         p.source_size[0]=image.width; p.source_size[1]=image.height;
         p.inverse_scale[0]=static_cast<float>(1 / sx); p.inverse_scale[1]=static_cast<float>(1 / sy);
-        pass(hdr?10:0, source, 0, target);
+        pass(hdr?10:0, source, 0, target,1,hdr?4:depth);
     }
 
     void apply_opacity(unsigned& texture, unsigned& scratch, double value) {
@@ -109,14 +106,16 @@ public:
     const Bridge* bridge=nullptr;
     void bridge_pass(unsigned target,Time at,const Effect* fx,int src,Working dst) {
         if (!bridge || !*bridge) throw GpuError("No CPU bridge");
-        if ((textures.size()+extra.size()+2)*16ULL*width*height + source_bytes > RendererLimits::max_working_buffer_bytes)
+        if (!can_reserve(vk.used(),48ULL*width*height,RendererLimits::max_working_buffer_bytes))
             throw GpuError("CPU bridge exceeds working memory");
         std::vector<float> pixels(std::size_t(width)*height*4);
 
-        std::memcpy(pixels.data(),vk.data(target),pixels.size()*sizeof(float));
+        pass(1,target,0,200,1,4);
+        std::memcpy(pixels.data(),vk.data(200),pixels.size()*sizeof(float));
         (*bridge)(pixels,at,fx,src,dst);
         if(pixels.size()!=std::size_t(width)*height*4) throw GpuError("Invalid bridge output");
-        std::memcpy(vk.data(target),pixels.data(),pixels.size()*sizeof(float));
+        std::memcpy(vk.data(200),pixels.data(),pixels.size()*sizeof(float));
+        pass(1,200,0,target,1,dst.depth);
     }
     void convert(unsigned& target,unsigned& scratch,int src,Working dst,Boundary mode=automatic_view) {
         if (needs_view(src,dst.space,mode)) {
@@ -172,12 +171,8 @@ public:
         if (index < textures.size()) return textures[index];
         const auto n = index - textures.size();
         while (extra.size() <= n) {
-            if ((textures.size()+extra.size()+1ULL)*width*height*16 +
-                source_bytes > RendererLimits::max_working_buffer_bytes)
-                throw GpuError("Nested texture budget exceeded");
-
             unsigned id=unsigned(extra.size())+7;
-            vk.allocate(id,16ULL*width*height);
+
             extra.push_back(id);
         }
         return extra[n];
@@ -191,6 +186,8 @@ public:
         auto& second = slot(base+3);
         auto& scratch = slot(base+4);
         const auto work=scene.profile(owner);
+        struct Restore { int& current; int previous; ~Restore(){current=previous;} } restore{depth,depth};
+        depth=p.managed?work.depth:4;
         clear(output);
         pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
             const auto& item=*node.track;
@@ -270,6 +267,7 @@ public:
     }
 
     Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) {
+        vk.beginFrame();
         prepare_canvas(scene.width, scene.height);
         bridge=&callback;
         struct Reset { const Bridge*& p; ~Reset(){p=nullptr;} } reset{bridge};
@@ -286,16 +284,16 @@ public:
             bridge_pass(output,time,&finish,1,{1,1});
         }
         // Explicit half-up byte quantization and canonical transparent pixels.
-        pass(5, output, 0, scratch); std::swap(output, scratch);
+        pass(5,output,0,201,1,sink?4:1);
+        vk.flush();
 
         if(direct_preview(bool(sink),true,true)){
-            sink(vk.preview(output),width,height);
+            sink(vk.preview(201),width,height);
             return {};
         }
         Frame frame{width, height, std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * 4)};
 
-        auto* values=static_cast<const float*>(vk.data(output));
-        for(std::size_t i=0;i<frame.rgba.size();++i) frame.rgba[i]=std::uint8_t(values[i]*255.f+.5f);
+        std::memcpy(frame.rgba.data(),vk.data(201),frame.rgba.size());
         return frame;
     }
 };
@@ -363,4 +361,3 @@ GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
 Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink) { return impl_->render(scene, time, decode,callback,sink); }
 } // namespace reamier::detail
-

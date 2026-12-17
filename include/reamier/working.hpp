@@ -135,3 +135,13 @@ namespace reamier {
 inline bool safe_dispatch(unsigned a,unsigned b,unsigned mask,unsigned dst) { return dst && dst!=a && dst!=b && dst!=mask; }
 inline bool direct_preview(bool requested,bool gpu,bool ready) { return requested && gpu && ready; }
 }
+
+namespace reamier {
+constexpr unsigned pixel_bytes(int d) { return d==1?4:(d==2||d==3)?8:16; }
+constexpr bool can_reserve(std::uint64_t live,std::uint64_t bytes,std::uint64_t limit) {
+    return live<=limit && bytes<=limit-live;
+}
+constexpr bool flush_batch(unsigned count,unsigned capacity,bool host) {
+    return count && (host || count>=capacity);
+}
+}

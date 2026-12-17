@@ -134,6 +134,7 @@ int main(int argc, char** argv) {
         }
         if (device != "optional") {
             require(initial.active_backend == std::string("vulkan-")+device,"Vulkan compute backend required");
+            require(initial.gpu_submissions < initial.gpu_dispatches,"no Vulkan batching");
             require(initial.gpu_frames == 1 && initial.cpu_frames == 0, "The requested Vulkan shader path did not execute: " + initial.fallback_reason);
             require(device == "software" ? initial.software_vulkan && !initial.hardware_accelerated : initial.hardware_accelerated && !initial.software_vulkan,
                     "Vulkan device does not match the requested test category");
@@ -180,6 +181,7 @@ int main(int argc, char** argv) {
                 const auto before=gpu->diagnostics().gpu_frames;
                 compare(cpu,*gpu,managed,0,"managed linear masked precomp");
                 if (initial.gpu_frames) require(gpu->diagnostics().gpu_frames==before+1,"managed scene fell back");
+                if (initial.gpu_frames) require(gpu->diagnostics().gpu_storage_mask & (1u<<depth),"missing working format");
             }
             auto& pivot = nested.tracks.front().clips.front();
             pivot.effects.front().parameters={{"translate_x",2},{"rotation_degrees",32},{"scale_x",.5},{"scale_y",1.5}};

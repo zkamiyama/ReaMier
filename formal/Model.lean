@@ -439,3 +439,18 @@ theorem no_feedback (a b mask : Nat) : safeDispatch a b mask a = false := by sim
 theorem no_mask_alias (a b mask : Nat) : safeDispatch a b mask mask = false := by simp [safeDispatch]
 theorem no_null_output (a b mask : Nat) : safeDispatch a b mask 0 = false := by simp [safeDispatch]
 end ReaMier
+
+namespace ReaMier
+def pixelBytes (depth : Nat) : Nat :=
+  if depth == 1 then 4 else if depth == 2 || depth == 3 then 8 else 16
+def canReserve (live size limit : Nat) : Bool := decide (live + size ≤ limit)
+def flushBatch (count capacity : Nat) (host : Bool) : Bool :=
+  count != 0 && (host || decide (capacity ≤ count))
+theorem packed_bound (d : Nat) : pixelBytes d ≤ 16 := by
+  unfold pixelBytes
+  split <;> first | decide | (split <;> decide)
+theorem reserve_limit (l s b : Nat) (h : canReserve l s b = true) : l+s ≤ b := by
+  simpa [canReserve] using h
+theorem host_flush (n k : Nat) : flushBatch (n+1) k true = true := by simp [flushBatch]
+theorem empty_batch (k : Nat) (h : Bool) : flushBatch 0 k h = false := by simp [flushBatch]
+end ReaMier
