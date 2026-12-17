@@ -986,6 +986,21 @@ public:
                     if(clip.kind==LayerKind::media) return clip_image(scene,clip,time);
                     if (clip.kind == LayerKind::composition) {
                         auto offset = video_source_time(scene, clip, time);
+                        if(scene.float_baked) {
+                            int w=0,h=0;
+                            auto p=scene.float_baked(clip,offset,w,h);
+                            if(w>0 && h>0 && p.size()==std::size_t(w)*h*4) {
+                                Surface image(scene.width,scene.height);
+                                auto fetch=[&](int x,int y){
+                                    auto i=(std::size_t(std::clamp(y,0,h-1))*w+std::clamp(x,0,w-1))*4;
+                                    return Pixel{p[i],p[i+1],p[i+2],p[i+3]};
+                                };
+                                for(int y=0;y<scene.height;++y) for(int x=0;x<scene.width;++x)
+                                    image.pixels[std::size_t(y)*scene.width+x]=bilinear((x+.5)*w/scene.width-.5,(y+.5)*h/scene.height-.5,fetch);
+                                transfer(image,scene,scene.profile(clip.source_id).space,scene.profile(clip.owner),clip.boundary);
+                                return image;
+                            }
+                        }
                         if(scene.baked) {
                             DecodedFrame cached;
                             cached.rgba=scene.baked(clip,offset,cached.width,cached.height);
@@ -1152,6 +1167,18 @@ public:
         const auto canvas_pixels=std::size_t(scene.width)*scene.height;
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
+        if(scene.capture){
+            demand={};
+            graphs.begin_frame(scene);
+            int visits=0;
+            FrameCache cache;
+            auto surface=group(scene,time,scene.bake_owner,"",0,visits,cache);
+            std::vector<float> pixels(canvas_pixels*4);
+            std::memcpy(pixels.data(),surface.pixels.data(),pixels.size()*sizeof(float));
+            demand={};
+            scene.capture(std::move(pixels));
+            return Frame{scene.width,scene.height,{}};
+        }
         OutputRequest request{*this,scene,time,canvas_pixels,{},{},following,next};
         FrameGuard output_frame;
         output_frame.frame=mlt_frame_init(nullptr);

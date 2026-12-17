@@ -287,8 +287,9 @@ public:
                 } else {
                     const auto local = video_source_time(scene,c,time);
                     DecodedFrame cached;
-                    if(scene.baked) cached.rgba=scene.baked(c,local,cached.width,cached.height);
-                    if(!cached.rgba.empty()) fit(cached,FitMode::stretch,target);
+                    if(scene.float_baked) cached.linear_premultiplied=scene.float_baked(c,local,cached.width,cached.height);
+                    if(cached.linear_premultiplied.empty() && scene.baked) cached.rgba=scene.baked(c,local,cached.width,cached.height);
+                    if(!cached.rgba.empty() || !cached.linear_premultiplied.empty()) fit(cached,FitMode::stretch,target);
                     else child(scene,c,c.composition_start+local,decode,base+offset,visits);
                 }
                 if (!scene.working.empty()) {

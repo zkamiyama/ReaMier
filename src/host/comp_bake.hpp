@@ -8,6 +8,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#ifdef REAMIER_PROXY_EXR
+#include <OpenEXR/ImfOutputFile.h>
+#include <OpenEXR/ImfInputFile.h>
+#include <OpenEXR/ImfFrameBuffer.h>
+#include <OpenEXR/ImfChannelList.h>
+#include <OpenEXR/ImfStringAttribute.h>
+#include <Imath/half.h>
+#endif
 
 namespace reamier::host {
 inline Frame shrink_bake(const Frame& f,int s) {
@@ -26,7 +34,8 @@ inline Frame shrink_bake(const Frame& f,int s) {
 }
 struct CompBake {
     std::filesystem::path folder;
-    int width=0,height=0,scale=1;
+    int width=0,height=0,scale=1,depth=1,space=1;
+    bool high() const {return proxy_bits(depth,space)!=8;}
     Rational fps{25};
     Time start{},length{};
     bool master=false;
@@ -41,6 +50,80 @@ struct CompBake {
     Header header(std::int64_t i) const {
         return {0x524d5001,width,height,scale,fps.numerator(),fps.denominator(),
                 start.numerator(),start.denominator(),length.numerator(),length.denominator(),i,0};
+    }
+    auto exr_path(std::int64_t i) const {return folder/(std::to_string(i)+".exr");}
+    std::string identity(std::int64_t i) const {
+        std::string key=std::to_string(depth)+"/"+std::to_string(space);
+        for(auto n:header(i)) key+="/"+std::to_string(n);
+        return key;
+    }
+    void write_float(std::int64_t i,const std::vector<float>& input,int w,int h) const {
+#ifdef REAMIER_PROXY_EXR
+        if(!high() || w<=0 || h<=0 || input.size()!=std::size_t(w)*h*4 ||
+           (scale!=1 && scale!=2 && scale!=4) || (w+scale-1)/scale!=width || (h+scale-1)/scale!=height)
+            throw std::invalid_argument("Invalid working frame");
+        std::vector<float> small;
+        if(scale!=1){
+            small.resize(std::size_t(width)*height*4);
+            for(int y=0;y<h;y+=scale) for(int x=0;x<w;x+=scale){
+                auto dst=small.data()+(std::size_t(y/scale)*width+x/scale)*4;
+                int n=0;
+                for(int j=y;j<std::min(y+scale,h);++j) for(int k=x;k<std::min(x+scale,w);++k){
+                    auto src=input.data()+(std::size_t(j)*w+k)*4;
+                    for(int c=0;c<4;++c) dst[c]+=src[c];
+                    ++n;
+                }
+                for(int c=0;c<4;++c) dst[c]/=float(n);
+            }
+        }
+        const auto& data=scale==1?input:small;
+        bool fp16=depth==3;
+        std::vector<Imath::half> halves;
+        if(fp16) halves.assign(data.begin(),data.end());
+        auto type=fp16?Imf::HALF:Imf::FLOAT;
+        auto size=fp16?sizeof(Imath::half):sizeof(float);
+        auto ptr=fp16?reinterpret_cast<char*>(halves.data()):reinterpret_cast<char*>(const_cast<float*>(data.data()));
+        Imf::Header hdr(width,height);
+        hdr.compression()=Imf::ZIP_COMPRESSION;
+        hdr.insert("reamierFrame",Imf::StringAttribute(identity(i)));
+        hdr.insert("reamierSpace",Imf::StringAttribute(spaces[space]));
+        Imf::FrameBuffer buffer;
+        for(int c=0;c<4;++c){
+            std::string name(1,"RGBA"[c]);
+            hdr.channels().insert(name,Imf::Channel(type));
+            buffer.insert(name,Imf::Slice(type,ptr+c*size,4*size,4*size*width));
+        }
+        Imf::OutputFile out(exr_path(i).string().c_str(),hdr);
+        out.setFrameBuffer(buffer);
+        out.writePixels(height);
+#else
+        (void)i;(void)input;(void)w;(void)h;
+        throw std::runtime_error("OpenEXR is required for working-space proxies");
+#endif
+    }
+    std::vector<float> load_float(std::int64_t i) const {
+#ifdef REAMIER_PROXY_EXR
+        try{
+            Imf::InputFile file(exr_path(i).string().c_str());
+            auto& hdr=file.header();
+            auto box=hdr.dataWindow();
+            if(box.min.x || box.min.y || box.max.x!=width-1 || box.max.y!=height-1 ||
+                hdr.typedAttribute<Imf::StringAttribute>("reamierFrame").value()!=identity(i)) return {};
+            std::vector<float> data(std::size_t(width)*height*4);
+            Imf::FrameBuffer buffer;
+            for(int c=0;c<4;++c){
+                std::string name(1,"RGBA"[c]);
+                auto ch=hdr.channels().findChannel(name);
+                if(!ch || ch->type!=(depth==3?Imf::HALF:Imf::FLOAT)) return {};
+                buffer.insert(name,Imf::Slice(Imf::FLOAT,reinterpret_cast<char*>(data.data()+c),16,16ULL*width));
+            }
+            file.setFrameBuffer(buffer);
+            file.readPixels(0,height-1);
+            return data;
+        }catch(const std::exception&){return {};}
+#else
+        (void)i;return {};
+#endif
     }
     auto path(std::int64_t i) const { return folder/(std::to_string(i)+".rmp"); }
     void write(std::int64_t i,const Frame& f) const {
@@ -69,7 +152,7 @@ struct CompBake {
         if(!out) throw std::runtime_error("Cannot write composition proxy");
     }
     std::vector<std::uint8_t> read(const Clip& c,Time offset,bool preview,int& w,int& h) const {
-        if(!use_bake(preview,enabled,c.composition_start==start && c.composition_length==length
+        if(high() || !use_bake(preview,enabled,c.composition_start==start && c.composition_length==length
                          && offset>=Time{} && offset<length,scale==1,master)) return {};
         auto i=(offset*fps).floor();
         if(!preview && frame_time(i,fps)!=offset) return {};
@@ -120,6 +203,21 @@ struct CompBake {
     }
 };
 using BakeMap=std::map<std::string,CompBake>;
+inline Scene::FloatBake float_reader(BakeMap entries,bool preview){
+    if(entries.empty()) return {};
+    return [entries=std::move(entries),preview](const Clip& c,Time offset,int& w,int& h)->std::vector<float>{
+        auto it=entries.find(c.source_id);
+        if(it==entries.end()) return {};
+        auto& b=it->second;
+        if(!b.high() || !use_bake(preview,b.enabled,c.composition_start==b.start && c.composition_length==b.length &&
+            offset>=Time{} && offset<b.length,b.scale==1,b.master)) return {};
+        auto i=(offset*b.fps).floor();
+        if(!preview && frame_time(i,b.fps)!=offset) return {};
+        auto p=b.load_float(i);
+        if(!p.empty()){w=b.width;h=b.height;}
+        return p;
+    };
+}
 inline Scene::Bake bake_reader(BakeMap entries,bool preview) {
     if(entries.empty()) return {};
     return [entries=std::move(entries),preview](const Clip& c,Time offset,int& w,int& h){

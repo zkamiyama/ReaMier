@@ -979,17 +979,19 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                 int scale=cfg.at("scale").get<int>();
                 auto work=scene_data.profile(c.source_id);
                 if(token.empty() || token.find_first_not_of("0123456789")!=std::string::npos ||
-                   (scale!=1 && scale!=2 && scale!=4) || work.space!=1 ||
+                   (scale!=1 && scale!=2 && scale!=4) || cfg.value("space",1)!=work.space || cfg.value("depth",1)!=work.depth ||
                    cfg.at("width")!=scene_data.width || cfg.at("height")!=scene_data.height) continue;
                 CompBake b;
                 b.folder=bake_directory()/token;
                 b.scale=scale; b.width=(scene_data.width+scale-1)/scale; b.height=(scene_data.height+scale-1)/scale;
                 b.fps=scene_data.frame_rate; b.start=c.composition_start; b.length=c.composition_length;
-                b.master=cfg.at("master").get<bool>() && work.depth==1;
+                b.master=cfg.at("master").get<bool>(); b.depth=work.depth; b.space=work.space;
                 b.enabled=cfg.at("enabled").get<bool>();
                 bakes.emplace(c.source_id,b);
             } catch(const std::exception&) { /* Optional proxy, keep source available. */ }
         }
+        prepared->preview_float=float_reader(bakes,true);
+        prepared->export_float=float_reader(bakes,false);
         prepared->preview_bake=bake_reader(bakes,true);
         prepared->export_bake=bake_reader(bakes,false);
         prepared->isolate_unavailable_media();
@@ -1646,7 +1648,7 @@ void bake_selected(ReaProject* project,bool toggle) {
     } else {
         if(GetPlayStateEx(project)&1) throw std::runtime_error("Stop playback before pre-rendering");
         char choice[32]="2";
-        if(!GetUserInputs("Freeze shared composition (RGBA8 sRGB)",1,
+        if(!GetUserInputs("Freeze shared composition (working precision)",1,
             "Preview 1/2/4 divisor or M for full + export",choice,sizeof(choice))) return;
         std::string mode(choice);
         bool master=mode=="M" || mode=="m";
@@ -1656,13 +1658,16 @@ void bake_selected(ReaProject* project,bool toggle) {
         auto original=worker->snapshot(project);
         if(!original || !original->ready()) throw std::runtime_error("Prepare media first");
         auto work=original->scene.profile(c.source_id);
-        if(work.space!=1 || (master && work.depth!=1))
-            throw std::runtime_error("Proxies require sRGB. Export proxies also require 8-bit precision.");
+
         auto isolated=std::make_shared<PreparedProject>(*original);
+        isolated->preview_float={}; isolated->export_float={};
         isolated->preview_bake={}; isolated->export_bake={};
         isolated->scene.bake_owner=c.source_id;
         isolated->scene.placebo_finish=false;
         CompBake b;
+        b.depth=work.depth; b.space=work.space;
+        auto pixels=std::make_shared<std::vector<float>>();
+        if(b.high()) isolated->scene.capture=[pixels](std::vector<float> p){*pixels=std::move(p);};
         b.start=c.composition_start; b.length=c.composition_length; b.fps=isolated->scene.frame_rate;
         auto token=std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
         b.folder=bake_directory()/token;
@@ -1672,9 +1677,10 @@ void bake_selected(ReaProject* project,bool toggle) {
                 auto f=worker->render(isolated,(b.start+frame_time(i,b.fps)).to_double(),b.fps.to_double(),true);
                 b.width=(f.width+scale-1)/scale; b.height=(f.height+scale-1)/scale;
                 b.scale=scale;
-                if(scale==1) b.write(i,f); else b.write(i,shrink_bake(f,scale));
+                if(b.high()) b.write_float(i,*pixels,f.width,f.height);
+                else if(scale==1) b.write(i,f); else b.write(i,shrink_bake(f,scale));
             }
-            Json cfg={{"folder",token},{"scale",scale},{"master",master},{"enabled",true},
+            Json cfg={{"depth",work.depth},{"space",work.space},{"folder",token},{"scale",scale},{"master",master},{"enabled",true},
                       {"width",isolated->scene.width},{"height",isolated->scene.height}};
             if(!SetProjExtState(project,"ReaMier",key.c_str(),cfg.dump().c_str()))
                 throw std::runtime_error("Cannot save proxy reference");

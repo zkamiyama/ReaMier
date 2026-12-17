@@ -85,6 +85,13 @@ void expect_error(Renderer& renderer, const Scene& scene, RenderErrorCode code, 
 void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root) {
     auto scene = scene_for(root);
     solid(renderer.render(scene, 0), {0, 0, 0, 0}, "empty scene");
+    {
+        auto capture=scene;
+        capture.working[""]={4,2};
+        bool received=false;
+        capture.capture=[&](std::vector<float> p){received=p.size()==std::size_t(scene.width)*scene.height*4;};
+        require(renderer.render(capture,0).rgba.empty() && received,"working output bypasses SDR frame");
+    }
     auto sequence = clip("sequence-clip", "sequence", 0, Time(6, 25));
     scene.tracks[0].clips = {sequence};
     solid(renderer.render_frame(scene, 0), {255, 0, 0, 255}, "first source frame");

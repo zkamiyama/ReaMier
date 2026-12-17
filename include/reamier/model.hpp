@@ -197,6 +197,9 @@ struct Scene {
     std::string ocio_config{}, ocio_display{}, ocio_view{};
     std::map<std::string,Working> working{}; // Empty key holds project defaults.
     std::string bake_owner{};
+    using FloatBake=std::function<std::vector<float>(const Clip&,Time,int&,int&)>;
+    FloatBake float_baked{};
+    std::function<void(std::vector<float>)> capture{};
     Bake baked{}; // Straight RGBA8 in sRGB, empty on cache miss.
     // Only callers with immutable, versioned inputs may opt into replay reuse.
     std::shared_ptr<const void> snapshot{};

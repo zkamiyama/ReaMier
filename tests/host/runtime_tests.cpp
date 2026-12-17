@@ -43,6 +43,20 @@ int main() {
             b.write(12,f);
             std::filesystem::resize_file(b.path(0),3);
             check(b.load(1).empty() && b.load(12)==f.rgba,"damaged reference stops at keyframe");
+#ifdef REAMIER_PROXY_EXR
+            b.width=2; b.height=1;
+            for(int d:{3,4}) {
+                b.depth=d; b.space=4;
+                std::vector<float> hdr{-2.f,2.f,d==3?0.75f:1.00000036f,.5f,4.f,0.f,1.f,1.f};
+                b.write_float(0,hdr,2,1);
+                check(b.load_float(0)==hdr,"HDR values must survive an EXR round trip");
+                b.space=2;
+                check(b.load_float(0).empty(),"wrong primaries");
+                b.space=4;
+                std::filesystem::resize_file(b.exr_path(0),3);
+                check(b.load_float(0).empty(),"truncated EXR");
+            }
+#endif
             std::filesystem::remove_all(b.folder);
         }
         SampledParameter envelope{"opacity", "value", -1,

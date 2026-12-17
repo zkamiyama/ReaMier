@@ -348,6 +348,7 @@ void RenderWorker::run() {
             Scene scene = prepared.scene;
             scene.snapshot=job->project;
             scene.preview_history=job->preview;
+            scene.float_baked=job->preview ? prepared.preview_float : prepared.export_float;
             scene.baked=job->preview ? prepared.preview_bake : prepared.export_bake;
             if (job->preview && !prepared.proxies.empty())
                 for (auto& track : scene.tracks) for (auto& clip : track.clips)
@@ -410,7 +411,7 @@ void RenderWorker::run() {
                 renderer_generation = job->configuration_generation;
             }
             std::string warning;
-            bool eligible=job->offline && on_grid && permit_ahead(job->offline,on_grid,
+            bool eligible=!scene.capture && job->offline && on_grid && permit_ahead(job->offline,on_grid,
                                       predictable(scene),current_sources(scene));
             bool hit=hit_ahead(eligible && predicted.has_value(),owner==job->project,
                                render_time==predicted_time,settings==job->configuration_generation);
