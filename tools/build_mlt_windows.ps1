@@ -17,7 +17,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'This dependency build requires native Windows x64.' }
 
-$MltRevision = '9b0aef1fa1a43d97535fea9e5943fac940116f63' # MLT 7.43.0
+$MltRevision = '761efdaa86cd1e853c9c9f1014a7c8a34304ec44' # MLT 7.43.0
 $VcpkgRevision = '3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6'
 $Triplet = 'reamier-x64-windows'
 $Configuration = 'RelWithDebInfo'
