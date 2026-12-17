@@ -17,7 +17,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'This dependency build requires native Windows x64.' }
 
-$MltRevision = '11e84ecf42e1a7bc885953afa58ba35d228a76ad' # MLT 7.42.0
+$MltRevision = 'df82068ce0319c9b60c8387f86df7d95ed6ab6b0' # MLT 7.43.0
 $VcpkgRevision = '3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6'
 $Triplet = 'reamier-x64-windows'
 $Configuration = 'RelWithDebInfo'
@@ -72,7 +72,7 @@ $OverlayTriplets = Join-Path $ManifestRoot 'triplets'
 $Manifest = Get-Content -Raw (Join-Path $ManifestRoot 'vcpkg.json') | ConvertFrom-Json
 if ($Manifest.'builtin-baseline' -ne $VcpkgRevision) { throw 'The script and vcpkg manifest pins disagree.' }
 Get-PinnedSource $VcpkgSource 'https://github.com/microsoft/vcpkg.git' $VcpkgRevision
-Get-PinnedSource $MltSource 'https://github.com/mltframework/mlt.git' $MltRevision
+Get-PinnedSource $MltSource 'https://github.com/zkamiyama/mlt.git' $MltRevision
 $env:VCPKG_ROOT = $VcpkgSource
 
 Invoke-Checked (Join-Path $VcpkgSource 'bootstrap-vcpkg.bat') @('-disableMetrics')
@@ -207,7 +207,7 @@ $BuildRecord = [ordered]@{
     compiler = 'MSVC v143'
     compiler_file_version = (Get-Item (Get-Command 'cl.exe').Source).VersionInfo.FileVersion
     mlt_revision = $MltRevision
-    mlt_version = '7.42.0'
+    mlt_version = '7.43.0'
     mlt_modules = @('core', 'avformat', 'openfx')
     mlt_gpl = $true
     vcpkg_revision = $VcpkgRevision
@@ -220,7 +220,7 @@ $BuildRecord = [ordered]@{
     ninja_version = Read-Command 'ninja' @('--version')
     mlt_configure_argv = $Options
     runtime_files = @($Files)
-    upstream_mlt = "https://github.com/mltframework/mlt/tree/$MltRevision"
+    upstream_mlt = "https://github.com/zkamiyama/mlt/tree/$MltRevision"
     upstream_vcpkg = "https://github.com/microsoft/vcpkg/tree/$VcpkgRevision"
 }
 $RuntimeManifest = Join-Path $InstallRoot 'dependency-manifest.json'

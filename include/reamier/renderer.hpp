@@ -13,9 +13,10 @@
 #include <vector>
 
 namespace reamier {
-// Invoked synchronously on the GL owner thread after its completion fence.
-// Borrow only during the call. Do not change GL state or reenter the renderer.
-using PreviewSink=std::function<void(unsigned texture,int width,int height)>;
+// Borrowed VkDevice and VkBuffer (RGBA32F, tightly packed) after fence completion.
+// Finish access during the callback. Do not reenter the renderer.
+struct VulkanPreview { void* device; void* buffer; };
+using PreviewSink=std::function<void(VulkanPreview texture,int width,int height)>;
 
 Affine compose(const Affine&, const Affine&);
 Affine inverse(const Affine&);
@@ -46,8 +47,8 @@ enum class RenderBackend { automatic, cpu, gpu };
 struct RendererOptions {
     RenderBackend backend = RenderBackend::cpu;
     // Explicit test/development opt-in; automatic mode always rejects a
-    // software OpenGL implementation. Software GL is never reported as GPU hardware.
-    bool allow_software_gl = false;
+    // software Vulkan implementation. Software Vulkan is never reported as GPU hardware.
+    bool allow_software_vulkan = false;
 };
 
 struct RendererDiagnostics {
@@ -56,8 +57,8 @@ struct RendererDiagnostics {
     std::string active_backend = "cpu";
     bool gpu_available = false;
     bool hardware_accelerated = false;
-    bool software_gl = false;
-    std::string gl_vendor, gl_renderer, gl_version;
+    bool software_vulkan = false;
+    std::string vk_vendor, vk_renderer, vk_version;
     std::string fallback_reason;
     std::uint64_t gpu_frames = 0, cpu_frames = 0, gpu_attempts = 0;
     std::uint64_t direct_presentations = 0;
@@ -100,7 +101,7 @@ struct DecoderCacheStats {
     std::uint64_t evicted_decoders = 0;
 };
 
-// MLT performs silent source decoding. CPU and optional OpenGL compositors use
+// MLT performs silent source decoding. CPU and optional Vulkan compositors use
 // the same encoded-RGB, premultiplied fit/effect/dissolve/source-over semantics.
 // MLT access (including destruction and lazy get_image) is globally serialized.
 // A GPU failure disables that backend and recomputes the same scene and time

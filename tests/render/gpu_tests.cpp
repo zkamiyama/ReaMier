@@ -32,10 +32,10 @@ void report(const std::filesystem::path& path, const RendererDiagnostics& d, boo
         << ",\n  \"active_backend\": " << quoted(d.active_backend)
         << ",\n  \"gpu_available\": " << (d.gpu_available ? "true" : "false")
         << ",\n  \"hardware_accelerated\": " << (d.hardware_accelerated ? "true" : "false")
-        << ",\n  \"software_gl\": " << (d.software_gl ? "true" : "false")
-        << ",\n  \"gl_vendor\": " << quoted(d.gl_vendor)
-        << ",\n  \"gl_renderer\": " << quoted(d.gl_renderer)
-        << ",\n  \"gl_version\": " << quoted(d.gl_version)
+        << ",\n  \"software_vulkan\": " << (d.software_vulkan ? "true" : "false")
+        << ",\n  \"vk_vendor\": " << quoted(d.vk_vendor)
+        << ",\n  \"vk_renderer\": " << quoted(d.vk_renderer)
+        << ",\n  \"vk_version\": " << quoted(d.vk_version)
         << ",\n  \"fallback_reason\": " << quoted(d.fallback_reason)
         << ",\n  \"gpu_frames\": " << d.gpu_frames << ",\n  \"cpu_frames\": " << d.cpu_frames
         << ",\n  \"gpu_attempts\": " << d.gpu_attempts
@@ -117,20 +117,21 @@ int main(int argc, char** argv) {
         }
         {
             int calls=0;
-            auto sink=[&](unsigned texture,int w,int h) {
-                require(texture!=0 && w==16 && h==16,"invalid borrowed preview texture");
+            auto sink=[&](VulkanPreview texture,int w,int h) {
+                require(texture.device && texture.buffer && w==16 && h==16,"invalid borrowed preview texture");
                 ++calls;
             };
-            require(!cpu.present(value,0,sink) && !calls,"CPU exposed a GL texture");
+            require(!cpu.present(value,0,sink) && !calls,"CPU exposed a Vulkan texture");
             if (initial.gpu_frames)
                 require(gpu->present(value,0,sink) && calls==1,"direct preview did not deliver once");
             if (initial.gpu_frames) require(gpu->diagnostics().gpu_frames==initial.gpu_frames &&
                 gpu->diagnostics().direct_presentations==1,"preview counted as an owned frame");
         }
         if (device != "optional") {
-            require(initial.gpu_frames == 1 && initial.cpu_frames == 0, "The requested OpenGL shader path did not execute: " + initial.fallback_reason);
-            require(device == "software" ? initial.software_gl && !initial.hardware_accelerated : initial.hardware_accelerated && !initial.software_gl,
-                    "OpenGL device does not match the requested test category");
+            require(initial.active_backend == std::string("vulkan-")+device,"Vulkan compute backend required");
+            require(initial.gpu_frames == 1 && initial.cpu_frames == 0, "The requested Vulkan shader path did not execute: " + initial.fallback_reason);
+            require(device == "software" ? initial.software_vulkan && !initial.hardware_accelerated : initial.hardware_accelerated && !initial.software_vulkan,
+                    "Vulkan device does not match the requested test category");
         }
 
         {
@@ -250,17 +251,17 @@ int main(int argc, char** argv) {
         value.width = 128; value.height = 72; compare(cpu, *gpu, value, Time(1, 2), "resize larger");
         value.width = 17; value.height = 29; compare(cpu, *gpu, value, Time(1, 2), "resize portrait");
 
-        // A second GL context must not terminate the first one's EGL display.
-        if (gpu->diagnostics().software_gl) {
+        // Device lifetimes must be independent.
+        if (gpu->diagnostics().software_vulkan) {
             {
                 Renderer automatic(RendererOptions{RenderBackend::automatic, true});
                 const auto expected = cpu.render(value, Time(1, 3));
                 require(automatic.render(value, Time(1, 3)).rgba == expected.rgba, "Software auto fallback is not same-frame CPU output");
                 const auto d = automatic.diagnostics();
-                software_rejected = d.active_backend == "cpu" && d.software_gl && !d.hardware_accelerated && !d.fallback_reason.empty();
-                require(software_rejected, "Automatic mode accepted software GL");
+                software_rejected = d.active_backend == "cpu" && d.software_vulkan && !d.hardware_accelerated && !d.fallback_reason.empty();
+                require(software_rejected, "Automatic mode accepted software Vulkan");
             }
-            compare(cpu, *gpu, value, Time(1, 3), "surviving EGL display owner");
+            compare(cpu, *gpu, value, Time(1, 3), "surviving Vulkan device owner");
         }
         auto owned = compare(cpu, *gpu, value, Time(1, 3), "owned readback");
         const auto retained = owned.rgba;
@@ -321,8 +322,8 @@ int main(int argc, char** argv) {
         require(cpu.diagnostics().gpu_attempts == 0 && cpu.diagnostics().gpu_frames == 0,
                 "The reference renderer unexpectedly attempted GPU execution");
         report(diagnostics_path, completed, true, "", fallback_verified, software_rejected);
-        std::cout << cases << " composition cases; " << checks << " checks; maximum CPU/OpenGL byte difference " << maximum_error
-                  << "; backend=" << gpu->diagnostics().active_backend << "; renderer=" << gpu->diagnostics().gl_renderer << '\n';
+        std::cout << cases << " composition cases; " << checks << " checks; maximum CPU/Vulkan byte difference " << maximum_error
+                  << "; backend=" << gpu->diagnostics().active_backend << "; renderer=" << gpu->diagnostics().vk_renderer << '\n';
         return 0;
     } catch (const std::exception& error) {
         report(diagnostics_path, gpu ? gpu->diagnostics() : RendererDiagnostics{}, false, error.what(), fallback_verified, software_rejected);

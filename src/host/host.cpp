@@ -1462,7 +1462,7 @@ RendererOptions initial_renderer_options() {
     RendererOptions options;
     options.backend = parse_backend(configured).value_or(RenderBackend::automatic);
     const char* software = std::getenv("REAMIER_GPU_ALLOW_SOFTWARE");
-    options.allow_software_gl = software && std::strcmp(software, "1") == 0;
+    options.allow_software_vulkan = software && std::strcmp(software, "1") == 0;
     return options;
 }
 bool set_renderer_backend(const char* name) {
@@ -1483,9 +1483,9 @@ const char* get_render_diagnostics() {
                   {"last_requested_backend", backend_name(diagnostic.requested_backend)},
                   {"active_backend", diagnostic.active_backend},
                   {"gpu_available", diagnostic.gpu_available}, {"hardware_accelerated", diagnostic.hardware_accelerated},
-                  {"software_gl", diagnostic.software_gl}, {"allow_software_gl", configured.allow_software_gl},
-                  {"gl_vendor", diagnostic.gl_vendor}, {"gl_renderer", diagnostic.gl_renderer},
-                  {"gl_version", diagnostic.gl_version}, {"fallback_reason", diagnostic.fallback_reason},
+                  {"software_vulkan", diagnostic.software_vulkan}, {"allow_software_vulkan", configured.allow_software_vulkan},
+                  {"vk_vendor", diagnostic.vk_vendor}, {"vk_renderer", diagnostic.vk_renderer},
+                  {"vk_version", diagnostic.vk_version}, {"fallback_reason", diagnostic.fallback_reason},
                   {"gpu_frames", diagnostic.gpu_frames}, {"cpu_frames", diagnostic.cpu_frames},
                   {"gpu_attempts", diagnostic.gpu_attempts}}.dump();
     return output.c_str();
@@ -1977,7 +1977,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             const auto render = worker->diagnostics();
             message += "\n\nRendering: " + std::string(backend_name(worker->configuration().backend))
                 + " (last frame: " + render.active_backend + ")";
-            if (!render.gl_renderer.empty()) message += "\nOpenGL: " + render.gl_renderer;
+            if (!render.vk_renderer.empty()) message += "\nVulkan: " + render.vk_renderer;
             if (!render.fallback_reason.empty()) message += "\n" + render.fallback_reason;
             if (pending_render) message += "\nRender preparation is in progress. You can continue editing or cancel preparation from Actions.";
             const auto error = worker->last_error(project);
@@ -2163,7 +2163,7 @@ ApiRegistration apis[] = {
     {"ReaMier_ProjectCommand",reinterpret_cast<void*>(project_command),reinterpret_cast<void*>(project_vararg),"const char*\0const char*,const char*,int,double\0operation,source,trackIndex,time\0List, open or insert a composition. Track is one-based, zero selects automatically."},
     {"ReaMier_GetVersion", reinterpret_cast<void*>(get_version), reinterpret_cast<void*>(version_vararg), "const char*\0\0\0ReaMier version."},
     {"ReaMier_GetDecoderCapabilities", reinterpret_cast<void*>(get_decoder_capabilities), reinterpret_cast<void*>(decoder_capabilities_vararg), "const char*\0\0\0JSON describing validated CLI tools and public native API limits. Main thread only."},
-    {"ReaMier_GetRenderDiagnostics", reinterpret_cast<void*>(get_render_diagnostics), reinterpret_cast<void*>(render_diagnostics_vararg), "const char*\0\0\0JSON identifying the last completed render backend, OpenGL device and CPU fallback. Main thread only."},
+    {"ReaMier_GetRenderDiagnostics", reinterpret_cast<void*>(get_render_diagnostics), reinterpret_cast<void*>(render_diagnostics_vararg), "const char*\0\0\0JSON identifying the last completed render backend, Vulkan device and CPU fallback. Main thread only."},
     {"ReaMier_SetRenderingBackend", reinterpret_cast<void*>(set_renderer_backend), reinterpret_cast<void*>(set_renderer_vararg), "bool\0const char*\0backend\0Select auto, cpu or gpu for subsequent frames and persist the application setting. Main thread only."},
     {"ReaMier_GetNativeMediaInfo", reinterpret_cast<void*>(get_native_media_info), reinterpret_cast<void*>(native_media_info_vararg), "const char*\0const char*\0path\0Inspect an independent native source without changing the project. Returns JSON; source images are not time-addressable video. Main thread only."},
     {"ReaMier_GetLastError", reinterpret_cast<void*>(get_last_error), reinterpret_cast<void*>(error_vararg), "const char*\0ReaProject*\0project\0Latest ReaMier preparation or video error."},

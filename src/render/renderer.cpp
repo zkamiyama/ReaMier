@@ -534,7 +534,7 @@ public:
     ~Impl() {
         std::lock_guard<std::mutex> guard(mlt_mutex);
 #if defined(REAMIER_BUILD_GPU)
-        gpu.reset(); // Its worker releases only GL resources; it never takes the MLT lock.
+        gpu.reset(); // Its worker releases only Vulkan resources; it never takes the MLT lock.
 #endif
 #if LIBMLT_VERSION_MINOR >= 42
         luma.reset();
@@ -997,15 +997,15 @@ public:
                 if (!gpu) {
                     ++diagnostic.gpu_attempts;
                     gpu = std::make_unique<detail::GpuCompositor>(
-                        options.backend == RenderBackend::gpu && options.allow_software_gl);
+                        options.backend == RenderBackend::gpu && options.allow_software_vulkan);
                     const auto& info = gpu->info();
-                    diagnostic.gl_vendor = info.vendor; diagnostic.gl_renderer = info.renderer;
-                    diagnostic.gl_version = info.version; diagnostic.software_gl = info.software;
+                    diagnostic.vk_vendor = info.vendor; diagnostic.vk_renderer = info.renderer;
+                    diagnostic.vk_version = info.version; diagnostic.software_vulkan = info.software;
                     diagnostic.gpu_available = info.available;
                     if (!info.available) throw detail::GpuError(info.error);
                 }
                 // This caller holds the sole MLT lock while synchronously
-                // waiting for the GL worker. decode_clip does not re-lock it;
+                // waiting for the Vulkan worker. decode_clip does not re-lock it;
                 // no other thread accesses the decoder cache until completion.
                 auto bridge=[&](std::vector<float>& data,Time at,const Effect* fx,int src,Working dst) {
                     Surface temp(scene.width,scene.height);
@@ -1025,15 +1025,15 @@ public:
                     return decode_clip(scene,clip,at);
                 },bridge,sink);
                 diagnostic.hardware_accelerated = gpu->info().hardware;
-                diagnostic.active_backend = diagnostic.hardware_accelerated ? "opengl-hardware" : "opengl-software";
+                diagnostic.active_backend = diagnostic.hardware_accelerated ? "vulkan-hardware" : "vulkan-software";
                 if (sink) ++diagnostic.direct_presentations;
                 else ++diagnostic.gpu_frames;
                 return frame;
             } catch (const detail::GpuError& error) { disable_gpu(error.what()); }
-              catch (const std::bad_alloc&) { disable_gpu("OpenGL allocation failed"); }
-              catch (const std::system_error& error) { disable_gpu(std::string("OpenGL worker failed: ") + error.what()); }
+              catch (const std::bad_alloc&) { disable_gpu("Vulkan allocation failed"); }
+              catch (const std::system_error& error) { disable_gpu(std::string("Vulkan worker failed: ") + error.what()); }
 #else
-            disable_gpu("OpenGL compositor was disabled at build time");
+            disable_gpu("Vulkan compositor was disabled at build time");
 #endif
         }
         if (sink) return {};
