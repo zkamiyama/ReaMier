@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -101,6 +102,7 @@ int main(int argc, char** argv) {
         const auto initial = gpu->diagnostics();
         if (initial.gpu_frames) {
             detail::GpuCompositor mixed(device=="software");
+            if(std::getenv("REAMIER_REQUIRE_MLT_VULKAN")) require(mixed.info().shared,"Missing shared MLT Vulkan device");
             auto input=scene(root);
             auto& layer=input.tracks.front().clips.front();
             layer.kind=LayerKind::solid;

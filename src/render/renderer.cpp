@@ -979,7 +979,7 @@ public:
         const auto size=checked_canvas_pixels(scene.width,scene.height);
         validate_scene(scene);
         bool delivered=false;
-        compose_frame(scene,time,size,[&](unsigned texture,int w,int h) {
+        compose_frame(scene,time,size,[&](VulkanPreview texture,int w,int h) {
             sink(texture,w,h);
             delivered=true;
         });

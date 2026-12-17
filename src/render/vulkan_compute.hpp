@@ -3,6 +3,12 @@
 #include "gpu_compositor.hpp"
 #include <vulkan/vulkan.h>
 #include "compute_spv.h"
+extern "C" {
+#include <framework/mlt_factory.h>
+#include <framework/mlt_filter.h>
+#include <framework/mlt_profile.h>
+#include <framework/mlt_version.h>
+}
 #include <deque>
 #include <cstring>
 #include <array>
@@ -23,6 +29,35 @@ class Compute {
     VkPhysicalDevice physical{};
     VkDevice device{};
     VkQueue queue{};
+    using QueueLock=void (*)(void*,uint32_t,uint32_t);
+    QueueLock lock{},unlock{};
+    void* context{};
+    uint32_t family{};
+    bool pending=false;
+    // Renderer keeps the MLT factory alive until all worker resources are gone.
+    bool borrow(){
+#if LIBMLT_VERSION_MINOR >= 43
+        auto profile=mlt_profile_init(nullptr);
+        if(!profile) return false;
+        auto filter=mlt_factory_filter(profile,"placebo.render",nullptr);
+        if(filter) mlt_filter_close(filter);
+        mlt_profile_close(profile);
+        auto props=static_cast<mlt_properties>(mlt_properties_get_data(mlt_global_properties(),"placebo.vulkan",nullptr));
+        if(!props || mlt_properties_get_int(props,"queue_compute_count")<1) return false;
+        auto get=[&](const char* key){return mlt_properties_get_data(props,key,nullptr);};
+        if(!get("lock_ctx")||!get("lock_queue")||!get("unlock_queue")||!get("device")||!get("phys_dev")) return false;
+        context=get("lock_ctx");
+        lock=reinterpret_cast<QueueLock>(get("lock_queue"));
+        unlock=reinterpret_cast<QueueLock>(get("unlock_queue"));
+        family=mlt_properties_get_int(props,"queue_compute_index");
+        physical=static_cast<VkPhysicalDevice>(get("phys_dev"));
+        device=static_cast<VkDevice>(get("device"));
+        vkGetPhysicalDeviceProperties(physical,&caps);
+        return true;
+#else
+        return false;
+#endif
+    }
     VkCommandPool pool{};
     VkCommandBuffer cmd{};
     VkDescriptorPool descriptors{};
@@ -55,7 +90,7 @@ public:
     Compute(const Compute&)=delete;
     ~Compute(){
         if(device){
-            vkDeviceWaitIdle(device);
+            if(pending) vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX);
             for(auto& b:buffers) release(b);
             vkDestroyFence(device,fence,nullptr);
             vkDestroyCommandPool(device,pool,nullptr);
@@ -64,44 +99,49 @@ public:
             vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
             vkDestroyDescriptorPool(device,descriptors,nullptr);
             vkDestroyDescriptorSetLayout(device,layout,nullptr);
-            vkDestroyDevice(device,nullptr);
+            if(!context) vkDestroyDevice(device,nullptr);
         }
         if(instance) vkDestroyInstance(instance,nullptr);
     }
     void initialize(GpuInfo& info,bool software){
-        VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-        check(vkCreateInstance(&ic,nullptr,&instance));
-        uint32_t count=0,family=0;
-        check(vkEnumeratePhysicalDevices(instance,&count,nullptr));
-        std::vector<VkPhysicalDevice> devices(count);
-        check(vkEnumeratePhysicalDevices(instance,&count,devices.data()));
-        int best=0;
-        for(auto candidate:devices){
-            VkPhysicalDeviceProperties props;
-            vkGetPhysicalDeviceProperties(candidate,&props);
-            int rank=props.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU?3:
-                props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU?2:
-                props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU?1:0;
-            if(rank<=best) continue;
-            vkGetPhysicalDeviceQueueFamilyProperties(candidate,&count,nullptr);
-            std::vector<VkQueueFamilyProperties> families(count);
-            vkGetPhysicalDeviceQueueFamilyProperties(candidate,&count,families.data());
-            for(uint32_t i=0;i<count;i++) if(families[i].queueFlags&VK_QUEUE_COMPUTE_BIT){
-                physical=candidate; family=i; caps=props; best=rank; break;
+        if(!borrow()){
+            VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+            check(vkCreateInstance(&ic,nullptr,&instance));
+            uint32_t count=0;
+            check(vkEnumeratePhysicalDevices(instance,&count,nullptr));
+            std::vector<VkPhysicalDevice> devices(count);
+            check(vkEnumeratePhysicalDevices(instance,&count,devices.data()));
+            int best=0;
+            for(auto candidate:devices){
+                VkPhysicalDeviceProperties props;
+                vkGetPhysicalDeviceProperties(candidate,&props);
+                int rank=props.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU?3:
+                    props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU?2:
+                    props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU?1:0;
+                if(rank<=best) continue;
+                vkGetPhysicalDeviceQueueFamilyProperties(candidate,&count,nullptr);
+                std::vector<VkQueueFamilyProperties> families(count);
+                vkGetPhysicalDeviceQueueFamilyProperties(candidate,&count,families.data());
+                for(uint32_t i=0;i<count;i++) if(families[i].queueFlags&VK_QUEUE_COMPUTE_BIT){
+                    physical=candidate; family=i; caps=props; best=rank; break;
+                }
             }
+            if(!physical) throw GpuError("No Vulkan compute queue");
+            float priority=1;
+            VkDeviceQueueCreateInfo qc{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+            qc.queueFamilyIndex=family; qc.queueCount=1; qc.pQueuePriorities=&priority;
+            VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+            dc.queueCreateInfoCount=1; dc.pQueueCreateInfos=&qc;
+            check(vkCreateDevice(physical,&dc,nullptr,&device));
         }
-        if(!physical) throw GpuError("No Vulkan compute queue");
         info.vendor=std::to_string(caps.vendorID);
         info.renderer=caps.deviceName;
         info.version=std::to_string(VK_VERSION_MAJOR(caps.apiVersion))+"."+std::to_string(VK_VERSION_MINOR(caps.apiVersion));
-        info.software=best==1;
+        info.software=caps.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU;
         if(info.software&&!software) throw GpuError("Software Vulkan disabled");
-        float priority=1;
-        VkDeviceQueueCreateInfo qc{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-        qc.queueFamilyIndex=family; qc.queueCount=1; qc.pQueuePriorities=&priority;
-        VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-        dc.queueCreateInfoCount=1; dc.pQueueCreateInfos=&qc;
-        check(vkCreateDevice(physical,&dc,nullptr,&device));
+        if(!info.software && caps.deviceType!=VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
+           caps.deviceType!=VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) throw GpuError("Unknown Vulkan device");
+        info.shared=context!=nullptr;
         vkGetDeviceQueue(device,family,0,&queue);
         VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pc.queueFamilyIndex=family; pc.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -196,8 +236,13 @@ public:
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount=1; submit.pCommandBuffers=&cmd;
         check(vkResetFences(device,1,&fence));
-        check(vkQueueSubmit(queue,1,&submit,fence));
+        if(context) lock(context,family,0);
+        auto submitted=vkQueueSubmit(queue,1,&submit,fence);
+        if(context) unlock(context,family,0);
+        check(submitted);
+        pending=true;
         check(vkWaitForFences(device,1,&fence,VK_TRUE,2000000000ULL));
+        pending=false;
     }
 };
 }

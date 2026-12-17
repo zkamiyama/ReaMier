@@ -17,7 +17,7 @@ ReaMierはREAPERのArrangeとEnvelopeを使って映像を編集する拡張で�
 | VFR素材を使用 | Video用のCFR素材を生成します。Soundが参照する原本は変更しません。 |
 | PNG・JPEGの静止画を配置 | 1枚の画像をItem全体に保持します。PNGのアルファも保持します。 |
 | 抽出した音声を映像編集に利用 | 元映像と音声ソースの開始時刻の対応を指定し、同じアイテムから映像を参照できます。 |
-| GPUで合成 | 利用できるOpenGL GPUを自動で選びます。初期化や描画に失敗したフレームはCPUで描き直します。 |
+| GPUで合成 | 利用できるVulkan GPUを自動で選びます。初期化や描画に失敗したフレームはCPUで描き直します。 |
 | 書き出し | 素材とEnvelopeの準備後、REAPER標準のMasterレンダーへ映像を渡します。 |
 
 映像と音声を同期したまま編集する場合は、Soundトラック上でREAPER標準の動画アイテムを使います。Videoへの移動時に、Sound用の相方を自動で作る処理はありません。
@@ -30,7 +30,7 @@ ReaMierはREAPERのArrangeとEnvelopeを使って映像を編集する拡張で�
 | Windows | x64、MSVC ABIでビルド。MLT・FFmpegの専用ランタイムを同梱する構成です。Visual C++のx64ランタイムが必要です。 |
 | Linux | x64。MLT 7の開発・実行環境、FFmpeg、ffprobeを使用します。CIはUbuntu 24.04です。 |
 | 素材準備用FFmpeg | `ffmpeg`と`ffprobe`の同じ構成の組。FFmpeg 6以降を対象とします。REAPERが使うデコード用ライブラリとは別に検出します。 |
-| GPU（任意） | OpenGL 3.3以降。LinuxはEGL、WindowsはWGLを使用します。GPUを使えない環境ではCPU合成を使用します。 |
+| GPU（任意） | Vulkan Computeを使用します。GPU対応ビルドにはVulkanローダーが必要です。GPUを使えない環境ではCPU合成を使用します。 |
 | Python | Python 3.10以降。素材の準備処理が使用します。REAPER本体のReaScript Python設定は不要です。 |
 | ビルド | C++17、CMake 3.24以降、Ninja、Git。WindowsではPowerShell 7とVisual Studio 2022のC++開発環境を使用します。 |
 
@@ -68,13 +68,13 @@ WindowsのMLTデコードでは、REAPER内に既に読み込まれたFFmpegのD
 
 | 設定 | 動作 |
 | --- | --- |
-| `auto`（既定） | ハードウェアOpenGLを使える場合にGPU合成を選び、それ以外はCPUで描画します。 |
+| `auto`（既定） | ハードウェアVulkanを使える場合にGPU合成を選び、それ以外はCPUで描画します。 |
 | `cpu` | CPU合成を使います。 |
-| `gpu` | OpenGL合成を試みます。GPUの初期化や描画に失敗した場合は、同じフレームをCPUで描き直して理由を記録します。 |
+| `gpu` | Vulkan合成を試みます。GPUの初期化や描画に失敗した場合は、同じフレームをCPUで描き直して理由を記録します。 |
 
-GPUが担当するのはOpacity、Brightness、Transform、レイヤー合成、ディゾルブです。MLTによるデコードと素材準備は引き続きCPUで行います。MLTのMovitフィルターを有効にする方式ではなく、CPU版と同じ画素の扱いを保つReaMierのOpenGL実装を使います。ハードウェアデコードやGPUエンコードは含みません。
+GPUが担当するのはOpacity、Brightness、Transform、レイヤー合成、マスク、ディゾルブ、作業色空間の変換です。MLTによるデコードと素材準備は引き続きCPUで行います。MLT 7.43のplacebo.renderが公開するVulkanデバイスを優先し、共有できない場合はReaMierがデバイスを作成します。ハードウェアデコードやGPUエンコードは含みません。
 
-実際の処理経路は`ReaMier_GetRenderDiagnostics()`で確認できます。GPUの障害を検出した後は同じRendererで再試行を繰り返しません。GPUを再試行するときは、いったん`cpu`に切り替えてから`auto`または`gpu`に戻します。ソフトウェアOpenGLは通常の自動選択から除外しており、試験で使うときだけ`gpu`と`REAMIER_GPU_ALLOW_SOFTWARE=1`を指定します。
+実際の処理経路は`ReaMier_GetRenderDiagnostics()`で確認できます。GPUの障害を検出した後は同じRendererで再試行を繰り返しません。GPUを再試行するときは、いったん`cpu`に切り替えてから`auto`または`gpu`に戻します。ソフトウェアVulkanは通常の自動選択から除外しており、試験で使うときだけ`gpu`と`REAMIER_GPU_ALLOW_SOFTWARE=1`を指定します。
 
 ## 基本操作
 
@@ -112,7 +112,7 @@ FX見出しの左端を別の見出しにドラッグすると順序を変えら
 - `Create Null and parent selected items` で共通のTransformを作成します。`Set parent` は単独のNullを優先し、ほかの場合はトラック順の先頭を親にします。設定と解除は編集カーソル時点の見た目を保ちます。補正を加えない場合は `without compensation` を使います。
 - `Pre-compose selected items` は同一プロジェクト内の選択アイテムをまとめ、元の範囲に参照アイテムを追加します。元のアイテムはその位置で編集できます。`Select composition contents` で選択し、`Reverse composition` で参照側の再生方向を切り替えます。参照を複製すると内容を共有します。
 - 展開には `Uncompose selected item` を使います。参照が1個で、元の位置・長さ・速度・順方向かつTake FXがない状態で実行します。参照アイテムを削除した場合はUndoで復元してください。
-- 生成アイテムは空のMIDI Takeに種類を保存します。OpenGL合成が有効なら、調整マスク、Videoフォルダー、入れ子のコンポジションもGPUで合成します。テクスチャの上限を超えた場合はCPUで再試行します。
+- 生成アイテムは空のMIDI Takeに種類を保存します。Vulkan合成が有効なら、調整マスク、Videoフォルダー、入れ子のコンポジションもGPUで合成します。テクスチャの上限を超えた場合はCPUで再試行します。
 
 ## Projectパネルで素材とコンポジションを整理する
 
@@ -161,7 +161,7 @@ Videoトラック上で元映像を指定していない音声ファイルとMID
 
 ストレッチマーカーの位置と区間の速度変化を映像の再生時刻に反映します。PNGとJPEGの静止画はアイテム全体に表示します。複数フレームのGIF・APNGではファイル内のループ回数を解釈しません。
 
-キャンバスは各辺4,096ピクセル以下、合計4,096×2,304ピクセル以下です。CPU合成の作業バッファ、GPUの作業用テクスチャ、保持するデコーダー数に上限を設けています。4Kでのリアルタイム再生速度を保証するものではありません。完成フレームのキャッシュ、GPUとCPUの間の画素転送の削減は今後の最適化対象です。物理GPUでの動作と速度の測定は、ソフトウェアOpenGLでの画素比較とは別に行う必要があります。
+キャンバスは各辺4,096ピクセル以下、合計4,096×2,304ピクセル以下です。CPU合成の作業バッファ、GPUの作業用バッファ、保持するデコーダー数に上限を設けています。4Kでのリアルタイム再生速度を保証するものではありません。完成フレームのキャッシュ、GPUとCPUの間の画素転送の削減は今後の最適化対象です。物理GPUでの動作と速度の測定は、ソフトウェアVulkanでの画素比較とは別に行う必要があります。
 
 プロジェクトと異なるFPSでも書き出せます。フレームの間にある時刻のEnvelope値は線形補間します。出力FPSを上げても、変換済み素材のコマ数は増えません。レンダー中に発生したデコードエラーをREAPERの出力ファイル作成そのものへ取り消しとして伝えるAPIは、この実装では使用していません。書き出し後にエラーが報告された出力は完成品として扱わないでください。
 
@@ -178,7 +178,7 @@ MasterのVideo BridgeとVideoトラック末尾のAudio Gateは内部処理用�
 Linuxの例です。
 
 ```bash
-sudo apt-get install ninja-build libmlt-dev libmlt-data ffmpeg libegl1 libgl1 libgl1-mesa-dri
+sudo apt-get install ninja-build libmlt-dev libmlt-data ffmpeg libvulkan-dev glslang-tools mesa-vulkan-drivers
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure
@@ -197,7 +197,7 @@ ctest --test-dir build --output-on-failure
 
 MLT・FFmpegを使わず、編集モデルとCLAPだけをビルドする場合は`-DREAMIER_BUILD_RENDERER=OFF -DREAMIER_BUILD_HOST=OFF`を指定できます。
 
-GPU合成は既定でビルドします。CPUだけの構成にする場合は`-DREAMIER_BUILD_GPU=OFF`を指定します。OpenGL関数は実行時に読み込むため、GPUを使わない利用者にOpenGLの開発用ヘッダーは必要ありません。
+GPU合成は既定でビルドします。CPUだけの構成にする場合は`-DREAMIER_BUILD_GPU=OFF`を指定します。GPU対応ビルドにはVulkan開発用ヘッダー、ローダーとglslangValidatorが必要です。WindowsではVulkan SDKを先にインストールしてください。
 
 ## 開発資料
 
