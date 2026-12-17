@@ -34,6 +34,19 @@ public:
     std::array<unsigned,5> textures{};
     int width=0,height=0;
     int depth=4;
+    int halo=0,needed=0,outputRow=0,outputRows=0;
+    // A full-width tile needs bounds only along y. The maximum of an
+    // affine displacement on a rectangle occurs at a corner. Sum across
+    // passes conservatively, including chained transforms and masks.
+    void affineFootprint(){
+        p.bounds[0]=row; p.bounds[1]=fullHeight;
+        if(height==fullHeight) return;
+        const double a=p.inverse_transform[2], b=p.inverse_transform[3];
+        const double shift=p.parent_offset[1]-a*p.translation[0]-b*p.translation[1];
+        const double span=std::abs(a)*width*.5+std::abs(b-1)*fullHeight*.5+std::abs(shift);
+        const int radius=std::isfinite(span) && span<fullHeight ? int(std::ceil(span))+1 : fullHeight;
+        needed=std::min(fullHeight,needed+radius);
+    }
     int row=0,fullHeight=0,rowLimit=0;
     void initialize(GpuInfo& info,bool software,bool force,int rows,std::uint64_t limit){
         rowLimit=rows; vk.limit=std::min<std::uint64_t>(limit,RendererLimits::max_working_buffer_bytes);
@@ -56,6 +69,7 @@ public:
     void pass(int operation,unsigned a,unsigned b,unsigned target,float amount=1,int format=0){
         unsigned mask=operation==7?mask_slot:0;
         if(!safe_dispatch(a,b,mask,target)) throw GpuError("Vulkan buffer feedback");
+        if(operation==3) affineFootprint();
         p.operation=operation;
         p.amount=amount;
         vk.dispatch(a,b,mask,target,format?format:depth);
@@ -330,21 +344,22 @@ public:
             return true;
         };
         bool local=!sink && !scene.placebo_finish && scene.ocio_config.empty();
-        auto pointwise=[](const auto& effects){
+        auto bounded=[](const auto& effects){
             return std::all_of(effects.begin(),effects.end(),[](const auto& fx){
                 return !fx.enabled || fx.service=="reamier.brightness" ||
-                    fx.service=="reamier.opacity" || fx.service=="reamier.time_remap";
+                    fx.service=="reamier.opacity" || fx.service=="reamier.time_remap" ||
+                    fx.service=="reamier.transform" || fx.service=="reamier.parent";
             });
         };
         for(const auto& track:scene.tracks){
-            local=local && pointwise(track.effects);
+            local=local && bounded(track.effects);
             memo=memo && pure(track.effects);
             for(const auto& clip:track.clips){
                 memo=memo && pure(clip.effects);
                 if(clip.kind==LayerKind::composition) ++references[clip.source_id];
             }
             for(const auto& c:track.clips)
-                local=local && c.parent.empty() && pointwise(c.effects) && c.boundary!=display_view;
+                local=local && bounded(c.effects) && c.boundary!=display_view;
         }
         for(const auto& entry:scene.working) if(entry.second.space==4) local=false;
         const int limit=rowLimit>0?rowLimit:int((64ULL<<20)/(16ULL*scene.width));
@@ -353,17 +368,25 @@ public:
         int step=stripe_rows(fullHeight,limit,local);
         Frame result;
         if(!sink) result={scene.width,fullHeight,std::vector<std::uint8_t>(std::size_t(scene.width)*fullHeight*4)};
-        for(row=0;row<fullHeight;){
-            const int rows=std::min(step,fullHeight-row);
+        halo=0;
+        for(outputRow=0;outputRow<fullHeight;){
+            outputRows=std::min(step,fullHeight-outputRow);
+            needed=0;
+            row=roi_start(outputRow,halo);
+            const int rows=roi_end(outputRow,outputRows,halo,fullHeight)-row;
             try {
                 nodes.clear();
                 prepare_canvas(scene.width,rows);
                 renderStrip(scene,time,decode,callback,sink,result);
                 if(!nodes.empty()) vk.releaseNodes();
+                if(needed>halo){
+                    halo=needed;
+                    continue;
+                }
                 vk.nextTile();
-                row+=rows;
+                outputRow+=outputRows;
             } catch(const GpuCapacity&){
-                step=retry_rows(rows,local);
+                step=retry_rows(outputRows,local);
                 if(!step) throw;
                 vk.retry();
                 memo=false;
@@ -397,7 +420,10 @@ public:
             sink(vk.preview(201),width,height);
             return;
         }
-        std::memcpy(result.rgba.data()+std::size_t(row)*width*4,vk.data(201),std::size_t(width)*height*4);
+        if(needed>halo) return;
+        auto* pixels=static_cast<const std::uint8_t*>(vk.data(201));
+        std::memcpy(result.rgba.data()+std::size_t(outputRow)*width*4,
+                    pixels+std::size_t(outputRow-row)*width*4,std::size_t(width)*outputRows*4);
     }
 };
 } // namespace

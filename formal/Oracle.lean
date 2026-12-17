@@ -158,3 +158,9 @@ def main : IO Unit := do
   for f in [:16] do
     for n in [1,7,8,9,4095,4096] do
       IO.println s!"cachelevel {f} {n} {previewEdge n 4 (f.testBit 0)} {cacheShare n} {bit (archiveHit (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"
+  for y in [:16] do
+    for h in [0,1,3,8,16] do
+      IO.println s!"roi {y} {h} {roiStart y h} {roiEnd y 5 h 16}"
+  for u in [0,1,16777215,16777216] do
+    for n in [0,1,2,16777216] do
+      IO.println s!"lutbuffer {u} {n} {bit (lutFits u n)}"

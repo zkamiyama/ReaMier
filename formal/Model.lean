@@ -580,3 +580,23 @@ theorem reject_old_cache (a b c : Bool) : archiveHit a false b c = false := by s
 def cacheShare (budget : Nat) := budget / 2
 theorem split_budget (n : Nat) : cacheShare n + cacheShare n ≤ n := by unfold cacheShare; omega
 end ReaMier
+
+namespace ReaMier
+def roiStart (row halo : Nat) := row - halo
+def roiEnd (row rows halo height : Nat) := min height (row + rows + halo)
+theorem roi_contains (row rows halo height y : Nat)
+    (h : y < height) (a : row ≤ y + halo) (b : y < row + rows + halo) :
+    roiStart row halo ≤ y ∧ y < roiEnd row rows halo height := by
+  unfold roiStart roiEnd
+  omega
+theorem halo_composes (x y z a b : Nat) (p : x ≤ y + a) (q : y ≤ z + b) :
+    x ≤ z + (a+b) := by omega
+end ReaMier
+
+namespace ReaMier
+def lutFits (used next : Nat) := decide (0 < next ∧ used + next ≤ 16777216)
+theorem lut_buffer_bound (u n : Nat) (ok : lutFits u n = true) :
+    u + n ≤ 16777216 := by
+  simp [lutFits] at ok
+  exact ok.2
+end ReaMier

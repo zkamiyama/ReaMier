@@ -151,6 +151,10 @@ foreach ($Module in @(
 foreach ($Binding in @('CSHARP', 'JAVA', 'LUA', 'NODEJS', 'PERL', 'PHP', 'PYTHON', 'RUBY', 'TCL')) {
     $Options += "-DSWIG_$Binding=OFF"
 }
+if (!$PlaceboPrefix) {
+    & "$PSScriptRoot/build_placebo.ps1" -Root $BuildRoot -Colors $ColorPrefix -PythonExe $Python
+    $PlaceboPrefix=Join-Path $BuildRoot 'placebo-prefix'
+}
 if ($PlaceboPrefix) {
     $PlaceboPrefix = (Resolve-Path -LiteralPath $PlaceboPrefix).Path
     if (-not (Test-Path "$PlaceboPrefix/lib/pkgconfig/libplacebo.pc")) { throw "Missing libplacebo.pc" }
@@ -196,7 +200,7 @@ $env:MLT_REPOSITORY = Join-Path $InstallRoot 'lib/mlt'
 $env:MLT_DATA = Join-Path $InstallRoot 'share/mlt'
 $env:MLT_ROOT = $InstallRoot
 $env:MLT_DEPENDENCY_INCLUDE_DIR = Join-Path $InstallRoot 'include'
-foreach ($Required in @('bin/mlt-7.dll', 'lib/mlt-7.lib', 'include/mlt-7/framework/mlt_export.h', 'lib/mlt/mltavformat.dll', 'lib/mlt/mltopenfx.dll')) {
+foreach ($Required in @('bin/mlt-7.dll', 'lib/mlt-7.lib', 'include/mlt-7/framework/mlt_export.h', 'lib/mlt/mltavformat.dll', 'lib/mlt/mltplacebo.dll', 'lib/mlt/mltopenfx.dll')) {
     if (-not (Test-Path (Join-Path $InstallRoot $Required))) { throw "Expected MSVC MLT artifact is missing: $Required" }
 }
 $Ffmpeg = Join-Path $RuntimeBin 'ffmpeg.exe'

@@ -248,27 +248,17 @@ public:
         desc->setLanguage(ocio::GPU_LANGUAGE_GLSL_4_0);
         desc->setFunctionName("applyView");
         processor->extractGpuShaderInfo(desc);
-        const auto cubes=desc->getNum3DTextures();
         std::string source=desc->getShaderText();
-        const float* lut=nullptr;
-        unsigned edge=0;
-        if(cubes==1 && !desc->getNumTextures()){
-            const char *tex=nullptr,*sampler=nullptr;
-            ocio::Interpolation mode;
-            desc->get3DTexture(0,tex,sampler,edge,mode);
-            if(!lut_supported(0,cubes,edge) || !sampler) return false;
-            if(!bind_cube(source,sampler,edge,mode==ocio::INTERP_TETRAHEDRAL || mode==ocio::INTERP_NEAREST))
-                return false;
-            desc->get3DTextureValues(0,lut);
-        }
-        if(!shader_view(src==4,dst.space==1,desc->getNumUniforms(),
-                        desc->getNumTextures() || (cubes && !lut))) return false;
+        std::vector<float> packed;
+        if(!shader_view(src==4,dst.space==1,desc->getNumUniforms(),false) ||
+           !bind_textures(*desc,source,packed)) return false;
+        auto* lut=packed.empty()?nullptr:packed.data();
         auto binary=compile_view(source.c_str());
         if(binary.empty()) return false;
         flush();
         viewKey.clear();
         if(lut){
-            auto bytes=std::size_t(edge)*edge*edge*3*sizeof(float);
+            auto bytes=packed.size()*sizeof(float);
             allocate(202,bytes);
             std::memcpy(data(202),lut,bytes);
         } else if(buffers.size()>202) release(buffers[202]);

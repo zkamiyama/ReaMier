@@ -212,3 +212,12 @@ constexpr bool archive_hit(bool live,bool epoch,bool time,bool valid) {
 }
 constexpr std::uint64_t cache_share(std::uint64_t n){return n/2;}
 }
+namespace reamier {
+constexpr int roi_start(int row,int halo){return std::max(0,row-halo);}
+constexpr int roi_end(int row,int rows,int halo,int height){return std::min(height,row+rows+halo);}
+}
+namespace reamier {
+constexpr bool lut_fits(std::uint64_t used,std::uint64_t next){
+    return next && can_reserve(used,next,16777216);
+}
+}

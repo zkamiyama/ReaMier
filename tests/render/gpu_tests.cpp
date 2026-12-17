@@ -374,8 +374,13 @@ int main(int argc, char** argv) {
             require(tiled.diagnostics().gpu_tiles==4 && tiled.diagnostics().gpu_uploads<=2,"alternating sources uploaded per strip");
             for(std::size_t i=0;i<ref.rgba.size();i++) require(std::abs(int(ref.rgba[i])-int(stripes.rgba.at(i)))<=1,"tile seam");
             patterned.tracks.front().clips.front().effects={effect("reamier.transform",{{"translate_y",3}})};
-            tiled.render(patterned,0);
-            require(tiled.diagnostics().gpu_tiles==1,"unsafe transform tiled");
+            auto moved=tiled.render(patterned,0);
+            auto full=cpu.render(patterned,0);
+            require(tiled.diagnostics().gpu_tiles==4,"affine ROI skipped");
+            for(std::size_t i=0;i<full.rgba.size();++i) require(std::abs(int(full.rgba[i])-int(moved.rgba.at(i)))<=1,"affine stripe seam");
+            patterned.tracks.front().clips.front().effects.front().parameters["rotation_degrees"]=11;
+            moved=tiled.render(patterned,0); full=cpu.render(patterned,0);
+            for(std::size_t i=0;i<full.rgba.size();++i) require(std::abs(int(full.rgba[i])-int(moved.rgba.at(i)))<=1,"rotation seam");
             auto wide=scene(root); wide.width=8192; wide.height=9;
             auto& solidLayer=wide.tracks.front().clips.front();
             solidLayer.kind=LayerKind::solid; solidLayer.rgb=0x336699;
@@ -442,6 +447,19 @@ colorspaces:
             require(gpu->diagnostics().gpu_views==1,"LUT ran on CPU");
             compare(cpu,*gpu,view,0,"cached OCIO pipeline");
             require(gpu->diagnostics().gpu_views==1,"LUT cache missed GPU path");
+            std::ofstream(root/"ramp.cube") << "LUT_1D_SIZE 3\n0 0 0\n0.25 0.5 0.7\n1 1 1\n";
+            std::ifstream previous(view.ocio_config);
+            std::string config((std::istreambuf_iterator<char>(previous)),{});
+            config.resize(config.find("    from_scene_reference:"));
+            view.ocio_config=(root/"compound.ocio").string();
+            std::ofstream(view.ocio_config)<<config<<R"(    from_scene_reference: !<GroupTransform>
+      children:
+        - !<FileTransform> {src: ramp.cube, interpolation: linear}
+        - !<FileTransform> {src: view.cube, interpolation: linear}
+        - !<FileTransform> {src: ramp.cube, interpolation: linear}
+)";
+            compare(cpu,*gpu,view,0,"compound OCIO textures");
+            require(gpu->diagnostics().gpu_views==1,"compound LUT ran on CPU");
         }
 #endif
         const auto completed = gpu->diagnostics();
