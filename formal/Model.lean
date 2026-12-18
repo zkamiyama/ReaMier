@@ -723,3 +723,41 @@ def exactProxy (matchKey complete hdr checksum : Bool) := matchKey && complete &
 theorem intact_proxy (a b c d : Bool) (h : exactProxy a b c d = true) :
     a = true ∧ b = true ∧ c = true ∧ d = true := by simpa [exactProxy,and_assoc] using h
 end ReaMier
+
+namespace ReaMier
+-- An admitted frame may feed the recent-frame cache during forward
+-- playback. Only publishPreview can request an exact host refresh.
+def keepPreview (valid precise admitted recent : Bool) :=
+  valid && (precise || (admitted && recent))
+theorem no_stale_history (a b c : Bool) : keepPreview false a b c = false := rfl
+theorem playback_progress : keepPreview true false true true = true := rfl
+theorem drop_old_queue (r : Bool) : keepPreview true false false r = false := rfl
+
+def shareExport (eligible snapshot settings timestamp : Bool) :=
+  eligible && snapshot && settings && timestamp
+theorem identical_exports (a b c d : Bool) (h : shareExport a b c d = true) :
+    a = true ∧ b = true ∧ c = true ∧ d = true := by
+  simp [shareExport] at h
+  exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+theorem capture_not_shared (b c d : Bool) : shareExport false b c d = false := rfl
+end ReaMier
+
+namespace ReaMier
+-- Terminal samples have no outgoing requests. They still need a free
+-- in-flight slot, but cannot exhaust the fuel reserved for expanding a graph.
+def demandRoom (slot terminal fuel : Bool) := slot && (terminal || fuel)
+theorem terminal_progress (fuel : Bool) : demandRoom true true fuel = true := rfl
+theorem bounded_fanout (a b : Bool) : demandRoom false a b = false := rfl
+theorem expanding_needs_fuel : demandRoom true false false = false := rfl
+def parallelPrefix (xs : List Bool) := (xs.takeWhile id).length
+theorem suffix_preserved {α : Type} (xs : List α) (f : α → Bool) :
+    (xs.takeWhile f) ++ (xs.dropWhile f) = xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => cases h : f x <;> simp [List.takeWhile, List.dropWhile, h, ih]
+-- The last GPU sample can have a different precision from CPU replay.
+def canonicalState (gpu final : Bool) := !(gpu && final)
+theorem canonical_replay : canonicalState true true = false := rfl
+theorem prior_is_canonical (gpu : Bool) : canonicalState gpu false = true := by
+  simp [canonicalState]
+end ReaMier

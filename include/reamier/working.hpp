@@ -269,6 +269,18 @@ constexpr bool exact_proxy(bool key,bool complete,bool format,bool intact) {
     return key && complete && format && intact;
 }
 constexpr int job_priority(bool speculative,bool live) { return speculative ? 2 : live ? 1 : 0; }
+constexpr bool keep_preview(bool valid,bool precise,bool admitted,bool recent) {
+    return valid && (precise || (admitted && recent));
+}
+constexpr bool share_export(bool eligible,bool snapshot,bool settings,bool timestamp) {
+    return eligible && snapshot && settings && timestamp;
+}
+constexpr bool demand_room(bool slot,bool terminal,bool fuel) { return slot && (terminal || fuel); }
+constexpr bool canonical_state(bool gpu,bool final_sample) { return !(gpu && final_sample); }
+template<class Stages,class Predicate>
+std::size_t parallel_prefix(const Stages& stages,Predicate ready) {
+    return std::size_t(std::find_if_not(stages.begin(),stages.end(),ready)-stages.begin());
+}
 constexpr bool stop_work(bool strict,bool current,bool busy) { return !strict && (!current || busy); }
 constexpr bool permits_work(std::uint64_t limit,std::uint64_t used,std::uint64_t cost,
                             std::uint64_t gpu,std::uint64_t free,std::uint64_t reserved) {

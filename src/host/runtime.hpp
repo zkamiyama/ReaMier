@@ -84,7 +84,9 @@ private:
         bool offline=false, speculative=false;
         RendererOptions options;
         std::uint64_t configuration_generation = 0;
-        std::promise<std::pair<Frame, std::string>> result;
+        using Promise=std::promise<std::pair<Frame, std::string>>;
+        Promise result;
+        std::vector<Promise> followers;
     };
     void run();
     std::mutex mutex_;
@@ -92,6 +94,8 @@ private:
     std::map<void*, std::shared_ptr<const PreparedProject>> projects_;
     std::map<void*, std::string> errors_;
     std::deque<std::unique_ptr<Job>> jobs_;
+    Job* exporting_=nullptr; // borrowed under mutex_ until the worker detaches followers
+    std::uint64_t export_joins_=0;
     bool stopping_ = false;
     RendererOptions options_;
     std::uint64_t configuration_generation_ = 1;

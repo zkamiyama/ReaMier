@@ -143,7 +143,10 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
     const bool current=publish_preview(active_==job.project.get(),
         job.configuration_generation==configuration_generation_,requested_==job.time);
     if(current && !warning.empty()) errors_[job.id]=warning.substr(0,4096);
-    if(!current || !frame) return;
+    // A frame completed just behind playback can feed the fallback cache.
+    // Never evict the exact frame or send a host refresh for a fallback.
+    const bool recent=requested_>job.time && requested_-job.time<=0.5 && !hot_.count(requested_);
+    if(!frame || !keep_preview(active_==job.project.get(),current,true,recent)) return;
     const auto cost=frame->rgba.size();
     // Always allow delivery of one completed image, even with history disabled.
     const auto limit=std::max<std::uint64_t>(cost,cache_share(job.options.preview_bytes));
@@ -216,7 +219,19 @@ Frame RenderWorker::render(std::shared_ptr<const PreparedProject> project, doubl
         job->project = std::move(project);
         job->options = options_;
         job->configuration_generation = configuration_generation_;
-        jobs_.push_back(std::move(job));
+        Job* owner=nullptr;
+        if(offline && !job->project->scene.capture) {
+            auto same=[&](const Job& other) {
+                return share_export(other.offline,job->project==other.project,
+                    job->configuration_generation==other.configuration_generation,job->time==other.time);
+            };
+            if(exporting_ && same(*exporting_)) owner=exporting_;
+            else for(auto& queued:jobs_) if(same(*queued)) { owner=queued.get(); break; }
+        }
+        if(owner) {
+            owner->followers.emplace_back(std::move(job->result));
+            ++export_joins_;
+        } else jobs_.push_back(std::move(job));
     }
     wake_.notify_one();
     auto completed = result.get();
@@ -260,6 +275,7 @@ RendererDiagnostics RenderWorker::diagnostics() {
     std::lock_guard<std::mutex> lock(mutex_);
     auto result=diagnostics_;
     result.cancelled_jobs=cancelled_jobs_;
+    result.joined+=export_joins_;
     result.preview_hits=preview_hits_;
     result.preview_drops=preview_drops_;
     result.preview_fallbacks=preview_fallbacks_;
@@ -323,6 +339,7 @@ void RenderWorker::run() {
             else {
                 job=std::move(jobs_.front());
                 jobs_.pop_front();
+                if(job->offline) exporting_=job.get();
                 ahead.reset();
             }
         }
@@ -355,12 +372,20 @@ void RenderWorker::run() {
             scene.speculative=job->speculative;
             scene.available_bytes=trim_bytes(UINT64_MAX,available_memory(),2ULL<<30);
             if(job->epoch || job->speculative) {
-                scene.cancelled=[this,task=job.get()] {
+                bool admitted=false;
+                if(job->epoch) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    admitted=job->epoch==epoch_ && requested_==job->time;
+                }
+                scene.cancelled=[this,task=job.get(),admitted] {
                     std::lock_guard<std::mutex> lock(mutex_);
                     const bool same=task->configuration_generation==configuration_generation_ && !stopping_;
-                    if(task->epoch)
-                        return stop_work(false,same && task->epoch==epoch_ && requested_==task->time,
-                                         !jobs_.empty());
+                    if(task->epoch) {
+                        const bool recent=requested_>task->time && requested_-task->time<=0.5 &&
+                                          !hot_.count(requested_);
+                        return stop_work(false,keep_preview(same && task->epoch==epoch_,
+                            requested_==task->time,admitted,recent),!jobs_.empty());
+                    }
                     const auto* front=jobs_.empty()?nullptr:jobs_.front().get();
                     const bool match=front && front->offline && front->project==task->project &&
                                      front->time==task->time;
@@ -479,6 +504,7 @@ void RenderWorker::run() {
                 if (may_report(bool(renderer), job->configuration_generation, configuration_generation_))
                     diagnostics_ = std::move(report);
                 diagnostics_.ahead_hits=hits;
+                exporting_=nullptr;
             }
             if(job->epoch){
                 finish_preview(*job,std::make_shared<const Frame>(std::move(frame)),warning);
@@ -492,6 +518,11 @@ void RenderWorker::run() {
                 }
                 evicted_.clear();
                 continue;
+            }
+            // Detach first. Never copy large frames under the queue lock.
+            for(auto& follower:job->followers) {
+                try { follower.set_value({frame,warning}); }
+                catch(...) { follower.set_exception(std::current_exception()); }
             }
             job->result.set_value({std::move(frame), std::move(warning)});
         } catch (...) {
@@ -515,6 +546,8 @@ void RenderWorker::run() {
                     diagnostics_ = std::move(report);
                 diagnostics_.ahead_hits=hits;
             }
+            { std::lock_guard<std::mutex> lock(mutex_); exporting_=nullptr; }
+            for(auto& follower:job->followers) follower.set_exception(std::current_exception());
             job->result.set_exception(std::current_exception());
         }
     }

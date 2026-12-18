@@ -243,6 +243,14 @@ int main() {
             std::cin>>a>>b>>c>>d>>v; ok=next_bank(a&1)==c && wait_resource(a&1,a&2,a&4)==d && trim_bytes(5,b,3)==v;
         } else if (op=="paired") {
             std::cin>>a>>v; ok=pair_frames(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="terminal") {
+            std::cin>>a>>b>>c>>v;
+            std::vector<int> flags{a&1,a&2,a&4,a&8};
+            ok=demand_room(a&1,a&2,a&4)==b && parallel_prefix(flags,[](int i){return i!=0;})==c &&
+               canonical_state(a&1,a&2)==v;
+        } else if (op=="hostflight") {
+            std::cin>>a>>b>>v;
+            ok=keep_preview(a&1,a&2,a&4,a&8)==b && share_export(a&1,a&2,a&4,a&8)==v;
         } else if (op=="owner") {
             std::cin>>a>>b>>v;
             ok=route_demand(a&1,a&2,a&4,a&8)==b && exact_proxy(a&1,a&2,a&4,a&8)==v;
@@ -292,5 +300,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=5774;
+    return errors || cases!=5806;
 }

@@ -190,6 +190,8 @@ def main : IO Unit := do
     let b := f.testBit 1
     let c := f.testBit 2
     let d := f.testBit 3
+    IO.println s!"terminal {f} {bit (demandRoom a b c)} {parallelPrefix [a,b,c,d]} {bit (canonicalState a b)}"
+    IO.println s!"hostflight {f} {bit (keepPreview a b c d)} {bit (shareExport a b c d)}"
     IO.println s!"owner {f} {routeDemand a b c d} {bit (exactProxy a b c d)}"
     IO.println s!"cancel {f} {priority a b} {bit (stopWork a b c)} {bit (timelineEnabled a b c)}"
   for used in [:7] do

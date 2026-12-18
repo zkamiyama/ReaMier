@@ -32,6 +32,7 @@ extern "C" {
 #include <OpenEXR/ImfFrameBuffer.h>
 #endif
 #include <algorithm>
+#include <unordered_set>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -573,7 +574,7 @@ public:
         if (temporal.failed)
             throw RenderError(RenderErrorCode::unsupported_effect,"Cannot resolve OpenFX source time");
     }
-    void feedback(Surface& now,const Scene& scene,Time time,const Effect& fx,const Clip* input) {
+    void feedback(Surface& now,const Scene& scene,Time time,const Effect& fx,const Clip* input,bool gpu_sample=false) {
         if(!input) throw std::runtime_error("Feedback requires a clip");
         check_parameters(fx,{"decay"});
         auto stages=evaluated(scene,input->effects,time);
@@ -627,12 +628,16 @@ public:
                 a={a.r*keep+b.r*(1-keep),a.g*keep+b.g*(1-keep),
                    a.b*keep+b.b*(1-keep),a.a*keep+b.a*(1-keep)};
             }
-            if(!key.empty() && (j==n || j%24==0) && files.enabled(bytes)) {
+            // A cold seek always reconstructs earlier samples on the CPU.
+            // GPU rounding in the current sample must never enter that history.
+            if(!canonical_state(gpu_sample,j==n)) continue;
+            bool latest=j==n || (gpu_sample && j==n-1);
+            if(save && latest) checkpoint=Checkpoint{scene.snapshot,key,j,state};
+            if(!key.empty() && (latest || j%24==0) && files.enabled(bytes)) {
                 check_current(scene);
                 if(files.write(key,j,state.pixels.data(),bytes)) ++diagnostic.checkpoint_writes;
             }
         }
-        if(save) checkpoint=Checkpoint{scene.snapshot,key,n,state};
         now=std::move(state);
     }
     void apply_effects(const Scene& scene,Time time,Surface& surface, const std::vector<Effect>& effects, [[maybe_unused]] bool adjustment=false,Working profile={},const Clip* input=nullptr) {
@@ -1046,7 +1051,10 @@ public:
         if(count>stages.size()) return false;
         stages.resize(count);
         auto pure=[&](const Effect& fx){return independent(scene,fx);};
-        if(!std::all_of(stages.begin(),stages.end(),pure)) return false;
+        const auto cut=parallel_prefix(stages,pure);
+        if(temporal && cut<count) return false;
+        stages.resize(cut);
+        count=cut;
         std::uint64_t pixels=std::uint64_t(scene.width)*scene.height;
         std::uint64_t cost=2*pixels*sizeof(Pixel);
         if(clip.kind==LayerKind::media) {
@@ -1056,10 +1064,19 @@ public:
             if((scene.baked || scene.float_baked) && scene.automation_key.empty()) return false;
             // Only submit independent subtrees. External services run in the
             // ordered consumer. Charge the deepest possible live folder stack.
-            for(const auto& t:scene.tracks) {
-                if(!std::all_of(t.effects.begin(),t.effects.end(),pure)) return false;
-                for(const auto& c:t.clips)
-                    if(!std::all_of(c.effects.begin(),c.effects.end(),pure)) return false;
+            std::vector<std::string> pending{clip.source_id};
+            std::unordered_set<std::string> visited;
+            while(!pending.empty()) {
+                auto owner=std::move(pending.back());
+                pending.pop_back();
+                if(!visited.insert(owner).second) continue;
+                for(const auto& t:scene.tracks) {
+                    if(!std::all_of(t.effects.begin(),t.effects.end(),pure)) return false;
+                    for(const auto& c:t.clips) if(c.owner==owner) {
+                        if(!std::all_of(c.effects.begin(),c.effects.end(),pure)) return false;
+                        if(c.kind==LayerKind::composition) pending.push_back(c.source_id);
+                    }
+                }
             }
             cost=(6+std::min<std::size_t>(48,scene.tracks.size()))*pixels*sizeof(Pixel);
         }
@@ -1076,7 +1093,7 @@ public:
                     }
                     int visits=0;
                     return compute_prefix(scene,clip,at,stages,depth,visits,cache);
-                });
+                },clip.kind!=LayerKind::composition);
             });
         if(accepted && temporal) ++diagnostic.feedback_jobs;
         return accepted;
@@ -1096,11 +1113,13 @@ public:
         auto bytes=std::size_t(width)*height*sizeof(Pixel);
         const auto key=key_for(scene,clip,at,count,actual);
         if(auto async=demand.consume(key)) return async;
+        auto stages=evaluated(scene,clip.effects,at);
+        if(!demand_edge(false,count<stages.size(),false)) throw std::runtime_error("Invalid upstream stage");
+        stages.resize(count);
+        const bool terminal=clip.kind!=LayerKind::composition &&
+            parallel_prefix(stages,[&](const auto& fx){return independent(scene,fx);})==count;
         return demand.pull(key,
             roi,actual,bytes,std::min<std::size_t>(options.buffer_limit/4,128ULL<<20),[&]{
-                auto stages=evaluated(scene,clip.effects,at);
-                if(!demand_edge(false,count<stages.size(),false)) throw std::runtime_error("Invalid upstream stage");
-                stages.resize(count);
                 if(local) {
                     auto decoded=decode_clip(scene,clip,at);
                     if(!decoded) return Surface(width,height);
@@ -1111,7 +1130,7 @@ public:
                 FrameCache cache;
                 int visits=0;
                 return compute_prefix(scene,clip,at,stages,0,visits,cache);
-            });
+            },terminal);
     }
     Surface compute_prefix(const Scene& scene,const Clip& clip,Time time,const std::vector<Effect>& stages,
                            int depth,int& visits,FrameCache& cache) {
@@ -1239,9 +1258,14 @@ public:
             const auto image = [&](const Clip& clip) {
                 check_current(scene);
                 auto stages=evaluated(scene,clip.effects,time);
-                const auto key=key_for(scene,clip,time,stages.size(),{0,0,scene.width,scene.height});
+                const auto cut=parallel_prefix(stages,[&](const auto& fx){return independent(scene,fx);});
+                const auto key=key_for(scene,clip,time,cut,{0,0,scene.width,scene.height});
                 auto async=cache.isolated?nullptr:demand.consume(key);
                 auto surface=async?*async:compute_prefix(scene,clip,time,stages,depth,visits,cache);
+                if(async && cut<stages.size()) {
+                    stages.erase(stages.begin(),stages.begin()+cut);
+                    apply_effects(scene,time,surface,stages,false,scene.profile(clip.owner),&clip);
+                }
                 opacity(surface,clip_opacity_at(clip,time));
                 return surface;
             };
@@ -1388,7 +1412,7 @@ public:
                     for (std::size_t i=0;i<temp.pixels.size();++i)
                         temp.pixels[i]={data[4*i],data[4*i+1],data[4*i+2],data[4*i+3]};
                     if(fx && fx->service=="reamier.feedback") {
-                        feedback(temp,scene,at,*fx,input);
+                        feedback(temp,scene,at,*fx,input,true);
                     } else if (fx) {
                         if (gpu_route(!scene.working.empty(),false,false,true,dst.depth>1)==incompatible_fx)
                             throw RenderError(RenderErrorCode::unsupported_effect,"OpenFX requires an explicit 8-bit composition");

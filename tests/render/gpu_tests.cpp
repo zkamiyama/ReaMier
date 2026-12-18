@@ -248,6 +248,16 @@ int main(int argc, char** argv) {
         value = scene(root); value.tracks[0].clips[0].source_id = "sequence";
         uniform(compare(cpu, *gpu, value, Time(1, 25), "exact frame selection"), {0, 255, 0, 255}, "sequence green");
         if(initial.gpu_frames){
+            auto history=value;
+            history.snapshot=std::make_shared<int>(1);
+            history.tracks[0].clips[0].effects={effect("reamier.feedback",{{"decay",.5}})};
+            const auto before=gpu->diagnostics().gpu_frames;
+            uniform(compare(cpu,*gpu,history,Time(2,25),"feedback direct"),{64,64,128,255},"feedback mix");
+            const auto resumed=compare(cpu,*gpu,history,Time(4,25),"feedback after checkpoint");
+            require(gpu->diagnostics().checkpoint_hits>0 && gpu->diagnostics().gpu_frames==before+2,
+                    "GPU replay must resume a canonical checkpoint");
+            history.snapshot=std::make_shared<int>(2);
+            require(compare(cpu,*gpu,history,Time(4,25),"feedback cold seek").rgba==resumed.rgba,"GPU cold seek differs from resume");
             Renderer pair(options);
             Frame next;
             auto first=pair.render_pair(value,Time(0),Time(1,25),next);

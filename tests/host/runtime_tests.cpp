@@ -125,6 +125,77 @@ int main() {
             live.publish(&project_identity,std::make_shared<PreparedProject>(*first));
             check(!lookup(2) && live.preview_size()==0 && latest->width==2,"stale result or invalid lease");
         }
+        auto with_comp=[&] {
+            auto state=std::make_shared<PreparedProject>(*first);
+            Clip c;
+            c.kind=LayerKind::composition;
+            c.id=c.take_id=c.participant_id="inst";
+            c.source_id="nested";
+            c.range={0,1};
+            VideoTrack tr;
+            tr.id="video";
+            tr.clips.push_back(c);
+            state->scene.tracks.push_back(tr);
+            return state;
+        };
+        {
+            // Playback has advanced while the first decode is in progress.
+            // Keep the nearby prior result without claiming an exact refresh.
+            auto state=with_comp();
+            std::promise<void> entered[2],resume[2];
+            int calls=0;
+            state->preview_bake=[&](const Clip&,Time,int& w,int& h) {
+                const int i=calls++;
+                if(i<2) {
+                    entered[i].set_value();
+                    resume[i].get_future().wait_for(std::chrono::seconds(6));
+                }
+                w=h=1;
+                return std::vector<std::uint8_t>{255,0,0,255};
+            };
+            RenderWorker live;
+            live.publish(&project_identity,state);
+            auto lookup=[&](int n){return live.preview_now(&project_identity,state,n/30.);};
+            lookup(0);
+            auto one=entered[0].get_future().wait_for(std::chrono::seconds(4));
+            lookup(1);
+            resume[0].set_value();
+            auto two=entered[1].get_future().wait_for(std::chrono::seconds(4));
+            auto last=lookup(2);
+            bool refresh=live.take_refresh();
+            resume[1].set_value();
+            check(one==std::future_status::ready && two==one,"missing playback requests");
+            check(last && last->rgba.at(0)==255 && !refresh,"continuous playback discarded every completed frame");
+        }
+        for(bool fail:{false,true}) {
+            auto state=with_comp();
+            std::promise<void> entered,resume;
+            std::atomic<int> calls{0};
+            state->export_bake=[&](const Clip&,Time,int& w,int& h) {
+                if(++calls==1) {
+                    entered.set_value();
+                    resume.get_future().wait_for(std::chrono::seconds(6));
+                }
+                if(fail) throw std::runtime_error("broken proxy");
+                w=h=1;
+                return std::vector<std::uint8_t>{255,0,0,255};
+            };
+            RenderWorker output;
+            auto request=[&] {
+                try { return output.render(state,.011,30,true).rgba.at(0)==255 && !fail; }
+                catch(const std::exception& e) { return fail && std::string(e.what()).find("broken proxy")!=std::string::npos; }
+            };
+            auto a=std::async(std::launch::async,request);
+            auto active=entered.get_future().wait_for(std::chrono::seconds(4));
+            auto b=std::async(std::launch::async,request);
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(!output.diagnostics().joined && std::chrono::steady_clock::now()<until)
+                std::this_thread::yield();
+            resume.set_value();
+            bool ok=a.get() && b.get();
+            check(active==std::future_status::ready && ok && calls==1,"export must share work, pixels and failures");
+            check(request() && calls==2,"completed export must not mask a retry");
+        }
         worker.publish(&project_identity, first);
         auto acquired = worker.snapshot(&project_identity);
         auto second = std::make_shared<PreparedProject>(*first);

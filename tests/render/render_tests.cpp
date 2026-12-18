@@ -136,6 +136,28 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
         multi.cancelled={};
         require(parallel.render(multi,0).rgba==expected,"new generation after cancellation");
     }
+    {
+        auto longRun=scene;
+        longRun.width=longRun.height=2;
+        auto c=clip("long","generated",0,720);
+        c.kind=LayerKind::solid; c.rgb=0xFF0000;
+        c.effects={effect("long-trail","reamier.feedback",{{"decay",.75}})};
+        longRun.tracks[0].clips={c};
+        RendererOptions cfg; cfg.workers=0;
+        solid(Renderer(cfg).render_frame(longRun,17000),{255,0,0,255},"terminal replay leaves do not exhaust graph fuel");
+    }
+    {
+        auto mixed=scene;
+        auto c=clip("mixed","red",0,1);
+        c.effects={effect("shift","reamier.transform",{{"translate_x",1}}),
+                   effect("gain","reamier.brightness",{{"gain",.5}})};
+        mixed.tracks[0].clips={c};
+        RendererOptions cfg; cfg.workers=0;
+        const auto reference=Renderer(cfg).render(mixed,0);
+        Renderer concurrent;
+        require(concurrent.render(mixed,0).rgba==reference.rgba && concurrent.diagnostics().scheduled>0,
+                "parallel prefix must stop immediately before the MLT filter");
+    }
     auto sequence = clip("sequence-clip", "sequence", 0, Time(6, 25));
     scene.tracks[0].clips = {sequence};
     solid(renderer.render_frame(scene, 0), {255, 0, 0, 255}, "first source frame");

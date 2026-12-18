@@ -68,7 +68,7 @@ public:
     }
     template<class Compute>
     Value pull(const DemandKey& key,Region wanted,Region actual,std::size_t bytes,
-               std::size_t limit,Compute compute) {
+               std::size_t limit,Compute compute,bool terminal=false) {
         if(!actual.contains(wanted)) throw std::invalid_argument("Invalid render region");
         const Thread self=std::this_thread::get_id();
         std::unique_lock<std::mutex> lock(mutex);
@@ -77,7 +77,7 @@ public:
         auto found=running.find(key);
         const bool present=found!=running.end();
         const int route=route_demand(false,present && cyclic(self,found->second.owner),present,
-                                     running.size()<64 && requests<16384);
+                                     demand_room(running.size()<64,terminal,requests<16384));
         if(!route) throw std::runtime_error("Cyclic or excessive render dependencies");
         if(route==1) {
             auto other=found->second.result;
@@ -89,7 +89,7 @@ public:
             waiting.erase(self);
             return other.get();
         }
-        ++requests;
+        if(!terminal) ++requests; // only expandable nodes spend recursion fuel
         std::promise<Value> owner;
         running.emplace(key,Flight{self,owner.get_future().share()});
         lock.unlock();

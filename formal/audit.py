@@ -12,7 +12,8 @@ export_safe closed_root reject_external nested_time parent_scope project_dags re
 reject_back_edge single_owner join_in_flight failed_unchanged stale_unchanged
 demand_before_prediction both_budgets release_restores borrowed_fence
 no_early_recycle increasing_signal strict_survives stale_stops replay_suffix
-ordered_parallel intact_proxy""".split())
+ordered_parallel intact_proxy no_stale_history playback_progress drop_old_queue identical_exports capture_not_shared
+terminal_progress bounded_fanout expanding_needs_fuel suffix_preserved canonical_replay prior_is_canonical""".split())
 if not required.issubset(names):
     sys.exit(f"Missing proofs: {required.difference(names)}")
 for file in pathlib.Path(".").glob("*.lean"):
