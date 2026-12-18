@@ -1,3 +1,6 @@
+#include "cache_codec.hpp"
+#include "comp_bake.hpp"
+#include <chrono>
 #include "preview_archive.hpp"
 // SPDX-License-Identifier: Unlicense
 #include "runtime.hpp"
@@ -10,6 +13,62 @@ using namespace reamier::host;
 void check(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
 int main() {
     try {
+        {
+            CompBake b;
+            b.folder=std::filesystem::temp_directory_path()/("rm-bake-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            check(std::filesystem::create_directory(b.folder),"test directory");
+            Clip c; c.composition_length=b.length=Time(1);
+            Frame f; f.width=3; f.height=1; f.rgba={128,0,0,128,0,0,0,0,0,255,0,255};
+            b.width=2; b.height=1; b.scale=2; b.master=true;
+            b.write(0,shrink_bake(f,2));
+            int w=0,h=0;
+            check(b.read(c,{},true,w,h)==std::vector<std::uint8_t>({255,0,0,64,0,255,0,255}),"odd edge and alpha");
+            check(b.read(c,{},false,w,h).empty(),"export must bypass half resolution");
+            b.scale=1; b.width=3;
+            check(b.read(c,{},true,w,h).empty(),"mismatched dimensions");
+            b.write(0,f);
+            check(b.read(c,{},false,w,h).size()==12,"full proxy for export");
+            check(b.read(c,Time(1,50),false,w,h).empty(),"subframe export uses live source");
+            check(b.read(c,Time(1,25),true,w,h).empty(),"missing frame");
+            std::filesystem::resize_file(b.path(0),3);
+            check(b.read(c,{},true,w,h).empty(),"damaged file");
+            f.width=b.width=128; f.height=b.height=128;
+            f.rgba.resize(128*128*4);
+            std::uint32_t noise=1;
+            for(auto& v:f.rgba){noise=noise*1664525u+1013904223u; v=std::uint8_t(noise>>24);}
+            b.write(0,f);
+            f.rgba[128]^=1;
+            b.write(1,f);
+            check(std::filesystem::file_size(b.path(1))<4096 && b.load(1)==f.rgba,"lossless temporal dictionary");
+            b.write(12,f);
+            std::filesystem::resize_file(b.path(0),3);
+            check(b.load(1).empty() && b.load(12)==f.rgba,"damaged reference stops at keyframe");
+#ifdef REAMIER_PROXY_EXR
+            b.width=2; b.height=1;
+            for(int d:{3,4}) {
+                b.depth=d; b.space=4;
+                std::vector<float> hdr{-2.f,2.f,d==3?0.75f:1.00000036f,.5f,4.f,0.f,1.f,1.f};
+                b.write_float(0,hdr,2,1);
+                check(b.load_float(0)==hdr,"HDR values must survive an EXR round trip");
+                auto reader=float_reader({{"child",b}},false);
+                c.source_id="child";
+                check(reader(c,{},w,h)==hdr && w==2 && h==1,"master EXR read");
+                check(reader(c,Time(1,50),w,h).empty(),"EXR master rejects off-grid time");
+                std::fstream io(b.exr_path(0),std::ios::in|std::ios::out|std::ios::binary);
+                io.seekg(-1,std::ios::end);
+                char tail=0; io.get(tail);
+                io.seekp(-1,std::ios::end); io.put(char(tail^1)); io.close();
+                check(b.load_float(0).empty(),"payload corruption must be a cache miss");
+                b.write_float(0,hdr,2,1);
+                b.space=2;
+                check(b.load_float(0).empty(),"wrong primaries");
+                b.space=4;
+                std::filesystem::resize_file(b.exr_path(0),3);
+                check(b.load_float(0).empty(),"truncated EXR");
+            }
+#endif
+            std::filesystem::remove_all(b.folder);
+        }
         SampledParameter envelope{"opacity", "value", -1,
             std::make_shared<const std::vector<double>>(std::initializer_list<double>{0., .5, 1.})};
         check(envelope.sample(-.5) == .25 && envelope.sample(.25) == .625 &&
@@ -17,11 +76,16 @@ int main() {
         RenderWorker worker;
         {
             PreviewArchive cache;
+            Bytes bits(65536*2); for(std::size_t i=0;i<bits.size();++i) bits[i]=static_cast<std::uint8_t>((i/2)>>(8*(i%2)));
+            auto packed=pack_cache(bits,nullptr,8); Bytes unpacked(bits.size());
+            check(unpack_cache(unpacked,packed.data(),packed.size(),nullptr,8) && bits==unpacked,"FP16 shuffle roundtrip");
             Frame solid{64,64,std::vector<std::uint8_t>(16384,42)};
             cache.reset(1,512,0,true);
             cache.store(1.0,solid);
             check(cache.used()>0 && cache.used()<512,"LZ4 did not compress constant image");
             check(cache.load(1,1.0)->rgba==solid.rgba && !cache.load(2,1.0),"archive revision mismatch");
+            cache.reset(1,0,48,true); cache.store(7,solid);
+            auto disk=cache.load(1,7); check(disk && disk->rgba==solid.rgba,"Zstd disk cache");
             cache.reset(2,0,32768,false);
             cache.store(1,solid); cache.store(2,solid); cache.store(3,solid);
             check(!cache.load(2,1) && cache.load(2,3)->rgba==solid.rgba,"disk ring eviction failed");
@@ -54,11 +118,83 @@ int main() {
             while(!live.take_refresh() && std::chrono::steady_clock::now()<until) std::this_thread::yield();
             auto latest=lookup(2);
             check(latest && latest->width==2 && calls==2,"scrub request not coalesced");
+            check(live.diagnostics().cancelled_jobs>=1,"obsolete preview must stop before rendering");
             check(live.preview_size()<=256,"RAM cache overflow");
             check(live.diagnostics().preview_hits==1 && live.diagnostics().preview_drops==1,"preview coalescing metrics");
             check(live.render(first,0,30,true).width==8,"preview scale reached export");
             live.publish(&project_identity,std::make_shared<PreparedProject>(*first));
             check(!lookup(2) && live.preview_size()==0 && latest->width==2,"stale result or invalid lease");
+        }
+        auto with_comp=[&] {
+            auto state=std::make_shared<PreparedProject>(*first);
+            Clip c;
+            c.kind=LayerKind::composition;
+            c.id=c.take_id=c.participant_id="inst";
+            c.source_id="nested";
+            c.range={0,1};
+            VideoTrack tr;
+            tr.id="video";
+            tr.clips.push_back(c);
+            state->scene.tracks.push_back(tr);
+            return state;
+        };
+        {
+            // Playback has advanced while the first decode is in progress.
+            // Keep the nearby prior result without claiming an exact refresh.
+            auto state=with_comp();
+            std::promise<void> entered[2],resume[2];
+            int calls=0;
+            state->preview_bake=[&](const Clip&,Time,int& w,int& h) {
+                const int i=calls++;
+                if(i<2) {
+                    entered[i].set_value();
+                    resume[i].get_future().wait_for(std::chrono::seconds(6));
+                }
+                w=h=1;
+                return std::vector<std::uint8_t>{255,0,0,255};
+            };
+            RenderWorker live;
+            live.publish(&project_identity,state);
+            auto lookup=[&](int n){return live.preview_now(&project_identity,state,n/30.);};
+            lookup(0);
+            auto one=entered[0].get_future().wait_for(std::chrono::seconds(4));
+            lookup(1);
+            resume[0].set_value();
+            auto two=entered[1].get_future().wait_for(std::chrono::seconds(4));
+            auto last=lookup(2);
+            bool refresh=live.take_refresh();
+            resume[1].set_value();
+            check(one==std::future_status::ready && two==one,"missing playback requests");
+            check(last && last->rgba.at(0)==255 && !refresh,"continuous playback discarded every completed frame");
+        }
+        for(bool fail:{false,true}) {
+            auto state=with_comp();
+            std::promise<void> entered,resume;
+            std::atomic<int> calls{0};
+            state->export_bake=[&](const Clip&,Time,int& w,int& h) {
+                if(++calls==1) {
+                    entered.set_value();
+                    resume.get_future().wait_for(std::chrono::seconds(6));
+                }
+                if(fail) throw std::runtime_error("broken proxy");
+                w=h=1;
+                return std::vector<std::uint8_t>{255,0,0,255};
+            };
+            RenderWorker output;
+            auto request=[&] {
+                try { return output.render(state,.011,30,true).rgba.at(0)==255 && !fail; }
+                catch(const std::exception& e) { return fail && std::string(e.what()).find("broken proxy")!=std::string::npos; }
+            };
+            auto a=std::async(std::launch::async,request);
+            auto active=entered.get_future().wait_for(std::chrono::seconds(4));
+            auto b=std::async(std::launch::async,request);
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(!output.diagnostics().joined && std::chrono::steady_clock::now()<until)
+                std::this_thread::yield();
+            resume.set_value();
+            bool ok=a.get() && b.get();
+            check(active==std::future_status::ready && ok && calls==1,"export must share work, pixels and failures");
+            check(request() && calls==2,"completed export must not mask a retry");
         }
         worker.publish(&project_identity, first);
         auto acquired = worker.snapshot(&project_identity);

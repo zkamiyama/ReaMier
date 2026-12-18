@@ -2,6 +2,9 @@
 #define REAPERAPI_IMPLEMENT
 #include "host_api.hpp"
 #include "runtime.hpp"
+#include "comp_bake.hpp"
+#include "../render/checkpoints.hpp"
+#include <chrono>
 #include "composition_graph.hpp"
 #include "video_source.hpp"
 #include "media_preparation.hpp"
@@ -628,6 +631,10 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
 
 #include "composition_index.inc"
 
+auto bake_directory() {
+    return std::filesystem::u8path(GetResourcePath())/"ReaMier"/"CompositionProxies";
+}
+
 void capture_project(ReaProject* project, bool allow_conversion = true, bool refresh_media = false) {
     auto prepared = std::make_shared<PreparedProject>();
     prepared->revision = ++revision;
@@ -898,6 +905,14 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                         filter.service=plugin;
                         clip.effects.push_back(std::move(filter));
                     }
+                    auto decay=take_text(take,"P_EXT:ReaMier.feedback");
+                    if(!decay.empty() && clip.kind!=LayerKind::adjustment && clip.kind!=LayerKind::controller){
+                        Effect fx;
+                        fx.id=clip.take_id+"|feedback";
+                        fx.service="reamier.feedback";
+                        fx.parameters["decay"]=read_json(decay).get<double>();
+                        clip.effects.push_back(std::move(fx));
+                    }
                     if (clip.kind == LayerKind::adjustment) {
                         const auto data = read_json(take_text(take,layer_key));
                         const auto mask = data.value("mask_fx",std::string{});
@@ -954,6 +969,42 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                 clip.enabled = false;
             }
         }
+        BakeMap bakes;
+        for(const auto& tr:scene_data.tracks) for(const auto& c:tr.clips) {
+            if(c.kind!=LayerKind::composition || bakes.count(c.source_id)) continue;
+            auto value=setting_text("bake."+c.source_id);
+            if(value.empty()) continue;
+            try {
+                auto cfg=read_json(value);
+                auto token=cfg.at("folder").get<std::string>();
+                int scale=cfg.at("scale").get<int>();
+                auto work=scene_data.profile(c.source_id);
+                if(token.empty() || token.find_first_not_of("0123456789")!=std::string::npos ||
+                   (scale!=1 && scale!=2 && scale!=4) || cfg.value("space",1)!=work.space || cfg.value("depth",1)!=work.depth ||
+                   cfg.at("width")!=scene_data.width || cfg.at("height")!=scene_data.height) continue;
+                CompBake b;
+                b.folder=bake_directory()/token;
+                b.scale=scale; b.width=(scene_data.width+scale-1)/scale; b.height=(scene_data.height+scale-1)/scale;
+                b.fps=scene_data.frame_rate; b.start=c.composition_start; b.length=c.composition_length;
+                b.master=cfg.at("master").get<bool>(); b.depth=work.depth; b.space=work.space;
+                b.enabled=cfg.at("enabled").get<bool>();
+                bakes.emplace(c.source_id,b);
+            } catch(const std::exception&) { /* Optional proxy, keep source available. */ }
+        }
+        // Include automation samples, not project revision counters that reset on reopen.
+        detail::HistoryKey curves;
+        for(const auto& curve:prepared->automation) {
+            curves.fields(curve.effect_id,curve.parameter_id,curve.first_frame,bool(curve.values));
+            if(curve.values) {
+                curves.add(curve.values->size());
+                curves.bytes(curve.values->data(),curve.values->size()*sizeof(double));
+            }
+        }
+        scene_data.automation_key=curves.str();
+        prepared->preview_float=float_reader(bakes,true);
+        prepared->export_float=float_reader(bakes,false);
+        prepared->preview_bake=bake_reader(bakes,true);
+        prepared->export_bake=bake_reader(bakes,false);
         prepared->isolate_unavailable_media();
         if (!prepared->export_error.empty()) worker->error(project, prepared->export_error);
     } catch (const std::exception& error) {
@@ -1476,6 +1527,7 @@ RendererOptions initial_renderer_options() {
     const char* configured = std::getenv("REAMIER_RENDERER");
     if (!configured || !*configured) configured = GetExtState("ReaMier", "renderer");
     RendererOptions options;
+    options.checkpoint_directory=(std::filesystem::u8path(GetResourcePath())/"ReaMier"/"Feedback").u8string();
     options.backend = parse_backend(configured).value_or(RenderBackend::automatic);
     if(configured && std::strcmp(configured,"software")==0) {
         options.backend=RenderBackend::gpu;
@@ -1514,6 +1566,10 @@ const char* get_render_diagnostics() {
                   {"hot_bytes",diagnostic.hot_bytes},{"preview_divisor",configured.preview_divisor},
                   {"preview_budget",configured.preview_bytes},{"disk_budget",configured.disk_bytes},
                   {"gpu_budget",configured.buffer_limit},{"compress_preview",configured.compress_preview},
+                  {"parallel_jobs",diagnostic.scheduled},{"joined_requests",diagnostic.joined},
+                  {"parallel_peak_bytes",diagnostic.parallel_peak},{"cancelled_jobs",diagnostic.cancelled_jobs},
+                  {"gpu_decode_jobs",diagnostic.gpu_decode_jobs},{"gpu_timeline",diagnostic.gpu_timeline},{"feedback_jobs",diagnostic.feedback_jobs},
+                  {"checkpoint_hits",diagnostic.checkpoint_hits},{"checkpoint_writes",diagnostic.checkpoint_writes},
                   {"ahead_hits",diagnostic.ahead_hits},{"sample_hits",diagnostic.sample_hits},{"gpu_node_hits",diagnostic.gpu_node_hits},{"gpu_uploads",diagnostic.gpu_uploads},{"gpu_peak_bytes",diagnostic.gpu_peak_bytes},
                   {"gpu_spills",diagnostic.gpu_spills},{"gpu_retries",diagnostic.gpu_retries},
                   {"gpu_views",diagnostic.gpu_views},{"gpu_tiles",diagnostic.gpu_tiles},{"gpu_submissions",diagnostic.gpu_submissions},
@@ -1589,9 +1645,77 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 
-enum class Command { root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+void bake_selected(ReaProject* project,bool toggle) {
+    if(project_root(project)!=project) throw std::runtime_error("Select a composition in Root");
+    auto items=video_selection(project);
+    if(items.size()!=1) throw std::runtime_error("Select one composition");
+    Clip c;
+    read_layer(c,read_json(take_text(GetActiveTake(items.front()),layer_key)));
+    if(c.kind!=LayerKind::composition || c.composition_length<=Time{})
+        throw std::runtime_error("Select a composition with a positive duration");
+    auto key="bake."+c.source_id;
+    if(toggle) {
+        char saved[4096]{};
+        if(GetProjExtState(project,"ReaMier",key.c_str(),saved,sizeof(saved))<=0)
+            throw std::runtime_error("Pre-render the composition first");
+        auto cfg=read_json(saved);
+        cfg["enabled"]=!cfg.at("enabled").get<bool>();
+        SetProjExtState(project,"ReaMier",key.c_str(),cfg.dump().c_str());
+    } else {
+        if(GetPlayStateEx(project)&1) throw std::runtime_error("Stop playback before pre-rendering");
+        char choice[32]="2";
+        if(!GetUserInputs("Freeze shared composition (working precision)",1,
+            "Preview 1/2/4 divisor or M for full + export",choice,sizeof(choice))) return;
+        std::string mode(choice);
+        bool master=mode=="M" || mode=="m";
+        int scale=master || mode=="1" ? 1 : mode=="2" ? 2 : mode=="4" ? 4 : 0;
+        if(!scale) throw std::runtime_error("Choose 1, 2, 4 or M");
+        capture_project(project);
+        auto original=worker->snapshot(project);
+        if(!original || !original->ready()) throw std::runtime_error("Prepare media first");
+        auto work=original->scene.profile(c.source_id);
+
+        auto isolated=std::make_shared<PreparedProject>(*original);
+        isolated->preview_float={}; isolated->export_float={};
+        isolated->preview_bake={}; isolated->export_bake={};
+        isolated->scene.bake_owner=c.source_id;
+        isolated->scene.placebo_finish=false;
+        CompBake b;
+        b.depth=work.depth; b.space=work.space;
+        auto pixels=std::make_shared<std::vector<float>>();
+        if(b.high()) isolated->scene.capture=[pixels](std::vector<float> p){*pixels=std::move(p);};
+        b.start=c.composition_start; b.length=c.composition_length; b.fps=isolated->scene.frame_rate;
+        auto token=std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+        b.folder=bake_directory()/token;
+        if(!std::filesystem::create_directories(b.folder)) throw std::runtime_error("Proxy directory already exists");
+        try {
+            for(std::int64_t i=0;frame_time(i,b.fps)<b.length;++i) {
+                auto f=worker->render(isolated,(b.start+frame_time(i,b.fps)).to_double(),b.fps.to_double(),true);
+                b.width=(f.width+scale-1)/scale; b.height=(f.height+scale-1)/scale;
+                b.scale=scale;
+                if(b.high()) b.write_float(i,*pixels,f.width,f.height);
+                else if(scale==1) b.write(i,f); else b.write(i,shrink_bake(f,scale));
+            }
+            Json cfg={{"depth",work.depth},{"space",work.space},{"folder",token},{"scale",scale},{"master",master},{"enabled",true},
+                      {"width",isolated->scene.width},{"height",isolated->scene.height}};
+            if(!SetProjExtState(project,"ReaMier",key.c_str(),cfg.dump().c_str()))
+                throw std::runtime_error("Cannot save proxy reference");
+        } catch(...) {
+            std::error_code ec;
+            std::filesystem::remove_all(b.folder,ec);
+            throw;
+        }
+    }
+    MarkProjectDirty(project);
+    for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
+}
+
+enum class Command { feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
+    {"REAMIER_FEEDBACK","ReaMier: Set feedback decay on selected Video items",Command::feedback},
+    {"REAMIER_BAKE_COMP","ReaMier: Pre-render selected composition proxy (freeze until rebuilt)",Command::bake},
+    {"REAMIER_TOGGLE_BAKE","ReaMier: Toggle selected composition proxy",Command::toggle_bake},
     {"REAMIER_PROJECT_PROFILE","ReaMier: Set Root working precision and color space",Command::root_profile},
     {"REAMIER_COMP_PROFILE","ReaMier: Set selected composition working precision and color space",Command::comp_profile},
     {"REAMIER_INSTANCE_COLOR","ReaMier: Set selected instance color transform",Command::boundary_mode},
@@ -1682,7 +1806,17 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (undo) { Undo_BeginBlock2(project); PreventUIRefresh(1); }
     try {
         const auto op = action->command;
-        if (op == Command::openfx) {
+        if(op==Command::feedback) {
+            auto items=video_selection(project);
+            if(items.empty()) throw std::runtime_error("Select a Video item");
+            char value[64]="0.5";
+            if(GetUserInputs("Feedback",1,"Decay 0 to 1 (0 removes)",value,sizeof(value))){
+                auto d=read_json(value).get<double>();
+                if(!std::isfinite(d) || d<0 || d>1) throw std::runtime_error("Decay must be 0 to 1");
+                for(auto* item:items) set_take_text(GetActiveTake(item),"P_EXT:ReaMier.feedback",d?value:"");
+            }
+        } else if(op==Command::bake || op==Command::toggle_bake) bake_selected(project,op==Command::toggle_bake);
+        else if (op == Command::openfx) {
             const auto items=video_selection(project);
             if (items.empty()) throw std::runtime_error("Select a Video item first");
             const char* key="P_EXT:ReaMier.openfx";

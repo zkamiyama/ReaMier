@@ -104,6 +104,16 @@ int main(int argc, char** argv) {
         uniform(compare(cpu, *gpu, value, Time(0), "opaque source"), {255, 0, 0, 255}, "red");
         const auto initial = gpu->diagnostics();
         if (initial.gpu_frames) {
+            if(device=="software") {
+                detail::GpuCompositor owned(true,true);
+                auto work=scene(root);
+                auto& c=work.tracks.front().clips.front();
+                c.kind=LayerKind::solid; c.rgb=0xff0000;
+                for(int i=0;i<215;++i)
+                    c.effects.push_back(effect("reamier.brightness",{{"gain",1}}));
+                uniform(owned.render(work,0,{}),{255,0,0,255},"timeline bank reuse");
+                require(owned.info().timeline && owned.info().submissions>=3,"standalone timeline execution");
+            }
             detail::GpuCompositor mixed(device=="software");
             if(std::getenv("REAMIER_REQUIRE_MLT_VULKAN")) require(mixed.info().shared,"Missing shared MLT Vulkan device");
             auto input=scene(root);
@@ -112,7 +122,7 @@ int main(int argc, char** argv) {
             layer.rgb=0xff0000;
             layer.effects={effect("openfx.fixture",{}),effect("reamier.opacity",{{"value",.5}})};
             int bridges=0;
-            auto result=mixed.render(input,0,{},[&](std::vector<float>& pixels,Time,const Effect* fx,int,Working){
+            auto result=mixed.render(input,0,{},[&](std::vector<float>& pixels,Time,const Effect* fx,int,Working,const Clip*){
                 require(fx && fx->service=="openfx.fixture" && pixels.at(0)==1.f,"incorrect bridge input");
                 for (std::size_t i=0;i<pixels.size();i+=4) std::swap(pixels[i],pixels[i+1]);
                 ++bridges;
@@ -175,6 +185,27 @@ int main(int argc, char** argv) {
             nested.tracks.front().clips.front().owner = "sub";
             auto actual = compare(cpu,*gpu,nested,0,"nested mask and folder");
             require(actual.rgba[2] == 255 && actual.rgba[62] == 128,"mask regions");
+            {
+                auto baked=nested;
+                baked.baked=[](const Clip&,Time,int& w,int& h) {
+                    w=h=1;
+                    return std::vector<std::uint8_t>{0,255,0,255};
+                };
+                uniform(compare(cpu,*gpu,baked,0,"composition proxy"),{0,255,0,255},"green proxy");
+            }
+            {
+                auto baked=nested;
+                baked.working[""]={4,2};
+                baked.working["sub"]={3,2};
+                baked.float_baked=[](const Clip&,Time,int& w,int& h) {
+                    w=h=1;
+                    return std::vector<float>{2.f,0.f,0.f,.5f};
+                };
+                auto& instance=baked.tracks.front().clips.back();
+                instance.effects={effect("reamier.brightness",{{"gain",.125}})};
+                instance.effects.front().id="proxy-gain";
+                compare(cpu,*gpu,baked,0,"HALF proxy into FLOAT working space");
+            }
             for (int depth=1;depth<=4;++depth) {
                 auto managed=nested;
                 managed.working[""]={1,1};
@@ -217,12 +248,26 @@ int main(int argc, char** argv) {
         value = scene(root); value.tracks[0].clips[0].source_id = "sequence";
         uniform(compare(cpu, *gpu, value, Time(1, 25), "exact frame selection"), {0, 255, 0, 255}, "sequence green");
         if(initial.gpu_frames){
+            auto history=value;
+            history.snapshot=std::make_shared<int>(1);
+            history.tracks[0].clips[0].effects={effect("reamier.feedback",{{"decay",.5}})};
+            const auto before=gpu->diagnostics().gpu_frames;
+            uniform(compare(cpu,*gpu,history,Time(2,25),"feedback direct"),{64,64,128,255},"feedback mix");
+            const auto resumed=compare(cpu,*gpu,history,Time(4,25),"feedback after checkpoint");
+            require(gpu->diagnostics().checkpoint_hits>0 && gpu->diagnostics().gpu_frames==before+2,
+                    "GPU replay must resume a canonical checkpoint");
+            history.snapshot=std::make_shared<int>(2);
+            require(compare(cpu,*gpu,history,Time(4,25),"feedback cold seek").rgba==resumed.rgba,"GPU cold seek differs from resume");
             Renderer pair(options);
             Frame next;
             auto first=pair.render_pair(value,Time(0),Time(1,25),next);
             require(first.rgba==cpu.render(value,0).rgba,"paired first frame changed");
             uniform(next,{0,255,0,255},"paired frame order");
             require(next.width==16 && pair.diagnostics().gpu_submissions>=2,"paired execution missing");
+            auto pressure=value;
+            pressure.available_bytes=0;
+            auto exact=pair.render_pair(pressure,Time(0),Time(1,25),next);
+            require(exact.rgba==first.rgba && next.rgba.empty(),"RAM pressure must suppress speculative GPU frame");
             auto bad=value;
             auto later=clip("absent","absent");
             later.range={Time(1,25),Time(2,25)};
@@ -383,11 +428,27 @@ int main(int argc, char** argv) {
             require(tiled.diagnostics().gpu_tiles==4 && tiled.diagnostics().software_vulkan,"software tile path not used");
             require(tiled.diagnostics().sample_hits==3,"repeat source samples decoded separately");
             require(tiled.diagnostics().gpu_uploads==1,"tile repeated the same host upload");
+            auto capture=patterned;
+            capture.working[""]={4,2};
+            auto& hdrSource=capture.tracks.front().clips.front();
+            hdrSource.kind=LayerKind::solid;
+            hdrSource.rgb=0xff0000;
+            hdrSource.effects={effect("reamier.brightness",{{"gain",4}})};
+            int delivered=0;
+            capture.capture=[&](std::vector<float> p){
+                require(p.size()==1024 && p.front()==4.f && p.at(1020)==4.f,"strip capture clipped HDR");
+                ++delivered;
+            };
+            auto before=tiled.diagnostics().gpu_frames;
+            require(tiled.render(capture,0).rgba.empty() && delivered==1 &&
+                    tiled.diagnostics().gpu_frames==before+1,"working capture must run on Vulkan");
             auto layers=patterned; VideoTrack over; over.id="top"; over.clips.push_back(clip("half-red","overlay"));
             layers.tracks.push_back(over);
+            const auto jobs=tiled.diagnostics().gpu_decode_jobs;
             auto expected=cpu.render(layers,0); auto actual=tiled.render(layers,0);
             for(std::size_t i=0;i<expected.rgba.size();++i)
                 require(std::abs(int(expected.rgba[i])-int(actual.rgba.at(i)))<=1,"two-source seam");
+            require(tiled.diagnostics().gpu_decode_jobs>=jobs+2,"independent decoders must feed GPU worker");
             require(tiled.diagnostics().gpu_tiles==4 && tiled.diagnostics().gpu_uploads<=2,"alternating sources uploaded per strip");
             for(std::size_t i=0;i<ref.rgba.size();i++) require(std::abs(int(ref.rgba[i])-int(stripes.rgba.at(i)))<=1,"tile seam");
             patterned.tracks.front().clips.front().effects={effect("reamier.transform",{{"translate_y",3}})};

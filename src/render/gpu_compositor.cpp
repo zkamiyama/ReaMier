@@ -4,6 +4,7 @@
 #include "vulkan_compute.hpp"
 #include "render_parameters.hpp"
 #include "mlt_scene.hpp"
+#include "jobs.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -25,6 +26,30 @@ static_assert(5 * 16 * RendererLimits::max_canvas_pixels + 4 * RendererLimits::m
               "Explicit Vulkan textures must fit the one-GiB allocation budget");
 class Engine {
     GraphPool graphs;
+    using ReadKey=std::pair<std::string,Time>;
+    std::unique_ptr<Jobs<ReadKey,std::shared_ptr<const DecodedFrame>>> reads;
+    GpuWork work{};
+    GpuInfo* stats=nullptr;
+    static void check_current(const Scene& scene) {
+        if(scene.cancelled && scene.cancelled())
+            throw RenderError(RenderErrorCode::cancelled,"GPU request superseded");
+    }
+    void prepare_sources(const Scene& scene,const DecodeClip& decode,const MltTrack& node,Time at) {
+        if(!work.workers || !work.budget || !decode || vk.pressured()) return;
+        for(const auto& layer:node.layers) for(const auto* clip:{layer.outgoing,layer.incoming}) {
+            if(!clip || clip->kind!=LayerKind::media) continue;
+            const auto& asset=find_media(scene,clip->source_id);
+            if(!asset.exr_path.empty() || asset.width<=0 || asset.height<=0) continue;
+            const std::uint64_t bytes=4ULL*asset.width*asset.height;
+            if(!permits_work(work.budget,0,bytes,bytes,vk.limit,vk.used())) continue;
+            if(!reads) {
+                try { reads=std::make_unique<Jobs<ReadKey,std::shared_ptr<const DecodedFrame>>>(work.workers,work.budget); }
+                catch(const std::system_error&) { work.workers=0; return; }
+            }
+            reads->schedule({clip->id,at},bytes,job_priority(scene.speculative,scene.preview_history),
+                [clip,at,&scene,&decode]{ check_current(scene); return decode(*clip,at); });
+        }
+    }
 public:
 
     Compute vk;
@@ -50,6 +75,7 @@ public:
     int row=0,fullHeight=0,rowLimit=0;
     void initialize(GpuInfo& info,bool software,bool force,int rows,std::uint64_t limit){
         rowLimit=rows; vk.limit=std::min<std::uint64_t>(limit,RendererLimits::max_working_buffer_bytes);
+        stats=&info;
         vk.initialize(info,software,force);
     }
     void prepare_canvas(int w,int h){
@@ -136,7 +162,7 @@ public:
 
     const Bridge* bridge=nullptr;
     const Scene* active=nullptr;
-    void bridge_pass(unsigned target,Time at,const Effect* fx,int src,Working dst) {
+    void bridge_pass(unsigned target,Time at,const Effect* fx,int src,Working dst,const Clip* input=nullptr) {
         if (!bridge || !*bridge) throw GpuError("No CPU bridge");
         if (!can_reserve(vk.used(),48ULL*width*height,RendererLimits::max_working_buffer_bytes))
             throw GpuError("CPU bridge exceeds working memory");
@@ -150,7 +176,7 @@ public:
             vk.dropInputs();
             uploaded={}; victim=0;
         }
-        (*bridge)(pixels,at,fx,src,dst);
+        (*bridge)(pixels,at,fx,src,dst,input);
         if(pixels.size()!=std::size_t(width)*height*4) throw GpuError("Invalid bridge output");
         std::memcpy(vk.data(200),pixels.data(),pixels.size()*sizeof(float));
         pass(1,200,0,target,1,dst.depth);
@@ -171,11 +197,11 @@ public:
         pass(8,target,0,scratch);
         std::swap(target,scratch);
     }
-    void effects(Time at,Working profile,unsigned& texture, unsigned& scratch, const std::vector<Effect>& values) {
+    void effects(Time at,Working profile,unsigned& texture, unsigned& scratch, const std::vector<Effect>& values,const Clip* input=nullptr) {
         for (const auto& effect : values) {
             if (!effect.enabled) continue;
-            if (effect.service.rfind("openfx.",0)==0) {
-                bridge_pass(texture,at,&effect,profile.space,profile);
+            if (effect.service=="reamier.feedback" || effect.service.rfind("openfx.",0)==0) {
+                bridge_pass(texture,at,&effect,profile.space,profile,input);
             } else if (effect.service == "reamier.opacity") {
                 check_parameters(effect, {"value"});
                 apply_opacity(texture, scratch, parameter(effect, "value", 1, 0, 1));
@@ -263,6 +289,7 @@ public:
         depth=p.managed?work.depth:4;
         clear(output);
         pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
+            prepare_sources(scene,decode,node,time);
             const auto& item=*node.track;
             node.begin=[&,children] {
                 if (children) group(scene,time,decode,owner,item.id,base+1,visits);
@@ -278,7 +305,11 @@ public:
                 auto& target = slot(base+offset);
                 int input_space=1;
                 if (c.kind == LayerKind::media) {
-                    auto frame = decode(c,time);
+                    check_current(scene);
+                    ReadKey key{c.id,time};
+                    auto ready=reads?reads->find(key):std::shared_future<std::shared_ptr<const DecodedFrame>>{};
+                    auto frame=ready.valid()?ready.get():decode(c,time);
+                    if(ready.valid()) reads->release(key);
                     if (!frame) { clear(target); return; }
                     if(!frame->linear_premultiplied.empty()) input_space=work.space==4?4:2;
                     fit(*frame,c.fit,target);
@@ -286,14 +317,18 @@ public:
                     clear(target,float(c.rgb>>16 & 255)/255,float(c.rgb>>8 & 255)/255,float(c.rgb & 255)/255,1);
                 } else {
                     const auto local = video_source_time(scene,c,time);
-                    child(scene,c,c.composition_start+local,decode,base+offset,visits);
+                    DecodedFrame cached;
+                    if(scene.float_baked) cached.linear_premultiplied=scene.float_baked(c,local,cached.width,cached.height);
+                    if(cached.linear_premultiplied.empty() && scene.baked) cached.rgba=scene.baked(c,local,cached.width,cached.height);
+                    if(!cached.rgba.empty() || !cached.linear_premultiplied.empty()) fit(cached,FitMode::stretch,target);
+                    else child(scene,c,c.composition_start+local,decode,base+offset,visits);
                 }
                 if (!scene.working.empty()) {
                     const bool child=c.kind==LayerKind::composition;
                     convert(target,scratch,child ? scene.profile(c.source_id).space : input_space,work,
                             child ? c.boundary : automatic_view);
                 }
-                effects(time,work,target,scratch,evaluated(scene,c.effects,time));
+                effects(time,work,target,scratch,evaluated(scene,c.effects,time),&c);
                 apply_opacity(target,scratch,clip_opacity_at(c,time));
                 effects(time,work,target,scratch,inherited(scene,c,time));
             };
@@ -339,7 +374,19 @@ public:
         if (folder.empty() && !scene.working.empty()) convert(output,scratch,work.space,work);
     }
 
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next) {
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next,GpuWork dispatch) {
+        work=dispatch;
+        if(reads) reads->reset(work.budget);
+        struct Finish {
+            Engine& self;
+            ~Finish() {
+                if(self.reads) {
+                    self.reads->reset(0);
+                    self.stats->decode_jobs=self.reads->scheduled;
+                }
+                self.work={};
+            }
+        } finish{*this};
         vk.beginFrame();
         if(vk.pressured()) width=0;
         active=&scene;
@@ -374,9 +421,14 @@ public:
             throw RenderError(RenderErrorCode::invalid_scene,"Large output requires strip-compatible effects");
         int step=stripe_rows(fullHeight,limit,local);
         Frame result;
-        if(!sink) result={scene.width,fullHeight,std::vector<std::uint8_t>(std::size_t(scene.width)*fullHeight*4)};
+        if(work.capture) {
+            work.capture->resize(std::size_t(scene.width)*fullHeight*4);
+            result.width=scene.width;
+            result.height=fullHeight;
+        } else if(!sink) result={scene.width,fullHeight,std::vector<std::uint8_t>(std::size_t(scene.width)*fullHeight*4)};
         halo=0;
         for(outputRow=0;outputRow<fullHeight;){
+            check_current(scene);
             outputRows=std::min(step,fullHeight-outputRow);
             needed=0;
             row=roi_start(outputRow,halo);
@@ -385,7 +437,8 @@ public:
                 nodes.clear();
                 prepare_canvas(scene.width,rows);
                 const auto cost=std::uint64_t(width)*height*4;
-                if(pair_frames(next!=nullptr,local && memo,rows==fullHeight,
+                if(pair_frames(next && !work.capture,local && memo,rows==fullHeight,
+                               permits_work(scene.available_bytes,0,cost,2*cost,vk.limit,vk.used()) &&
                                cost<=vk.limit/32 && !vk.pressured())){
                     // Submit A and immediately prepare B. A and B share one
                     // ordered queue and have separate host-visible outputs.
@@ -430,9 +483,19 @@ public:
         p.managed=!scene.working.empty();
         int visits = 0;
         graphs.begin_frame(scene);
-        group(scene,time,decode,"","",0,visits);
+        group(scene,time,decode,scene.bake_owner,"",0,visits);
         unsigned output = textures[0], scratch = textures[4];
-        if (!scene.working.empty()) convert(output,scratch,scene.profile("").space,{1,1});
+        if(work.capture) {
+            pass(1,output,0,200,1,4);
+            vk.flush();
+            if(needed<=halo) {
+                auto pixels=static_cast<const float*>(vk.data(200));
+                std::memcpy(work.capture->data()+std::size_t(outputRow)*width*4,
+                            pixels+std::size_t(outputRow-row)*width*4,std::size_t(width)*outputRows*16);
+            }
+            return;
+        }
+        if (!scene.working.empty()) convert(output,scratch,scene.profile(scene.bake_owner).space,{1,1});
         if(scene.placebo_finish){
             Effect finish;
             finish.id="output:placebo";
@@ -496,10 +559,10 @@ public:
         changed.notify_one();
         if (worker.joinable()) worker.join();
     }
-    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next) {
+    Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next,GpuWork dispatch) {
         if (!info.available) throw GpuError(info.error);
         auto task = std::make_shared<std::packaged_task<Frame(Engine&)>>(
-            [&](Engine& engine) { return engine.render(scene, time, decode,callback,sink,following,next); });
+            [&](Engine& engine) { return engine.render(scene, time, decode,callback,sink,following,next,dispatch); });
         auto result = task->get_future();
         { std::lock_guard<std::mutex> lock(mutex); jobs.emplace_back([task](Engine& engine) { (*task)(engine); }); }
         changed.notify_one();
@@ -516,5 +579,5 @@ public:
 GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows,std::uint64_t limit) : impl_(std::make_unique<Impl>(allow_software,force,rows,limit)) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
-Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next) { return impl_->render(scene, time, decode,callback,sink,following,next); }
+Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next,GpuWork dispatch) { return impl_->render(scene, time, decode,callback,sink,following,next,dispatch); }
 } // namespace reamier::detail

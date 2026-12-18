@@ -2,11 +2,17 @@
 // Earlier portions remain available under LICENSE.Unlicense.
 #pragma once
 #include <algorithm>
+#include <cstdint>
 #include <cmath>
 #include <string>
 #include <stdexcept>
 
 namespace reamier {
+constexpr int proxy_bits(int d,int s){return d==1 && s==1?8:d==3?16:32;}
+constexpr bool admit_job(std::uint64_t u,std::uint64_t c,std::uint64_t l,bool ready,bool stale,bool busy){
+    return ready && !stale && !busy && u<=l && c<=l-u;
+}
+constexpr bool resume_at(bool valid,std::int64_t stored,std::int64_t at){return valid && stored<at;}
 struct Working {
     int depth = 0, space = 0;
 };
@@ -234,4 +240,52 @@ namespace reamier {
 constexpr bool pair_frames(bool eligible,bool independent,bool whole,bool budget) {
     return eligible && independent && whole && budget;
 }
+}
+namespace reamier {
+constexpr bool ofx_sample(bool first,bool inside,bool exact,bool budget) {
+    return first && inside && exact && budget;
+}
+}
+namespace reamier {
+constexpr bool use_bake(bool preview,bool enabled,bool valid,bool full,bool allow) {
+    return enabled && valid && (preview || (full && allow));
+}
+}
+namespace reamier {
+constexpr bool demand_edge(bool earlier,bool upstream,bool same) {
+    return upstream || (same && earlier);
+}
+constexpr bool covers_demand(int a,int b,int x,int y) {
+    return a<=x && x<y && y<=b;
+}
+}
+
+namespace reamier {
+// 0 reject, 1 join the existing owner, 2 compute.
+constexpr int route_demand(bool cancelled,bool cycle,bool present,bool ready) {
+    return cancelled || cycle ? 0 : present ? 1 : ready ? 2 : 0;
+}
+constexpr bool exact_proxy(bool key,bool complete,bool format,bool intact) {
+    return key && complete && format && intact;
+}
+constexpr int job_priority(bool speculative,bool live) { return speculative ? 2 : live ? 1 : 0; }
+constexpr bool keep_preview(bool valid,bool precise,bool admitted,bool recent) {
+    return valid && (precise || (admitted && recent));
+}
+constexpr bool share_export(bool eligible,bool snapshot,bool settings,bool timestamp) {
+    return eligible && snapshot && settings && timestamp;
+}
+constexpr bool demand_room(bool slot,bool terminal,bool fuel) { return slot && (terminal || fuel); }
+constexpr bool canonical_state(bool gpu,bool final_sample) { return !(gpu && final_sample); }
+template<class Stages,class Predicate>
+std::size_t parallel_prefix(const Stages& stages,Predicate ready) {
+    return std::size_t(std::find_if_not(stages.begin(),stages.end(),ready)-stages.begin());
+}
+constexpr bool stop_work(bool strict,bool current,bool busy) { return !strict && (!current || busy); }
+constexpr bool permits_work(std::uint64_t limit,std::uint64_t used,std::uint64_t cost,
+                            std::uint64_t gpu,std::uint64_t free,std::uint64_t reserved) {
+    return can_reserve(used,cost,limit) && can_reserve(gpu,reserved,free);
+}
+constexpr bool timeline_enabled(bool owned,bool api,bool feature) { return owned && api && feature; }
+constexpr bool bank_ready(std::uint64_t issued,std::uint64_t completed) { return issued<=completed; }
 }

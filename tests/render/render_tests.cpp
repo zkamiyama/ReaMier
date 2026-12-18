@@ -5,6 +5,8 @@
 #endif
 #include "reamier/renderer.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -85,9 +87,138 @@ void expect_error(Renderer& renderer, const Scene& scene, RenderErrorCode code, 
 void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root) {
     auto scene = scene_for(root);
     solid(renderer.render(scene, 0), {0, 0, 0, 0}, "empty scene");
+    {
+        auto capture=scene;
+        capture.working[""]={4,2};
+        bool received=false;
+        capture.capture=[&](std::vector<float> p){received=p.size()==std::size_t(scene.width)*scene.height*4;};
+        require(renderer.render(capture,0).rgba.empty() && received,"working output bypasses SDR frame");
+    }
+    {
+        auto multi=scene;
+        multi.working[""]={4,2};
+        for(int i=0;i<4;++i) {
+            auto c=clip("parallel-"+std::to_string(i),i%2?"red":"blue",0,1,i);
+            c.opacity=.4;
+            c.effects={effect("bright-"+std::to_string(i),"reamier.brightness",{{"gain",1.25}})};
+            multi.tracks.front().clips.push_back(c);
+        }
+        RendererOptions cfg;
+        cfg.workers=3;
+        Renderer parallel(cfg);
+        cfg.workers=0;
+        Renderer serial(cfg);
+        auto expected=serial.render(multi,0).rgba;
+        require(parallel.render(multi,0).rgba==expected,"parallel layer order");
+        require(parallel.diagnostics().scheduled>=4 && !serial.diagnostics().scheduled,"live graph scheduling");
+        cfg.workers=3;
+        cfg.parallel_bytes=1;
+        Renderer limited(cfg);
+        require(limited.render(multi,0).rgba==expected && !limited.diagnostics().scheduled,
+                "no speculative allocations under RAM pressure");
+        std::promise<void> reached,release;
+        auto gate=release.get_future().share();
+        multi.capture=[&](std::vector<float> p) {
+            reached.set_value();
+            gate.wait();
+            require(!p.empty(),"working pixels");
+        };
+        auto held=std::async(std::launch::async,[&]{parallel.render(multi,0);});
+        bool started=reached.get_future().wait_for(std::chrono::seconds(5))==std::future_status::ready;
+        auto other=std::async(std::launch::async,[&]{return serial.render(scene,0);});
+        bool concurrent=other.wait_for(std::chrono::seconds(3))==std::future_status::ready;
+        release.set_value();
+        held.get(); other.get();
+        require(started && concurrent,"working output callback held the MLT factory lock");
+        multi.capture={};
+        multi.cancelled=[] {return true;};
+        expect_error(parallel,multi,RenderErrorCode::cancelled,"obsolete render");
+        multi.cancelled={};
+        require(parallel.render(multi,0).rgba==expected,"new generation after cancellation");
+    }
+    {
+        auto longRun=scene;
+        longRun.width=longRun.height=2;
+        auto c=clip("long","generated",0,720);
+        c.kind=LayerKind::solid; c.rgb=0xFF0000;
+        c.effects={effect("long-trail","reamier.feedback",{{"decay",.75}})};
+        longRun.tracks[0].clips={c};
+        RendererOptions cfg; cfg.workers=0;
+        solid(Renderer(cfg).render_frame(longRun,17000),{255,0,0,255},"terminal replay leaves do not exhaust graph fuel");
+    }
+    {
+        auto mixed=scene;
+        auto c=clip("mixed","red",0,1);
+        c.effects={effect("shift","reamier.transform",{{"translate_x",1}}),
+                   effect("gain","reamier.brightness",{{"gain",.5}})};
+        mixed.tracks[0].clips={c};
+        RendererOptions cfg; cfg.workers=0;
+        const auto reference=Renderer(cfg).render(mixed,0);
+        Renderer concurrent;
+        require(concurrent.render(mixed,0).rgba==reference.rgba && concurrent.diagnostics().scheduled>0,
+                "parallel prefix must stop immediately before the MLT filter");
+    }
     auto sequence = clip("sequence-clip", "sequence", 0, Time(6, 25));
     scene.tracks[0].clips = {sequence};
     solid(renderer.render_frame(scene, 0), {255, 0, 0, 255}, "first source frame");
+    {
+        auto history=scene;
+        history.tracks[0].clips[0].effects={effect("trail","reamier.feedback",{{"decay",.5}})};
+        solid(renderer.render_frame(history,2),{64,64,128,255},"feedback direct seek",1);
+        solid(renderer.render_frame(history,1),{128,128,0,255},"feedback reverse seek",1);
+        solid(renderer.render_frame(history,0),{255,0,0,255},"feedback seed");
+        solid(renderer.render_frame(history,2),{64,64,128,255},"feedback repeat",1);
+        history.snapshot=std::make_shared<int>(1);
+        solid(renderer.render_frame(history,1),{128,128,0,255},"checkpoint",1);
+        solid(renderer.render_frame(history,2),{64,64,128,255},"resume",1);
+        {
+            auto replay=history;
+            replay.tracks[0].clips[0].effects.insert(replay.tracks[0].clips[0].effects.begin(),
+                effect("before","reamier.transform",{{"translate_x",1}}));
+            RendererOptions cfg;
+            cfg.checkpoint_directory=(root/"feedback").u8string();
+            cfg.disk_bytes=65536;
+            cfg.workers=3;
+            auto direct=cfg;
+            direct.workers=0; direct.disk_bytes=0;
+            auto reference=Renderer(direct).render_frame(replay,5);
+            {
+                Renderer first(cfg);
+                first.render_frame(replay,3);
+                require(first.diagnostics().feedback_jobs>=2,"feedback inputs must overlap");
+                require(first.diagnostics().checkpoint_writes>0,"save replay state");
+            }
+            replay.snapshot=std::make_shared<int>(3);
+            Renderer reopened(cfg);
+            require(reopened.render_frame(replay,5).rgba==reference.rgba &&
+                    reopened.diagnostics().checkpoint_hits>0,"resume across renderer instances");
+            replay.preview_history=true;
+            Renderer preview(cfg);
+            require(preview.render_frame(replay,5).rgba==reference.rgba && !preview.diagnostics().checkpoint_hits,
+                    "preview and export cannot share history");
+            replay.preview_history=false;
+            for(const auto& f:std::filesystem::directory_iterator(root/"feedback"))
+                if(f.is_regular_file()) std::filesystem::resize_file(f.path(),7);
+            Renderer damaged(cfg);
+            require(damaged.render_frame(replay,5).rgba==reference.rgba && !damaged.diagnostics().checkpoint_hits,
+                    "corrupt checkpoint must replay");
+            replay.tracks[0].clips[0].effects.back().parameters["decay"]=1.;
+            replay.snapshot=std::make_shared<int>(4);
+            Renderer edited(cfg);
+            pixel(edited.render_frame(replay,5),5,5,{255,0,0,255},"no stale checkpoint after edit");
+            require(!edited.diagnostics().checkpoint_hits,"decay belongs to checkpoint key");
+        }
+        history.tracks[0].clips[0].effects[0].parameters["decay"]=1.;
+        history.snapshot=std::make_shared<int>(2);
+        solid(renderer.render_frame(history,3),{255,0,0,255},"invalidate after edit",1);
+        history.preview_history=true;
+        history.tracks[0].clips[0].effects[0].parameters["decay"]=.5;
+        solid(renderer.render_frame(history,2),{64,64,128,255},"preview history",1);
+        history.preview_history=false;
+        history.tracks[0].clips[0].effects[0].parameters["decay"]=1.;
+        solid(renderer.render_frame(history,3),{255,0,0,255},"isolate export history",1);
+        renderer.render(scene,0);
+    }
     const auto builds=renderer.diagnostics().cpu_tractor_builds;
     solid(renderer.render(scene, Time(1, 50)), {255, 0, 0, 255}, "subframe preceding-frame hold");
     solid(renderer.render_frame(scene, 2), {0, 0, 255, 255}, "nonsequential seek");
@@ -266,13 +397,30 @@ void effect_tests(Renderer& renderer, const std::filesystem::path& root) {
     auto scene = scene_for(root);
     auto red = clip("red", "red");
 #ifdef REAMIER_TEST_OPENFX
-    const auto catalog=renderer.openfx_filters();
+    RendererOptions opt;
+    opt.tile_rows=5;
+    Renderer tiled("",opt);
+    const auto catalog=tiled.openfx_filters();
     const std::string service="openfx.org.reamier.Green";
     require(std::find(catalog.begin(),catalog.end(),service)!=catalog.end(),"discover fixture OFX bundle");
     red.effects={effect("fixture",service,{})};
     scene.tracks[0].clips={red};
-    solid(renderer.render(scene,0),{0,255,0,255},"OpenFX renders green over red");
-    solid(renderer.render(scene,0),{0,255,0,255},"cached OpenFX renders green over red");
+    solid(tiled.render(scene,0),{0,255,0,255},"OpenFX renders green over red");
+    solid(tiled.render(scene,0),{0,255,0,255},"cached OpenFX renders green over red");
+    auto seq=clip("previous","sequence",0,Time(6,25));
+    seq.effects=red.effects;
+    scene.tracks[0].clips={seq};
+    solid(tiled.render_frame(scene,2),{0,255,0,255},"OFX previous green on blue");
+    solid(tiled.render_frame(scene,1),{255,0,0,255},"OFX previous red after backward seek");
+    solid(tiled.render_frame(scene,0),{0,255,0,255},"OFX resets temporal request at beginning");
+    scene.tracks[0].clips[0].effects.insert(scene.tracks[0].clips[0].effects.begin(),effect("before","reamier.brightness",{{"gain",.5}}));
+    solid(tiled.render_frame(scene,1),{128,0,0,255},"previous frame includes upstream brightness",1);
+    scene.tracks[0].clips[0].effects.insert(scene.tracks[0].clips[0].effects.begin(),effect("previous2",service,{}));
+    solid(tiled.render_frame(scene,2),{128,0,0,255},"two temporal filters recurse across frames",1);
+    scene.tracks[0].clips[0].effects={effect("offset","reamier.transform",{{"translate_y",5}})};
+    const auto expected_strip=renderer.render_frame(scene,0);
+    scene.tracks[0].clips[0].effects.push_back(effect("fixture",service,{}));
+    require(tiled.render_frame(scene,1).rgba==expected_strip.rgba,"OFX strips preserve vertical origin and partial last row");
 #endif
     red.effects = {effect("brightness", "reamier.brightness", {{"gain", 0.5}}),
                    effect("opacity", "reamier.opacity", {{"value", 0.5}})};
@@ -480,6 +628,21 @@ void adjustment_tests(Renderer& renderer, const std::filesystem::path& root) {
     solid(renderer.render(scene,2),{0,0,0,0},"composition members hidden");
     solid(renderer.render(scene,6),{255,255,255,255},"composition local time");
     {
+        auto freeze=scene;
+        freeze.bake_owner="nested";
+        solid(renderer.render(freeze,1),{255,255,255,255},"isolated composition bake");
+        freeze.bake_owner.clear();
+        freeze.baked=[](const Clip&,Time t,int& w,int& h) {
+            w=h=1;
+            return t==Time(1) ? std::vector<std::uint8_t>{255,0,0,255} : std::vector<std::uint8_t>{};
+        };
+        solid(renderer.render(freeze,6),{255,0,0,255},"proxy follows composition local time");
+        freeze.tracks[0].clips[0].opacity=0.5;
+        solid(renderer.render(freeze,6),{128,0,0,128},"instance opacity after proxy");
+        freeze.baked={};
+        solid(renderer.render(freeze,6),{128,128,128,128},"toggle restores source");
+    }
+    {
         auto configured=scene;
         configured.working[""]={1,1};
         configured.working["nested"]={4,2};
@@ -491,6 +654,22 @@ void adjustment_tests(Renderer& renderer, const std::filesystem::path& root) {
         configured.tracks[0].clips[0].boundary=automatic_view;
         source.effects={effect("up","reamier.brightness",{{"gain",4}}),
                         effect("down","reamier.brightness",{{"gain",.125}})};
+        auto hdr=configured;
+        hdr.bake_owner="nested";
+        hdr.tracks[2].clips[0].effects.pop_back();
+        std::vector<float> captured;
+        hdr.capture=[&](std::vector<float> p){captured=std::move(p);};
+        renderer.render(hdr,1);
+        require(captured.at(0)==4.f && captured.at(3)==1.f,"capture must preserve HDR before output");
+        auto substituted=configured;
+        substituted.float_baked=[&](const Clip&,Time,int& w,int& h){
+            w=hdr.width;h=hdr.height;return captured;
+        };
+        substituted.tracks[0].clips[0].boundary=bypass_color;
+        substituted.working[""]={4,2};
+        substituted.tracks[0].clips[0].effects={effect("after","reamier.brightness",{{"gain",.125}})};
+        require(renderer.render(substituted,6).rgba==renderer.render(configured,6).rgba,
+                "HDR proxy must preserve highlights until the parent effect");
         solid(renderer.render(configured,6),{188,188,188,255},"preserve float highlights",1);
     }
     scene.tracks[2].clips[0].owner.clear();

@@ -621,4 +621,143 @@ theorem pair_independent (e i w b : Bool) (ok : pairFrames e i w b = true) :
   simpa [pairFrames,and_assoc] using ok
 theorem no_pair_under_pressure (a b c : Bool) : pairFrames a b c false = false := by
   simp [pairFrames]
+def ofxSample (first inside exact budget : Bool) := first && inside && exact && budget
+theorem ofx_sample_sound (a b c d : Bool) (ok : ofxSample a b c d = true) :
+    a = true ∧ b = true ∧ c = true ∧ d = true := by
+  simpa [ofxSample,and_assoc] using ok
+def useBake (preview enabled valid full allow : Bool) :=
+  enabled && valid && (preview || (full && allow))
+theorem bake_master (e v f a : Bool) (h : useBake false e v f a = true) :
+    e = true ∧ v = true ∧ f = true ∧ a = true := by
+  simpa [useBake,and_assoc] using h
+theorem bake_missing (p e f a : Bool) : useBake p e false f a = false := by
+  simp [useBake]
+def demandEdge (earlier upstream sameNode : Bool) :=
+  upstream || (sameNode && earlier)
+theorem demand_progress (a b c : Bool) (h : demandEdge a b c = true) :
+    b = true ∨ (c = true ∧ a = true) := by
+  simpa [demandEdge] using h
+theorem demand_no_self : demandEdge false false true = false := by decide
+def coversDemand (a b x y : Nat) := decide (a ≤ x ∧ x < y ∧ y ≤ b)
+theorem demand_contains (a b x y : Nat) (h : coversDemand a b x y = true) :
+    a ≤ x ∧ y ≤ b := by
+  simp [coversDemand] at h
+  omega
+def admitJob (used cost limit : Nat) (ready stale busy : Bool) :=
+  ready && !stale && !busy && decide (used + cost ≤ limit)
+theorem job_bound (u c l : Nat) (r s b : Bool)
+    (h : admitJob u c l r s b = true) : u + c ≤ l := by
+  simp [admitJob] at h
+  exact h.2
+theorem job_unique (u c l : Nat) (r s : Bool) : admitJob u c l r s true = false := by
+  simp [admitJob]
+theorem job_cancel (u c l : Nat) (r b : Bool) : admitJob u c l r true b = false := by
+  simp [admitJob]
+theorem job_dependency (u c l : Nat) (s b : Bool) : admitJob u c l false s b = false := by
+  simp [admitJob]
+def proxyBits (depth space : Nat) := if depth == 1 && space == 1 then 8 else if depth == 3 then 16 else 32
+theorem proxy_exact (space : Nat) : proxyBits 4 space = 32 ∧ proxyBits 3 space = 16 := by
+  simp [proxyBits]
+def resumeAt (valid : Bool) (stored request : Nat) := valid && decide (stored < request)
+theorem no_future_resume (valid : Bool) (a b : Nat) (h : resumeAt valid a b = true) : a < b := by
+  simp [resumeAt] at h
+  exact h.2
+theorem no_stale_resume (a b : Nat) : resumeAt false a b = false := by simp [resumeAt]
+theorem independent_order {α β : Type} (a : α) (b : β) :
+    Prod.swap (b,a) = (a,b) := rfl
+end ReaMier
+
+namespace ReaMier
+-- Each frame owns its table. Only the owner can publish. A consumer that
+-- encounters a back edge must fail before waiting on its own dependency.
+def routeDemand (cancelled cycle present ready : Bool) : Nat :=
+  if cancelled || cycle then 0 else if present then 1 else if ready then 2 else 0
+
+theorem reject_back_edge (s e r : Bool) : routeDemand s true e r = 0 := by
+  simp [routeDemand]
+theorem single_owner (s c e r : Bool) (h : routeDemand s c e r = 2) :
+    s = false ∧ c = false ∧ e = false ∧ r = true := by
+  cases s <;> cases c <;> cases e <;> cases r <;> simp_all [routeDemand]
+theorem join_in_flight (r : Bool) : routeDemand false false true r = 1 := rfl
+
+-- A cancelled or failed producer cannot replace a good result.
+def retainResult (old value : Nat) (ok current : Bool) :=
+  if ok && current then value else old
+theorem failed_unchanged (a b : Nat) (c : Bool) : retainResult a b false c = a := rfl
+theorem stale_unchanged (a b : Nat) (c : Bool) : retainResult a b c false = a := by
+  simp [retainResult]
+
+def priority (speculative live : Bool) : Nat := if speculative then 2 else if live then 1 else 0
+theorem demand_before_prediction (p q : Bool) : priority false p < priority true q := by
+  cases p <;> decide +revert
+
+def permitsWork (limit used cost gpu free reserved : Nat) :=
+  decide (used + cost ≤ limit ∧ gpu + reserved ≤ free)
+theorem both_budgets (l u c g f r : Nat) (h : permitsWork l u c g f r = true) :
+    u + c ≤ l ∧ g + r ≤ f := by simpa [permitsWork] using h
+theorem release_restores (u c : Nat) : u + c - c = u := by omega
+
+def timelineEnabled (owned api feature : Bool) := owned && api && feature
+theorem borrowed_fence (a f : Bool) : timelineEnabled false a f = false := rfl
+def bankReady (issued completed : Nat) := decide (issued ≤ completed)
+theorem no_early_recycle (i c : Nat) (h : bankReady i c = true) : i ≤ c := by
+  simpa [bankReady] using h
+theorem increasing_signal (i : Nat) : i < i+1 := by omega
+
+def stopWork (strict current busy : Bool) := !strict && (!current || busy)
+theorem strict_survives (a b : Bool) : stopWork true a b = false := rfl
+theorem stale_stops (b : Bool) : stopWork false false b = true := by simp [stopWork]
+
+-- The stored prefix need not end at a keyframe. A non-associative blend
+-- has the same result provided that the original order is preserved.
+theorem replay_suffix {α β : Type} (step : α → β → α) (seed : α) (pre post : List β) :
+    (pre ++ post).foldl step seed = post.foldl step (pre.foldl step seed) :=
+  List.foldl_append
+theorem ordered_parallel {α β γ : Type} (work : α → β) (blend : γ → β → γ)
+    (seed : γ) (xs : List α) :
+    (xs.map work).foldl blend seed = xs.foldl (fun s x => blend s (work x)) seed := by
+  induction xs generalizing seed with
+  | nil => rfl
+  | cons a rest ih => simp [ih]
+def exactProxy (matchKey complete hdr checksum : Bool) := matchKey && complete && hdr && checksum
+theorem intact_proxy (a b c d : Bool) (h : exactProxy a b c d = true) :
+    a = true ∧ b = true ∧ c = true ∧ d = true := by simpa [exactProxy,and_assoc] using h
+end ReaMier
+
+namespace ReaMier
+-- An admitted frame may feed the recent-frame cache during forward
+-- playback. Only publishPreview can request an exact host refresh.
+def keepPreview (valid precise admitted recent : Bool) :=
+  valid && (precise || (admitted && recent))
+theorem no_stale_history (a b c : Bool) : keepPreview false a b c = false := rfl
+theorem playback_progress : keepPreview true false true true = true := rfl
+theorem drop_old_queue (r : Bool) : keepPreview true false false r = false := rfl
+
+def shareExport (eligible snapshot settings timestamp : Bool) :=
+  eligible && snapshot && settings && timestamp
+theorem identical_exports (a b c d : Bool) (h : shareExport a b c d = true) :
+    a = true ∧ b = true ∧ c = true ∧ d = true := by
+  simp [shareExport] at h
+  exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+theorem capture_not_shared (b c d : Bool) : shareExport false b c d = false := rfl
+end ReaMier
+
+namespace ReaMier
+-- Terminal samples have no outgoing requests. They still need a free
+-- in-flight slot, but cannot exhaust the fuel reserved for expanding a graph.
+def demandRoom (slot terminal fuel : Bool) := slot && (terminal || fuel)
+theorem terminal_progress (fuel : Bool) : demandRoom true true fuel = true := rfl
+theorem bounded_fanout (a b : Bool) : demandRoom false a b = false := rfl
+theorem expanding_needs_fuel : demandRoom true false false = false := rfl
+def parallelPrefix (xs : List Bool) := (xs.takeWhile id).length
+theorem suffix_preserved {α : Type} (xs : List α) (f : α → Bool) :
+    (xs.takeWhile f) ++ (xs.dropWhile f) = xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => cases h : f x <;> simp [List.takeWhile, List.dropWhile, h, ih]
+-- The last GPU sample can have a different precision from CPU replay.
+def canonicalState (gpu final : Bool) := !(gpu && final)
+theorem canonical_replay : canonicalState true true = false := rfl
+theorem prior_is_canonical (gpu : Bool) : canonicalState gpu false = true := by
+  simp [canonicalState]
 end ReaMier

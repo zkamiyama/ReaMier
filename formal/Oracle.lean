@@ -169,3 +169,32 @@ def main : IO Unit := do
       IO.println s!"bank {f} {a} {bit (nextBank (f.testBit 0))} {bit (waitResource (f.testBit 0) (f.testBit 1) (f.testBit 2))} {trimBytes 5 a 3}"
   for f in [:16] do
     IO.println s!"paired {f} {bit (pairFrames (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"
+  for f in [:16] do
+    IO.println s!"ofxsample {f} {bit (ofxSample (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3))}"
+  for f in [:32] do
+    IO.println s!"bake {f} {bit (useBake (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3) (f.testBit 4))}"
+  for f in [:8] do
+    IO.println s!"edge {f} {bit (demandEdge (f.testBit 0) (f.testBit 1) (f.testBit 2))}"
+  for x in [:7] do
+    for y in [:7] do
+      IO.println s!"covers {x} {y} {bit (coversDemand 1 5 x y)}"
+  for f in [:8] do
+    for cost in [:6] do
+      IO.println s!"job {f} {cost} {bit (admitJob 2 cost 5 (f.testBit 0) (f.testBit 1) (f.testBit 2))}"
+      IO.println s!"resume {f} {cost} {bit (resumeAt (f.testBit 0) cost 3)}"
+  for d in [:5] do
+    for s in [:5] do
+      IO.println s!"bits {d} {s} {proxyBits d s}"
+  for f in [:16] do
+    let a := f.testBit 0
+    let b := f.testBit 1
+    let c := f.testBit 2
+    let d := f.testBit 3
+    IO.println s!"terminal {f} {bit (demandRoom a b c)} {parallelPrefix [a,b,c,d]} {bit (canonicalState a b)}"
+    IO.println s!"hostflight {f} {bit (keepPreview a b c d)} {bit (shareExport a b c d)}"
+    IO.println s!"owner {f} {routeDemand a b c d} {bit (exactProxy a b c d)}"
+    IO.println s!"cancel {f} {priority a b} {bit (stopWork a b c)} {bit (timelineEnabled a b c)}"
+  for used in [:7] do
+    for cost in [:7] do
+      for gpu in [:7] do
+        IO.println s!"budgets {used} {cost} {gpu} {bit (permitsWork 5 used cost gpu 5 1)} {bit (bankReady used cost)}"

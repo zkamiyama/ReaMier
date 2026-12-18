@@ -243,6 +243,37 @@ int main() {
             std::cin>>a>>b>>c>>d>>v; ok=next_bank(a&1)==c && wait_resource(a&1,a&2,a&4)==d && trim_bytes(5,b,3)==v;
         } else if (op=="paired") {
             std::cin>>a>>v; ok=pair_frames(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="terminal") {
+            std::cin>>a>>b>>c>>v;
+            std::vector<int> flags{a&1,a&2,a&4,a&8};
+            ok=demand_room(a&1,a&2,a&4)==b && parallel_prefix(flags,[](int i){return i!=0;})==c &&
+               canonical_state(a&1,a&2)==v;
+        } else if (op=="hostflight") {
+            std::cin>>a>>b>>v;
+            ok=keep_preview(a&1,a&2,a&4,a&8)==b && share_export(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="owner") {
+            std::cin>>a>>b>>v;
+            ok=route_demand(a&1,a&2,a&4,a&8)==b && exact_proxy(a&1,a&2,a&4,a&8)==v;
+        } else if (op=="cancel") {
+            std::cin>>a>>b>>c>>v;
+            ok=job_priority(a&1,a&2)==b && stop_work(a&1,a&2,a&4)==c && timeline_enabled(a&1,a&2,a&4)==v;
+        } else if (op=="budgets") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=permits_work(5,a,b,c,5,1)==d && bank_ready(a,b)==v;
+        } else if (op=="job") {
+            std::cin>>a>>b>>v; ok=admit_job(2,b,5,a&1,a&2,a&4)==v;
+        } else if (op=="resume") {
+            std::cin>>a>>b>>v; ok=resume_at(a&1,b,3)==v;
+        } else if (op=="bits") {
+            std::cin>>a>>b>>v; ok=proxy_bits(a,b)==v;
+        } else if (op=="edge") {
+            std::cin>>a>>v; ok=demand_edge(a&1,a&2,a&4)==v;
+        } else if (op=="covers") {
+            std::cin>>a>>b>>v; ok=covers_demand(1,5,a,b)==v;
+        } else if (op=="bake") {
+            std::cin>>a>>v; ok=use_bake(a&1,a&2,a&4,a&8,a&16)==v;
+        } else if (op=="ofxsample") {
+            std::cin>>a>>v; ok=ofx_sample(a&1,a&2,a&4,a&8)==v;
         } else if (op=="join") {
             std::cin>>a>>v; ok=take_prediction(a&1,a&2,a&4,a&8,a&16)==v;
         } else if (op=="hostwait") {
@@ -269,5 +300,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=5173;
+    return errors || cases!=5806;
 }

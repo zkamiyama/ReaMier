@@ -38,6 +38,8 @@ struct PreparedProject {
     bool pending = false;
     void isolate_unavailable_media();
     std::map<std::string,std::string> proxies;
+    Scene::FloatBake preview_float{},export_float{};
+    Scene::Bake preview_bake{}, export_bake{};
     std::string video_source(const std::string& clip, const std::string& master, bool preview) const {
         if (preview) {
             auto found=proxies.find(clip);
@@ -82,7 +84,9 @@ private:
         bool offline=false, speculative=false;
         RendererOptions options;
         std::uint64_t configuration_generation = 0;
-        std::promise<std::pair<Frame, std::string>> result;
+        using Promise=std::promise<std::pair<Frame, std::string>>;
+        Promise result;
+        std::vector<Promise> followers;
     };
     void run();
     std::mutex mutex_;
@@ -90,6 +94,8 @@ private:
     std::map<void*, std::shared_ptr<const PreparedProject>> projects_;
     std::map<void*, std::string> errors_;
     std::deque<std::unique_ptr<Job>> jobs_;
+    Job* exporting_=nullptr; // borrowed under mutex_ until the worker detaches followers
+    std::uint64_t export_joins_=0;
     bool stopping_ = false;
     RendererOptions options_;
     std::uint64_t configuration_generation_ = 1;
@@ -100,6 +106,7 @@ private:
     std::map<double,Entry> hot_;
     std::vector<std::pair<double,std::shared_ptr<const Frame>>> evicted_;
     const PreparedProject* active_=nullptr;
+    std::uint64_t cancelled_jobs_=0;
     std::uint64_t preview_hits_=0,preview_drops_=0,preview_fallbacks_=0,archive_hits_=0;
     std::uint64_t epoch_=1,running_=0,tick_=0,bytes_=0;
     double requested_=0,running_time_=0;
