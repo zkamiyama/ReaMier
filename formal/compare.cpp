@@ -258,6 +258,9 @@ int main() {
         } else if (op=="cancel") {
             std::cin>>a>>b>>v;
             ok=job_priority(a&1,a&2)==b && stop_work(a&1,a&2,a&4)==v;
+        } else if (op=="viewtime") {
+            int tick,expected; std::cin>>tick>>expected;
+            ok=rm_workspace::parent_time(10,3,1,tick)==expected;
         } else if (op=="workspace") {
             std::cin>>a>>b>>v;
             ok=rm_workspace::pinned(a&1,a&2,a&4,a&8)==b && rm_workspace::target(a&2,a&4,11,22)==v;
@@ -312,5 +315,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=5910;
+    return errors || cases!=5914;
 }

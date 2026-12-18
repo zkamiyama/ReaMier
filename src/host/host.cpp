@@ -1316,13 +1316,13 @@ bool project_open(ReaProject* project) {
 
 #include "composition_sessions.inc"
 
-void open_source(ReaProject* caller,const std::string& source) {
+void open_source(ReaProject* caller,const std::string& source,const std::string& instance={}) {
     auto* project=project_root(caller);
     if (!project) throw std::runtime_error("Root is closed");
     flush_editors(project);
     for (auto& [tab,edit] : editing) {
         if (edit.root==project && edit.source==source && project_open(tab)) {
-            if (caller!=tab) edit.back=caller;
+            if (caller!=tab) { edit.back=caller; edit.instance=instance; }
             SelectProjectInstance(tab);
             return;
         }
@@ -1333,6 +1333,7 @@ void open_source(ReaProject* caller,const std::string& source) {
     Copies copies;
     capture_project(project);
     CompositionEdit edit{project,caller,source,fingerprint(members),{},-1};
+    edit.instance=instance;
     auto parent_snapshot = worker->snapshot(project);
     if (!parent_snapshot) throw std::runtime_error("Prepare the parent before opening its composition");
     Main_OnCommandEx(40859,0,project);
@@ -1453,11 +1454,13 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
             return REAMIER_FRAME_ERROR;
         const bool exporting=(request->flags & REAMIER_REQUEST_OFFLINE)!=0;
         auto* context=request->project_context;
+        double preview_time=request->project_time;
         auto snapshot=frame_worker->snapshot(context);
         auto route=std::atomic_load(&preview_route);
         if(route && rm_workspace::pinned(exporting,false,route->viewer!=nullptr,route->editor==context)) {
             if(auto locked=frame_worker->snapshot(route->viewer)) {
                 context=route->viewer;
+                preview_time=preview_time*route->scale+route->offset;
                 snapshot=std::move(locked);
             }
         }
@@ -1473,7 +1476,7 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
         std::shared_ptr<const Frame> frame;
         if(playback_route(offline,false,false)==0)
             frame=std::make_shared<const Frame>(frame_worker->render(snapshot,request->project_time,request->frame_rate,true,&warning));
-        else frame=frame_worker->preview_now(context,snapshot,request->project_time);
+        else frame=frame_worker->preview_now(context,snapshot,preview_time);
         if(!frame) return REAMIER_FRAME_EMPTY;
         response->width = static_cast<uint32_t>(frame->width);
         response->height = static_cast<uint32_t>(frame->height);

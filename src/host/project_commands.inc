@@ -6,7 +6,7 @@ void composition_action(ReaProject* project,bool open) {
     auto data=read_json(take_text(take,layer_key));
     const auto source=data.value("source",std::string{});
     if (source.empty()) throw std::runtime_error("Select a composition");
-    if (open) { open_source(project,source); return; }
+    if (open) { open_source(project,source,item_text(selected.front(),"GUID")); return; }
     auto* root=project_root(project);
     if (!root) throw std::runtime_error("Root is closed");
     if (project!=root) flush_editors(root);

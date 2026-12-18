@@ -37,6 +37,7 @@ local function frame()
   local noop=function() end
   gfx={init=noop,setfont=noop,set=noop,rect=noop,drawstr=noop,update=noop,getchar=function() return 0 end,
     w=500,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0}
+  reaper.SetExtState=function(section,key,v,persist) assert(section=="ReaMier.UI" and key=="controls" and v=="1" and not persist) end
   reaper.GetExtState=function() return "" end
   reaper.atexit=noop
   reaper.defer=noop
@@ -60,3 +61,11 @@ frame()
 assert(p.previewType("素材.JPEG")=="image")
 assert(p.previewType("clip.mov")=="video")
 assert(p.previewType("audio.wav")=="audio")
+
+reaper.EnumProjects=function(i) if i<3 then return i+100 end end
+reaper.DockGetPosition=function(i) return i==3 and 2 or -1 end
+local w=assert(loadfile("tools/workspace.lua"))("test")
+assert(w.dock(2)==769 and w.dock(3)==0)
+local tabs=w.rows("0\t1\t@root\n2\t0\tkey\n9\t0\tclosed\n",{key="煙"})
+assert(#tabs==2 and tabs[1].pin and tabs[1].name=="Root")
+assert(not tabs[2].pin and tabs[2].name=="煙" and tabs[2].project==102)

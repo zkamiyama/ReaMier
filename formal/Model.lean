@@ -806,4 +806,14 @@ theorem workspace_roundtrip (r t : Nat) :
   ⟨rfl, rfl⟩
 theorem workspace_closed (a : Bool) (r t : Nat) :
     workspaceTarget a false r t = r := by simp [workspaceTarget]
+def viewerParent (start origin localAt : Int) := start + (localAt - origin)
+theorem viewer_inverse (a b t : Int) :
+    viewerParent a b (localTime a b 1 t) = t := by
+  unfold viewerParent localTime
+  rw [Int.mul_one]
+  omega
+theorem viewer_nested (a b c d t : Int) :
+    viewerParent a b (viewerParent c d t) = t + (a-b) + (c-d) := by
+  unfold viewerParent
+  omega
 end ReaMier

@@ -7,6 +7,7 @@ struct CompositionEdit {
     std::string source;
     Fingerprint originals, synced;
     int observed = -1;
+    std::string instance{};
 
 };
 std::map<ReaProject*,CompositionEdit> editing;

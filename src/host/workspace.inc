@@ -7,7 +7,36 @@ struct Workspace {
 };
 std::map<ReaProject*,Workspace> workspaces;
 bool audio_workspace=false;
-struct PreviewRoute { void* editor; void* viewer; };
+struct PreviewRoute { void* editor; void* viewer; double scale,offset; };
+PreviewRoute make_route(ReaProject* editor,ReaProject* viewer) {
+    const PreviewRoute identity{editor,viewer,1,0};
+    auto result=identity;
+    auto* p=editor;
+    for(int depth=0;depth<32 && p!=viewer;++depth) {
+        auto i=editing.find(p);
+        if(i==editing.end() || !in_family(i->second.root,i->second.back)) return identity;
+        const auto& edit=i->second;
+        p=edit.back;
+        const auto snapshot=worker->snapshot(p);
+        if(!snapshot) return identity;
+        const Clip* selected=nullptr;
+        for(const auto& track:snapshot->scene.tracks) for(const auto& c:track.clips) {
+            if(!c.owner.empty() || c.kind!=LayerKind::composition || c.source_id!=edit.source) continue;
+            if(!edit.instance.empty() && c.id!=edit.instance) continue;
+            if(selected) return identity;
+            selected=&c;
+        }
+        if(!selected || selected->mapping.loop_range) return identity;
+        const auto& c=*selected;
+        const double rate=c.mapping.rate.to_double()*(c.reverse_composition?-1:1);
+        if(!std::isfinite(rate) || rate==0) return identity;
+        const double origin=(c.composition_start+native_video_source_time(c,c.range.start)).to_double();
+        result.offset=rm_workspace::parent_time(c.range.start.to_double(),origin,rate,result.offset);
+        result.scale/=rate;
+        if(!std::isfinite(result.offset) || !std::isfinite(result.scale)) return identity;
+    }
+    return p==viewer?result:identity;
+}
 std::shared_ptr<const PreviewRoute> preview_route;
 
 bool in_family(ReaProject* root,ReaProject* p) {
@@ -20,8 +49,10 @@ void publish_viewer() {
     auto* viewer=it==workspaces.end()?nullptr:it->second.viewer;
     if(!in_family(root,viewer) || audio_workspace) viewer=nullptr;
     auto old=std::atomic_load(&preview_route);
-    if(viewer && (!old || old->editor!=editor || old->viewer!=viewer))
-        std::atomic_store(&preview_route,std::make_shared<const PreviewRoute>(PreviewRoute{editor,viewer}));
+    const auto route=viewer?make_route(editor,viewer):PreviewRoute{};
+    if(viewer && (!old || old->editor!=editor || old->viewer!=viewer ||
+                  old->scale!=route.scale || old->offset!=route.offset))
+        std::atomic_store(&preview_route,std::make_shared<const PreviewRoute>(route));
     else if(!viewer && old) std::atomic_store(&preview_route,std::shared_ptr<const PreviewRoute>{});
 }
 void clean_workspaces(const std::set<ReaProject*>& live) {

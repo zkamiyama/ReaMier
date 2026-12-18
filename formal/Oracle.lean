@@ -210,3 +210,5 @@ def main : IO Unit := do
     let a := f.testBit 1
     let l := f.testBit 2
     IO.println s!"workspace {f} {bit (usePinned (f.testBit 0) a l (f.testBit 3))} {workspaceTarget a l 11 22}"
+  for x in [(-4 : Int), 0, 2, 9] do
+    IO.println s!"viewtime {x} {viewerParent 10 3 x}"
