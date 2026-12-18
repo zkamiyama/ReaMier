@@ -3,6 +3,7 @@
 #include "host_api.hpp"
 #include "runtime.hpp"
 #include "workspace.hpp"
+#include "viewer.hpp"
 #include "comp_bake.hpp"
 #include "../render/checkpoints.hpp"
 #include <chrono>
@@ -1401,6 +1402,18 @@ void timer() {
         else ++it;
     }
     clean_workspaces(live);
+    if(rv::active()) {
+        auto* editor=EnumProjects(-1,nullptr,0);
+        try {
+            auto* root=project_root(editor);
+            auto route=std::atomic_load(&preview_route);
+            double t=(GetPlayStateEx(editor)&1)?GetPlayPositionEx(editor):GetCursorPositionEx(editor);
+            bool pinned=route && route->editor==editor;
+            void* id=pinned?route->viewer:editor;
+            rv::tick(root,id,worker->snapshot(id),pinned?t*route->scale+route->offset:t,
+                     worker->configuration(),pinned,audio_workspace);
+        } catch(const std::exception& e){worker->error(editor,e.what());}
+    }
     for (auto& [tab,edit] : editing) {
         if (GetProjectStateChangeCount(tab)==edit.observed && !IsProjectDirty(tab)) continue;
         try { sync_editor(tab,edit); }
@@ -1726,9 +1739,10 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
+    {"REAMIER_VIEWER","ReaMier: Toggle native Viewer",Command::viewer},
     {"REAMIER_AUDIO","ReaMier: Workspace - Audio",Command::audio},
     {"REAMIER_VIDEO","ReaMier: Workspace - Video",Command::video},
     {"REAMIER_COMPOSITING","ReaMier: Workspace - Compositing",Command::compositing},
@@ -1800,6 +1814,11 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
     const auto cmd=action->command;
+    if(cmd==Command::viewer) {
+        try { rv::toggle(); }
+        catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier Viewer",0); }
+        return true;
+    }
     if(cmd==Command::lock_viewer) { toggle_viewer(project); return true; }
     if(cmd==Command::audio || cmd==Command::video || cmd==Command::compositing) {
         try {
@@ -2396,6 +2415,35 @@ std::string environment_or(const char* name, const char* fallback) {
 }
 } // namespace
 
+void rv::lock(){ toggle_viewer(EnumProjects(-1,nullptr,0)); }
+bool rv::edit(Settings& settings,char field){
+    auto s=settings;
+    auto ask=[](const char* title,const char* label,std::string& value){
+        char buffer[4096]{};
+        std::snprintf(buffer,sizeof(buffer),"%s",value.c_str());
+        if(!GetUserInputs(title,1,label,buffer,sizeof(buffer)))return false;
+        value=buffer;return true;
+    };
+    if(field=='o'){
+        if(!ask("Viewer OCIO","Config path (blank for sRGB),extrawidth=360",s.path))return false;
+        if(!s.path.empty() && (!ask("Viewer OCIO","Display",s.display) ||
+            !ask("Viewer OCIO","View",s.view) ||
+            !ask("Viewer OCIO","Look (blank for default)",s.look)))return false;
+        s.raw=false;
+    }else{
+        bool ev=field=='e';
+        std::string value=std::to_string(ev?s.exposure:s.gamma);
+        if(!ask("Viewer",ev?"Exposure (-24 to 24 stops)":"Gamma (0.05 to 10)",value))return false;
+        char* end=nullptr;
+        float v=std::strtof(value.c_str(),&end);
+        if(end==value.c_str() || *end || !std::isfinite(v) || (ev?(v< -24 || v>24):(v<.05f || v>10))){
+            ShowMessageBox("Value outside the supported range","ReaMier Viewer",0);return false;
+        }
+        (ev?s.exposure:s.gamma)=v;
+    }
+    settings=std::move(s);return true;
+}
+
 extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_HINSTANCE module, reaper_plugin_info_t* info) {
     if (!info) {
         {
@@ -2416,6 +2464,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
             std::unique_lock<std::mutex> lock(bridge_lifetime_mutex);
             bridge_idle.wait(lock, [] { return bridge_calls == 0; });
         }
+        rv::shutdown();
         preparation.reset(); worker.reset(); native_media_probe.reset(); windows_runtime.reset(); reaper_host = nullptr;
         return 0;
     }
@@ -2468,6 +2517,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
     } catch (const std::exception& error) {
         startup_error = error.what();
         ShowConsoleMsg(("ReaMier load failed: " + startup_error + "\n").c_str());
+        rv::shutdown();
         preparation.reset(); worker.reset(); native_media_probe.reset(); windows_runtime.reset(); reaper_host = nullptr;
         return 0;
     }

@@ -69,6 +69,7 @@
 #define REAPERAPI_WANT_MarkProjectDirty
 #define REAPERAPI_WANT_GetProjectLength
 #define REAPERAPI_WANT_GetPlayStateEx
+#define REAPERAPI_WANT_GetPlayPositionEx
 #define REAPERAPI_WANT_TimeMap_curFrameRate
 #define REAPERAPI_WANT_GetProjExtState
 #define REAPERAPI_WANT_SetProjExtState

@@ -107,6 +107,7 @@ local function loop()
     elseif n>0 then put(mode..".slot",tostring(n-1),true) change(mode) end
   end
   if mode~="Audio" then
+    if button("Viewer",false) and click then action("VIEWER") end
     if button(pinned and "Unlock: "..pinned or "Lock viewer",pinned~=nil) and click then action("LOCK_VIEWER") end
     if button("Parent",false) and click and active~=root then action("APPLY_COMPOSITION") end
     if key==9 then

@@ -143,9 +143,12 @@ class Compute {
 public:
     Constants p{};
     std::uint64_t limit=RendererLimits::max_working_buffer_bytes;
+    std::shared_ptr<void> presentation;
+    bool windowed=false;
     Compute()=default;
     Compute(const Compute&)=delete;
     ~Compute(){
+        presentation.reset();
         if(device){
             // A render can fail between submissions. Wait for our last
             // accepted signal only, without holding the shared queue lock.
@@ -166,9 +169,10 @@ public:
         }
         if(instance) vkDestroyInstance(instance,nullptr);
     }
-    void initialize(GpuInfo& info,bool software,bool force){
+    void initialize(GpuInfo& info,bool software,bool force,bool surface=false){
+        windowed=surface;
         stats=&info;
-        if(force || !borrow()){
+        if(surface || force || !borrow()){
             VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
             VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
             auto enumerate=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
@@ -177,6 +181,14 @@ public:
             if(enumerate && enumerate(&version)==VK_SUCCESS && version>=VK_API_VERSION_1_1)
                 app.apiVersion=version>=VK_API_VERSION_1_2?VK_API_VERSION_1_2:VK_API_VERSION_1_1;
             ic.pApplicationInfo=&app;
+            const char* enabled[]={"VK_KHR_surface",
+#ifdef _WIN32
+                "VK_KHR_win32_surface"
+#else
+                "VK_KHR_xlib_surface"
+#endif
+            };
+            if(surface){ic.enabledExtensionCount=2;ic.ppEnabledExtensionNames=enabled;}
             check(vkCreateInstance(&ic,nullptr,&instance));
             uint32_t count=0;
             check(vkEnumeratePhysicalDevices(instance,&count,nullptr));
@@ -193,7 +205,7 @@ public:
                 vkGetPhysicalDeviceQueueFamilyProperties(candidate,&count,nullptr);
                 std::vector<VkQueueFamilyProperties> families(count);
                 vkGetPhysicalDeviceQueueFamilyProperties(candidate,&count,families.data());
-                for(uint32_t i=0;i<count;i++) if(families[i].queueFlags&VK_QUEUE_COMPUTE_BIT){
+                for(uint32_t i=0;i<count;i++) if((families[i].queueFlags&VK_QUEUE_COMPUTE_BIT) && (!surface || (families[i].queueFlags&VK_QUEUE_GRAPHICS_BIT))){
                     physical=candidate; family=i; caps=props; best=rank; break;
                 }
             }
@@ -211,6 +223,8 @@ public:
                 vkGetPhysicalDeviceFeatures2(physical,&available);
             }
             if(timeline_enabled(api,false,features.timelineSemaphore==VK_TRUE)) dc.pNext=&features;
+            const char* swap="VK_KHR_swapchain";
+            if(surface){dc.enabledExtensionCount=1;dc.ppEnabledExtensionNames=&swap;}
             check(vkCreateDevice(physical,&dc,nullptr,&device));
             waitTimeline=timeline_wait(device,vkGetDeviceProcAddr,api,false,dc.pNext!=nullptr);
             vkGetDeviceQueue(device,family,0,&queue);
@@ -439,7 +453,7 @@ public:
         if(!buffers.at(id).mapped) throw GpuError("Unmapped Vulkan transfer");
         return buffers[id].mapped;
     }
-    VulkanPreview preview(unsigned id){return {device,buffers.at(id).buffer};}
+    VulkanPreview preview(unsigned id){return {device,buffers.at(id).buffer,instance,physical,queue,family,windowed?&presentation:nullptr};}
     void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target,int depth){
         if(flush_batch(count,capacity,false)) submitBatch();
         // Descriptor updates and command-buffer reuse must wait for this bank,

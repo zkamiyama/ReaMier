@@ -40,7 +40,7 @@ void inject_gpu_failure_for_testing(int passes_before_failure);
 
 class GpuCompositor {
 public:
-    explicit GpuCompositor(bool allow_software,bool force=false,int rows=0,std::uint64_t limit=RendererLimits::max_working_buffer_bytes);
+    explicit GpuCompositor(bool allow_software,bool force=false,int rows=0,std::uint64_t limit=RendererLimits::max_working_buffer_bytes,bool surface=false);
     ~GpuCompositor();
     GpuCompositor(const GpuCompositor&) = delete;
     GpuCompositor& operator=(const GpuCompositor&) = delete;
