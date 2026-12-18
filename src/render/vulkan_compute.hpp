@@ -80,12 +80,25 @@ class Compute {
     bool hasCube=false;
     VkShaderModule shader{};
     VkFence fence{};
+    VkSemaphore timeline{};
+    PFN_vkWaitSemaphores waitTimeline=nullptr;
+    uint64_t issued=0, completed=0, lastUse[2]{};
+    void waitUntil(uint64_t value) {
+        if(bank_ready(value,completed)) return;
+        VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+        wait.semaphoreCount=1;
+        wait.pSemaphores=&timeline;
+        wait.pValues=&value;
+        check(waitTimeline(device,&wait,2000000000ULL));
+        completed=value;
+        pending=completed<issued;
+    }
     VkPhysicalDeviceProperties caps{};
     struct Buffer {
         VkBuffer buffer{};
         VkDeviceMemory memory{};
         void* mapped{};
-        VkDeviceSize size{};
+        VkDeviceSize size{},allocation{};
         int format=4;
         bool referenced=false;
     };
@@ -106,7 +119,9 @@ public:
     Compute(const Compute&)=delete;
     ~Compute(){
         if(device){
-            if(pending) vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX);
+            if(pending && timeline) vkDeviceWaitIdle(device); // owned devices only
+            else if(pending) vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX);
+            vkDestroySemaphore(device,timeline,nullptr);
             for(auto& b:buffers) release(b);
             vkDestroyFence(device,fence,nullptr);
             vkDestroyCommandPool(device,pool,nullptr);
@@ -129,7 +144,7 @@ public:
                 vkGetInstanceProcAddr(nullptr,"vkEnumerateInstanceVersion"));
             uint32_t version=VK_API_VERSION_1_0;
             if(enumerate && enumerate(&version)==VK_SUCCESS && version>=VK_API_VERSION_1_1)
-                app.apiVersion=VK_API_VERSION_1_1;
+                app.apiVersion=version>=VK_API_VERSION_1_2?VK_API_VERSION_1_2:VK_API_VERSION_1_1;
             ic.pApplicationInfo=&app;
             check(vkCreateInstance(&ic,nullptr,&instance));
             uint32_t count=0;
@@ -157,7 +172,25 @@ public:
             qc.queueFamilyIndex=family; qc.queueCount=1; qc.pQueuePriorities=&priority;
             VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
             dc.queueCreateInfoCount=1; dc.pQueueCreateInfos=&qc;
+            VkPhysicalDeviceTimelineSemaphoreFeatures features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
+            const bool api=app.apiVersion>=VK_API_VERSION_1_2 && caps.apiVersion>=VK_API_VERSION_1_2;
+            if(api) {
+                VkPhysicalDeviceFeatures2 available{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                available.pNext=&features;
+                vkGetPhysicalDeviceFeatures2(physical,&available);
+            }
+            if(timeline_enabled(!context,api,features.timelineSemaphore==VK_TRUE)) dc.pNext=&features;
             check(vkCreateDevice(physical,&dc,nullptr,&device));
+            if(dc.pNext) {
+                waitTimeline=reinterpret_cast<PFN_vkWaitSemaphores>(vkGetDeviceProcAddr(device,"vkWaitSemaphores"));
+                VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+                type.semaphoreType=VK_SEMAPHORE_TYPE_TIMELINE;
+                VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+                create.pNext=&type;
+                if(waitTimeline && vkCreateSemaphore(device,&create,nullptr,&timeline)==VK_SUCCESS)
+                    info.timeline=true;
+                else timeline=VK_NULL_HANDLE;
+            }
         }
         info.vendor=std::to_string(caps.vendorID);
         info.renderer=caps.deviceName;
@@ -311,7 +344,7 @@ public:
     }
     VkDeviceSize used() const {
         VkDeviceSize total=0;
-        for(const auto& b:buffers) total+=b.size;
+        for(const auto& b:buffers) total+=b.allocation;
         return total;
     }
     void allocate(unsigned id,VkDeviceSize bytes,int format=4,bool host=true){
@@ -319,7 +352,7 @@ public:
         if(id>=buffers.size()) buffers.resize(id+1);
         auto& b=buffers[id];
         if(b.size==bytes && (b.mapped||!host)){ b.format=format; return; }
-        if(!can_reserve(used()-b.size,bytes,limit))
+        if(!can_reserve(used()-b.allocation,bytes,limit))
             throw GpuCapacity("Vulkan working buffer budget exceeded");
         if(wait_resource(count!=0,pending,b.referenced)) flush();
         release(b);
@@ -328,6 +361,10 @@ public:
         check(vkCreateBuffer(device,&bc,nullptr,&b.buffer));
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(device,b.buffer,&req);
+        if(!can_reserve(used(),req.size,limit)) {
+            release(b);
+            throw GpuCapacity("Aligned Vulkan allocation exceeds budget");
+        }
         VkPhysicalDeviceMemoryProperties mem;
         VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
         if(getHeaps){
@@ -361,7 +398,7 @@ public:
             b.memory=memory;
             check(vkBindBufferMemory(device,b.buffer,b.memory,0));
             if(host) check(vkMapMemory(device,b.memory,0,bytes,0,&b.mapped));
-            b.size=bytes; b.format=format;
+            b.size=bytes; b.allocation=req.size; b.format=format;
             if(!host && !local) ++stats->spills;
             stats->peak_bytes=std::max<std::uint64_t>(stats->peak_bytes,used());
             return;
@@ -376,6 +413,9 @@ public:
     VulkanPreview preview(unsigned id){return {device,buffers.at(id).buffer};}
     void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target,int depth){
         if(flush_batch(count,capacity,false)) submitBatch();
+        // Descriptor updates and command-buffer reuse must wait for this bank,
+        // even when the other bank is already recording the next frame.
+        if(!count && timeline) waitUntil(lastUse[bank]);
         allocate(target,VkDeviceSize(p.canvas[0])*VkDeviceSize(p.canvas[1])*pixel_bytes(depth),depth,target>=200);
         stats->storage_mask|=1u<<depth;
         ++stats->dispatches;
@@ -407,6 +447,7 @@ public:
     }
     void drain(){
         if(!pending) return;
+        if(timeline) { waitUntil(issued); return; }
         check(vkWaitForFences(device,1,&fence,VK_TRUE,2000000000ULL));
         pending=false;
     }
@@ -425,12 +466,24 @@ public:
         check(vkEndCommandBuffer(cmd));
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount=1; submit.pCommandBuffers=&cmd;
-        drain();
-        check(vkResetFences(device,1,&fence));
+        VkTimelineSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+        const uint64_t value=issued+1;
+        if(timeline) {
+            if(!value) throw GpuError("Vulkan timeline exhausted");
+            signal.signalSemaphoreValueCount=1;
+            signal.pSignalSemaphoreValues=&value;
+            submit.pNext=&signal;
+            submit.signalSemaphoreCount=1;
+            submit.pSignalSemaphores=&timeline;
+        } else {
+            drain();
+            check(vkResetFences(device,1,&fence));
+        }
         if(context) lock(context,family,0);
-        auto submitted=vkQueueSubmit(queue,1,&submit,fence);
+        auto submitted=vkQueueSubmit(queue,1,&submit,timeline?VK_NULL_HANDLE:fence);
         if(context) unlock(context,family,0);
         check(submitted);
+        if(timeline) lastUse[bank]=issued=value;
         pending=true;
         count=0; ++stats->submissions;
         std::swap(cmd,spare);

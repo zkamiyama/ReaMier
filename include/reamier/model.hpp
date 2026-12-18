@@ -204,6 +204,11 @@ struct Scene {
     // Only callers with immutable, versioned inputs may opt into replay reuse.
     std::shared_ptr<const void> snapshot{};
     bool preview_history=false;
+    bool speculative=false;
+    std::uint64_t available_bytes=UINT64_MAX; // headroom after reserving host memory
+    std::function<bool()> cancelled{};
+    // Set by the host for immutable sampled curves. Unknown evaluators disable disk reuse.
+    std::string automation_key{};
     Working profile(const std::string& id) const {
         auto root=working.find("");
         auto local=working.find(id.empty() ? viewed_source : id);

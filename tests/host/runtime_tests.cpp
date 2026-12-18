@@ -50,6 +50,16 @@ int main() {
                 std::vector<float> hdr{-2.f,2.f,d==3?0.75f:1.00000036f,.5f,4.f,0.f,1.f,1.f};
                 b.write_float(0,hdr,2,1);
                 check(b.load_float(0)==hdr,"HDR values must survive an EXR round trip");
+                auto reader=float_reader({{"child",b}},false);
+                c.source_id="child";
+                check(reader(c,{},w,h)==hdr && w==2 && h==1,"master EXR read");
+                check(reader(c,Time(1,50),w,h).empty(),"EXR master rejects off-grid time");
+                std::fstream io(b.exr_path(0),std::ios::in|std::ios::out|std::ios::binary);
+                io.seekg(-1,std::ios::end);
+                char tail=0; io.get(tail);
+                io.seekp(-1,std::ios::end); io.put(char(tail^1)); io.close();
+                check(b.load_float(0).empty(),"payload corruption must be a cache miss");
+                b.write_float(0,hdr,2,1);
                 b.space=2;
                 check(b.load_float(0).empty(),"wrong primaries");
                 b.space=4;
@@ -108,6 +118,7 @@ int main() {
             while(!live.take_refresh() && std::chrono::steady_clock::now()<until) std::this_thread::yield();
             auto latest=lookup(2);
             check(latest && latest->width==2 && calls==2,"scrub request not coalesced");
+            check(live.diagnostics().cancelled_jobs>=1,"obsolete preview must stop before rendering");
             check(live.preview_size()<=256,"RAM cache overflow");
             check(live.diagnostics().preview_hits==1 && live.diagnostics().preview_drops==1,"preview coalescing metrics");
             check(live.render(first,0,30,true).width==8,"preview scale reached export");

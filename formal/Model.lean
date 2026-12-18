@@ -666,3 +666,60 @@ theorem no_stale_resume (a b : Nat) : resumeAt false a b = false := by simp [res
 theorem independent_order {α β : Type} (a : α) (b : β) :
     Prod.swap (b,a) = (a,b) := rfl
 end ReaMier
+
+namespace ReaMier
+-- Each frame owns its table. Only the owner can publish. A consumer that
+-- encounters a back edge must fail before waiting on its own dependency.
+def routeDemand (cancelled cycle present ready : Bool) : Nat :=
+  if cancelled || cycle then 0 else if present then 1 else if ready then 2 else 0
+
+theorem reject_back_edge (s e r : Bool) : routeDemand s true e r = 0 := by
+  simp [routeDemand]
+theorem single_owner (s c e r : Bool) (h : routeDemand s c e r = 2) :
+    s = false ∧ c = false ∧ e = false ∧ r = true := by
+  cases s <;> cases c <;> cases e <;> cases r <;> simp_all [routeDemand]
+theorem join_in_flight (r : Bool) : routeDemand false false true r = 1 := rfl
+
+-- A cancelled or failed producer cannot replace a good result.
+def retainResult (old value : Nat) (ok current : Bool) :=
+  if ok && current then value else old
+theorem failed_unchanged (a b : Nat) (c : Bool) : retainResult a b false c = a := rfl
+theorem stale_unchanged (a b : Nat) (c : Bool) : retainResult a b c false = a := by
+  simp [retainResult]
+
+def priority (speculative live : Bool) : Nat := if speculative then 2 else if live then 1 else 0
+theorem demand_before_prediction (p q : Bool) : priority false p < priority true q := by
+  cases p <;> decide +revert
+
+def permitsWork (limit used cost gpu free reserved : Nat) :=
+  decide (used + cost ≤ limit ∧ gpu + reserved ≤ free)
+theorem both_budgets (l u c g f r : Nat) (h : permitsWork l u c g f r = true) :
+    u + c ≤ l ∧ g + r ≤ f := by simpa [permitsWork] using h
+theorem release_restores (u c : Nat) : u + c - c = u := by omega
+
+def timelineEnabled (owned api feature : Bool) := owned && api && feature
+theorem borrowed_fence (a f : Bool) : timelineEnabled false a f = false := rfl
+def bankReady (issued completed : Nat) := decide (issued ≤ completed)
+theorem no_early_recycle (i c : Nat) (h : bankReady i c = true) : i ≤ c := by
+  simpa [bankReady] using h
+theorem increasing_signal (i : Nat) : i < i+1 := by omega
+
+def stopWork (strict current busy : Bool) := !strict && (!current || busy)
+theorem strict_survives (a b : Bool) : stopWork true a b = false := rfl
+theorem stale_stops (b : Bool) : stopWork false false b = true := by simp [stopWork]
+
+-- The stored prefix need not end at a keyframe. A non-associative blend
+-- has the same result provided that the original order is preserved.
+theorem replay_suffix {α β : Type} (step : α → β → α) (seed : α) (pre post : List β) :
+    (pre ++ post).foldl step seed = post.foldl step (pre.foldl step seed) :=
+  List.foldl_append
+theorem ordered_parallel {α β γ : Type} (work : α → β) (blend : γ → β → γ)
+    (seed : γ) (xs : List α) :
+    (xs.map work).foldl blend seed = xs.foldl (fun s x => blend s (work x)) seed := by
+  induction xs generalizing seed with
+  | nil => rfl
+  | cons a rest ih => simp [ih]
+def exactProxy (matchKey complete hdr checksum : Bool) := matchKey && complete && hdr && checksum
+theorem intact_proxy (a b c d : Bool) (h : exactProxy a b c d = true) :
+    a = true ∧ b = true ∧ c = true ∧ d = true := by simpa [exactProxy,and_assoc] using h
+end ReaMier

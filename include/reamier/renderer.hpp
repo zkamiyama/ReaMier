@@ -58,10 +58,18 @@ struct RendererOptions {
     std::uint64_t disk_bytes=0;
     bool compress_preview=true;
     int preview_divisor=1;
+    // Zero workers is the deterministic serial reference.
+    unsigned workers=4;
+    std::uint64_t parallel_bytes=256ULL<<20;
+    std::string checkpoint_directory{};
 };
 
 struct RendererDiagnostics {
     std::size_t cpu_tractor_builds = 0;
+    std::uint64_t scheduled=0, joined=0, cancelled_jobs=0, parallel_peak=0;
+    std::uint64_t feedback_jobs=0, checkpoint_writes=0, checkpoint_hits=0;
+    bool gpu_timeline=false;
+    std::uint64_t gpu_decode_jobs=0;
     RenderBackend requested_backend = RenderBackend::cpu;
     std::string active_backend = "cpu";
     bool gpu_available = false;
@@ -84,6 +92,7 @@ enum class RenderErrorCode {
     media_changed,
     decode_failed,
     unsupported_effect,
+    cancelled,
 };
 
 class RenderError : public std::runtime_error {
@@ -116,7 +125,8 @@ struct DecoderCacheStats {
 
 // MLT performs silent source decoding. CPU and optional Vulkan compositors use
 // the same encoded-RGB, premultiplied fit/effect/dissolve/source-over semantics.
-// MLT access (including destruction and lazy get_image) is globally serialized.
+// Calls on one renderer are serialized. Independent decoders own separate locks.
+// The MLT factory and external filter calls have their own synchronization.
 // A GPU failure disables that backend and recomputes the same scene and time
 // on CPU. Media/effect errors still throw; no previously rendered frame is used.
 class Renderer {

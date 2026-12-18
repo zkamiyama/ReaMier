@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Unlicense
 #include "runtime.hpp"
+#include "../render/checkpoints.hpp"
 #include "preview_archive.hpp"
 #include "edit_policy.hpp"
 #include <algorithm>
@@ -142,7 +143,7 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
     const bool current=publish_preview(active_==job.project.get(),
         job.configuration_generation==configuration_generation_,requested_==job.time);
     if(current && !warning.empty()) errors_[job.id]=warning.substr(0,4096);
-    if(!frame) return;
+    if(!current || !frame) return;
     const auto cost=frame->rgba.size();
     // Always allow delivery of one completed image, even with history disabled.
     const auto limit=std::max<std::uint64_t>(cost,cache_share(job.options.preview_bytes));
@@ -245,7 +246,8 @@ void RenderWorker::configure(RendererOptions options) {
     if (options_.backend == options.backend && options_.allow_software_vulkan == options.allow_software_vulkan &&
         options_.software_only==options.software_only && options_.tile_rows==options.tile_rows && options_.buffer_limit==options.buffer_limit && options_.preview_bytes==options.preview_bytes &&
         options_.disk_bytes==options.disk_bytes && options_.compress_preview==options.compress_preview &&
-        options_.preview_divisor==options.preview_divisor) return;
+        options_.preview_divisor==options.preview_divisor && options_.workers==options.workers &&
+        options_.parallel_bytes==options.parallel_bytes && options_.checkpoint_directory==options.checkpoint_directory) return;
     options_ = options;
     invalidate_preview();
     ++configuration_generation_;
@@ -257,6 +259,7 @@ RendererOptions RenderWorker::configuration() {
 RendererDiagnostics RenderWorker::diagnostics() {
     std::lock_guard<std::mutex> lock(mutex_);
     auto result=diagnostics_;
+    result.cancelled_jobs=cancelled_jobs_;
     result.preview_hits=preview_hits_;
     result.preview_drops=preview_drops_;
     result.preview_fallbacks=preview_fallbacks_;
@@ -333,7 +336,8 @@ void RenderWorker::run() {
                 if(low) job->options.preview_bytes=0;
                 if(archive.epoch()!=job->epoch || pressure!=low)
                     archive.reset(job->epoch,cache_share(job->options.preview_bytes),
-                                  job->options.disk_bytes,job->options.compress_preview);
+                                  job->options.checkpoint_directory.empty()?job->options.disk_bytes:cache_share(job->options.disk_bytes),
+                                  job->options.compress_preview);
                 pressure=low;
                 if(auto cached=archive.load(job->epoch,job->time)){
                     {std::lock_guard<std::mutex> guard(mutex_); ++archive_hits_;}
@@ -348,6 +352,22 @@ void RenderWorker::run() {
             Scene scene = prepared.scene;
             scene.snapshot=job->project;
             scene.preview_history=job->preview;
+            scene.speculative=job->speculative;
+            scene.available_bytes=trim_bytes(UINT64_MAX,available_memory(),2ULL<<30);
+            if(job->epoch || job->speculative) {
+                scene.cancelled=[this,task=job.get()] {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    const bool same=task->configuration_generation==configuration_generation_ && !stopping_;
+                    if(task->epoch)
+                        return stop_work(false,same && task->epoch==epoch_ && requested_==task->time,
+                                         !jobs_.empty());
+                    const auto* front=jobs_.empty()?nullptr:jobs_.front().get();
+                    const bool match=front && front->offline && front->project==task->project &&
+                                     front->time==task->time;
+                    return stop_work(false,same,pending_ || (front && !match));
+                };
+            }
+            if(scene.automation_key.empty() && prepared.automation.empty()) scene.automation_key="static";
             scene.float_baked=job->preview ? prepared.preview_float : prepared.export_float;
             scene.baked=job->preview ? prepared.preview_bake : prepared.export_bake;
             if (job->preview && !prepared.proxies.empty())
@@ -477,6 +497,12 @@ void RenderWorker::run() {
         } catch (...) {
             if(job->epoch){
                 try { throw; }
+                catch(const RenderError& e){
+                    if(e.code()==RenderErrorCode::cancelled) {
+                        { std::lock_guard<std::mutex> lock(mutex_); ++cancelled_jobs_; }
+                        finish_preview(*job,{},{});
+                    } else finish_preview(*job,{},e.what());
+                }
                 catch(const std::exception& e){finish_preview(*job,{},e.what());}
                 catch(...){finish_preview(*job,{},"Preview failed");}
                 continue;

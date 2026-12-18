@@ -102,6 +102,7 @@ private:
     std::map<double,Entry> hot_;
     std::vector<std::pair<double,std::shared_ptr<const Frame>>> evicted_;
     const PreparedProject* active_=nullptr;
+    std::uint64_t cancelled_jobs_=0;
     std::uint64_t preview_hits_=0,preview_drops_=0,preview_fallbacks_=0,archive_hits_=0;
     std::uint64_t epoch_=1,running_=0,tick_=0,bytes_=0;
     double requested_=0,running_time_=0;

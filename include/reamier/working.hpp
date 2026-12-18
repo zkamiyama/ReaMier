@@ -259,3 +259,21 @@ constexpr bool covers_demand(int a,int b,int x,int y) {
     return a<=x && x<y && y<=b;
 }
 }
+
+namespace reamier {
+// 0 reject, 1 join the existing owner, 2 compute.
+constexpr int route_demand(bool cancelled,bool cycle,bool present,bool ready) {
+    return cancelled || cycle ? 0 : present ? 1 : ready ? 2 : 0;
+}
+constexpr bool exact_proxy(bool key,bool complete,bool format,bool intact) {
+    return key && complete && format && intact;
+}
+constexpr int job_priority(bool speculative,bool live) { return speculative ? 2 : live ? 1 : 0; }
+constexpr bool stop_work(bool strict,bool current,bool busy) { return !strict && (!current || busy); }
+constexpr bool permits_work(std::uint64_t limit,std::uint64_t used,std::uint64_t cost,
+                            std::uint64_t gpu,std::uint64_t free,std::uint64_t reserved) {
+    return can_reserve(used,cost,limit) && can_reserve(gpu,reserved,free);
+}
+constexpr bool timeline_enabled(bool owned,bool api,bool feature) { return owned && api && feature; }
+constexpr bool bank_ready(std::uint64_t issued,std::uint64_t completed) { return issued<=completed; }
+}

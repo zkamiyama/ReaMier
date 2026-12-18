@@ -4,6 +4,7 @@
 #include "reamier/renderer.hpp"
 #include "render_parameters.hpp"
 #include "demand.hpp"
+#include "checkpoints.hpp"
 #include "mlt_scene.hpp"
 #if defined(REAMIER_BUILD_GPU)
 #include "gpu_compositor.hpp"
@@ -31,7 +32,7 @@ extern "C" {
 #include <OpenEXR/ImfFrameBuffer.h>
 #endif
 #include <algorithm>
-#include <cstring>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include "mlt_openfx_requests.h"
@@ -51,7 +52,14 @@ namespace {
 using detail::parameter;
 using detail::check_parameters;
 
+// Global state is only touched during factory lifetime and service discovery.
+// Plugin code can synchronously request another prefix via the OFX C callback.
 std::mutex mlt_mutex;
+std::recursive_mutex plugin_mutex;
+void check_current(const Scene& scene) {
+    if(scene.cancelled && scene.cancelled())
+        throw RenderError(RenderErrorCode::cancelled,"Render request was superseded");
+}
 std::size_t runtime_users = 0;
 std::string runtime_repository;
 
@@ -186,6 +194,7 @@ void opacity(Surface& surface, double amount) {
 }
 
 struct Decoder {
+    std::mutex use;
     std::shared_ptr<const DecodedFrame> sample;
     std::int64_t last_index=-1;
     bool last_mapped=false;
@@ -405,13 +414,17 @@ public:
     std::unique_ptr<mlt_profile_s,decltype(&mlt_profile_close)> luma_profile{nullptr,mlt_profile_close};
     std::unique_ptr<mlt_transition_s,decltype(&mlt_transition_close)> luma{nullptr,mlt_transition_close};
     void dissolve(Surface& a,Surface& b,const Scene& scene,Time time,float amount) {
+        std::lock_guard<std::recursive_mutex> services(plugin_mutex);
         if (!luma_profile) luma_profile.reset(mlt_profile_init(nullptr));
         if (!luma_profile) throw std::bad_alloc();
         luma_profile->width=scene.width;
         luma_profile->height=scene.height;
         luma_profile->frame_rate_num=static_cast<int>(scene.frame_rate.numerator());
         luma_profile->frame_rate_den=static_cast<int>(scene.frame_rate.denominator());
-        if (!luma) luma.reset(mlt_factory_transition(luma_profile.get(),"luma",nullptr));
+        if (!luma) {
+            std::lock_guard<std::mutex> factory(mlt_mutex);
+            luma.reset(mlt_factory_transition(luma_profile.get(),"luma",nullptr));
+        }
         if (!luma) throw RenderError(RenderErrorCode::unsupported_effect,"MLT luma unavailable");
         auto props=MLT_TRANSITION_PROPERTIES(luma.get());
         mlt_properties_set_int(props,"alpha_over",1);
@@ -424,12 +437,37 @@ public:
         left.read(a,&b,amount);
     }
 #endif
+    std::mutex frame_mutex,decoder_mutex;
+    unsigned worker_count=0;
+    std::uint64_t parallel_limit=0,decode_limit=0;
+    std::atomic<std::uint64_t> sample_hits{0};
     detail::DemandGraph<Surface> demand;
+    struct Generation {
+        Impl& impl;
+        explicit Generation(Impl& owner,const Scene& scene):impl(owner) {
+            check_current(scene);
+            const auto surface=std::uint64_t(scene.width)*scene.height*sizeof(Pixel);
+            const auto headroom=trim_bytes(impl.options.parallel_bytes,RendererLimits::max_working_buffer_bytes,5*surface);
+            impl.worker_count=std::min({impl.options.workers,16u,std::max(1u,std::thread::hardware_concurrency())});
+            impl.parallel_limit=std::min(headroom,scene.available_bytes);
+            // If the GPU path runs, its input queue shares the RAM allowance
+            // with temporal effects which may reenter CPU prefix evaluation.
+            impl.decode_limit=(impl.options.backend!=RenderBackend::cpu && !impl.gpu_disabled &&
+                               (!scene.animation || !scene.automation_key.empty())) ? impl.parallel_limit/2 : 0;
+            impl.demand.begin(impl.worker_count,impl.parallel_limit-impl.decode_limit);
+        }
+        ~Generation() {
+            impl.demand.clear();
+            impl.diagnostic.scheduled=impl.demand.scheduled();
+            impl.diagnostic.joined=impl.demand.joined();
+            impl.diagnostic.parallel_peak=impl.demand.peak();
+            impl.diagnostic.sample_hits=impl.sample_hits.load();
+        }
+    };
     struct Checkpoint {
         std::weak_ptr<const void> snapshot;
-        std::string clip,effect;
-        bool preview;
-        Time start,time;
+        std::string key;
+        std::int64_t index;
         Surface image;
     };
     std::optional<Checkpoint> checkpoint;
@@ -489,6 +527,7 @@ public:
     template<class Channel>
     void native(Surface& surface,const Scene& scene,Time time,const Effect& fx,
                 const std::string& name,mlt_image_format format,double gain=1,double alpha=1,bool adjustment=false,const Clip* input=nullptr) {
+        std::lock_guard<std::recursive_mutex> services(plugin_mutex);
         // Nested OFX fetches must never evict a suspended filter.
         struct Pin {
             Impl& owner;
@@ -501,6 +540,7 @@ public:
                 f.profile->frame_rate_den==scene.frame_rate.denominator();
         });
         if (it==filters.end()) {
+            std::lock_guard<std::mutex> factory(mlt_mutex);
             filters.emplace_front(scene,fx,name);
 
         } else filters.splice(filters.begin(),filters,it);
@@ -547,19 +587,38 @@ public:
         auto start=time-frame_time(n,scene.frame_rate);
         if(!demand_edge(start<time,false,true)) throw std::runtime_error("Invalid feedback time");
         const detail::Region full{0,0,scene.width,scene.height};
-        // One bounded checkpoint. A new edit, source mode, subframe phase or
-        // output size cannot inherit history from a different evaluation.
-        const bool save=scene.snapshot && input->kind==LayerKind::media && !prefix &&
-            now.pixels.size()<=options.buffer_limit/8/sizeof(Pixel);
+        const auto bytes=now.pixels.size()*sizeof(Pixel);
+        const auto key=scene.snapshot ? detail::history_key(scene,*input,fx,start) : std::string{};
+        const bool save=!key.empty() && bytes<=options.buffer_limit/8;
         const bool resume=save && checkpoint && checkpoint->snapshot.lock()==scene.snapshot &&
-            checkpoint->clip==input->id && checkpoint->effect==fx.id &&
-            checkpoint->preview==scene.preview_history && checkpoint->start==start &&
-            checkpoint->time<time && checkpoint->image.width==scene.width && checkpoint->image.height==scene.height;
-        const auto first=resume ? ((checkpoint->time-start)*scene.frame_rate).floor()+1 : 1;
-        Surface state=resume ? checkpoint->image : *pull(scene,*input,start,prefix,full);
-        for(std::int64_t j=first;j<=n;++j) {
+            resume_at(checkpoint->key==key,checkpoint->index,n);
+        detail::CheckpointFiles files(options);
+        std::int64_t prev=resume?checkpoint->index:-1;
+        std::optional<Surface> saved;
+        if(resume) saved=checkpoint->image;
+        if(!key.empty() && files.enabled(bytes) && prev<n-1) {
+            Surface disk(scene.width,scene.height);
+            const auto index=files.read(key,n,disk.pixels.data(),bytes);
+            if(index>prev) {
+                prev=index;
+                saved=std::move(disk);
+            }
+        }
+        if(saved) ++diagnostic.checkpoint_hits;
+        // Each prefix is independent of the recurrence. Keep a small window
+        // in flight, then blend in time order with the original FP operations.
+        auto enqueue=[&](std::int64_t i) {
+            if(i>=0 && i<n) prefetch(scene,*input,start+step*Time(i),prefix,0,true);
+        };
+        auto window=std::int64_t(std::min(16u,options.workers));
+        for(std::int64_t i=prev+1;i<n && i<=prev+window;++i) enqueue(i);
+        Surface state=saved ? std::move(*saved) : *pull(scene,*input,start,prefix,full);
+        if(!saved && window) enqueue(window);
+        for(std::int64_t j=std::max<std::int64_t>(1,prev+1);j<=n;++j) {
+            check_current(scene);
             auto t=start+step*Time(j);
             auto sample=j==n?std::shared_ptr<const Surface>{}:pull(scene,*input,t,prefix,full);
+            if(window && j<n-window) enqueue(j+window);
             const auto& pixels=sample?sample->pixels:now.pixels;
             const auto stage=evaluated(scene,input->effects,t).at(prefix);
             float keep=static_cast<float>(parameter(stage,"decay",.5,0,1));
@@ -568,8 +627,12 @@ public:
                 a={a.r*keep+b.r*(1-keep),a.g*keep+b.g*(1-keep),
                    a.b*keep+b.b*(1-keep),a.a*keep+b.a*(1-keep)};
             }
+            if(!key.empty() && (j==n || j%24==0) && files.enabled(bytes)) {
+                check_current(scene);
+                if(files.write(key,j,state.pixels.data(),bytes)) ++diagnostic.checkpoint_writes;
+            }
         }
-        if(save) checkpoint=Checkpoint{scene.snapshot,input->id,fx.id,scene.preview_history,start,time,state};
+        if(save) checkpoint=Checkpoint{scene.snapshot,key,n,state};
         now=std::move(state);
     }
     void apply_effects(const Scene& scene,Time time,Surface& surface, const std::vector<Effect>& effects, [[maybe_unused]] bool adjustment=false,Working profile={},const Clip* input=nullptr) {
@@ -686,11 +749,15 @@ public:
         const std::string signature = asset.path + "\n" + std::to_string(asset.width) + ":" + std::to_string(asset.height)
             + ":" + std::to_string(asset.video_stream_index) + ":" + std::to_string(asset.frame_rate.numerator())
             + "/" + std::to_string(asset.frame_rate.denominator()) + ":" + asset.content_hash + ":" + std::to_string(asset.verified_mtime.value_or(0));
+        // Lock order is cache -> producer. Eviction waits for the producer
+        // before unlinking it. A lease never reacquires the cache.
+        std::unique_lock<std::mutex> cache_lock(decoder_mutex);
         auto found = std::find_if(decoders.begin(), decoders.end(), [&](const auto& value) {
             return value->asset_id == asset.id;
         });
         if (found != decoders.end() && (*found)->signature != signature) {
             cached_source_pixels -= (*found)->source_pixels;
+            { std::lock_guard<std::mutex> drain((*found)->use); }
             decoders.erase(found);
             found = decoders.end();
         }
@@ -702,10 +769,11 @@ public:
                 || asset.frame_rate.denominator() > std::numeric_limits<int>::max())
                 throw RenderError(RenderErrorCode::invalid_scene, "Invalid source frame rate");
             // Evict before creating a replacement, so even the transient open
-            // decoder count is bounded. Destruction still holds the MLT lock.
+            // decoder count is bounded. An evicted producer has no active lease.
             while (!decoders.empty() && (decoders.size() >= RendererLimits::max_cached_decoders
                     || cached_source_pixels + source_pixels > RendererLimits::max_cached_source_pixels)) {
                 cached_source_pixels -= decoders.back()->source_pixels;
+                { std::lock_guard<std::mutex> drain(decoders.back()->use); }
                 decoders.pop_back();
                 ++evicted_decoders;
             }
@@ -724,7 +792,10 @@ public:
             profile->progressive = 1; profile->sample_aspect_num = profile->sample_aspect_den = 1;
             profile->display_aspect_num = asset.width; profile->display_aspect_den = asset.height;
             profile->colorspace = 709; profile->is_explicit = 1;
-            decoder->producer = mlt_factory_producer(profile, "avformat", asset.path.c_str());
+            {
+                std::lock_guard<std::mutex> factory(mlt_mutex);
+                decoder->producer = mlt_factory_producer(profile, "avformat", asset.path.c_str());
+            }
             if (!decoder->producer) throw RenderError(RenderErrorCode::decode_failed, "MLT could not open media: " + asset.path);
             auto properties = mlt_producer_properties(decoder->producer);
             mlt_properties_set_int(properties, "audio_index", -1);
@@ -739,14 +810,16 @@ public:
         } else {
             decoders.splice(decoders.begin(), decoders, found);
         }
-        const auto& stored = decoders.front();
+        auto* stored=decoders.front().get();
+        std::unique_lock<std::mutex> lease(stored->use);
+        cache_lock.unlock();
         if (frame_index < 0 || frame_index > std::numeric_limits<mlt_position>::max()
             || frame_index >= mlt_producer_get_length(stored->producer))
             throw RenderError(RenderErrorCode::decode_failed, "Requested source frame is outside decoded media");
         // Bound the extra sample cache by the existing decoder pixel budget.
         // Path, stream, hash, mtime and size were validated above.
         if(reuse_sample(bool(stored->sample),mapped,stored->last_mapped,frame_index,stored->last_index)){
-            ++diagnostic.sample_hits;
+            ++sample_hits;
             return stored->sample;
         }
         auto input=stored->producer;
@@ -754,6 +827,7 @@ public:
 #if LIBMLT_VERSION_MINOR >= 42
         if (mapped) {
             if (!stored->remap) {
+                std::lock_guard<std::mutex> factory(mlt_mutex);
                 stored->remap=mlt_factory_link("timeremap",nullptr);
                 if (!stored->remap || mlt_link_connect_next(stored->remap,input,stored->profile))
                     throw RenderError(RenderErrorCode::decode_failed,"MLT timeremap unavailable");
@@ -778,7 +852,7 @@ public:
         int width = asset.width, height = asset.height;
         std::uint8_t* pixels = nullptr;
         // Decoding is lazy: get_image must finish while both frame and producer
-        // are alive and while the serialized MLT lock is held.
+        // are alive and under this producer’s exclusive lease.
         if (mlt_frame_get_image(frame.frame, &pixels, &format, &width, &height, 0)
             || !pixels || format != mlt_image_rgba || mlt_frame_is_test_card(frame.frame))
             throw RenderError(RenderErrorCode::decode_failed, "MLT image decoding failed");
@@ -941,6 +1015,8 @@ public:
         using Key=std::tuple<std::string,Time,int,int>;
         std::map<Key,PackedChannels> frames;
         std::size_t used=0;
+        // Independent precompositions cannot share mutable MLT tractor state.
+        std::unique_ptr<detail::GraphPool> isolated;
         void reserve_work(std::size_t work) {
             if (work+used>RendererLimits::max_working_buffer_bytes) {
                 frames.clear();
@@ -949,6 +1025,62 @@ public:
         }
     };
 
+    static detail::DemandKey key_for(const Scene& scene,const Clip& clip,Time at,
+                                     std::size_t count,detail::Region region) {
+        const auto w=scene.profile(clip.owner);
+        return {clip.id,count,at,scene.width,scene.height,w.depth,w.space,
+                region.x,region.y,region.right,region.bottom};
+    }
+    static bool independent(const Scene& scene,const Effect& fx) {
+        if(!fx.enabled) return true;
+        if(fx.service=="reamier.parent" || fx.service=="reamier.transform" ||
+           fx.service=="reamier.time_remap") return true;
+        return !scene.working.empty() && (fx.service=="reamier.brightness" || fx.service=="reamier.opacity");
+    }
+    bool prefetch(const Scene& scene,const Clip& clip,Time at,std::size_t count,int depth,
+                  bool temporal=false) {
+        if(!worker_count || !parallel_limit || clip.kind==LayerKind::adjustment ||
+           clip.kind==LayerKind::controller || (scene.animation && scene.automation_key.empty())) return false;
+        check_current(scene);
+        auto stages=evaluated(scene,clip.effects,at);
+        if(count>stages.size()) return false;
+        stages.resize(count);
+        auto pure=[&](const Effect& fx){return independent(scene,fx);};
+        if(!std::all_of(stages.begin(),stages.end(),pure)) return false;
+        std::uint64_t pixels=std::uint64_t(scene.width)*scene.height;
+        std::uint64_t cost=2*pixels*sizeof(Pixel);
+        if(clip.kind==LayerKind::media) {
+            const auto& asset=find_media(scene,clip.source_id);
+            cost+=checked_source_bytes(asset.width,asset.height)*(asset.exr_path.empty()?1:4);
+        } else if(clip.kind==LayerKind::composition) {
+            if((scene.baked || scene.float_baked) && scene.automation_key.empty()) return false;
+            // Only submit independent subtrees. External services run in the
+            // ordered consumer. Charge the deepest possible live folder stack.
+            for(const auto& t:scene.tracks) {
+                if(!std::all_of(t.effects.begin(),t.effects.end(),pure)) return false;
+                for(const auto& c:t.clips)
+                    if(!std::all_of(c.effects.begin(),c.effects.end(),pure)) return false;
+            }
+            cost=(6+std::min<std::size_t>(48,scene.tracks.size()))*pixels*sizeof(Pixel);
+        }
+        const detail::Region full{0,0,scene.width,scene.height};
+        auto key=key_for(scene,clip,at,count,full);
+        const bool accepted=demand.prefetch(key,cost,job_priority(scene.speculative,scene.preview_history),
+            [this,&scene,&clip,key,at,stages=std::move(stages),full,depth] {
+                check_current(scene);
+                return demand.pull(key,full,full,0,0,[&] {
+                    FrameCache cache;
+                    if(clip.kind==LayerKind::composition) {
+                        cache.isolated=std::make_unique<detail::GraphPool>();
+                        cache.isolated->begin_frame(scene);
+                    }
+                    int visits=0;
+                    return compute_prefix(scene,clip,at,stages,depth,visits,cache);
+                });
+            });
+        if(accepted && temporal) ++diagnostic.feedback_jobs;
+        return accepted;
+    }
     std::shared_ptr<const Surface> pull(const Scene& scene,const Clip& clip,Time at,
                                         std::size_t count,detail::Region roi) {
         auto profile=scene.profile(clip.owner);
@@ -962,8 +1094,9 @@ public:
         }
         const int width=actual.right-actual.x,height=actual.bottom-actual.y;
         auto bytes=std::size_t(width)*height*sizeof(Pixel);
-        return demand.pull({clip.id,count,at,scene.width,scene.height,profile.depth,profile.space,
-                            actual.x,actual.y,actual.right,actual.bottom},
+        const auto key=key_for(scene,clip,at,count,actual);
+        if(auto async=demand.consume(key)) return async;
+        return demand.pull(key,
             roi,actual,bytes,std::min<std::size_t>(options.buffer_limit/4,128ULL<<20),[&]{
                 auto stages=evaluated(scene,clip.effects,at);
                 if(!demand_edge(false,count<stages.size(),false)) throw std::runtime_error("Invalid upstream stage");
@@ -1047,7 +1180,17 @@ public:
             }
             return out;
         }
-        auto out=group(scene,tick,clip.source_id,"",depth,visits,cache);
+        const detail::Region full{0,0,scene.width,scene.height};
+        // Distinct instances can share the pre-boundary working-space result.
+        // Prefix keys have a nonnegative stage count below this sentinel.
+        detail::DemandKey shared{clip.source_id,SIZE_MAX,tick,scene.width,scene.height,
+                                  profile.depth,profile.space,0,0,scene.width,scene.height};
+        auto render=[&]{ return group(scene,tick,clip.source_id,"",depth,visits,cache); };
+        if(cache.isolated) {
+            return *demand.pull(shared,full,full,pixels*sizeof(Pixel),
+                                std::min<std::uint64_t>(options.parallel_bytes/4,64ULL<<20),render);
+        }
+        auto out=render();
         const auto bytes=pixels*4*PackedChannels::stride(profile.depth);
         if (scene.working.empty() || cache.used+bytes>128ULL*1024*1024 ||
             live+cache.used+bytes>RendererLimits::max_working_buffer_bytes) return out;
@@ -1077,14 +1220,28 @@ public:
             throw RenderError(RenderErrorCode::invalid_scene,"Layer graph exceeds the rendering budget");
         Surface output(scene.width,scene.height);
         std::optional<Surface> local;
-        detail::pull_scene(graphs,scene,time,owner,folder,[&](detail::MltTrack& node,bool children) {
+        check_current(scene);
+        auto& pool=cache.isolated?*cache.isolated:graphs;
+        detail::pull_scene(pool,scene,time,owner,folder,[&](detail::MltTrack& node,bool children) {
             auto* it=node.track;
+            // Setup runs before MLT asks for a single track. Queue both sides
+            // of dissolves and independent layers; draw still folds in order.
+            if(!cache.isolated) for(const auto& layer:node.layers) {
+                for(const auto* c:{layer.outgoing,layer.incoming}) if(c) {
+                    const auto count=std::count_if(c->effects.begin(),c->effects.end(),
+                        [](const auto& fx){return fx.service!="reamier.time_remap";});
+                    prefetch(scene,*c,time,std::size_t(count),depth);
+                }
+            }
             node.begin=[&,children,it] {
                 if (children) local=group(scene,time,owner,it->id,depth+1,visits,cache);
             };
             const auto image = [&](const Clip& clip) {
+                check_current(scene);
                 auto stages=evaluated(scene,clip.effects,time);
-                auto surface=compute_prefix(scene,clip,time,stages,depth,visits,cache);
+                const auto key=key_for(scene,clip,time,stages.size(),{0,0,scene.width,scene.height});
+                auto async=cache.isolated?nullptr:demand.consume(key);
+                auto surface=async?*async:compute_prefix(scene,clip,time,stages,depth,visits,cache);
                 opacity(surface,clip_opacity_at(clip,time));
                 return surface;
             };
@@ -1160,24 +1317,20 @@ public:
     };
 
     Frame render(const Scene& scene, Time time,Time following={},Frame* next=nullptr) {
-        std::lock_guard<std::mutex> guard(mlt_mutex);
+        std::lock_guard<std::mutex> guard(frame_mutex);
         const bool use_gpu=options.backend!=RenderBackend::cpu && !gpu_disabled;
         if(!canvas_fits(scene.width,scene.height,use_gpu))
             throw RenderError(RenderErrorCode::invalid_scene,"Unsupported render size");
         const auto canvas_pixels=std::size_t(scene.width)*scene.height;
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
-        if(scene.capture){
-            demand={};
-            graphs.begin_frame(scene);
-            int visits=0;
-            FrameCache cache;
-            auto surface=group(scene,time,scene.bake_owner,"",0,visits,cache);
-            std::vector<float> pixels(canvas_pixels*4);
-            std::memcpy(pixels.data(),surface.pixels.data(),pixels.size()*sizeof(float));
-            demand={};
+        Generation frame(*this,scene);
+        if(scene.capture) {
+            std::vector<float> pixels;
+            auto result=compose_frame(scene,time,canvas_pixels,{},{},nullptr,&pixels);
+            check_current(scene);
             scene.capture(std::move(pixels));
-            return Frame{scene.width,scene.height,{}};
+            return result;
         }
         OutputRequest request{*this,scene,time,canvas_pixels,{},{},following,next};
         FrameGuard output_frame;
@@ -1198,9 +1351,10 @@ public:
 
     bool present(const Scene& scene,Time time,const PreviewSink& sink) {
         if (!sink || options.backend==RenderBackend::cpu) return false;
-        std::lock_guard<std::mutex> guard(mlt_mutex);
+        std::lock_guard<std::mutex> guard(frame_mutex);
         const auto size=checked_canvas_pixels(scene.width,scene.height);
         validate_scene(scene);
+        Generation frame(*this,scene);
         bool delivered=false;
         compose_frame(scene,time,size,[&](VulkanPreview texture,int w,int h) {
             sink(texture,w,h);
@@ -1209,9 +1363,7 @@ public:
         return delivered;
     }
 
-    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={},Time following={},Frame* next=nullptr) {
-        demand={};
-        struct Release { Impl& self; ~Release(){self.demand={};} } release{*this};
+    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={},Time following={},Frame* next=nullptr,std::vector<float>* capture=nullptr) {
         const bool exr=std::any_of(scene.media.begin(),scene.media.end(),[](const auto& a){
             return direct_exr(true,a.state==MediaState::ready,a.is_still_image,!a.exr_path.empty());
         });
@@ -1221,6 +1373,7 @@ public:
             try {
                 if (!gpu) {
                     ++diagnostic.gpu_attempts;
+                    std::lock_guard<std::mutex> factory(mlt_mutex);
                     gpu = std::make_unique<detail::GpuCompositor>(
                         options.backend == RenderBackend::gpu && options.allow_software_vulkan,options.software_only,options.tile_rows,options.buffer_limit);
                     const auto& info = gpu->info();
@@ -1229,9 +1382,7 @@ public:
                     diagnostic.gpu_available = info.available;
                     if (!info.available) throw detail::GpuError(info.error);
                 }
-                // This caller holds the sole MLT lock while synchronously
-                // waiting for the Vulkan worker. decode_clip does not re-lock it;
-                // no other thread accesses the decoder cache until completion.
+                // No factory lock is held while the GPU worker runs.
                 auto bridge=[&](std::vector<float>& data,Time at,const Effect* fx,int src,Working dst,const Clip* input) {
                     Surface temp(scene.width,scene.height);
                     for (std::size_t i=0;i<temp.pixels.size();++i)
@@ -1270,7 +1421,9 @@ public:
                     }
 #endif
                     return decode_clip(scene,clip,at);
-                },bridge,sink,following,next);
+                },bridge,sink,following,next,{worker_count,decode_limit,capture});
+                diagnostic.gpu_decode_jobs=gpu->info().decode_jobs;
+                diagnostic.gpu_timeline=gpu->info().timeline;
                 diagnostic.hardware_accelerated = gpu->info().hardware;
                 diagnostic.gpu_node_hits=gpu->info().node_hits;
                 diagnostic.gpu_uploads=gpu->info().uploads;
@@ -1301,6 +1454,14 @@ public:
         graphs.begin_frame(scene);
         FrameCache cache;
         auto output = group(scene,time,scene.bake_owner,"",0,visits,cache);
+        if(capture) {
+            capture->resize(canvas_pixels*4);
+            std::memcpy(capture->data(),output.pixels.data(),capture->size()*sizeof(float));
+            diagnostic.active_backend="cpu";
+            diagnostic.hardware_accelerated=false;
+            ++diagnostic.cpu_frames;
+            return Frame{scene.width,scene.height,{}};
+        }
         if (!scene.working.empty()) transfer(output,scene,scene.profile(scene.bake_owner).space,{1,1});
         if (scene.placebo_finish) {
             if (options.backend==RenderBackend::cpu)
@@ -1401,19 +1562,20 @@ Frame Renderer::render_frame(const Scene& scene, std::int64_t index) {
     catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
 }
 void Renderer::clear_cache() {
-    std::lock_guard<std::mutex> guard(mlt_mutex);
+    std::lock_guard<std::mutex> guard(impl_->frame_mutex);
+    impl_->checkpoint.reset();
     impl_->filters.clear();
     impl_->graphs.entries.clear();
     impl_->decoders.clear();
     impl_->cached_source_pixels = 0;
 }
 DecoderCacheStats Renderer::decoder_cache_stats() const {
-    std::lock_guard<std::mutex> guard(mlt_mutex);
+    std::lock_guard<std::mutex> guard(impl_->frame_mutex);
     return {impl_->decoders.size(), impl_->cached_source_pixels,
             impl_->opened_decoders, impl_->evicted_decoders};
 }
 RendererDiagnostics Renderer::diagnostics() const {
-    std::lock_guard<std::mutex> guard(mlt_mutex);
+    std::lock_guard<std::mutex> guard(impl_->frame_mutex);
     auto result=impl_->diagnostic; result.cpu_tractor_builds=impl_->graphs.builds; return result;
 }
 

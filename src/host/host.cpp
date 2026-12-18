@@ -3,6 +3,7 @@
 #include "host_api.hpp"
 #include "runtime.hpp"
 #include "comp_bake.hpp"
+#include "../render/checkpoints.hpp"
 #include <chrono>
 #include "composition_graph.hpp"
 #include "video_source.hpp"
@@ -990,6 +991,16 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                 bakes.emplace(c.source_id,b);
             } catch(const std::exception&) { /* Optional proxy, keep source available. */ }
         }
+        // Include automation samples, not project revision counters that reset on reopen.
+        detail::HistoryKey curves;
+        for(const auto& curve:prepared->automation) {
+            curves.fields(curve.effect_id,curve.parameter_id,curve.first_frame,bool(curve.values));
+            if(curve.values) {
+                curves.add(curve.values->size());
+                curves.bytes(curve.values->data(),curve.values->size()*sizeof(double));
+            }
+        }
+        scene_data.automation_key=curves.str();
         prepared->preview_float=float_reader(bakes,true);
         prepared->export_float=float_reader(bakes,false);
         prepared->preview_bake=bake_reader(bakes,true);
@@ -1516,6 +1527,7 @@ RendererOptions initial_renderer_options() {
     const char* configured = std::getenv("REAMIER_RENDERER");
     if (!configured || !*configured) configured = GetExtState("ReaMier", "renderer");
     RendererOptions options;
+    options.checkpoint_directory=(std::filesystem::u8path(GetResourcePath())/"ReaMier"/"Feedback").u8string();
     options.backend = parse_backend(configured).value_or(RenderBackend::automatic);
     if(configured && std::strcmp(configured,"software")==0) {
         options.backend=RenderBackend::gpu;
@@ -1554,6 +1566,10 @@ const char* get_render_diagnostics() {
                   {"hot_bytes",diagnostic.hot_bytes},{"preview_divisor",configured.preview_divisor},
                   {"preview_budget",configured.preview_bytes},{"disk_budget",configured.disk_bytes},
                   {"gpu_budget",configured.buffer_limit},{"compress_preview",configured.compress_preview},
+                  {"parallel_jobs",diagnostic.scheduled},{"joined_requests",diagnostic.joined},
+                  {"parallel_peak_bytes",diagnostic.parallel_peak},{"cancelled_jobs",diagnostic.cancelled_jobs},
+                  {"gpu_decode_jobs",diagnostic.gpu_decode_jobs},{"gpu_timeline",diagnostic.gpu_timeline},{"feedback_jobs",diagnostic.feedback_jobs},
+                  {"checkpoint_hits",diagnostic.checkpoint_hits},{"checkpoint_writes",diagnostic.checkpoint_writes},
                   {"ahead_hits",diagnostic.ahead_hits},{"sample_hits",diagnostic.sample_hits},{"gpu_node_hits",diagnostic.gpu_node_hits},{"gpu_uploads",diagnostic.gpu_uploads},{"gpu_peak_bytes",diagnostic.gpu_peak_bytes},
                   {"gpu_spills",diagnostic.gpu_spills},{"gpu_retries",diagnostic.gpu_retries},
                   {"gpu_views",diagnostic.gpu_views},{"gpu_tiles",diagnostic.gpu_tiles},{"gpu_submissions",diagnostic.gpu_submissions},

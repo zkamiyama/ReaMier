@@ -8,7 +8,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #ifdef REAMIER_PROXY_EXR
+#include <OpenEXR/ImfHeader.h>
+#include <OpenEXR/ImfCompression.h>
 #include <OpenEXR/ImfOutputFile.h>
 #include <OpenEXR/ImfInputFile.h>
 #include <OpenEXR/ImfFrameBuffer.h>
@@ -46,6 +49,16 @@ struct CompBake {
         for(auto c:data) value=(value^c)*16777619u;
         return value;
     }
+    static std::string pixel_hash(const std::vector<float>& pixels,bool fp16) {
+        std::uint64_t hash=14695981039346656037ULL;
+        for(float f:pixels) {
+            if(fp16) f=sample_depth(f,3);
+            std::uint32_t bits;
+            std::memcpy(&bits,&f,sizeof(bits));
+            hash=(hash^bits)*1099511628211ULL;
+        }
+        return std::to_string(hash);
+    }
     using Header=std::array<std::int64_t,12>;
     Header header(std::int64_t i) const {
         return {0x524d5001,width,height,scale,fps.numerator(),fps.denominator(),
@@ -59,14 +72,14 @@ struct CompBake {
     }
     void write_float(std::int64_t i,const std::vector<float>& input,int w,int h) const {
 #ifdef REAMIER_PROXY_EXR
-        if(!high() || w<=0 || h<=0 || input.size()!=std::size_t(w)*h*4 ||
+        if(!high() || space<1 || space>4 || !canvas_fits(w,h,true) || input.size()!=std::size_t(w)*h*4 ||
            (scale!=1 && scale!=2 && scale!=4) || (w+scale-1)/scale!=width || (h+scale-1)/scale!=height)
             throw std::invalid_argument("Invalid working frame");
-        std::vector<float> small;
+        std::vector<float> downsampled;
         if(scale!=1){
-            small.resize(std::size_t(width)*height*4);
+            downsampled.resize(std::size_t(width)*height*4);
             for(int y=0;y<h;y+=scale) for(int x=0;x<w;x+=scale){
-                auto dst=small.data()+(std::size_t(y/scale)*width+x/scale)*4;
+                auto dst=downsampled.data()+(std::size_t(y/scale)*width+x/scale)*4;
                 int n=0;
                 for(int j=y;j<std::min(y+scale,h);++j) for(int k=x;k<std::min(x+scale,w);++k){
                     auto src=input.data()+(std::size_t(j)*w+k)*4;
@@ -76,10 +89,13 @@ struct CompBake {
                 for(int c=0;c<4;++c) dst[c]/=float(n);
             }
         }
-        const auto& data=scale==1?input:small;
+        const auto& data=scale==1?input:downsampled;
         bool fp16=depth==3;
         std::vector<Imath::half> halves;
-        if(fp16) halves.assign(data.begin(),data.end());
+        if(fp16) {
+            halves.reserve(data.size());
+            for(float v:data) halves.emplace_back(sample_depth(v,3));
+        }
         auto type=fp16?Imf::HALF:Imf::FLOAT;
         auto size=fp16?sizeof(Imath::half):sizeof(float);
         auto ptr=fp16?reinterpret_cast<char*>(halves.data()):reinterpret_cast<char*>(const_cast<float*>(data.data()));
@@ -87,6 +103,7 @@ struct CompBake {
         hdr.compression()=Imf::ZIP_COMPRESSION;
         hdr.insert("reamierFrame",Imf::StringAttribute(identity(i)));
         hdr.insert("reamierSpace",Imf::StringAttribute(spaces[space]));
+        hdr.insert("reamierHash",Imf::StringAttribute(pixel_hash(data,fp16)));
         Imf::FrameBuffer buffer;
         for(int c=0;c<4;++c){
             std::string name(1,"RGBA"[c]);
@@ -104,6 +121,8 @@ struct CompBake {
     std::vector<float> load_float(std::int64_t i) const {
 #ifdef REAMIER_PROXY_EXR
         try{
+            if(!high() || width<1 || height<1 || space<1 || space>4 ||
+               !canvas_fits(width,height,true)) return {};
             Imf::InputFile file(exr_path(i).string().c_str());
             auto& hdr=file.header();
             auto box=hdr.dataWindow();
@@ -119,6 +138,10 @@ struct CompBake {
             }
             file.setFrameBuffer(buffer);
             file.readPixels(0,height-1);
+            if(!exact_proxy(hdr.typedAttribute<Imf::StringAttribute>("reamierSpace").value()==spaces[space],
+                            file.isComplete(),hdr.compression()==Imf::ZIP_COMPRESSION,
+                            hdr.typedAttribute<Imf::StringAttribute>("reamierHash").value()==pixel_hash(data,depth==3)))
+                return {};
             return data;
         }catch(const std::exception&){return {};}
 #else

@@ -185,3 +185,14 @@ def main : IO Unit := do
   for d in [:5] do
     for s in [:5] do
       IO.println s!"bits {d} {s} {proxyBits d s}"
+  for f in [:16] do
+    let a := f.testBit 0
+    let b := f.testBit 1
+    let c := f.testBit 2
+    let d := f.testBit 3
+    IO.println s!"owner {f} {routeDemand a b c d} {bit (exactProxy a b c d)}"
+    IO.println s!"cancel {f} {priority a b} {bit (stopWork a b c)} {bit (timelineEnabled a b c)}"
+  for used in [:7] do
+    for cost in [:7] do
+      for gpu in [:7] do
+        IO.println s!"budgets {used} {cost} {gpu} {bit (permitsWork 5 used cost gpu 5 1)} {bit (bankReady used cost)}"
