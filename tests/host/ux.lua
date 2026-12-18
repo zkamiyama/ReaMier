@@ -37,6 +37,7 @@ local function frame()
   local noop=function() end
   gfx={init=noop,setfont=noop,set=noop,rect=noop,drawstr=noop,update=noop,getchar=function() return 0 end,
     w=500,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0}
+  reaper.SetExtState=function(section,key,v,persist) assert(section=="ReaMier.UI" and key=="controls" and v=="1" and not persist) end
   reaper.GetExtState=function() return "" end
   reaper.atexit=noop
   reaper.defer=noop
@@ -60,3 +61,31 @@ frame()
 assert(p.previewType("素材.JPEG")=="image")
 assert(p.previewType("clip.mov")=="video")
 assert(p.previewType("audio.wav")=="audio")
+
+reaper.EnumProjects=function(i) if i<3 then return i+100 end end
+reaper.DockGetPosition=function(i) return i==3 and 2 or -1 end
+local w=assert(loadfile("tools/workspace.lua"))("test")
+assert(w.dock(2)==769 and w.dock(3)==0)
+local tabs=w.rows("0\t1\t@root\n2\t0\tkey\n9\t0\tclosed\n",{key="煙"})
+assert(#tabs==2 and tabs[1].pin and tabs[1].name=="Root")
+assert(not tabs[2].pin and tabs[2].name=="煙" and tabs[2].project==102)
+local vars,fx,draw,exit={}, {},nil,nil
+local function nop() end
+reaper={GetExtState=function(s,k)return vars[k] or "" end,SetExtState=function(s,k,v) vars[k]=v end,
+NamedCommandLookup=function(n)return ({_REAMIER_SHOW_EFFECTS=1,_REAMIER_PROJECT_PANEL=2,_REAMIER_AUDIO=3,_REAMIER_VIDEO=4,_REAMIER_COMPOSITING=5,_REAMIER_LOCK_VIEWER=6})[n] or 0 end,
+GetToggleCommandState=function()return vars.mode=="Audio" and 0 or 1 end,
+Main_OnCommand=function(id)fx[id]=(fx[id] or 0)+1 if id==3 then vars.mode="Audio" end end,
+DockGetPosition=function(i)return i end,ReaMier_ProjectRoot=function()return 1 end,
+EnumProjects=function(i)return i==-1 and 1 or i+1 end,time_precise=function()return 1 end,
+ReaMier_ProjectCommand=function(op)return ({tabs="0\t0\t@root\n1\t1\tk\n",list="k\t10\t1\tTest\n",sync=""})[op] end,
+atexit=function(f) exit=f end,defer=function(f)draw=f end}
+gfx={mouse_x=10,mouse_y=5,mouse_cap=0,mouse_wheel=0,w=1400,init=nop,setfont=nop,set=nop,rect=nop,drawstr=nop,getchar=function()return 0 end,measurestr=function(s)return #s*8 end,dock=function()return 513 end,quit=nop,update=nop}
+dofile("tools/workspace.lua")
+assert(fx[1]==1 and fx[2]==1 and vars.mode=="Video")
+gfx.mouse_cap=1 draw()
+gfx.mouse_cap=0 draw()
+assert(vars.mode=="Audio" and fx[40078]==2)
+vars.mode="Compositing" vars["Compositing.slot"]="2" draw()
+assert(fx[40455]==1)
+exit()
+assert(vars.running=="")

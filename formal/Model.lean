@@ -791,4 +791,29 @@ def canonicalState (gpu final : Bool) := !(gpu && final)
 theorem canonical_replay : canonicalState true true = false := rfl
 theorem prior_is_canonical (gpu : Bool) : canonicalState gpu false = true := by
   simp [canonicalState]
+
+def usePinned (offline audio live sameRoot : Bool) : Bool :=
+  !offline && !audio && live && sameRoot
+theorem viewer_export (a l s : Bool) : usePinned true a l s = false := rfl
+theorem viewer_closed (o a s : Bool) : usePinned o a false s = false := by
+  simp [usePinned]
+theorem viewer_isolation (o a l : Bool) : usePinned o a l false = false := by
+  simp [usePinned]
+def workspaceTarget (audio savedLive : Bool) (root saved : Nat) :=
+  if audio || !savedLive then root else saved
+theorem workspace_roundtrip (r t : Nat) :
+    workspaceTarget true true r t = r ∧ workspaceTarget false true r t = t :=
+  ⟨rfl, rfl⟩
+theorem workspace_closed (a : Bool) (r t : Nat) :
+    workspaceTarget a false r t = r := by simp [workspaceTarget]
+def viewerParent (start origin localAt : Int) := start + (localAt - origin)
+theorem viewer_inverse (a b t : Int) :
+    viewerParent a b (localTime a b 1 t) = t := by
+  unfold viewerParent localTime
+  rw [Int.mul_one]
+  omega
+theorem viewer_nested (a b c d t : Int) :
+    viewerParent a b (viewerParent c d t) = t + (a-b) + (c-d) := by
+  unfold viewerParent
+  omega
 end ReaMier

@@ -61,7 +61,7 @@ if(WIN32 AND REAMIER_BUILD_TESTS AND Python3_Interpreter_FOUND)
     "$<TARGET_FILE:reamier_windows_runtime_tests>" "${MLT_ROOT}" "$<TARGET_FILE:reamier_incompatible_ffmpeg_fixture>")
 endif()
 install(TARGETS reaper_reamier LIBRARY DESTINATION UserPlugins RUNTIME DESTINATION UserPlugins)
-install(FILES "${PROJECT_SOURCE_DIR}/tools/normalize_media.py" "${PROJECT_SOURCE_DIR}/tools/project_panel.lua" "${PROJECT_SOURCE_DIR}/tools/effect_controls.lua" DESTINATION UserPlugins/ReaMier)
+install(FILES "${PROJECT_SOURCE_DIR}/tools/normalize_media.py" "${PROJECT_SOURCE_DIR}/tools/project_panel.lua" "${PROJECT_SOURCE_DIR}/tools/workspace.lua" "${PROJECT_SOURCE_DIR}/tools/effect_controls.lua" DESTINATION UserPlugins/ReaMier)
 
 if(REAMIER_BUILD_TESTS)
   add_executable(reamier_graph_tests "${PROJECT_SOURCE_DIR}/tests/host/composition_graph_tests.cpp")

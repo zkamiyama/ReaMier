@@ -2,6 +2,7 @@
 #define REAPERAPI_IMPLEMENT
 #include "host_api.hpp"
 #include "runtime.hpp"
+#include "workspace.hpp"
 #include "comp_bake.hpp"
 #include "../render/checkpoints.hpp"
 #include <chrono>
@@ -1315,13 +1316,13 @@ bool project_open(ReaProject* project) {
 
 #include "composition_sessions.inc"
 
-void open_source(ReaProject* caller,const std::string& source) {
+void open_source(ReaProject* caller,const std::string& source,const std::string& instance={}) {
     auto* project=project_root(caller);
     if (!project) throw std::runtime_error("Root is closed");
     flush_editors(project);
     for (auto& [tab,edit] : editing) {
         if (edit.root==project && edit.source==source && project_open(tab)) {
-            if (caller!=tab) edit.back=caller;
+            if (caller!=tab) { edit.back=caller; edit.instance=instance; }
             SelectProjectInstance(tab);
             return;
         }
@@ -1332,6 +1333,7 @@ void open_source(ReaProject* caller,const std::string& source) {
     Copies copies;
     capture_project(project);
     CompositionEdit edit{project,caller,source,fingerprint(members),{},-1};
+    edit.instance=instance;
     auto parent_snapshot = worker->snapshot(project);
     if (!parent_snapshot) throw std::runtime_error("Prepare the parent before opening its composition");
     Main_OnCommandEx(40859,0,project);
@@ -1369,6 +1371,7 @@ void open_source(ReaProject* caller,const std::string& source) {
     }
 }
 
+#include "workspace.inc"
 #include "project_commands.inc"
 
 void timer() {
@@ -1397,6 +1400,7 @@ void timer() {
         }
         else ++it;
     }
+    clean_workspaces(live);
     for (auto& [tab,edit] : editing) {
         if (GetProjectStateChangeCount(tab)==edit.observed && !IsProjectDirty(tab)) continue;
         try { sync_editor(tab,edit); }
@@ -1448,7 +1452,18 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
     try {
         if (!frame_worker || !request || !response || request->struct_size < sizeof(*request) || response->struct_size < sizeof(*response))
             return REAMIER_FRAME_ERROR;
-        const auto snapshot = frame_worker->snapshot(request->project_context);
+        const bool exporting=(request->flags & REAMIER_REQUEST_OFFLINE)!=0;
+        auto* context=request->project_context;
+        double preview_time=request->project_time;
+        auto snapshot=frame_worker->snapshot(context);
+        auto route=std::atomic_load(&preview_route);
+        if(route && rm_workspace::pinned(exporting,false,route->viewer!=nullptr,route->editor==context)) {
+            if(auto locked=frame_worker->snapshot(route->viewer)) {
+                context=route->viewer;
+                preview_time=preview_time*route->scale+route->offset;
+                snapshot=std::move(locked);
+            }
+        }
         if (!snapshot) return REAMIER_FRAME_NOT_READY;
         response->flags = snapshot->native_background ? REAMIER_FRAME_NATIVE_BACKGROUND : 0;
         response->width = static_cast<uint32_t>(snapshot->scene.width);
@@ -1461,7 +1476,7 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
         std::shared_ptr<const Frame> frame;
         if(playback_route(offline,false,false)==0)
             frame=std::make_shared<const Frame>(frame_worker->render(snapshot,request->project_time,request->frame_rate,true,&warning));
-        else frame=frame_worker->preview_now(request->project_context,snapshot,request->project_time);
+        else frame=frame_worker->preview_now(context,snapshot,preview_time);
         if(!frame) return REAMIER_FRAME_EMPTY;
         response->width = static_cast<uint32_t>(frame->width);
         response->height = static_cast<uint32_t>(frame->height);
@@ -1711,9 +1726,14 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
+    {"REAMIER_AUDIO","ReaMier: Workspace - Audio",Command::audio},
+    {"REAMIER_VIDEO","ReaMier: Workspace - Video",Command::video},
+    {"REAMIER_COMPOSITING","ReaMier: Workspace - Compositing",Command::compositing},
+    {"REAMIER_TABS","ReaMier: Show composition tabs",Command::tabs},
+    {"REAMIER_LOCK_VIEWER","ReaMier: Toggle Viewer Lock",Command::lock_viewer},
     {"REAMIER_FEEDBACK","ReaMier: Set feedback decay on selected Video items",Command::feedback},
     {"REAMIER_BAKE_COMP","ReaMier: Pre-render selected composition proxy (freeze until rebuilt)",Command::bake},
     {"REAMIER_TOGGLE_BAKE","ReaMier: Toggle selected composition proxy",Command::toggle_bake},
@@ -1779,12 +1799,25 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     for (auto& candidate : actions) if (candidate.numeric == command) action = &candidate;
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
-    if (action->command==Command::project_panel || action->command==Command::effects) {
-        static int panels[2]{};
+    const auto cmd=action->command;
+    if(cmd==Command::lock_viewer) { toggle_viewer(project); return true; }
+    if(cmd==Command::audio || cmd==Command::video || cmd==Command::compositing) {
+        try {
+            switch_workspace(project,cmd==Command::audio);
+            project=EnumProjects(-1,nullptr,0);
+            SetExtState("ReaMier.UI","mode",cmd==Command::audio?"Audio":cmd==Command::video?"Video":"Compositing",false);
+            const char* running=GetExtState("ReaMier.UI","running");
+            if(running && *running) return true;
+        } catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier",0); return true; }
+    }
+    if (cmd==Command::project_panel || cmd==Command::effects || cmd==Command::tabs ||
+        cmd==Command::audio || cmd==Command::video || cmd==Command::compositing) {
+        static int panels[3]{};
         const bool controls=action->command==Command::effects;
-        int& panel=panels[controls ? 1 : 0];
+        const bool tabs=!controls && cmd!=Command::project_panel;
+        int& panel=panels[tabs ? 2 : controls ? 1 : 0];
         if (!panel) {
-            const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/(controls ? "effect_controls.lua" : "project_panel.lua");
+            const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/(tabs ? "workspace.lua" : controls ? "effect_controls.lua" : "project_panel.lua");
             panel=AddRemoveReaScript(true,0,path.u8string().c_str(),true);
         }
         if (panel) Main_OnCommandEx(panel,0,project);
