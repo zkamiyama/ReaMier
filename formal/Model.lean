@@ -697,8 +697,39 @@ theorem both_budgets (l u c g f r : Nat) (h : permitsWork l u c g f r = true) :
     u + c ≤ l ∧ g + r ≤ f := by simpa [permitsWork] using h
 theorem release_restores (u c : Nat) : u + c - c = u := by omega
 
-def timelineEnabled (owned api feature : Bool) := owned && api && feature
-theorem borrowed_fence (a f : Bool) : timelineEnabled false a f = false := rfl
+-- The owner must have enabled the feature. Device ownership itself is
+-- irrelevant. On shared devices only the published chain is evidence.
+def timelineEnabled (core khr feature : Bool) := (core || khr) && feature
+theorem shared_core (khr : Bool) : timelineEnabled true khr true = true := rfl
+theorem shared_extension : timelineEnabled false true true = true := rfl
+theorem missing_feature_fence (c k : Bool) : timelineEnabled c k false = false := by
+  simp [timelineEnabled]
+theorem no_wait_api_fence (f : Bool) : timelineEnabled false false f = false := rfl
+
+def publishedTimeline (positive negative : Bool) := positive && !negative
+theorem no_ambiguous_features (p : Bool) : publishedTimeline p true = false := by
+  simp [publishedTimeline]
+theorem no_inferred_feature (n : Bool) : publishedTimeline false n = false := rfl
+
+-- The counter belongs to this compositor. A failed submit must not move
+-- the goal past a value the queue will actually signal.
+def maxSignal : Nat := 18446744073709551615
+def signalAfter (issued : Nat) (success : Bool) :=
+  if success ∧ issued < maxSignal then issued + 1 else issued
+theorem submit_failure_preserves (i : Nat) : signalAfter i false = i := by simp [signalAfter]
+theorem accepted_advances (i : Nat) (h : i < maxSignal) :
+    signalAfter i true = i + 1 := by simp [signalAfter, h]
+theorem no_signal_wrap (ok : Bool) : signalAfter maxSignal ok = maxSignal := by
+  simp [signalAfter]
+theorem signal_bounded (i : Nat) (ok : Bool) (h : i ≤ maxSignal) :
+    i ≤ signalAfter i ok ∧ signalAfter i ok ≤ maxSignal := by
+  unfold signalAfter
+  split <;> omega
+def pendingSignal (issued completed : Nat) := if issued ≤ completed then 0 else issued
+theorem await_own_signal (i c : Nat) (h : c < i) : pendingSignal i c = i := by
+  simp [pendingSignal, Nat.not_le.mpr h]
+theorem completed_no_wait (i c : Nat) (h : i ≤ c) : pendingSignal i c = 0 := by
+  simp [pendingSignal, h]
 def bankReady (issued completed : Nat) := decide (issued ≤ completed)
 theorem no_early_recycle (i c : Nat) (h : bankReady i c = true) : i ≤ c := by
   simpa [bankReady] using h
