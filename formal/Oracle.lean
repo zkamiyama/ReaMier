@@ -206,3 +206,7 @@ def main : IO Unit := do
     for cost in [:7] do
       for gpu in [:7] do
         IO.println s!"budgets {used} {cost} {gpu} {bit (permitsWork 5 used cost gpu 5 1)} {bit (bankReady used cost)}"
+  for f in [:16] do
+    let a := f.testBit 1
+    let l := f.testBit 2
+    IO.println s!"workspace {f} {bit (usePinned (f.testBit 0) a l (f.testBit 3))} {workspaceTarget a l 11 22}"

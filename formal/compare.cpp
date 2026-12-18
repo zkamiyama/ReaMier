@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Unlicense
+#include "workspace.hpp"
 #include <cmath>
 #include "composition_graph.hpp"
 #include "edit_policy.hpp"
@@ -257,6 +258,9 @@ int main() {
         } else if (op=="cancel") {
             std::cin>>a>>b>>v;
             ok=job_priority(a&1,a&2)==b && stop_work(a&1,a&2,a&4)==v;
+        } else if (op=="workspace") {
+            std::cin>>a>>b>>v;
+            ok=rm_workspace::pinned(a&1,a&2,a&4,a&8)==b && rm_workspace::target(a&2,a&4,11,22)==v;
         } else if (op=="timeline") {
             std::cin>>a>>b>>v;
             ok=timeline_enabled(a&1,a&2,a&4)==b &&
@@ -308,5 +312,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=5894;
+    return errors || cases!=5910;
 }
