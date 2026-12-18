@@ -104,7 +104,9 @@ python tools/render_project.py shot.rpp /tmp/shot.mp4 --backend software
 
 このコマンドはREAPERを別インスタンスで起動します。第2引数は保存済みの出力先と一致する必要があります。実行ファイルを指定する場合は `--reaper` を使います。プラグインのダイアログなどで操作が必要になる場合があります。
 
-実際の処理経路は`ReaMier_GetRenderDiagnostics()`で確認できます。GPUの障害を検出した後は同じRendererで再試行を繰り返しません。GPUを再試行するときは、いったん`cpu`に切り替えてから`auto`または`gpu`に戻します。ソフトウェアVulkanは通常の自動選択から除外しており、試験で使うときだけ`gpu`と`REAMIER_GPU_ALLOW_SOFTWARE=1`を指定します。
+実際の処理経路は`ReaMier_GetRenderDiagnostics()`で確認できます。`gpu_shared_device` と `gpu_timeline` が両方とも `true` なら、MLT と共有する Vulkan デバイスで ReaMier 専用の Timeline Semaphore を使っています。機能の有効化を確認できない場合やセマフォを作成できない場合は、フェンスで同期します。
+
+GPUの障害を検出した後は同じRendererで再試行を繰り返しません。GPUを再試行するときは、いったん`cpu`に切り替えてから`auto`または`gpu`に戻します。ソフトウェアVulkanは通常の自動選択から除外しており、試験で使うときだけ`gpu`と`REAMIER_GPU_ALLOW_SOFTWARE=1`を指定します。
 
 ## 基本操作
 

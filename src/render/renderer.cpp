@@ -1448,6 +1448,7 @@ public:
                 },bridge,sink,following,next,{worker_count,decode_limit,capture});
                 diagnostic.gpu_decode_jobs=gpu->info().decode_jobs;
                 diagnostic.gpu_timeline=gpu->info().timeline;
+                diagnostic.gpu_shared_device=gpu->info().shared;
                 diagnostic.hardware_accelerated = gpu->info().hardware;
                 diagnostic.gpu_node_hits=gpu->info().node_hits;
                 diagnostic.gpu_uploads=gpu->info().uploads;
@@ -1515,6 +1516,7 @@ public:
     void disable_gpu(std::string reason) {
         gpu_disabled = true;
         diagnostic.gpu_available = false;
+        diagnostic.gpu_timeline = diagnostic.gpu_shared_device = false;
         diagnostic.hardware_accelerated = false;
         diagnostic.active_backend = "cpu";
         diagnostic.fallback_reason = std::move(reason);

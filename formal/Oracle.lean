@@ -3,7 +3,7 @@ open ReaMier
 
 def bit (b : Bool) : Nat := if b then 1 else 0
 
-def main : IO Unit := do
+def emitCoreCases : IO Unit := do
   let nodes := [1,2,3]
   for mask in [:512] do
     let g := fun i => nodes.filter fun j => mask.testBit ((i-1)*3+j-1)
@@ -185,6 +185,13 @@ def main : IO Unit := do
   for d in [:5] do
     for s in [:5] do
       IO.println s!"bits {d} {s} {proxyBits d s}"
+
+def main : IO Unit := do
+  emitCoreCases
+  for i in [0, 1, 2, 3, maxSignal - 1, maxSignal] do
+    for c in [0, 1, 2, 3, maxSignal - 1, maxSignal] do
+      for ok in [false, true] do
+        IO.println s!"point {i} {c} {bit ok} {signalAfter i ok} {pendingSignal i c}"
   for f in [:16] do
     let a := f.testBit 0
     let b := f.testBit 1
@@ -193,7 +200,8 @@ def main : IO Unit := do
     IO.println s!"terminal {f} {bit (demandRoom a b c)} {parallelPrefix [a,b,c,d]} {bit (canonicalState a b)}"
     IO.println s!"hostflight {f} {bit (keepPreview a b c d)} {bit (shareExport a b c d)}"
     IO.println s!"owner {f} {routeDemand a b c d} {bit (exactProxy a b c d)}"
-    IO.println s!"cancel {f} {priority a b} {bit (stopWork a b c)} {bit (timelineEnabled a b c)}"
+    IO.println s!"cancel {f} {priority a b} {bit (stopWork a b c)}"
+    IO.println s!"timeline {f} {bit (timelineEnabled a b c)} {bit (timelineEnabled a b (publishedTimeline c d))}"
   for used in [:7] do
     for cost in [:7] do
       for gpu in [:7] do

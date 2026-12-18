@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "gpu_compositor.hpp"
-#include <vulkan/vulkan.h>
+#include "vulkan_timeline.hpp"
 #include "compute_spv.h"
 #ifdef REAMIER_OCIO_GPU
 #include "view_shader.hpp"
@@ -59,6 +59,30 @@ class Compute {
         physical=static_cast<VkPhysicalDevice>(get("phys_dev"));
         device=static_cast<VkDevice>(get("device"));
         vkGetPhysicalDeviceProperties(physical,&caps);
+        // Use MLT's queue accessor. The publisher adapts vkGetDeviceQueue2
+        // when libplacebo has enabled internally synchronized queues.
+        auto getInstanceProc=reinterpret_cast<PFN_vkGetInstanceProcAddr>(get("get_proc_addr"));
+        auto lookup=getInstanceProc && sharedInstance ?
+            reinterpret_cast<PFN_vkGetDeviceProcAddr>(getInstanceProc(sharedInstance,"vkGetDeviceProcAddr")) :
+            nullptr;
+        if(!lookup) lookup=vkGetDeviceProcAddr;
+        auto queue2=caps.apiVersion>=VK_API_VERSION_1_1 ?
+            reinterpret_cast<PFN_vkGetDeviceQueue2>(lookup(device,"vkGetDeviceQueue2")) : nullptr;
+        if(queue2) {
+            VkDeviceQueueInfo2 info{};
+            info.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2;
+            info.queueFamilyIndex=family;
+            queue2(device,&info,&queue);
+        } else vkGetDeviceQueue(device,family,0,&queue);
+        if(!queue) throw GpuError("No shared Vulkan compute queue");
+        auto features=get("features");
+#ifdef REAMIER_GPU_TEST_HOOKS
+        if(omit_shared_features_once.exchange(false)) features=nullptr;
+#endif
+        const auto extensions=static_cast<const char* const*>(get("dev_extensions"));
+        const bool khr=timeline_extension(extensions,mlt_properties_get_int(props,"nb_dev_extensions"));
+        waitTimeline=timeline_wait(device,lookup,caps.apiVersion>=VK_API_VERSION_1_2,khr,
+                                   timeline_feature(features));
         return true;
 #else
         return false;
@@ -83,15 +107,19 @@ class Compute {
     VkSemaphore timeline{};
     PFN_vkWaitSemaphores waitTimeline=nullptr;
     uint64_t issued=0, completed=0, lastUse[2]{};
-    void waitUntil(uint64_t value) {
-        if(bank_ready(value,completed)) return;
-        VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+    VkResult waitForSignal(uint64_t value,uint64_t timeout) const noexcept {
+        VkSemaphoreWaitInfo wait{};
+        wait.sType=VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
         wait.semaphoreCount=1;
         wait.pSemaphores=&timeline;
         wait.pValues=&value;
-        check(waitTimeline(device,&wait,2000000000ULL));
-        completed=value;
-        pending=completed<issued;
+        return waitTimeline(device,&wait,timeout);
+    }
+    void waitUntil(uint64_t value) {
+        if(bank_ready(value,completed)) return;
+        check(waitForSignal(value,2000000000ULL));
+        stats->timeline_completed=completed=value;
+        pending=pending_signal(issued,completed)!=0;
     }
     VkPhysicalDeviceProperties caps{};
     struct Buffer {
@@ -119,8 +147,11 @@ public:
     Compute(const Compute&)=delete;
     ~Compute(){
         if(device){
-            if(pending && timeline) vkDeviceWaitIdle(device); // owned devices only
-            else if(pending) vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX);
+            // A render can fail between submissions. Wait for our last
+            // accepted signal only, without holding the shared queue lock.
+            if(timeline) {
+                if(auto target=pending_signal(issued,completed)) waitForSignal(target,UINT64_MAX);
+            } else if(pending) vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX);
             vkDestroySemaphore(device,timeline,nullptr);
             for(auto& b:buffers) release(b);
             vkDestroyFence(device,fence,nullptr);
@@ -179,18 +210,11 @@ public:
                 available.pNext=&features;
                 vkGetPhysicalDeviceFeatures2(physical,&available);
             }
-            if(timeline_enabled(!context,api,features.timelineSemaphore==VK_TRUE)) dc.pNext=&features;
+            if(timeline_enabled(api,false,features.timelineSemaphore==VK_TRUE)) dc.pNext=&features;
             check(vkCreateDevice(physical,&dc,nullptr,&device));
-            if(dc.pNext) {
-                waitTimeline=reinterpret_cast<PFN_vkWaitSemaphores>(vkGetDeviceProcAddr(device,"vkWaitSemaphores"));
-                VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-                type.semaphoreType=VK_SEMAPHORE_TYPE_TIMELINE;
-                VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-                create.pNext=&type;
-                if(waitTimeline && vkCreateSemaphore(device,&create,nullptr,&timeline)==VK_SUCCESS)
-                    info.timeline=true;
-                else timeline=VK_NULL_HANDLE;
-            }
+            waitTimeline=timeline_wait(device,vkGetDeviceProcAddr,api,false,dc.pNext!=nullptr);
+            vkGetDeviceQueue(device,family,0,&queue);
+            if(!queue) throw GpuError("No Vulkan compute queue");
         }
         info.vendor=std::to_string(caps.vendorID);
         info.renderer=caps.deviceName;
@@ -211,7 +235,6 @@ public:
                         getHeaps=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
                             vkGetInstanceProcAddr(owner,"vkGetPhysicalDeviceMemoryProperties2"));
         }
-        vkGetDeviceQueue(device,family,0,&queue);
         VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pc.queueFamilyIndex=family; pc.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         check(vkCreateCommandPool(device,&pc,nullptr,&pool));
@@ -243,8 +266,14 @@ public:
         cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; cp.stage.module=shader; cp.stage.pName="main";
         cp.layout=pipelineLayout;
         check(vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&pipeline));
-        VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        check(vkCreateFence(device,&fc,nullptr,&fence));
+        // The device may be shared. The semaphore and its counter never are.
+        if(waitTimeline) timeline=create_timeline(device,vkCreateSemaphore);
+        info.timeline=timeline!=VK_NULL_HANDLE;
+        if(!timeline) {
+            VkFenceCreateInfo fc{};
+            fc.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            check(vkCreateFence(device,&fc,nullptr,&fence));
+        }
         info.hardware=!info.software; info.available=true;
     }
     void abandon(){
@@ -467,9 +496,9 @@ public:
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount=1; submit.pCommandBuffers=&cmd;
         VkTimelineSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-        const uint64_t value=issued+1;
+        const uint64_t value=signal_after(issued,true);
         if(timeline) {
-            if(!value) throw GpuError("Vulkan timeline exhausted");
+            if(value==issued) throw GpuError("Vulkan timeline exhausted");
             signal.signalSemaphoreValueCount=1;
             signal.pSignalSemaphoreValues=&value;
             submit.pNext=&signal;
@@ -482,8 +511,9 @@ public:
         if(context) lock(context,family,0);
         auto submitted=vkQueueSubmit(queue,1,&submit,timeline?VK_NULL_HANDLE:fence);
         if(context) unlock(context,family,0);
+        if(timeline) issued=signal_after(issued,submitted==VK_SUCCESS);
         check(submitted);
-        if(timeline) lastUse[bank]=issued=value;
+        if(timeline) lastUse[bank]=issued;
         pending=true;
         count=0; ++stats->submissions;
         std::swap(cmd,spare);

@@ -286,6 +286,13 @@ constexpr bool permits_work(std::uint64_t limit,std::uint64_t used,std::uint64_t
                             std::uint64_t gpu,std::uint64_t free,std::uint64_t reserved) {
     return can_reserve(used,cost,limit) && can_reserve(gpu,reserved,free);
 }
-constexpr bool timeline_enabled(bool owned,bool api,bool feature) { return owned && api && feature; }
+constexpr bool timeline_enabled(bool core,bool khr,bool feature) { return (core || khr) && feature; }
+constexpr bool published_timeline(bool positive,bool negative) { return positive && !negative; }
+constexpr std::uint64_t signal_after(std::uint64_t issued,bool success) {
+    return success && issued<UINT64_MAX ? issued+1 : issued;
+}
+constexpr std::uint64_t pending_signal(std::uint64_t issued,std::uint64_t completed) {
+    return issued>completed ? issued : 0;
+}
 constexpr bool bank_ready(std::uint64_t issued,std::uint64_t completed) { return issued<=completed; }
 }

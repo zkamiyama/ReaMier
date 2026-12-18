@@ -13,7 +13,7 @@
 #include <vector>
 
 namespace reamier {
-// Borrowed VkDevice and VkBuffer (RGBA32F, tightly packed) after fence completion.
+// Borrowed VkDevice and VkBuffer (RGBA32F, tightly packed) after GPU completion.
 // Finish access during the callback. Do not reenter the renderer.
 struct VulkanPreview { void* device; void* buffer; };
 using PreviewSink=std::function<void(VulkanPreview texture,int width,int height)>;
@@ -68,7 +68,7 @@ struct RendererDiagnostics {
     std::size_t cpu_tractor_builds = 0;
     std::uint64_t scheduled=0, joined=0, cancelled_jobs=0, parallel_peak=0;
     std::uint64_t feedback_jobs=0, checkpoint_writes=0, checkpoint_hits=0;
-    bool gpu_timeline=false;
+    bool gpu_timeline=false, gpu_shared_device=false;
     std::uint64_t gpu_decode_jobs=0;
     RenderBackend requested_backend = RenderBackend::cpu;
     std::string active_backend = "cpu";

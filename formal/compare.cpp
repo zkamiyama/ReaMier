@@ -255,8 +255,16 @@ int main() {
             std::cin>>a>>b>>v;
             ok=route_demand(a&1,a&2,a&4,a&8)==b && exact_proxy(a&1,a&2,a&4,a&8)==v;
         } else if (op=="cancel") {
-            std::cin>>a>>b>>c>>v;
-            ok=job_priority(a&1,a&2)==b && stop_work(a&1,a&2,a&4)==c && timeline_enabled(a&1,a&2,a&4)==v;
+            std::cin>>a>>b>>v;
+            ok=job_priority(a&1,a&2)==b && stop_work(a&1,a&2,a&4)==v;
+        } else if (op=="timeline") {
+            std::cin>>a>>b>>v;
+            ok=timeline_enabled(a&1,a&2,a&4)==b &&
+               timeline_enabled(a&1,a&2,published_timeline(a&4,a&8))==v;
+        } else if (op=="point") {
+            std::uint64_t issued,completed,after,target;
+            std::cin>>issued>>completed>>a>>after>>target;
+            ok=signal_after(issued,a)==after && pending_signal(issued,completed)==target;
         } else if (op=="budgets") {
             std::cin>>a>>b>>c>>d>>v;
             ok=permits_work(5,a,b,c,5,1)==d && bank_ready(a,b)==v;
@@ -300,5 +308,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=5806;
+    return errors || cases!=5894;
 }

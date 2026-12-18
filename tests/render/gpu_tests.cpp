@@ -2,6 +2,7 @@
 // Earlier portions remain available under LICENSE.Unlicense.
 #include "reamier/renderer.hpp"
 #include "gpu_compositor.hpp"
+#include "vulkan_timeline.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -19,6 +20,48 @@ using namespace reamier;
 namespace {
 int checks = 0, cases = 0, maximum_error = 0;
 void require(bool ok, const std::string& message) { ++checks; if (!ok) throw std::runtime_error(message); }
+// Run these without a driver, including on machines with no Vulkan device.
+VKAPI_ATTR VkResult VKAPI_CALL fake_wait(VkDevice,const VkSemaphoreWaitInfo*,std::uint64_t) {
+    return VK_SUCCESS;
+}
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL only_khr(VkDevice,const char* name) {
+    return std::strcmp(name,"vkWaitSemaphoresKHR")==0 ?
+        reinterpret_cast<PFN_vkVoidFunction>(fake_wait) : nullptr;
+}
+VKAPI_ATTR VkResult VKAPI_CALL fail_create(VkDevice,const VkSemaphoreCreateInfo*,
+        const VkAllocationCallbacks*,VkSemaphore*) {
+    return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+}
+void test_timeline_capabilities() {
+    using namespace reamier::detail;
+    VkPhysicalDeviceFeatures2 root{};
+    root.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    VkPhysicalDeviceVulkan12Features core{};
+    core.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    VkPhysicalDeviceTimelineSemaphoreFeatures ext{};
+    ext.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+    require(!timeline_feature(nullptr) && !timeline_feature(&root),"missing published feature");
+    root.pNext=&core;
+    require(!timeline_feature(&root),"disabled core timeline");
+    core.timelineSemaphore=VK_TRUE;
+    require(timeline_feature(&root),"core timeline");
+    core.pNext=&ext;
+    require(!timeline_feature(&root),"conflicting timeline evidence");
+    ext.timelineSemaphore=VK_TRUE;
+    require(timeline_feature(&root),"duplicate libplacebo feature structs");
+    root.pNext=&ext;
+    require(timeline_feature(&root),"KHR timeline");
+    ext.pNext=&root;
+    require(!timeline_feature(&root),"malformed feature cycle");
+    const char* names[]={"VK_KHR_swapchain",nullptr,VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME};
+    require(!timeline_extension(nullptr,0) && !timeline_extension(names,2) && timeline_extension(names,3),
+            "only the enabled KHR extension is evidence");
+    require(!create_timeline(nullptr,fail_create),"creation failure must discard the timeline");
+    require(!timeline_wait(nullptr,only_khr,true,false,true) &&
+            !timeline_wait(nullptr,only_khr,false,true,false) &&
+            timeline_wait(nullptr,only_khr,false,true,true)==fake_wait &&
+            timeline_wait(nullptr,only_khr,true,true,true)==fake_wait,"wait entry point routing");
+}
 std::string quoted(const std::string& input) {
     std::ostringstream out; out << '"';
     for (unsigned char ch : input) {
@@ -37,6 +80,8 @@ void report(const std::filesystem::path& path, const RendererDiagnostics& d, boo
         << ",\n  \"gpu_available\": " << (d.gpu_available ? "true" : "false")
         << ",\n  \"hardware_accelerated\": " << (d.hardware_accelerated ? "true" : "false")
         << ",\n  \"software_vulkan\": " << (d.software_vulkan ? "true" : "false")
+        << ",\n  \"gpu_shared_device\": " << (d.gpu_shared_device ? "true" : "false")
+        << ",\n  \"gpu_timeline\": " << (d.gpu_timeline ? "true" : "false")
         << ",\n  \"vk_vendor\": " << quoted(d.vk_vendor)
         << ",\n  \"vk_renderer\": " << quoted(d.vk_renderer)
         << ",\n  \"vk_version\": " << quoted(d.vk_version)
@@ -97,6 +142,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<Renderer> gpu;
     bool fallback_verified = false, software_rejected = false;
     try {
+        test_timeline_capabilities();
         Renderer cpu;
         const RendererOptions options{RenderBackend::gpu, device == "software"};
         gpu = std::make_unique<Renderer>(options);
@@ -115,7 +161,45 @@ int main(int argc, char** argv) {
                 require(owned.info().timeline && owned.info().submissions>=3,"standalone timeline execution");
             }
             detail::GpuCompositor mixed(device=="software");
-            if(std::getenv("REAMIER_REQUIRE_MLT_VULKAN")) require(mixed.info().shared,"Missing shared MLT Vulkan device");
+            if(std::getenv("REAMIER_REQUIRE_MLT_VULKAN")) {
+                require(mixed.info().shared,"Missing shared MLT Vulkan device");
+                require(mixed.info().timeline && initial.gpu_shared_device && initial.gpu_timeline,
+                        "MLT enabled timeline semaphores but the compositor used a fence");
+                auto chain=scene(root);
+                auto& source=chain.tracks.front().clips.front();
+                source.kind=LayerKind::solid;
+                source.rgb=0xff0000;
+                for(int i=0;i<215;++i)
+                    source.effects.push_back(effect("reamier.brightness",{{"gain",1}}));
+                for(int repeat=0;repeat<3;++repeat) {
+                    const auto prev=mixed.info().timeline_completed;
+                    uniform(mixed.render(chain,0,{}),{255,0,0,255},"shared timeline bank reuse");
+                    // Submission counts reset at beginFrame. The semaphore must never reset.
+                    require(mixed.info().submissions>=3 && mixed.info().timeline_completed==
+                            prev+mixed.info().submissions,"shared timeline lost progress across frames");
+                }
+                detail::omit_shared_features_once=true;
+                {
+                    detail::GpuCompositor fallback(device=="software");
+                    require(fallback.info().shared && !fallback.info().timeline && fallback.info().available,
+                            "unverified MLT features must select a fence on the same device");
+                    uniform(fallback.render(chain,0,{}),{255,0,0,255},"shared fence fallback");
+                    require(fallback.info().submissions>=3 && !fallback.info().timeline_completed,
+                            "fence fallback must recycle both banks");
+                }
+                {
+                    detail::GpuCompositor interrupted(device=="software");
+                    require(interrupted.info().shared && interrupted.info().timeline,"shared timeline recovery");
+                    detail::inject_gpu_failure_for_testing(70);
+                    bool failed=false;
+                    try { interrupted.render(chain,0,{}); }
+                    catch(const detail::GpuError&) { failed=true; }
+                    detail::inject_gpu_failure_for_testing(-1);
+                    require(failed && interrupted.info().submissions>interrupted.info().timeline_completed,
+                            "failure must leave an unretired signal at destruction");
+                }
+                uniform(mixed.render(chain,0,{}),{255,0,0,255},"peer survives pending renderer destruction");
+            }
             auto input=scene(root);
             auto& layer=input.tracks.front().clips.front();
             layer.kind=LayerKind::solid;
@@ -382,6 +466,7 @@ int main(int argc, char** argv) {
             require(fault.render(value, Time(1, 25)).rgba == cpu.render(value, Time(1, 25)).rgba, "Partial GPU failure did not recompute the requested green frame");
             const auto failed = fault.diagnostics();
             require(failed.active_backend == "cpu" && failed.gpu_frames == 1 && failed.gpu_attempts == 1 && !failed.fallback_reason.empty(), "GPU failure diagnostic is incorrect");
+            require(!failed.gpu_shared_device && !failed.gpu_timeline,"CPU fallback reported a stale device");
             fault.clear_cache();
             require(fault.render(value, Time(2, 25)).rgba == cpu.render(value, Time(2, 25)).rgba, "Latched CPU fallback returned a stale frame");
             require(fault.diagnostics().gpu_attempts == 1, "GPU failure retried without an explicit new renderer");
