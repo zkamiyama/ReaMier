@@ -1,6 +1,6 @@
 # ReaMier v0.10.0
 
-REAPER の Action List で ReaMier: Workspace - Video を実行します。Audio に戻ると Root を表示します。Video または Compositing に切り替えると、前回編集中だったコンポを開きます。各ボタンで Layout から既存の Window set 01〜03 を選べます。標準のプロジェクトタブは残ります。
+REAPER の Action List で ReaMier: Workspace - Video を実行します。Audio に戻ると Root を表示します。Video または Compositing に切り替えると、前回編集中だったコンポを開きます。Video では左に Project、右に Effect Controls を配置し、Compositing では左右を入れ替えます。各モードのドック位置を個別に記憶します。各ボタンで Layout から既存の Window set 01〜03 を選べます。標準のプロジェクトタブは残ります。
 
 タイムラインのタブはドラッグで並べ替えられます。Tab キーで一覧を表示し、ホイールで先頭のタブを切り替えます。× は編集タブを閉じます。コンポは Project に残ります。
 

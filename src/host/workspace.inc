@@ -7,6 +7,7 @@ struct Workspace {
 };
 std::map<ReaProject*,Workspace> workspaces;
 bool audio_workspace=false;
+bool in_family(ReaProject* root,ReaProject* p);
 struct PreviewRoute { void* editor; void* viewer; double scale,offset; };
 PreviewRoute make_route(ReaProject* editor,ReaProject* viewer) {
     const PreviewRoute identity{editor,viewer,1,0};
@@ -49,7 +50,9 @@ void publish_viewer() {
     auto* viewer=it==workspaces.end()?nullptr:it->second.viewer;
     if(!in_family(root,viewer) || audio_workspace) viewer=nullptr;
     auto old=std::atomic_load(&preview_route);
-    const auto route=viewer?make_route(editor,viewer):PreviewRoute{};
+    PreviewRoute route{};
+    try { if(viewer) route=make_route(editor,viewer); }
+    catch(const std::exception&) { route={editor,viewer,1,0}; }
     if(viewer && (!old || old->editor!=editor || old->viewer!=viewer ||
                   old->scale!=route.scale || old->offset!=route.offset))
         std::atomic_store(&preview_route,std::make_shared<const PreviewRoute>(route));
