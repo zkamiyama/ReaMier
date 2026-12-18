@@ -70,7 +70,17 @@ const char* project_command(const char* operation,const char* id,int index,doubl
         auto* root=project_root(tab);
         if (!root || !operation || !id) throw std::runtime_error("No Root project");
         const std::string op=operation;
-        if (op=="open") open_source(tab,id);
+        if(op=="tabs") {
+            auto state=workspaces.find(root);
+            for(int i=0;;++i) {
+                auto* p=EnumProjects(i,nullptr,0);
+                if(!p) break;
+                if(project_root(p)!=root) continue;
+                const bool locked=state!=workspaces.end() && state->second.viewer==p;
+                result+=std::to_string(i)+"\t"+(locked?"1":"0")+"\t"+
+                        (p==root?"@root":editing.at(p).source)+"\n";
+            }
+        } else if (op=="open") open_source(tab,id);
         else if (op=="sync") flush_editors(root);
         else {
             Catalog catalog;

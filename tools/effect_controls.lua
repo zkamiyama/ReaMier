@@ -12,9 +12,15 @@ if ...=="test" then return {defaults=defaults,clamp=clamp,localTime=localTime,pr
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
 local section="ReaMier.Controls"
-gfx.init("ReaMier Effect Controls",490,520,tonumber(r.GetExtState(section,"dock")) or 0)
+local function defaultDock()
+    if not r.DockGetPosition then return 0 end
+    for i=0,15 do if r.DockGetPosition(i)==3 then return i*256+1 end end
+    return 0
+  end
+  gfx.init("ReaMier Effect Controls",490,520,tonumber(r.GetExtState(section,"dock")) or defaultDock())
 gfx.setfont(1,"Arial",15)
-r.atexit(function() r.SetExtState(section,"dock",tostring(gfx.dock(-1)),true) gfx.quit() end)
+r.SetExtState("ReaMier.UI","controls","1",false)
+  r.atexit(function() r.SetExtState("ReaMier.UI","controls","",false) r.SetExtState(section,"dock",tostring(gfx.dock(-1)),true) gfx.quit() end)
 local function action(name)
   local cmd=r.NamedCommandLookup("_REAMIER_"..name)
   if cmd>0 then r.Main_OnCommand(cmd,0) end
@@ -28,7 +34,7 @@ local function edit(name,f)
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
 end
 local function loop()
-  if gfx.getchar()<0 then return end
+  if r.GetExtState("ReaMier.UI","mode")=="Audio" or gfx.getchar()<0 then return end
   local down=gfx.mouse_cap&1==1
   local click=down and not wasDown
   wasDown=down

@@ -567,11 +567,17 @@ function UI:draw()
 end
 function Panel.start(run)
   local self=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0},UI)
-  gfx.init("ReaMier Project",408,480,tonumber(r.GetExtState(section,"dock")) or 0)
+  local function defaultDock()
+    if not r.DockGetPosition then return 0 end
+    for i=0,15 do if r.DockGetPosition(i)==1 then return i*256+1 end end
+    return 0
+  end
+  gfx.init("ReaMier Project",408,480,tonumber(r.GetExtState(section,"dock")) or defaultDock())
   gfx.setfont(1,"Arial",15)
   if run then
-    r.atexit(function() r.SetExtState(section,"dock",tostring(gfx.dock(-1)),true) gfx.quit() end)
-    local function loop() if self:draw() then r.defer(loop) end end
+    r.SetExtState("ReaMier.UI","project","1",false)
+  r.atexit(function() r.SetExtState("ReaMier.UI","project","",false) r.SetExtState(section,"dock",tostring(gfx.dock(-1)),true) gfx.quit() end)
+    local function loop() if r.GetExtState("ReaMier.UI","mode")=="Audio" then return end if self:draw() then r.defer(loop) end end
     loop()
   end
   return self

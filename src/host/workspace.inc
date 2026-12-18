@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Unlicense
+// Host objects are resolved exclusively on the UI thread. The bridge only
+// compares opaque identities, and never calls the REAPER UI from playback.
+struct Workspace {
+    ReaProject* saved=nullptr;
+    ReaProject* viewer=nullptr;
+};
+std::map<ReaProject*,Workspace> workspaces;
+bool audio_workspace=false;
+struct PreviewRoute { void* editor; void* viewer; };
+std::shared_ptr<const PreviewRoute> preview_route;
+
+bool in_family(ReaProject* root,ReaProject* p) {
+    return p && project_open(p) && project_root(p)==root;
+}
+void publish_viewer() {
+    auto* editor=EnumProjects(-1,nullptr,0);
+    auto* root=editor ? project_root(editor) : nullptr;
+    auto it=workspaces.find(root);
+    auto* viewer=it==workspaces.end()?nullptr:it->second.viewer;
+    if(!in_family(root,viewer) || audio_workspace) viewer=nullptr;
+    auto old=std::atomic_load(&preview_route);
+    if(viewer && (!old || old->editor!=editor || old->viewer!=viewer))
+        std::atomic_store(&preview_route,std::make_shared<const PreviewRoute>(PreviewRoute{editor,viewer}));
+    else if(!viewer && old) std::atomic_store(&preview_route,std::shared_ptr<const PreviewRoute>{});
+}
+void clean_workspaces(const std::set<ReaProject*>& live) {
+    for(auto i=workspaces.begin();i!=workspaces.end();) {
+        if(!live.count(i->first)) { i=workspaces.erase(i); continue; }
+        if(!live.count(i->second.saved)) i->second.saved=nullptr;
+        if(!live.count(i->second.viewer)) i->second.viewer=nullptr;
+        ++i;
+    }
+    publish_viewer();
+}
+void switch_workspace(ReaProject* editor,bool audio) {
+    auto* root=project_root(editor);
+    if(!root) throw std::runtime_error("Root is closed");
+    flush_editors(root);
+    auto& state=workspaces[root];
+    if(!audio_workspace || editor!=root) state.saved=editor;
+    auto* dest=rm_workspace::target(audio,in_family(root,state.saved),root,state.saved);
+    audio_workspace=audio;
+    if(dest!=editor) SelectProjectInstance(dest);
+    publish_viewer();
+    UpdateArrange();
+}
+void toggle_viewer(ReaProject* editor) {
+    auto* root=project_root(editor);
+    if(!root || audio_workspace) return;
+    auto& state=workspaces[root];
+    state.viewer=in_family(root,state.viewer)?nullptr:editor;
+    publish_viewer();
+    UpdateArrange();
+}
