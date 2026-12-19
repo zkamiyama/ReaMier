@@ -47,6 +47,9 @@ local function change(nextMode)
   if mode~="Audio" then
     if get("project")=="" then action("PROJECT_PANEL") end
     if get("controls")=="" then action("SHOW_EFFECTS") end
+    local place=gfx.dock(-1)
+    put("timelineDocker",tostring(place&1~=0 and place>>8 or -1))
+    action("SHOW_VIEWER")
   end
 end
 local function selectTab(tab,close)
@@ -108,6 +111,7 @@ local function loop()
   end
   if mode~="Audio" then
     if button("Viewer",false) and click then action("VIEWER") end
+    if button("Dock/Float",false) and click then action("DOCK_VIEWER") end
     if button(pinned and "Unlock: "..pinned or "Lock viewer",pinned~=nil) and click then action("LOCK_VIEWER") end
     if button("Parent",false) and click and active~=root then action("APPLY_COMPOSITION") end
     if key==9 then

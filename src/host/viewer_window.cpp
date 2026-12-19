@@ -67,12 +67,23 @@ void Window::open(){
     canvas=uintptr_t(CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE|WS_DISABLED,0,bar,w,h,hwnd,nullptr,module,nullptr));
     if(!canvas) throw std::runtime_error("Viewer canvas creation failed");
     SetWindowLongPtr(hwnd,GWLP_USERDATA,LONG_PTR(this));
+#ifndef REAMIER_DOCK
     ShowWindow(hwnd,SW_SHOW);
+#endif
+}
+void Window::place(int mode){
+    auto hwnd=HWND(handle);
+    if(mode==1){
+        SetParent(hwnd,nullptr);
+        SetWindowLongPtr(hwnd,GWL_STYLE,WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN);
+        SetWindowPos(hwnd,nullptr,80,80,1080,720,SWP_NOZORDER|SWP_FRAMECHANGED);
+    }
+    ShowWindow(hwnd,mode?SW_SHOW:SW_HIDE);
 }
 void Window::poll(){} // REAPER dispatches on the owning UI thread.
 void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const std::string& status){
     auto hwnd=HWND(handle);
-    SetWindowTextA(hwnd,title.c_str());
+    if(placement!=2)SetWindowTextA(hwnd,title.c_str());
     auto dc=GetDC(hwnd);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(217,226,235));
     auto brush=CreateSolidBrush(RGB(34,38,45));
     RECT r{0,0,w,h+2*bar};FillRect(dc,&r,brush);DeleteObject(brush);
@@ -86,6 +97,9 @@ void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,
     }
 }
 Window::~Window(){
+#ifdef REAMIER_DOCK
+    disposePanel(*this);
+#endif
     if(handle) DestroyWindow(HWND(handle));
     if(platform) UnregisterClassW(L"ReaMierNativeViewer",HMODULE(platform));
 }
@@ -98,7 +112,25 @@ void Window::open(){
     canvas=XCreateSimpleWindow(d,handle,0,bar,w,h,0,0,0x111318);
     XSelectInput(d,handle,ExposureMask|StructureNotifyMask|KeyPressMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask);
     auto del=XInternAtom(d,"WM_DELETE_WINDOW",False);XSetWMProtocols(d,handle,&del,1);
-    XMapWindow(d,canvas);XMapRaised(d,handle);XFlush(d);
+    XMapWindow(d,canvas);
+#ifndef REAMIER_DOCK
+    XMapRaised(d,handle);
+#endif
+    XFlush(d);
+}
+void Window::place(int mode){
+    auto d=static_cast<Display*>(platform);
+    if(!mode){
+        XUnmapWindow(d,handle);
+        XReparentWindow(d,handle,DefaultRootWindow(d),0,0);
+        XSync(d,False);
+        return;
+    }
+    if(mode==2){
+        XReparentWindow(d,handle,embed,0,0);
+        XMoveResizeWindow(d,handle,0,0,std::max(1,w),std::max(1,h+2*bar));
+    }else XResizeWindow(d,handle,1080,668);
+    XMapRaised(d,handle);XFlush(d);
 }
 void Window::poll(){
     auto d=static_cast<Display*>(platform);
@@ -138,6 +170,10 @@ void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,
     }
     XFlush(d);
 }
-Window::~Window(){if(platform) XCloseDisplay(static_cast<Display*>(platform));}
+Window::~Window(){
+#ifdef REAMIER_DOCK
+    disposePanel(*this);
+#endif
+    if(platform) XCloseDisplay(static_cast<Display*>(platform));}
 #endif
 }

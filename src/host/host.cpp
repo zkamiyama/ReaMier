@@ -1739,9 +1739,11 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
+    {"REAMIER_SHOW_VIEWER","ReaMier: Show workspace Viewer",Command::show_viewer},
+    {"REAMIER_DOCK_VIEWER","ReaMier: Dock or float Viewer",Command::dock_viewer},
     {"REAMIER_VIEWER","ReaMier: Toggle native Viewer",Command::viewer},
     {"REAMIER_AUDIO","ReaMier: Workspace - Audio",Command::audio},
     {"REAMIER_VIDEO","ReaMier: Workspace - Video",Command::video},
@@ -1814,8 +1816,11 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
     const auto cmd=action->command;
-    if(cmd==Command::viewer) {
-        try { rv::toggle(); }
+    if(cmd==Command::viewer || cmd==Command::show_viewer || cmd==Command::dock_viewer) {
+        try {
+            if(cmd==Command::viewer) rv::toggle();
+            else rv::show(cmd==Command::dock_viewer);
+        }
         catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier Viewer",0); }
         return true;
     }
@@ -2415,6 +2420,7 @@ std::string environment_or(const char* name, const char* fallback) {
 }
 } // namespace
 
+#include "viewer_dock.inc"
 void rv::lock(){ toggle_viewer(EnumProjects(-1,nullptr,0)); }
 bool rv::edit(Settings& settings,char field){
     auto s=settings;
