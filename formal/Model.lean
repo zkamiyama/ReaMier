@@ -837,4 +837,14 @@ theorem inspect_full (a b c : Bool) : viewerDirect a b c true = false := by
   simp [viewerDirect]
 theorem viewer_transform_required (a b d : Bool) : viewerDirect a b false d = false := by
   simp [viewerDirect]
+
+-- 0 = hidden, 1 = native floating window, 2 = REAPER docker.
+def panelMode (audio enabled floating supported : Bool) : Nat :=
+  if audio || !enabled then 0 else if floating || !supported then 1 else 2
+theorem panel_audio (e f s : Bool) : panelMode true e f s = 0 := rfl
+theorem panel_closed (a f s : Bool) : panelMode a false f s = 0 := by
+  cases a <;> rfl
+theorem panel_video : panelMode false true false true = 2 := rfl
+theorem panel_fallback (f : Bool) : panelMode false true f false = 1 := by
+  cases f <;> rfl
 end ReaMier

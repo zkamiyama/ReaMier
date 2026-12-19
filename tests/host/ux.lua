@@ -72,7 +72,7 @@ assert(not tabs[2].pin and tabs[2].name=="煙" and tabs[2].project==102)
 local vars,fx,draw,exit={}, {},nil,nil
 local function nop() end
 reaper={GetExtState=function(s,k)return vars[k] or "" end,SetExtState=function(s,k,v) vars[k]=v end,
-NamedCommandLookup=function(n)return ({_REAMIER_SHOW_EFFECTS=1,_REAMIER_PROJECT_PANEL=2,_REAMIER_AUDIO=3,_REAMIER_VIDEO=4,_REAMIER_COMPOSITING=5,_REAMIER_LOCK_VIEWER=6})[n] or 0 end,
+NamedCommandLookup=function(n)return ({_REAMIER_SHOW_EFFECTS=1,_REAMIER_PROJECT_PANEL=2,_REAMIER_AUDIO=3,_REAMIER_VIDEO=4,_REAMIER_COMPOSITING=5,_REAMIER_LOCK_VIEWER=6,_REAMIER_SHOW_VIEWER=7})[n] or 0 end,
 GetToggleCommandState=function()return vars.mode=="Audio" and 0 or 1 end,
 Main_OnCommand=function(id)fx[id]=(fx[id] or 0)+1 if id==3 then vars.mode="Audio" end end,
 DockGetPosition=function(i)return i end,ReaMier_ProjectRoot=function()return 1 end,
@@ -81,11 +81,11 @@ ReaMier_ProjectCommand=function(op)return ({tabs="0\t0\t@root\n1\t1\tk\n",list="
 atexit=function(f) exit=f end,defer=function(f)draw=f end}
 gfx={mouse_x=10,mouse_y=5,mouse_cap=0,mouse_wheel=0,w=1400,init=nop,setfont=nop,set=nop,rect=nop,drawstr=nop,getchar=function()return 0 end,measurestr=function(s)return #s*8 end,dock=function()return 513 end,quit=nop,update=nop}
 dofile("tools/workspace.lua")
-assert(fx[1]==1 and fx[2]==1 and vars.mode=="Video")
+assert(fx[7]==1 and fx[1]==1 and fx[2]==1 and vars.mode=="Video")
 gfx.mouse_cap=1 draw()
 gfx.mouse_cap=0 draw()
-assert(vars.mode=="Audio" and fx[40078]==2)
+assert(fx[7]==1 and vars.mode=="Audio" and fx[40078]==2)
 vars.mode="Compositing" vars["Compositing.slot"]="2" draw()
-assert(fx[40455]==1)
+assert(fx[40455]==1 and fx[7]==2)
 exit()
 assert(vars.running=="")

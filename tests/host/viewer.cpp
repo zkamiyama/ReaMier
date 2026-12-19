@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "workspace.hpp"
 #include "viewer_math.hpp"
 #include <cmath>
 #include <stdexcept>
 static void expect(bool b){if(!b) throw std::runtime_error("Viewer contract failed");}
 int main(){
+    for(int i=0;i<16;i++) expect(rm_workspace::panel_mode(i&1,i&2,i&4,i&8)==((i&3)!=2?0:(i==10?2:1)));
+    expect(rm_workspace::dock_rank(2,3,3)>rm_workspace::dock_rank(0,1,3));
+    expect(rm_workspace::dock_rank(2,1,3)<rm_workspace::dock_rank(0,2,3));
     for(int mask=0;mask<16;++mask)
         expect(rv::direct(mask&1,mask&2,mask&4,mask&8)==(mask==7));
     expect(rv::side(2,49,50)==0 && rv::side(2,50,50)==1 && rv::side(3,99,50)==2);
