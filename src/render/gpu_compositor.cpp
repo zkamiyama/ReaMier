@@ -387,6 +387,8 @@ public:
                 self.work={};
             }
         } finish{*this};
+        // Drop only the presentation surface when the viewer switches to an FP32 readout.
+        if(work.capture) vk.presentation.reset();
         vk.beginFrame();
         if(vk.pressured()) width=0;
         active=&scene;

@@ -16,10 +16,10 @@
 namespace rv {
 namespace {
 constexpr int bar=30;
-const char actions[]="fabwdcrioleg";
-const char* labels[]={"Fit","A","B","Wipe","Diff","RGB","ROI","Pick","OCIO","Lock","EV","Gamma"};
+const char actions[]="favbwdcriolegs";
+const char* labels[]={"Fit","A","Set B","B","Wipe","Diff","RGB","ROI","Pick","OCIO","Lock","EV","Gamma","Over"};
 void point(Window& s,int x,int y,int mask){
-    if(y<0 && (mask&1) && !(s.buttons&1) && x>=0 && x<12*60)
+    if(y<0 && (mask&1) && !(s.buttons&1) && x>=0 && x<14*60)
         s.keys+=actions[x/60];
     s.mx=x; s.my=y; s.buttons=mask;
 }
@@ -76,7 +76,7 @@ void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,
     auto dc=GetDC(hwnd);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(217,226,235));
     auto brush=CreateSolidBrush(RGB(34,38,45));
     RECT r{0,0,w,h+2*bar};FillRect(dc,&r,brush);DeleteObject(brush);
-    for(int i=0;i<12;i++) TextOutA(dc,i*60+8,6,labels[i],int(strlen(labels[i])));
+    for(int i=0;i<14;i++) TextOutA(dc,i*60+8,6,labels[i],int(strlen(labels[i])));
     TextOutA(dc,6,h+bar+6,status.c_str(),int(status.size()));ReleaseDC(hwnd,dc);
     if(pixels.size()==size_t(w)*h){
         BITMAPINFO b{};b.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);b.bmiHeader.biWidth=w;
@@ -126,7 +126,7 @@ void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,
     XStoreName(d,handle,title.c_str());XSetForeground(d,gc,0x22262d);
     XFillRectangle(d,handle,gc,0,0,w,bar);XFillRectangle(d,handle,gc,0,h+bar,w,bar);
     XSetForeground(d,gc,0xd9e2eb);
-    for(int i=0;i<12;i++) XDrawString(d,handle,gc,i*60+8,19,labels[i],int(strlen(labels[i])));
+    for(int i=0;i<14;i++) XDrawString(d,handle,gc,i*60+8,19,labels[i],int(strlen(labels[i])));
     XDrawString(d,handle,gc,6,h+bar+19,status.c_str(),int(status.size()));
     if(pixels.size()==size_t(w)*h){
         auto img=XCreateImage(d,DefaultVisual(d,DefaultScreen(d)),DefaultDepth(d,DefaultScreen(d)),ZPixmap,0,

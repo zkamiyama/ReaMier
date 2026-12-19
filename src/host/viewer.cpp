@@ -20,13 +20,13 @@ struct Image {
         return {p[0],p[1],p[2],p[3]};
     }
 };
-struct Display {
+struct ColorDisplay {
 #ifdef REAMIER_VIEWER_OCIO
     OCIO_NAMESPACE::ConstCPUProcessorRcPtr cpu;
 #endif
     float gain=1;
     bool ocio=false;
-    explicit Display(const Settings& s){
+    explicit ColorDisplay(const Settings& s){
         gain=std::exp2(s.exposure);
         ocio=!s.raw && !s.path.empty() && s.channel!=4;
         if(!ocio) return;
@@ -72,19 +72,22 @@ struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
     bool gpu=false;
-    std::string error;
 };
 struct Engine {
     std::unique_ptr<Renderer> renderer;
     std::shared_ptr<Image> cache;
     Snapshot previous;
     Time previousTime{};
-    std::unique_ptr<Display> display;
+    std::unique_ptr<ColorDisplay> display;
     Settings last;
     RenderBackend backend=RenderBackend::automatic;
     Result draw(Snapshot snap,Time time,RendererOptions opts,Target target,Settings s,std::shared_ptr<Image> b){
         Result result;
         if(!snap->error.empty()) throw std::runtime_error(snap->error);
+        const bool neutral=!s.raw && s.path.empty() && snap->scene.ocio_config.empty() && !s.roi &&
+            !s.exposure && s.gamma==1 && s.zoom==1 && !s.overscan && !s.panX && !s.panY &&
+            snap->scene.profile(snap->scene.bake_owner).space!=4;
+        const bool surface=direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
         if(!renderer || opts.backend!=backend){
             backend=opts.backend;opts.viewer_surface=true;
             opts.checkpoint_directory.clear();
@@ -107,11 +110,9 @@ struct Engine {
             apply(track.effects);
             for(auto& c:track.clips) if(c.owner.empty() && c.range.contains(time)) apply(c.effects);
         }
-        const bool neutral=!s.raw && s.path.empty() && scene.ocio_config.empty() && !s.roi &&
-            !s.exposure && s.gamma==1 && s.zoom==1 && !s.overscan && !s.panX && !s.panY;
-        if(direct(!s.channel,!s.mode,neutral,s.inspect) && backend!=RenderBackend::cpu){
+        if(surface){
             renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
-            if(result.gpu)return result;
+            if(result.gpu){cache.reset();previous.reset();return result;}
         }
         if(!cache || snap!=previous || time!=previousTime){
             auto a=std::make_shared<Image>();
@@ -127,7 +128,7 @@ struct Engine {
             throw std::runtime_error("Capture B again at the same dimensions and working space");
         if(!display || s.path!=last.path || s.display!=last.display || s.view!=last.view ||
             s.look!=last.look || s.raw!=last.raw || s.exposure!=last.exposure || s.channel!=last.channel){
-            display=std::make_unique<Display>(s);last=s;
+            display=std::make_unique<ColorDisplay>(s);last=s;
         }
         View view{target.w,target.h,a.w,a.h,s.zoom,s.panX,s.panY,s.overscan};
         result.pixels.resize(size_t(view.w)*view.h,0x121417);
@@ -154,6 +155,7 @@ struct Session {
     void* owner=nullptr;
     void* source=nullptr;
     Snapshot shown;
+    RenderBackend currentBackend=RenderBackend::automatic;
     Time stamp{};
     bool dirty=true,freeze=false,gpu=false,locked=false;
     int oldX=0,oldY=0,buttons=0,anchorX=0,anchorY=0;
@@ -171,13 +173,14 @@ struct Session {
             case 'a':s.mode=0;break;
             case 'b':if(b)s.mode=1;else freeze=true;break;
             case 'v':freeze=true;break;
+            case 'x':b.reset();freeze=false;s.mode=0;break;
             case 'w':case 'd':if(b)s.mode=key=='w'||key=='W'?2:3;else freeze=true;break;
             case 'c':s.channel=(s.channel+1)%5;break;
             case 'i':s.inspect=!s.inspect;break;
             case 'r':s.roi=!s.roi;s.x0=s.y0=0;s.x1=iw;s.y1=ih;break;
             case 'l':lock();break;
             case 'u':s.raw=!s.raw;break;
-            case 'e':case 'g':case 'o':edit(s,char(std::tolower(key)));break;
+            case 'e':case 'g':case 'o':edit(s,char(std::tolower(static_cast<unsigned char>(key))));break;
             case 27:w.close=true;break;
             }
             dirty=true;
@@ -204,7 +207,7 @@ struct Session {
         auto& s=settings;auto& w=window;
         std::ostringstream title,status;
         title<<"ReaMier Viewer  |  "<<modes[s.mode]<<"  "<<channels[s.channel]<<(locked?"  LOCK":"")
-            <<(gpu?"  Vulkan":"  FP32")<<"  EV "<<s.exposure<<"  Gamma "<<s.gamma<<"  "
+            <<(gpu?"  Vulkan":"  FP32")<<"  EV "<<s.exposure<<"  Gamma "<<s.gamma<<"  "<<int(s.zoom*100)<<"% fit  "
             <<(s.raw?"Raw":s.path.empty()?"sRGB":s.display+" / "+s.view+" / "+s.look)
             <<(b?"  B stored":"  V: capture B")<<(s.roi?"  ROI":"");
         if(!error.empty())status<<error;
@@ -235,13 +238,18 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         if(!v.pending.valid() || v.pending.wait_for(std::chrono::seconds(0))==std::future_status::ready) shutdown();
         return;
     }
-    if(!root || !snap || w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds))return;
+    if(!root || !snap){
+        if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();++v.generation;}
+        return;
+    }
+    if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds))return;
     if(v.owner!=root){
         v.owner=root;v.b.reset();v.image.reset();v.freeze=false;v.settings={};
         v.settings.path=snap->scene.ocio_config;v.settings.display=snap->scene.ocio_display;v.settings.view=snap->scene.ocio_view;
         v.dirty=true;
     }
-    if(v.source!=project || w.dirty || v.locked!=locked){
+    if(v.source!=project || w.dirty || v.locked!=locked || options.backend!=v.currentBackend){
+        v.currentBackend=options.backend;
         v.source=project;v.locked=locked;w.dirty=false;v.dirty=true;
     }
     bool moved=w.mx!=v.oldX || w.my!=v.oldY;

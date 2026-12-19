@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <fstream>
+#include <cstdio>
 // Keep the session and frame internals private in production.
-#include "viewer.cpp"
+#include "../../src/host/viewer.cpp"
 #include <iostream>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -8,7 +10,7 @@ namespace rv {
 bool edit(Settings&,char){return false;}
 void lock(){}
 void smoke(){
-    Window window;window.open();window.poll();
+    rv::Window window;window.open();window.poll();
     auto project=std::make_shared<host::PreparedProject>();
     auto& scene=project->scene;scene.width=scene.height=16;
     Clip c;c.id=c.take_id=c.participant_id="one";c.source_id="generated";
@@ -22,7 +24,7 @@ void smoke(){
         auto first=engine.draw(project,reamier::Time(i,25),opts,target,s,{});
         if(!first.gpu || !first.pixels.empty()) throw std::runtime_error("Presentation failed: "+engine.renderer->diagnostics().active_backend);
     }
-    auto d=static_cast<Display*>(window.platform);
+    auto d=static_cast<::Display*>(window.platform);
     XSync(d,False);
     auto screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xff0000) throw std::runtime_error("Wrong Vulkan pixel");
@@ -36,6 +38,43 @@ void smoke(){
     s.mode=0;s.roi=true;s.x1=s.y1=2;
     auto cropped=engine.draw(project,reamier::Time(0),opts,target,s,{});
     if(cropped.pixels[size_t(window.h/2)*window.w+window.w/2]!=0x121417) throw std::runtime_error("ROI leak");
+#ifdef REAMIER_VIEWER_OCIO
+    const char* path="reamier-viewer-test.ocio";
+    std::ofstream(path)<<R"(ocio_profile_version: 2
+roles:
+  default: ACEScg
+  scene_linear: ACEScg
+displays:
+  Monitor:
+    - !<View> {name: Grade, colorspace: output}
+looks:
+  - !<Look>
+    name: Dim
+    process_space: ACEScg
+    transform: !<MatrixTransform> {matrix: [0.5,0,0,0,0,0.5,0,0,0,0,0.5,0,0,0,0,1]}
+colorspaces:
+  - !<ColorSpace>
+    name: ACEScg
+    bitdepth: 32f
+    isdata: false
+  - !<ColorSpace>
+    name: output
+    bitdepth: 32f
+    isdata: false
+    from_scene_reference: !<MatrixTransform> {matrix: [0.5,0,0,0,0,0.5,0,0,0,0,0.5,0,0,0,0,1]}
+)";
+    Settings grade;grade.path=path;grade.display="Monitor";grade.view="Grade";
+    auto red=[&](){return ColorDisplay(grade).color({1,0,0,1},4,grade,false)>>16;};
+    if(red()!=128)throw std::runtime_error("Display and view not applied");
+    grade.look="Dim";
+    if(red()!=64)throw std::runtime_error("Look not applied");
+    grade.exposure=1;grade.gamma=2;
+    if(red()!=180)throw std::runtime_error("Exposure and gamma order");
+    grade.channel=4;
+    if(red()!=255)throw std::runtime_error("OCIO changed alpha");
+    if(!scene.ocio_config.empty() || !scene.ocio_view.empty())throw std::runtime_error("Viewer changed scene");
+    std::remove(path);
+#endif
     std::cout<<"Vulkan surface, FP32, difference and ROI passed\n";
 }
 }
