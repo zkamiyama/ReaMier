@@ -1016,12 +1016,9 @@ public:
                         return child;
                     }
                     Surface fill(scene.width,scene.height);
-                    auto k=detail::canvas(scene.width,scene.height);
-                    k.operation=9;
-                    k.color[0]=float(clip.rgb>>16 & 255)/255; k.color[1]=float(clip.rgb>>8 & 255)/255;
-                    k.color[2]=float(clip.rgb & 255)/255; k.color[3]=1;
+                    auto k=detail::solid_kernel(scene.width,scene.height,clip.rgb,
+                                                 !scene.working.empty(),scene.profile(clip.owner));
                     cpu_dispatch(k,fill.pixels,{});
-                    if (!scene.working.empty()) transfer(fill,scene,1,scene.profile(clip.owner));
                     return fill;
                 };
         auto surface=generate();
@@ -1333,7 +1330,10 @@ public:
             ++diagnostic.cpu_frames;
             return Frame{scene.width,scene.height,{}};
         }
-        if (!scene.working.empty()) transfer(output,scene,scene.profile(scene.bake_owner).space,{1,1});
+        const int space=scene.profile(scene.bake_owner).space;
+        const bool fused=detail::fuse_output(!scene.working.empty(),needs_view(space,1,automatic_view),
+                                              scene.placebo_finish);
+        if(!scene.working.empty() && !fused) transfer(output,scene,space,{1,1});
         if (scene.placebo_finish) {
             if (options.backend==RenderBackend::cpu)
                 throw std::invalid_argument("Disable the placebo finish or enable GPU rendering");
@@ -1343,7 +1343,7 @@ public:
         }
         Frame result{scene.width, scene.height, std::vector<std::uint8_t>(canvas_pixels * 4)};
         auto k=detail::canvas(output.width,output.height);
-        k.operation=5;
+        k.operation=fused?13:5; k.in_space=space;
         cpu_dispatch(k,output.pixels,output.pixels,nullptr,nullptr,nullptr,&result.rgba);
         diagnostic.active_backend = "cpu";
         diagnostic.hardware_accelerated = false;

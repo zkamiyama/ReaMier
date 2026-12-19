@@ -277,9 +277,20 @@ int main(int argc, char** argv) {
             std::swap(fx[0],fx[2]);
             uniform(specialized.render(timeline,0,{}),{64,0,0,128},"reordered gain and opacity");
             require(!specialized.info().specialized,"reordered chain reused stale code");
+            fx.clear();
+            fill.rgb=0xff8040;
+            timeline.working[""]={4,2};
+            auto linear=compare(cpu,*gpu,timeline,0,"solid sRGB conversion in fill");
+            uniform(linear,{255,128,64,255},"linear solid round trip");
+            require(gpu->diagnostics().gpu_dispatches==7,"managed solid needs a single fill pass");
+            fill.rgb=0xff0000;
             for(int d=1;d<=4;++d) {
                 timeline.working[""]={d,1};
                 fx.clear();
+                auto baseline=compare(cpu,*gpu,timeline,0,"single pass output conversion");
+                uniform(baseline,{255,0,0,255},"managed red");
+                const auto outputStats=gpu->diagnostics();
+                require(outputStats.gpu_fused==2,"solid fill and managed output need fused conversions");
                 for(int j=0;j<7;++j) {
                     auto e=effect("reamier.brightness",{{"gain",j%2 ? 1.7 : .41}});
                     e.id="stage"+std::to_string(j);
@@ -289,7 +300,7 @@ int main(int argc, char** argv) {
                 float v=1;
                 for(int j=0;j<7;++j) v=sample_depth(v*(j%2 ? 1.7f : .41f),d);
                 uniform(result,{int(std::min(1.f,v)*255+.5f),0,0,255},"independent precision oracle");
-                require(gpu->diagnostics().gpu_fused==6,"capacity cut or final Over lost");
+                require(gpu->diagnostics().gpu_fused==outputStats.gpu_fused+6,"capacity cut or final Over lost");
             }
         }
         {
@@ -594,7 +605,9 @@ int main(int argc, char** argv) {
             require(tiled.diagnostics().gpu_tiles==4 && tiled.diagnostics().gpu_uploads<=2,"alternating sources uploaded per strip");
             for(std::size_t i=0;i<ref.rgba.size();i++) require(std::abs(int(ref.rgba[i])-int(stripes.rgba.at(i)))<=1,"tile seam");
             patterned.tracks.front().clips.front().effects={effect("reamier.transform",{{"translate_y",3}})};
+            patterned.tracks.front().clips.front().effects.push_back(effect("reamier.opacity",{{"value",.85}}));
             auto moved=tiled.render(patterned,0);
+            require(tiled.diagnostics().gpu_fused>=4,"affine ROI did not fuse its point stage");
             auto full=cpu.render(patterned,0);
             require(tiled.diagnostics().gpu_tiles==4,"affine ROI skipped");
             for(std::size_t i=0;i<full.rgba.size();++i) require(std::abs(int(full.rgba[i])-int(moved.rgba.at(i)))<=1,"affine stripe seam");

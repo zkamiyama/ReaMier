@@ -34,7 +34,7 @@ LinuxではMLT 7.30とFFmpeg 7.1.6を使うローカル試験に加え、Ubuntu 
 
 CPUとVulkanの両方に共通する誤りを検出するため、既知の画素値や段ごとの丸めを別途計算して照合します。Transform、明るさ、不透明度、背景合成をまとめた場合のDispatch数も検査します。専用パイプラインの生成前後、係数の変更後、処理順の変更後にそれぞれ画素を比較します。同期試験では融合後もコマンドバッファが3回以上必要になる長さのエフェクト列を使います。
 
-LinuxのCIではCPU専用ビルドと、MesaのソフトウェアVulkanによる合成を検査します。GPU処理の途中に障害を注入し、同じ時刻のCPU出力へ戻ることと、その後のフレームでGPUの再初期化を繰り返さないことも確認します。物理GPUでの測定は[専用workflow](ci-cd.md#物理gpuの試験)で別途行います。
+LinuxのCIではCPU専用ビルドと、MesaのソフトウェアVulkanによる合成を検査します。合成の比較は空のキャッシュから始めます。ソフトウェアVulkanでは初回のシェーダーコンパイルに備え、最初の完了待ちに限り上限を10秒とします。2回目以降と実機GPUの上限は2秒です。GPU処理の途中に障害を注入し、同じ時刻のCPU出力へ戻ることと、その後のフレームでGPUの再初期化を繰り返さないことも確認します。物理GPUでの測定は[専用workflow](ci-cd.md#物理gpuの試験)で別途行います。
 
 ```bash
 GALLIUM_DRIVER=llvmpipe MLT_VULKAN_VENDOR_ID=0x10005 MLT_VULKAN_DEVICE_ID=0 REAMIER_REQUIRE_MLT_VULKAN=1 python3 tests/render/run_gpu_tests.py build/reamier_gpu_tests --device software --diagnostics build/gpu-software-diagnostics.json

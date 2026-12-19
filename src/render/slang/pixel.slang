@@ -6,16 +6,20 @@ interface IPixelEffect {
 struct Brightness : IPixelEffect {
     float gain;
     bool managed;
+    [ForceInline]
     float4 evaluate(float4 v) {
         float3 rgb = v.rgb * gain;
-        return float4(managed ? rgb : min(rgb, v.aaa), v.a);
+        return float4(managed ? rgb : select(rgb < v.aaa, rgb, v.aaa), v.a);
     }
 }
 struct Opacity : IPixelEffect {
     float factor;
+    [ForceInline]
     float4 evaluate(float4 v) { return v * factor; }
 }
+[ForceInline]
 float4 apply<T : IPixelEffect>(T fx, float4 v) { return fx.evaluate(v); }
+[ForceInline]
 float4 pointEffect(int op, float4 v, float amount, bool managed) {
     if (op == 1) {
         Opacity fx = {amount};
@@ -25,6 +29,7 @@ float4 pointEffect(int op, float4 v, float amount, bool managed) {
     return apply(fx, v);
 }
 float4 blend(float4 a, float4 b, float t) { return a * (1.f-t) + b * t; }
+[ForceInline]
 float4 over(float4 a, float4 b) { return a + b * (1.f-a.a); }
 
 #ifndef RM_CPU
@@ -32,19 +37,31 @@ float2 unpackHalf2x16(uint word) {
     return spirv_asm { result:$$float2 = OpExtInst glsl450 UnpackHalf2x16 $word };
 }
 #endif
+[ForceInline]
+uint4 quantize(float4 v, float m) {
+    float4 bounded = select(v > 0.f, select(v < 1.f, v, float4(1.f)), float4(0.f));
+    return uint4(bounded*m + .5f);
+}
+[ForceInline]
+uint4 rgba8(float4 v) {
+    uint4 q = quantize(v,255.f);
+    return uint4(min(q.rgb,q.aaa),q.a);
+}
+float4 halfPrecision(float4 v) {
+    v = clamp(v,-65504.f,65504.f);
+#ifdef RM_CPU
+    return f16tof32(f32tof16(v));
+#else
+    // Pack pairs using 32-bit words even on devices without shaderFloat16.
+    return float4(unpackHalf2x16(packHalf2x16(v.xy)),unpackHalf2x16(packHalf2x16(v.zw)));
+#endif
+}
+[ForceInline]
 float4 storePrecision(float4 v, int d) {
     if (d == 4) return v;
-    if (d == 3) {
-        v = clamp(v,-65504.f,65504.f);
-#ifdef RM_CPU
-        return f16tof32(f32tof16(v));
-#else
-        // Pack pairs using 32-bit words even on devices without shaderFloat16.
-        return float4(unpackHalf2x16(packHalf2x16(v.xy)),unpackHalf2x16(packHalf2x16(v.zw)));
-#endif
-    }
+    if (d == 3) return halfPrecision(v);
     float m = d == 1 ? 255.f : 65535.f;
-    return floor(saturate(v)*m + .5f) / m;
+    return float4(quantize(v,m)) / m;
 }
 float decodeChannel(float x, int space) {
     if (space == 1) return x <= .04045f ? x/12.92f : pow((x+.055f)/1.055f,2.4f);
@@ -58,6 +75,7 @@ float encodeChannel(float x, int space) {
 }
 float4 convertPixel(float4 a, int src, int dst, int depth) {
     if (a.a <= 0.f) return 0.f;
+    if (src == dst && depth == 4) return a;
     float3 v = a.rgb/a.a;
     if (src != dst) {
         v = float3(decodeChannel(v.r,src),decodeChannel(v.g,src),decodeChannel(v.b,src));

@@ -23,10 +23,8 @@ float4 readSource(int i, int op) {
     }
     return raw[i];
 }
-void writePixel(int i, float4 v, int op) {
-    if (op == 5) {
-        [unroll] for (int j=0; j<4; ++j) resultBytes[4*i+j] = uint8_t(v[j]*255.f+.5f);
-    } else outputData[i] = storePrecision(v,p.formats.w);
+void writePixel(int i, float4 v) {
+    outputData[i] = storePrecision(v,p.formats.w);
 }
 #else
 [[vk::binding(0)]] StructuredBuffer<uint> raw;
@@ -44,12 +42,12 @@ float4 readA(int i) { return unpackPixel(raw,i,p.formats.x); }
 float4 readB(int i) { return unpackPixel(other,i,p.formats.y); }
 float4 readMask(int i) { return unpackPixel(mask,i,p.formats.z); }
 float4 readSource(int i, int op) { return readA(i); }
-void writePixel(int i, float4 v, int op) {
+void writePixel(int i, float4 v) {
     int d = p.formats.w;
     if (d == 4) {
         [unroll] for (int j=0; j<4; ++j) outputData[4*i+j] = asuint(v[j]);
     } else if (d == 1) {
-        uint4 q = uint4(floor(saturate(v)*255.f+.5f));
+        uint4 q = quantize(v,255.f);
         outputData[i] = q.x | (q.y<<8) | (q.z<<16) | (q.w<<24);
     } else {
         if (d == 3) {
@@ -58,7 +56,7 @@ void writePixel(int i, float4 v, int op) {
             outputData[2*i+1] = packHalf2x16(v.zw);
             return;
         }
-        uint4 q = uint4(floor(saturate(v)*65535.f+.5f));
+        uint4 q = quantize(v,65535.f);
         outputData[2*i] = q.x | (q.y<<16);
         outputData[2*i+1] = q.z | (q.w<<16);
     }

@@ -28,7 +28,7 @@ class Compute {
     QueueLock lock{},unlock{};
     void* context{};
     uint32_t family{};
-    bool pending=false;
+    bool pending=false, first_wait=true;
     // Renderer keeps the MLT factory alive until all worker resources are gone.
     bool borrow(){
 #if LIBMLT_VERSION_MINOR >= 43
@@ -108,7 +108,8 @@ class Compute {
     }
     void waitUntil(uint64_t value) {
         if(bank_ready(value,completed)) return;
-        check(waitForSignal(value,2000000000ULL));
+        check(waitForSignal(value,compute_wait_ns(stats->software,first_wait)));
+        first_wait=false;
         stats->timeline_completed=completed=value;
         pending=pending_signal(issued,completed)!=0;
     }
@@ -478,6 +479,7 @@ public:
         if(p.operation==11) ++stats->views;
         auto selected=p.operation==11?viewPipeline:pipeline;
         const unsigned code=unsigned(p.operation);
+        if(code==13 || code==14) ++stats->fused;
         if(code>15) {
             unsigned stages=(code&15)==chain_source?0:1;
             for(unsigned j=1;j<=max_points;++j) stages+=bool((code>>(4*j))&15);
@@ -495,7 +497,8 @@ public:
     void drain(){
         if(!pending) return;
         if(timeline) { waitUntil(issued); return; }
-        check(vkWaitForFences(device,1,&fence,VK_TRUE,2000000000ULL));
+        check(vkWaitForFences(device,1,&fence,VK_TRUE,compute_wait_ns(stats->software,first_wait)));
+        first_wait=false;
         pending=false;
     }
     void flush(){

@@ -16,6 +16,21 @@ inline Constants canvas(int width,int height,int depth=4) {
     return k;
 }
 
+// Solid colors are authored as opaque sRGB bytes. Convert during the fill.
+inline Constants solid_kernel(int w,int h,unsigned rgb,bool managed,Working work) {
+    auto k=canvas(w,h,managed?work.depth:4);
+    k.operation=managed?14:9;
+    k.managed=managed;
+    k.in_space=1;
+    k.out_space=work.space;
+    k.depth_code=work.depth;
+    k.color[0]=float((rgb>>16)&255)/255;
+    k.color[1]=float((rgb>>8)&255)/255;
+    k.color[2]=float(rgb&255)/255;
+    k.color[3]=1;
+    return k;
+}
+
 // Compute the hard half-pixel edges once in double precision on both paths.
 inline Constants fit_kernel(int width,int height,int w,int h,FitMode mode,
                             int x,int y,int cols,int rows,bool hdr) {

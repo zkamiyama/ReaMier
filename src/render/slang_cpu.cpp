@@ -23,10 +23,10 @@ void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b
     const auto n=std::size_t(w)*h, m=std::size_t(k.source_size[0])*k.source_size[1];
     const auto op=k.operation&15;
     const bool binary=op==4 || op==6 || op==7 || (k.operation&terminal_over);
-    if(!n || (op==5 ? !dst || dst->size()!=4*n : out.size()!=n) ||
+    if(!n || ((op==5 || op==13) ? !dst || dst->size()!=4*n : out.size()!=n) ||
        (op==0 ? !src || !m || src->size()!=4*m :
         op==10 ? !m || (k.formats[0]==0 ? !baked || baked->size()!=4*m : a.size()!=m) :
-        op!=9 && a.size()!=n) ||
+        op!=9 && op!=14 && a.size()!=n) ||
        (binary && (!b || b->size()!=n)) || (op==7 && (!mask || mask->size()!=n)) ||
        ((op==3 || op==10) && &a==&out))
         throw std::invalid_argument("Invalid Slang image extent or sampling alias");
@@ -34,7 +34,7 @@ void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b
     std::memcpy(&params,&k,sizeof(k));
     GlobalParams_0 globals{&params,input(&a),input(b),input(mask),{out.data(),out.size()},
                             input(src),{dst?dst->data():nullptr,dst?dst->size():0},input(baked)};
-    ComputeVaryingInput groups{{0,0,0},{(w+7)/8,(h+7)/8,1}};
+    ComputeVaryingInput groups{{0,0,0},{1,h,1}};
     reamierComposite(&groups,nullptr,&globals);
 }
 }

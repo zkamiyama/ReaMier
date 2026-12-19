@@ -64,6 +64,8 @@ jobs:
       - name: Compare Vulkan shaders against CPU with software Mesa
         env:
           GALLIUM_DRIVER: llvmpipe
+          MESA_SHADER_CACHE_DIR: ${{ runner.temp }}/mesa-slang-cold
+          REAMIER_KERNEL_CACHE: ${{ runner.temp }}/reamier-slang-cold
           MLT_VULKAN_VENDOR_ID: "0x10005"
           MLT_VULKAN_DEVICE_ID: "0"
           REAMIER_REQUIRE_MLT_VULKAN: "1"

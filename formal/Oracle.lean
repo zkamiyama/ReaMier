@@ -225,3 +225,7 @@ def main : IO Unit := do
     for b in [:16] do
       for ok in [false,true] do
         IO.println s!"variant {a} {b} {bit ok} {specializedKey a b ok}"
+  for bits in [:8] do
+    IO.println s!"output {bits} {bit (fuseOutput (bits.testBit 0) (bits.testBit 1) (bits.testBit 2))}"
+  for bits in [:4] do
+    IO.println s!"computeWait {bits} {computeWaitMs (bits.testBit 0) (bits.testBit 1)}"

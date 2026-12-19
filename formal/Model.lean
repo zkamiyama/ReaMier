@@ -883,4 +883,28 @@ def specializedKey (request ready : Nat) (ok : Bool) : Nat :=
 theorem kernel_fallback (a b : Nat) : specializedKey a b false = 0 := rfl
 theorem kernel_stale (a b : Nat) (h : b ≠ a) : specializedKey a b true = 0 := by
   simp [specializedKey, h]
+
+-- A uniform solid is converted once per row on the host.
+theorem kernel_solid {α β : Type} (f : α → β) (color : α) (width : Nat) :
+    (List.replicate width color).map f = List.replicate width (f color) := by
+  induction width with
+  | zero => rfl
+  | succ n ih => simp [List.replicate_succ, ih]
+
+def computeWaitMs (software first : Bool) : Nat :=
+  if software && first then 10000 else 2000
+theorem wait_hardware (first : Bool) : computeWaitMs false first = 2000 := rfl
+theorem wait_steady (sw : Bool) : computeWaitMs sw false = 2000 := by simp [computeWaitMs]
+theorem wait_bounded (sw first : Bool) : computeWaitMs sw first ≤ 10000 := by
+  unfold computeWaitMs
+  split <;> decide
+
+def fuseOutput (managed view finish : Bool) : Bool := managed && !view && !finish
+theorem output_external (m v : Bool) : fuseOutput m v true = false := by simp [fuseOutput]
+theorem output_display (m f : Bool) : fuseOutput m true f = false := by simp [fuseOutput]
+theorem output_raw (v f : Bool) : fuseOutput false v f = false := rfl
+theorem output_row (w y x : Nat) (h : x < w) :
+    y*w ≤ y*w+x ∧ y*w+x < (y+1)*w := by
+  rw [Nat.add_mul, Nat.one_mul]
+  omega
 end ReaMier

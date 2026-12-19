@@ -50,44 +50,86 @@ float4 sampleImage(int2 xy, int op) {
     return blend(blend(fetchPixel(base,op),fetchPixel(base+int2(1,0),op),f.x),
                  blend(fetchPixel(base+int2(0,1),op),fetchPixel(base+int2(1,1),op),f.x),f.y);
 }
+[ForceInline]
+uint4 outputBytes(float4 v, int op) {
+    if (op == 13) v = convertPixel(v,p.in_space,1,1);
+    return rgba8(v);
+}
 float4 sourcePixel(int2 xy, int i, int op) {
     if (op == 9) return p.color;
     if (op == 0 || op == 10 || op == 3) return sampleImage(xy,op);
-    float4 a = readA(i);
-    if (op == 8) return convertPixel(a,p.in_space,p.out_space,p.depth_code);
+    float4 a;
+    if (op == 14) a = p.color;
+    else a = readA(i);
+    if (op == 8 || op == 14) return convertPixel(a,p.in_space,p.out_space,p.depth_code);
     if (op == 1 || op == 2) return pointEffect(op,a,p.amount,p.managed != 0);
     if (op == 4) return blend(a,readB(i),p.amount);
     if (op == 7) return blend(a,readB(i),p.amount*readMask(i).a);
     if (op == 6) return over(a,readB(i));
-    if (op == 5) {
-        float4 q = storePrecision(a,1);
-        return float4(min(q.rgb,q.aaa),q.a);
-    }
+    if (op == 5 || op == 13) return float4(outputBytes(a,op))/255.f;
     return a;
 }
 #ifndef RM_CPU
 [[vk::constant_id(0)]] const int specialized = 0;
 #endif
-[shader("compute")]
-[numthreads(8,8,1)]
-void reamierComposite(uint3 id : SV_DispatchThreadID) {
-    int2 xy = int2(id.xy);
-    if (any(xy >= int2(p.canvas))) return;
-    int i = xy.y*int(p.canvas.x)+xy.x;
-    int code = p.operation;
-#ifndef RM_CPU
-    if (specialized != 0) code = specialized;
-#endif
+[ForceInline]
+float4 finishPixel(float4 v, int i, int code, int depth) {
     int op = code & 15;
-    float4 v = sourcePixel(xy,i,op);
     // Preserve the storage rounding of every removed image boundary.
     [unroll] for (int j=0; j<4; ++j) {
         int stage = (code >> (4*(j+1))) & 15;
         if (stage != 0) {
-            if (j != 0 || op != 12) v = storePrecision(v,p.formats.w);
+            if (j != 0 || op != 12) v = storePrecision(v,depth);
             v = pointEffect(stage,v,p.color[j],p.managed != 0);
         }
     }
-    if ((code & (1<<20)) != 0) v = over(storePrecision(v,p.formats.w),readB(i));
-    writePixel(i,v,op);
+    if ((code & (1<<20)) != 0) v = over(storePrecision(v,depth),readB(i));
+    return v;
 }
+void evaluatePixel(int2 xy, int i, int code) {
+    int op = code & 15;
+    float4 v = finishPixel(sourcePixel(xy,i,op),i,code,p.formats.w);
+    writePixel(i,v);
+}
+
+[shader("compute")]
+#ifdef RM_CPU
+// The CPU compiler can hoist the format and operation dispatch out of the
+// inner loop. Each invocation owns a contiguous row, including the last pixel.
+[numthreads(1,1,1)]
+void reamierComposite(uint3 id : SV_DispatchThreadID) {
+    int width = int(p.canvas.x);
+    int y = int(id.y);
+    int first = y * width;
+    int end = first + width;
+    int code = p.operation;
+    if (code == 9 || code == 14) {
+        float4 color = p.color;
+        if (code == 14) color = convertPixel(color,p.in_space,p.out_space,p.depth_code);
+        color = storePrecision(color,p.formats.w);
+        for (int i=first; i<end; ++i) outputData[i] = color;
+    } else if ((code & 15) == 12 && p.formats.w == 4) {
+        // This layout requires neither resampling nor intermediate rounding.
+        for (int i=first; i<end; ++i) outputData[i] = finishPixel(readA(i),i,code,4);
+    } else if (code == 8) {
+        for (int i=first; i<end; ++i)
+            writePixel(i,convertPixel(readA(i),p.in_space,p.out_space,p.depth_code));
+    } else if (code == 5 || code == 13) {
+        for (int i=first; i<end; ++i) {
+            uint4 bytes = outputBytes(readA(i),code);
+            [unroll] for (int j=0;j<4;++j) resultBytes[4*i+j] = uint8_t(bytes[j]);
+        }
+    } else if (code == 6 && p.formats.w == 4) {
+        for (int i=first; i<end; ++i) outputData[i] = over(readA(i),readB(i));
+    } else {
+        for (int x=0; x<width; ++x) evaluatePixel(int2(x,y),first+x,code);
+    }
+}
+#else
+[numthreads(8,8,1)]
+void reamierComposite(uint3 id : SV_DispatchThreadID) {
+    int2 xy = int2(id.xy);
+    if (any(xy >= int2(p.canvas))) return;
+    evaluatePixel(xy,xy.y*int(p.canvas.x)+xy.x,specialized != 0 ? specialized : p.operation);
+}
+#endif

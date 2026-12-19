@@ -276,6 +276,12 @@ int main() {
             std::cin>>a>>b>>v;
             ok=timeline_enabled(a&1,a&2,a&4)==b &&
                timeline_enabled(a&1,a&2,published_timeline(a&4,a&8))==v;
+        } else if (op=="computeWait") {
+            std::cin>>a>>v;
+            ok=compute_wait_ns(a&1,a&2)==std::uint64_t(v)*1000000;
+        } else if (op=="output") {
+            std::cin>>a>>v;
+            ok=detail::fuse_output(a&1,a&2,a&4)==v;
         } else if (op=="kernel") {
             std::cin>>a>>b>>c>>v;
             ok=detail::kernel_append(a,b)==c && detail::kernel_code(3,a,b)==unsigned(v);
@@ -329,5 +335,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=6618;
+    return errors || cases!=6630;
 }

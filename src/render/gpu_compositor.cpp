@@ -271,7 +271,8 @@ public:
                     if(!frame->linear_premultiplied.empty()) input_space=work.space==4?4:2;
                     fit(*frame,c.fit,target);
                 } else if (c.kind == LayerKind::solid) {
-                    clear(target,float(c.rgb>>16 & 255)/255,float(c.rgb>>8 & 255)/255,float(c.rgb & 255)/255,1);
+                    p=solid_kernel(width,height,c.rgb,p.managed,work);
+                    pass(p.operation,0,0,target);
                 } else {
                     const auto local = video_source_time(scene,c,time);
                     DecodedFrame cached;
@@ -280,7 +281,7 @@ public:
                     if(!cached.rgba.empty() || !cached.linear_premultiplied.empty()) fit(cached,FitMode::stretch,target);
                     else child(scene,c,c.composition_start+local,decode,base+offset,visits);
                 }
-                if (!scene.working.empty()) {
+                if (p.managed && c.kind!=LayerKind::solid) {
                     const bool child=c.kind==LayerKind::composition;
                     convert(target,scratch,child ? scene.profile(c.source_id).space : input_space,work,
                             child ? c.boundary : automatic_view);
@@ -453,7 +454,9 @@ public:
             }
             return;
         }
-        if (!scene.working.empty()) convert(output,scratch,scene.profile(scene.bake_owner).space,{1,1});
+        const int space=scene.profile(scene.bake_owner).space;
+        const bool fused=fuse_output(p.managed,needs_view(space,1,automatic_view),scene.placebo_finish);
+        if(p.managed && !fused) convert(output,scratch,space,{1,1});
         if(scene.placebo_finish){
             Effect finish;
             finish.id="output:placebo";
@@ -461,7 +464,8 @@ public:
             bridge_pass(output,time,&finish,1,{1,1});
         }
         // Explicit half-up byte quantization and canonical transparent pixels.
-        pass(5,output,0,defer?204:201,1,sink?4:1);
+        p.in_space=space;
+        pass(fused?13:5,output,0,defer?204:201,1,sink?4:1);
         if(defer){ vk.submitBatch(); return; }
         vk.flush();
 

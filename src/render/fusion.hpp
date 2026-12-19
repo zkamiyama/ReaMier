@@ -6,6 +6,9 @@ namespace reamier::detail {
 // Low nibble = source operation. Four nibbles in evaluation order follow.
 // Scalars live in the push constants, never in a specialization key.
 constexpr unsigned chain_source=12, terminal_over=1u<<20, max_points=4;
+constexpr bool fuse_output(bool managed,bool view,bool finish) {
+    return managed && !view && !finish;
+}
 constexpr bool kernel_append(unsigned slots,unsigned op) {
     return slots<max_points && (op==1 || op==2);
 }
