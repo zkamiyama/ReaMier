@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Unlicense
 #include "../src/render/fusion.hpp"
+#include "reamier/point_registry.hpp"
 #include "viewer_math.hpp"
 #include "workspace.hpp"
 #include <cmath>
@@ -285,6 +286,9 @@ int main() {
         } else if (op=="kernel") {
             std::cin>>a>>b>>c>>v;
             ok=detail::kernel_append(a,b)==c && detail::kernel_code(3,a,b)==unsigned(v);
+        } else if (op=="pointProgram") {
+            std::cin>>a>>b>>v;
+            ok=point_operation(a,b)==v && !detail::kernel_append(0,point_operation(a,b));
         } else if (op=="variant") {
             std::cin>>a>>b>>c>>v;
             ok=detail::specialized_key(a,b,c)==unsigned(v);
@@ -335,5 +339,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=6630;
+    return errors || cases!=6760;
 }

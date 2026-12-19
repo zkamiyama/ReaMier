@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Unlicense
 from __future__ import annotations
 import argparse
+import json
 from pathlib import Path
 import shutil
 import zipfile
@@ -14,6 +15,7 @@ def main() -> None:
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    points = json.loads(Path(__file__).with_name('point_effects.json').read_text(encoding='utf8'))
     for platform, extension in (('linux', 'reaper_reamier.so'), ('windows', 'reaper_reamier.dll')):
         package = args.artifacts / f'ReaMier-{platform}-x64-development'
         required = ['licenses/Slang/LICENSE', 'licenses/Slang/include/slang-cpp-prelude.h',
@@ -25,6 +27,8 @@ def main() -> None:
                     'licenses/REAPER_SDK/LICENSE', 'licenses/CLAP/LICENSE',
                     'licenses/JSON/LICENSE.MIT', 'licenses/WDL/swell.h',
                     'docs/architecture.md', 'docs/testing.md', 'docs/ci-cd.md']
+        required += ['UserPlugins/ReaMier/point_effects.lua']
+        required += [f"Effects/ReaMier/{effect['key']}_v1.jsfx" for effect in points]
         if platform == 'windows':
             required += ['UserPlugins/ReaMier/runtime/dependency-manifest.json',
                          'UserPlugins/ReaMier/runtime/lib/mlt/mltplacebo.dll',

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Unlicense
 #define REAPERAPI_IMPLEMENT
 #include "host_api.hpp"
+#include "reamier/point_registry.hpp"
 #include "runtime.hpp"
 #include "workspace.hpp"
 #include "viewer.hpp"
@@ -148,7 +149,7 @@ bool is_plugin(const std::string& identifier, const char* plugin) {
     return identifier == plugin;
 }
 bool parameter_plugin(const std::string& identifier) {
-    return is_plugin(identifier, REAMIER_PLUGIN_OPACITY) ||
+    return point_plugin(identifier) || is_plugin(identifier, REAMIER_PLUGIN_OPACITY) ||
            is_plugin(identifier, REAMIER_PLUGIN_TRANSFORM) ||
            is_plugin(identifier, REAMIER_PLUGIN_BRIGHTNESS) || is_plugin(identifier, REAMIER_PLUGIN_TIME_REMAP);
 }
@@ -361,6 +362,16 @@ std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& 
         service = REAMIER_SERVICE_TRANSFORM;
         return {{"translate_x", -16384, 16384}, {"translate_y", -16384, 16384},
                 {"scale_x", .01, 16}, {"scale_y", .01, 16}, {"rotation_degrees", -3600, 3600}};
+    }
+    if (const auto* point = point_plugin(plugin)) {
+        service = point->service;
+        std::vector<ParameterDefinition> parameters;
+        parameters.reserve(point->count);
+        for (int i = 0; i < point->count; ++i) {
+            const auto& p = point->parameters[i];
+            parameters.push_back({p.key, p.low, p.high});
+        }
+        return parameters;
     }
     return {};
 }

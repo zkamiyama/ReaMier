@@ -175,6 +175,7 @@ public:
                  double opacity=1,unsigned* background=nullptr) {
         plan_effects(values,opacity,background!=nullptr,[&](Constants k) {
             k.managed=p.managed;
+            if(k.operation==point_dispatch) k.in_space=k.managed?profile.space:1;
             k.canvas[0]=float(width); k.canvas[1]=float(height);
             p=k;
             if(k.operation==6 || (k.operation&terminal_over)) {
@@ -359,7 +360,7 @@ public:
         bool local=!sink && !scene.placebo_finish && scene.ocio_config.empty();
         auto bounded=[](const auto& effects){
             return std::all_of(effects.begin(),effects.end(),[](const auto& fx){
-                return !fx.enabled || fx.service=="reamier.brightness" ||
+                return !fx.enabled || point_effect(fx.service) || fx.service=="reamier.brightness" ||
                     fx.service=="reamier.opacity" || fx.service=="reamier.time_remap" ||
                     fx.service=="reamier.transform" || fx.service=="reamier.parent";
             });

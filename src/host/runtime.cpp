@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Unlicense
 #include "runtime.hpp"
+#include "reamier/point_registry.hpp"
 #include "../render/checkpoints.hpp"
 #include "preview_archive.hpp"
 #include "edit_policy.hpp"
@@ -289,7 +290,7 @@ static bool predictable(const Scene& scene) {
     if(scene.placebo_finish || !scene.ocio_config.empty()) return false;
     auto known=[](const auto& effects){
         for(const auto& fx:effects)
-            if(fx.enabled && fx.service!="reamier.brightness" && fx.service!="reamier.opacity" &&
+            if(fx.enabled && !point_effect(fx.service) && fx.service!="reamier.brightness" && fx.service!="reamier.opacity" &&
                fx.service!="reamier.transform" && fx.service!="reamier.time_remap") return false;
         return true;
     };

@@ -878,6 +878,30 @@ theorem kernel_order {α : Type} (store : α → α) (x : α) (fs : List (α →
 theorem kernel_split {α : Type} (store : α → α) (x : α) (l r : List (α → α)) :
     fusedPixel store x (l ++ r) = fusedPixel store (fusedPixel store x l) r := by
   simp [kernel_order, List.foldl_append]
+-- A standalone point pass has a fixed opcode and a typed ID and arity.
+def pointArity (id : Nat) : Nat :=
+  match id with
+  | 1 => 3 | 2 => 2 | 3 => 5 | 4 => 1 | 5 => 1 | 6 => 3
+  | 7 => 7 | 8 => 2 | 9 => 3 | 10 => 2 | 11 => 1 | _ => 0
+def pointOperation (id argc : Nat) : Nat :=
+  if 0 < argc && argc ≤ 8 && argc == pointArity id then 15 else 0
+theorem point_reject_oversized (id argc : Nat) (h : 8 < argc) :
+    pointOperation id argc = 0 := by
+  simp [pointOperation, Nat.not_le.mpr h]
+theorem point_unknown (id argc : Nat) (h : pointArity id = 0) :
+    pointOperation id argc = 0 := by
+  cases argc <;> simp [pointOperation, h]
+theorem point_not_fused (id argc slots : Nat) :
+    kernelAppend slots (pointOperation id argc) = false := by
+  unfold pointOperation
+  split <;> simp [kernelAppend]
+theorem point_materialize {α : Type} (store f : α → α) (x : α)
+    (before after : List (α → α)) :
+    fusedPixel store x (before ++ [f] ++ after) =
+      fusedPixel store (store (f (fusedPixel store x before))) after := by
+  rw [kernel_split, kernel_split]
+  rfl
+
 def specializedKey (request ready : Nat) (ok : Bool) : Nat :=
   if ok && ready == request then ready else 0
 theorem kernel_fallback (a b : Nat) : specializedKey a b false = 0 := rfl

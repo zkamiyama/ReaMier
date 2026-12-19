@@ -1,6 +1,14 @@
 -- SPDX-License-Identifier: Unlicense
 -- @description ReaMier Effect Controls
 local r=reaper
+local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
+local pointCatalog=assert(loadfile(directory.."point_effects.lua"))()
+local pointByPlugin={}
+for _,e in ipairs(pointCatalog) do pointByPlugin[e.plugin]=e end
+local function enumValue(param,v)
+  if param and param.discrete then return math.floor(v+.5) end
+  return v
+end
 local function clamp(v,a,b) return math.max(a,math.min(v,b)) end
 local function localTime(cursor,start,rate) return (cursor-start)*rate end
 local function projectTime(t,start,rate) return start+t/rate end
@@ -8,7 +16,8 @@ local function defaults(kind,p)
   if kind=="Time Remap" then return 0 end
   return (kind=="Transform" and p~=2 and p~=3) and 0 or 1
 end
-if ...=="test" then return {defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime} end
+if ...=="test" then return {defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+  pointByPlugin=pointByPlugin,enumValue=enumValue} end
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
 local section="ReaMier.Controls"
@@ -96,17 +105,48 @@ local function loop()
     local _,label=fx("GetFXName",i,"")
     local kind=label:match("ReaMier%s+(%a+)")
     if take and label:find("ReaMier Time Remap",1,true) then kind="Time Remap" end
-    if kind=="Time Remap" or kind=="Transform" or kind=="Opacity" or kind=="Brightness" then
+    local point
+    if r[prefix.."GetNamedConfigParm"] then
+      local ok,id=fx("GetNamedConfigParm",i,"fx_ident")
+      if ok then point=pointByPlugin[id] end
+    end
+    if point or kind=="Time Remap" or kind=="Transform" or kind=="Opacity" or kind=="Brightness" then
+      kind=point and point.name or kind
       found[kind]=true
       local guid=fx("GetFXGUID",i)
-      entries[#entries+1]={index=i,key=guid,title=kind}
+      entries[#entries+1]={index=i,key=guid,title=kind,point=point,
+        params=point and #point.values or kind=="Transform" and 5 or 1}
     end
   end
   local buttons={"TRANSFORM","OPACITY","BRIGHTNESS"}
   if take then buttons[4]="TIME_REMAP" end
+  buttons[#buttons+1]="POINT"
   for j,cmd in ipairs(buttons) do
     local width=w/#buttons
-    if row((j-1)*width,50,width,"+ "..(cmd=="TIME_REMAP" and "Remap" or cmd)) then action("ADD_"..cmd) end
+    local tag=cmd=="TIME_REMAP" and "Remap" or cmd=="POINT" and "Color FX..." or cmd
+    if row((j-1)*width,50,width,"+ "..tag) then
+      if cmd~="POINT" then action("ADD_"..cmd)
+      else
+        local labels={}
+        for _,entry in ipairs(pointCatalog) do labels[#labels+1]=entry.name end
+        gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+        local selected=pointCatalog[gfx.showmenu(table.concat(labels,"|"))]
+        if selected then edit("Add "..selected.name,function()
+          local function add(name)
+            if take then return fx("AddByName",name,-1) end
+            return fx("AddByName",name,false,-1)
+          end
+          local i=add(selected.plugin)
+          if i<0 then i=add("JS: ReaMier "..selected.name) end
+          assert(i>=0,"Install ReaMier "..selected.name)
+          local ok,id=fx("GetNamedConfigParm",i,"fx_ident")
+          if not ok or id~=selected.plugin then
+            fx("Delete",i)
+            error("ReaMier could not identify the added effect")
+          end
+        end) end
+      end
+    end
   end
   scroll=math.max(0,scroll-gfx.mouse_wheel//120*50) gfx.mouse_wheel=0
   local y=76-scroll
@@ -163,7 +203,7 @@ local function loop()
         local pick=gfx.showmenu("Open|Duplicate|Remove|Move up|Move down|Copy values|Paste values")
         if pick==6 then
           clipboard={kind=e.title}
-          for n=1,e.title=="Transform" and 5 or 1 do clipboard[n]=fx("GetParam",i,n-1) end
+          for n=1,e.params do clipboard[n]=fx("GetParam",i,n-1) end
         elseif pick==7 then
           if clipboard and clipboard.kind==e.title then
             edit("Paste values",function()
@@ -185,7 +225,7 @@ local function loop()
     end
     y=y+25
     if folded[e.key] and filter=="" then return end
-    for p=0,math.min(fx("GetNumParams",i),e.title=="Transform" and 5 or 1)-1 do
+    for p=0,math.min(fx("GetNumParams",i),e.params)-1 do
       local _,label=fx("GetParamName",i,p,"")
       if (e.title.." "..label):lower():find(filter,1,true) then
         if y>=76 and y<h then
@@ -204,12 +244,21 @@ local function loop()
           local t=time(idx)
           local here=t and math.abs(t-pos)<1e-7
           row(12,y,w-254,label)
+          local param=e.point and e.point.values[p+1]
+          local choices=param and param.choices or {}
+          local choice=choices[enumValue(param,value)+1] or ("%.5g"):format(value)
           local reset=row(w-242,y,44,"Reset")
-          if reset or row(w-198,y,86,("%.5g"):format(value),true) then
-            local ok,v=true,defaults(e.title,p)
-            if not reset then ok,v=r.GetUserInputs(label,1,"Value",tostring(value)) end
+          if reset or row(w-198,y,86,choice,true) then
+            local ok,v=true,param and param.initial or defaults(e.title,p)
+            if not reset then
+              if #choices>0 then
+                gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+                local pick=gfx.showmenu(table.concat(choices,"|"))
+                ok,v=pick>0,pick-1
+              else ok,v=r.GetUserInputs(label,1,"Value",tostring(value)) end
+            end
             if ok and tonumber(v) then edit("Set "..label,function()
-              fx("SetParam",i,p,clamp(tonumber(v),lo,hi)) fx("EndParamEdit",i,p)
+              fx("SetParam",i,p,clamp(enumValue(param,tonumber(v)),lo,hi)) fx("EndParamEdit",i,p)
             end) end
           end
           local prev=row(w-112,y,32,"<")

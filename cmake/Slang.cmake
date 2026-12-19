@@ -33,6 +33,7 @@ add_custom_command(OUTPUT ${outputs}
           "${REAMIER_SLANGC}" "${kernels}/composite.slang" "${generated}"
   DEPENDS tools/compile_kernels.py "${REAMIER_SLANGC}" "${kernels}/composite.slang"
           "${kernels}/pixel.slang" "${kernels}/storage.slang"
+          "${kernels}/point_effects.slang" "${kernels}/point_ids.slang"
   BYPRODUCTS "${generated}/device.slang-module" "${generated}/host.slang-module"
              "${generated}/device.spv" "${generated}/reflection.json"
   VERBATIM)
