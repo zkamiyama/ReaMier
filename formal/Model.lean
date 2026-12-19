@@ -912,6 +912,28 @@ def spatialHalo (id x y : Nat) : Nat :=
   | 15 | 17 => 1
   | 19 => y/2
   | _ => 0
+def blurPassCount (id : Nat) : Nat := if id == 12 || id == 13 then 2 else 1
+def blurPassAxis (id stage : Nat) : Nat :=
+  if blurPassCount id == 2 && stage < 2 then stage+1 else 0
+def blurPassNeeded (axis radius : Nat) : Bool := !(axis == 1 && radius == 0)
+def blurPassDepth (axis depth : Nat) : Nat := if axis = 1 then 4 else depth
+def blurPassHalo (id x y axis : Nat) : Nat :=
+  if axis = 1 then 0 else spatialHalo id x y
+
+theorem separable_axis_order (id : Nat) (h : blurPassCount id = 2) :
+    blurPassAxis id 0 = 1 ∧ blurPassAxis id 1 = 2 := by
+  simp [blurPassAxis, h]
+theorem separable_one_precision_write (depth : Nat) :
+    blurPassDepth 1 depth = 4 ∧ blurPassDepth 2 depth = depth := by
+  simp [blurPassDepth]
+theorem separable_vertical_support (id x y : Nat) :
+    blurPassHalo id x y 1 + blurPassHalo id x y 2 = spatialHalo id x y := by
+  simp [blurPassHalo]
+theorem separable_zero_still_stores :
+    blurPassNeeded 1 0 = false ∧ blurPassNeeded 2 0 = true := by decide
+theorem separable_unsharp_unchanged : blurPassCount 16 = 1 ∧ blurPassAxis 16 0 = 0 := by
+  decide
+
 def accumulateHalo (height old contribution : Nat) : Nat :=
   min height (old + contribution)
 theorem spatial_not_over : (spatialDispatch / 2^20) % 2 = 0 := by decide

@@ -39,6 +39,32 @@ float4 spatialAverage(int2 xy,int rx,int ry,bool repeatEdge,float sigma) {
     return sum/total;
 }
 
+float gaussianTap(int n) {
+    if (n<4) return p.inverse_transform[n];
+    if (n<6) return p.inverse_scale[n-4];
+    if (n<8) return p.translation[n-6];
+    return p.parent_offset.x;
+}
+
+float4 spatialBlurLine(int2 xy,float4 center,bool gaussian) {
+    const bool vertical = p.bounds.z==2;
+    const int2 axis = vertical ? int2(0,1) : int2(1,0);
+    const int radius = (!vertical || gaussian) ? int(p.color.x) : int(p.color.y);
+    const bool repeatEdge = p.color.z==0.f;
+    if (radius==0) return center;
+
+    // Gaussian weights are normalized once by the host under the same
+    // finite parameter bounds as the radius. Neither edge mode discards
+    // the out-of-canvas tap's weight.
+    float4 sum = gaussian ? center*p.inverse_transform.x : center;
+    for (int i=1;i<=radius;++i) {
+        const int2 step=axis*i;
+        const float4 pair = spatialLoad(xy-step,repeatEdge)+spatialLoad(xy+step,repeatEdge);
+        sum += gaussian ? pair*gaussianTap(i) : pair;
+    }
+    return gaussian ? sum : sum/float(2*radius+1);
+}
+
 float4 spatialMedian(int2 xy,bool repeatEdge) {
     float4 values[9];
     for (int i=0;i<9;++i)
@@ -72,10 +98,8 @@ float4 spatialEffect(int2 xy) {
     int id = p.depth_code;
     float4 a = p.color;
     float4 center = spatialLoad(xy,true);
-    if (id == RM_POINT_BOX_BLUR)
-        return spatialAverage(xy,int(a.x),int(a.y),a.z==0.f,0.f);
-    if (id == RM_POINT_GAUSSIAN_BLUR)
-        return spatialAverage(xy,int(a.x),int(a.x),a.z==0.f,a.y);
+    if (id == RM_POINT_BOX_BLUR || id == RM_POINT_GAUSSIAN_BLUR)
+        return spatialBlurLine(xy,center,id==RM_POINT_GAUSSIAN_BLUR);
     if (id == RM_POINT_DIRECTIONAL_BLUR) {
         int radius = int(a.x);
         if (radius==0) return center;

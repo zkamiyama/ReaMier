@@ -4,6 +4,7 @@
 #include "kernel_layout.hpp"
 #include "render_parameters.hpp"
 #include "reamier/point_registry.hpp"
+#include "spatial_footprint.hpp"
 #include <algorithm>
 #include <utility>
 
@@ -78,6 +79,23 @@ inline bool set_transform(Constants& k,const Effect& fx) {
     return true;
 }
 
+inline void set_gaussian_weights(Constants& k,int radius,double sigma) {
+    // Repurpose unused affine fields only for this Gaussian dispatch. The
+    // existing reflected 128-byte layout and descriptor set do not change.
+    double weights[9]{};
+    weights[0]=1.;
+    double total=1.;
+    for(int i=1;i<=radius;++i){
+        weights[i]=std::exp(-double(i*i)/(2.*sigma*sigma));
+        total+=2.*weights[i];
+    }
+    float* slots[]{&k.inverse_transform[0],&k.inverse_transform[1],
+                   &k.inverse_transform[2],&k.inverse_transform[3],
+                   &k.inverse_scale[0],&k.inverse_scale[1],
+                   &k.translation[0],&k.translation[1],&k.parent_offset[0]};
+    for(int i=0;i<=radius;++i) *slots[i]=float(weights[i]/total);
+}
+
 // Catalog point and spatial passes both use bounded scalar metadata.
 // The first four values use color; the next four reuse inverse_transform.
 // Neither block is used for its original purpose during these passes.
@@ -99,6 +117,8 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
     check_parameters(fx,names);
     if(spec.id==PointId::levels && !(k.color[1]>k.color[0]))
         throw RenderError(RenderErrorCode::unsupported_effect,"Levels Input White must exceed Input Black");
+    if(spec.id==PointId::gaussian_blur)
+        set_gaussian_weights(k,int(k.color[0]),double(k.color[1]));
     if(neutral) k.operation=0;
     return k;
 }
@@ -136,7 +156,13 @@ void plan_effects(const std::vector<Effect>& effects,double opacity,bool composi
         } else if(const auto* spec=point_effect(fx.service)) {
             if(auto next=standalone_point(fx,*spec); next.operation) {
                 flush();
-                emit(next);
+                const int count=blur_pass_count(spec->id);
+                for(int i=0;i<count;++i){
+                    const auto axis=blur_pass_axis(spec->id,i);
+                    if(!blur_pass_needed(axis,int(next.color[0]))) continue;
+                    next.bounds[2]=int(axis);
+                    emit(next);
+                }
             }
         } else {
             flush();

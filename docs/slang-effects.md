@@ -70,9 +70,28 @@ compositor discards exploratory strips whose requested neighbor halo was too
 small and retries before publishing their cropped centers. It sums the support
 of stacked effects even across a point stage; using only the largest radius
 would produce seams. This is **not** a new arbitrary-graph ROI API or a claim
-that every CPU or external-effect allocation is cropped. Gaussian/box here are
-bounded single passes; high-radius separable filters and physical-GPU
-performance are separate work.
+that every CPU or external-effect allocation is cropped.
+
+Box and Gaussian use a horizontal pass followed by a vertical pass, with
+the same bounded radius controls as before. A radius-8 square visits 17 + 17
+taps rather than a 17×17 footprint. Gaussian weights are normalized once by
+the host. The horizontal result is FP32 (including for an 8-/16-bit comp), and
+only the vertical result is written at the requested precision. A horizontal
+radius of zero skips that identity pass but keeps the final precision write.
+Horizontal filtering adds no vertical halo; vertical filtering adds the
+original radius. Transparent outside samples keep their weights, so borders
+are not implicitly renormalized. Unsharp Mask and the other spatial effects
+retain their existing passes. Vulkan uses the same ping-pong buffer roles,
+but the FP32 horizontal plane is wider than packed integer/half storage.
+Existing allocation limits and strip retry logic still apply.
+
+The separable and direct forms are mathematically equivalent; finite floating
+operation order can differ. Tests use independent two-dimensional references
+at bounded tolerance and explicit integer-rounding fixtures. For example,
+three source row sums of 1, 1 and 3 integer codes under a 3×3 box must round
+5/9 to one only at the final write; rounding each horizontal row first gives
+the wrong output of zero. This is not a playback, high-radius filter or
+physical-GPU performance guarantee.
 
 ## Evidence from the reference tools
 

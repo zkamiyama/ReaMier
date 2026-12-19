@@ -99,9 +99,12 @@ public:
         if((operation&15)==3) affineFootprint();
         if(operation==spatial_dispatch) {
             p.bounds[0]=row; p.bounds[1]=fullHeight;
+            const auto axis=SpatialAxis(p.bounds[2]);
+            const auto id=PointId(p.depth_code);
+            if(!blur_valid_axis(id,axis)) throw GpuError("Invalid spatial pass axis");
             if(height!=fullHeight)
                 needed=accumulate_halo(fullHeight,needed,
-                    spatial_halo(PointId(p.depth_code),int(p.color[0]),int(p.color[1])));
+                    blur_pass_halo(id,int(p.color[0]),int(p.color[1]),axis));
         }
         p.operation=operation;
         p.amount=amount;
@@ -189,7 +192,9 @@ public:
                 pass(k.operation,texture,*background,scratch);
                 std::swap(*background,scratch);
             } else {
-                pass(k.operation,texture,0,scratch);
+                const auto format=k.operation==spatial_dispatch ?
+                    blur_pass_depth(SpatialAxis(k.bounds[2]),depth) : 0;
+                pass(k.operation,texture,0,scratch,1,format);
                 std::swap(texture,scratch);
             }
         },[&](const Effect& effect) {

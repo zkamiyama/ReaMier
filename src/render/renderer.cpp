@@ -545,6 +545,8 @@ public:
             k.managed=!scene.working.empty();
             if(k.operation==point_dispatch || k.operation==spatial_dispatch) k.in_space=k.managed?profile.space:1;
             k.formats[3]=k.managed && profile.depth ? profile.depth : 4;
+            if(k.operation==spatial_dispatch)
+                k.formats[3]=detail::blur_pass_depth(detail::SpatialAxis(k.bounds[2]),k.formats[3]);
             k.canvas[0]=float(surface.width); k.canvas[1]=float(surface.height);
             k.bounds[1]=surface.height;
             if(k.operation==6 || (k.operation&detail::terminal_over)) {

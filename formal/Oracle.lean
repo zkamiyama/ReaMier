@@ -224,6 +224,10 @@ def main : IO Unit := do
   for id in [:21] do
     for argc in [:10] do
       IO.println s!"pointProgram {id} {argc} {pointOperation id argc}"
+    for stage in [:3] do
+      for depth in [:5] do
+        let axis := blurPassAxis id stage
+        IO.println s!"blurPass {id} {stage} {depth} {blurPassCount id} {axis} {blurPassDepth axis depth} {blurPassHalo id 3 5 axis} {bit (blurPassNeeded axis 0)}"
     for x in [0,1,2,4,8,16] do
       for y in [0,1,2,4,8,16] do
         let n := spatialHalo id x y

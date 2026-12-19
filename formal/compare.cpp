@@ -290,6 +290,13 @@ int main() {
         } else if (op=="pointProgram") {
             std::cin>>a>>b>>v;
             ok=point_operation(a,b)==v && !detail::kernel_append(0,point_operation(a,b));
+        } else if (op=="blurPass") {
+            int axis,storage,halo,needed;
+            std::cin>>a>>b>>c>>d>>axis>>storage>>halo>>needed;
+            const auto actual=detail::blur_pass_axis(PointId(a),b);
+            ok=detail::blur_pass_count(PointId(a))==d && int(actual)==axis &&
+               detail::blur_pass_depth(actual,c)==storage && detail::blur_pass_halo(PointId(a),3,5,actual)==halo &&
+               detail::blur_pass_needed(actual,0)==bool(needed);
         } else if (op=="spatialHalo") {
             std::cin>>a>>b>>c>>d>>v;
             ok=detail::spatial_halo(PointId(a),b,c)==d && detail::accumulate_halo(11,5,d)==v;
@@ -343,5 +350,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=7596;
+    return errors || cases!=7911;
 }

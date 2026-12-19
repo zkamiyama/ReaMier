@@ -86,13 +86,12 @@ inline int check(Renderer& renderer,bool vulkan=false,int tiles=0) {
     const auto image=pattern();
     const auto base=source(image);
     int checks=0;
-    auto verify=[&](const Scene& scene,const Image& expected,const std::string& label){
+    auto verify=[&](const Scene& scene,const Image& expected,const std::string& label,double tolerance=2e-5){
         const auto before=renderer.diagnostics().gpu_frames;
         const auto got=point_fixture::capture(renderer,scene);
         const auto info=renderer.diagnostics();
         if(vulkan && (info.gpu_frames!=before+1 || (tiles && info.gpu_tiles!=std::uint64_t(tiles))))
             throw std::runtime_error(label+": shader or requested strip path did not execute");
-        constexpr double tolerance=2e-5;
         for(std::size_t i=0;i<expected.size();++i) for(int c=0;c<4;++c) {
             const auto value=got[i*4+c];
             if(!std::isfinite(value) || std::abs(value-expected[i][c])>tolerance)
@@ -103,6 +102,34 @@ inline int check(Renderer& renderer,bool vulkan=false,int tiles=0) {
         }
     };
     verify(base,image,"unfiltered asymmetric fixture");
+    for(const int depth:{1,2}) {
+        // Three input row sums of 1, 1, 3 code values. A full 3x3 average
+        // rounds 5/9 to one; storing the horizontal average at this bit
+        // depth instead rounds the rows to 0, 0, 1 and the final answer to 0.
+        const double maxCode=depth==1 ? 255. : 65535.;
+        Image witness{};
+        for(auto& p:witness) p[3]=1.;
+        witness[1*width+8][0]=1./maxCode;
+        witness[2*width+8][0]=1./maxCode;
+        witness[3*width+8][0]=3./maxCode;
+        auto q=source(witness);
+        q.working[""]={depth,2};
+        q.tracks.front().effects={effect("reamier.box_blur",{{"radius_x",1},{"radius_y",1}})};
+        auto expected=mapped(witness,[](const Image& im,int x,int y){return convolution(im,x,y,1,1,true);});
+        for(auto& p:expected) for(double& channel:p) channel=std::round(channel*maxCode)/maxCode;
+        if(expected[2*width+8][0]!=1./maxCode)
+            throw std::runtime_error("rounding witness expected the nonzero code");
+        verify(q,expected,depth==1?"one final 8-bit rounding":"one final 16-bit rounding",2e-7);
+    }
+    {
+        auto s=base;
+        s.tracks.front().effects={effect("reamier.box_blur",{{"radius_x",8},{"radius_y",3},{"edges",1}})};
+        verify(s,mapped(image,[](const Image& im,int x,int y){return convolution(im,x,y,8,3,false);}),
+               "maximum asymmetric box against original direct convolution");
+        s.tracks.front().effects={effect("reamier.gaussian_blur",{{"radius",8},{"sigma",2.3}})};
+        verify(s,mapped(image,[](const Image& im,int x,int y){return convolution(im,x,y,8,8,true,2.3);}),
+               "maximum gaussian against original direct convolution");
+    }
     const Kernel box=[](const Image& im,int x,int y){return convolution(im,x,y,1,2,true);};
     const Kernel gaussian=[](const Image& im,int x,int y){return convolution(im,x,y,2,2,false,1.35);};
     const Kernel mosaic=[](const Image& im,int x,int y){return sample(im,5*(x/5)+2,4*(y/4)+2,true);};
