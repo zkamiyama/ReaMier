@@ -816,4 +816,25 @@ theorem viewer_nested (a b c d t : Int) :
     viewerParent a b (viewerParent c d t) = t + (a-b) + (c-d) := by
   unfold viewerParent
   omega
+
+-- The viewer has no write path into the render document.
+def viewerSide (mode x cut : Nat) : Nat :=
+  if mode = 3 then 2 else if mode = 1 ∨ (mode = 2 ∧ x ≥ cut) then 1 else 0
+def viewerInside (lo hi x : Nat) : Bool := decide (lo ≤ x ∧ x < hi)
+def viewerDirect (rgb single neutral inspect : Bool) := rgb && single && neutral && !inspect
+theorem wipe_left (x cut : Nat) (h : x < cut) : viewerSide 2 x cut = 0 := by
+  simp [viewerSide, Nat.not_le.mpr h]
+theorem wipe_right (x cut : Nat) (h : cut ≤ x) : viewerSide 2 x cut = 1 := by
+  simp [viewerSide, h]
+theorem difference_both (x cut : Nat) : viewerSide 3 x cut = 2 := rfl
+theorem roi_excludes_end (lo hi : Nat) : viewerInside lo hi hi = false := by
+  simp [viewerInside]
+theorem roi_empty (lo hi x : Nat) (h : hi ≤ lo) : viewerInside lo hi x = false := by
+  unfold viewerInside
+  simp
+  omega
+theorem inspect_full (a b c : Bool) : viewerDirect a b c true = false := by
+  simp [viewerDirect]
+theorem viewer_transform_required (a b d : Bool) : viewerDirect a b false d = false := by
+  simp [viewerDirect]
 end ReaMier

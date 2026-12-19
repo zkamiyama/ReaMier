@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "viewer.hpp"
+#include <chrono>
+#include <sstream>
+#include <iomanip>
+#include <cctype>
+#ifdef REAMIER_VIEWER_OCIO
+#include <OpenColorIO/OpenColorIO.h>
+#endif
+namespace rv {
+using namespace reamier;
+namespace {
+using Snapshot=std::shared_ptr<const host::PreparedProject>;
+struct Image {
+    int w=0,h=0,space=0;
+    std::vector<float> data;
+    Pixel at(int x,int y)const{
+        if(!inside(0,w,x) || !inside(0,h,y)) return {};
+        auto p=data.data()+4*(size_t(y)*w+x);
+        return {p[0],p[1],p[2],p[3]};
+    }
+};
+struct ColorDisplay {
+#ifdef REAMIER_VIEWER_OCIO
+    OCIO_NAMESPACE::ConstCPUProcessorRcPtr cpu;
+#endif
+    float gain=1;
+    bool ocio=false;
+    explicit ColorDisplay(const Settings& s){
+        gain=std::exp2(s.exposure);
+        ocio=!s.raw && !s.path.empty() && s.channel!=4;
+        if(!ocio) return;
+#ifdef REAMIER_VIEWER_OCIO
+        namespace OC=OCIO_NAMESPACE;
+        auto cfg=OC::Config::CreateFromFile(s.path.c_str());
+        auto group=OC::GroupTransform::Create();
+        if(!s.look.empty()){
+            auto look=OC::LookTransform::Create();
+            look->setSrc("ACEScg");look->setDst("ACEScg");look->setLooks(s.look.c_str());
+            group->appendTransform(look);
+        }
+        auto view=OC::DisplayViewTransform::Create();
+        view->setSrc("ACEScg");view->setDisplay(s.display.c_str());view->setView(s.view.c_str());
+        if(!s.look.empty()) view->setLooksBypass(true);
+        group->appendTransform(view);
+        cpu=cfg->getProcessor(group)->getDefaultCPUProcessor();
+#else
+        throw std::runtime_error("OpenColorIO is unavailable in this build");
+#endif
+    }
+    unsigned color(Pixel p,int space,const Settings& s,bool diff)const{
+        if(s.channel==4) {
+            const unsigned a=unsigned(255*grade(p[3],1)+.5f);
+            return a*0x10101;
+        }
+        const float alpha=diff?1.f:p[3];
+        if(!(alpha>0)) return 0;
+        float rgb[3]={p[0]/alpha,p[1]/alpha,p[2]/alpha};
+        if(!s.raw) convert_rgb(rgb,space,ocio?4:2);
+        for(auto& x:rgb)x*=gain;
+#ifdef REAMIER_VIEWER_OCIO
+        if(cpu)cpu->applyRGB(rgb);
+#endif
+        if(!s.raw && !ocio)convert_rgb(rgb,2,1);
+        auto q=channel({rgb[0],rgb[1],rgb[2],alpha},s.channel);
+        unsigned out=0;
+        for(int i=0;i<3;i++)out=(out<<8)|unsigned(grade(q[i],s.gamma)*std::clamp(alpha,0.f,1.f)*255+.5f);
+        return out;
+    }
+};
+struct Result {
+    std::vector<unsigned> pixels;
+    std::shared_ptr<Image> image;
+    bool gpu=false;
+};
+struct Engine {
+    std::unique_ptr<Renderer> renderer;
+    std::shared_ptr<Image> cache;
+    Snapshot previous;
+    Time previousTime{};
+    std::unique_ptr<ColorDisplay> display;
+    Settings last;
+    RenderBackend backend=RenderBackend::automatic;
+    Result draw(Snapshot snap,Time time,RendererOptions opts,Target target,Settings s,std::shared_ptr<Image> b){
+        Result result;
+        if(!snap->error.empty()) throw std::runtime_error(snap->error);
+        const bool neutral=!s.raw && s.path.empty() && snap->scene.ocio_config.empty() && !s.roi &&
+            !s.exposure && s.gamma==1 && s.zoom==1 && !s.overscan && !s.panX && !s.panY &&
+            snap->scene.profile(snap->scene.bake_owner).space!=4;
+        const bool surface=direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
+        if(!renderer || opts.backend!=backend){
+            backend=opts.backend;opts.viewer_surface=true;
+            opts.checkpoint_directory.clear();
+            renderer=std::make_unique<Renderer>(opts);
+            cache.reset();
+        }
+        Scene scene=snap->scene;
+        scene.snapshot=snap;scene.preview_history=true;scene.placebo_finish=false;
+        scene.float_baked=snap->preview_float;scene.baked=snap->preview_bake;
+        double fps=scene.frame_rate.to_double();
+        scene.animation=[snap,fps](const std::string& id,const std::string& name,Time t)->std::optional<double>{
+            for(auto& a:snap->automation) if(a.effect_id==id && a.parameter_id==name) return a.sample(t.to_double()*fps);
+            return std::nullopt;
+        };
+        auto apply=[&](auto& effects){
+            for(auto& fx:effects) for(auto& a:snap->automation) if(a.effect_id==fx.id)
+                if(auto v=a.sample(time.to_double()*fps)) fx.parameters[a.parameter_id]=*v;
+        };
+        for(auto& track:scene.tracks){
+            apply(track.effects);
+            for(auto& c:track.clips) if(c.owner.empty() && c.range.contains(time)) apply(c.effects);
+        }
+        if(surface){
+            renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
+            if(result.gpu){cache.reset();previous.reset();return result;}
+        }
+        if(!cache || snap!=previous || time!=previousTime){
+            auto a=std::make_shared<Image>();
+            a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
+            scene.capture=[a](std::vector<float> pixels){a->data=std::move(pixels);};
+            renderer->render(scene,time);
+            if(a->data.size()!=size_t(a->w)*a->h*4) throw std::runtime_error("No working-space pixels");
+            previous=snap;previousTime=time;cache=std::move(a);
+        }
+        auto& a=*cache;
+        result.image=cache;
+        if(s.mode && (!b || b->w!=a.w || b->h!=a.h || b->space!=a.space))
+            throw std::runtime_error("Capture B again at the same dimensions and working space");
+        if(!display || s.path!=last.path || s.display!=last.display || s.view!=last.view ||
+            s.look!=last.look || s.raw!=last.raw || s.exposure!=last.exposure || s.channel!=last.channel){
+            display=std::make_unique<ColorDisplay>(s);last=s;
+        }
+        View view{target.w,target.h,a.w,a.h,s.zoom,s.panX,s.panY,s.overscan};
+        result.pixels.resize(size_t(view.w)*view.h,0x121417);
+        int cut=int(s.wipe*view.w);
+        for(int y=0;y<view.h;y++)for(int x=0;x<view.w;x++){
+            auto [u,v]=view.source(x,y);
+            if(!inside(0,a.w,u) || !inside(0,a.h,v))continue;
+            auto& out=result.pixels[size_t(y)*view.w+x];
+            if(s.roi && (!inside(s.x0,s.x1,u) || !inside(s.y0,s.y1,v)))continue;
+            int k=side(s.mode,x,cut);
+            auto pixel=select(k,a.at(u,v),k?b->at(u,v):Pixel{});
+            out=display->color(pixel,a.space,s,k==2);
+            if(s.mode==2 && x==cut)out=0xffba45;
+        }
+        return result;
+    }
+};
+struct Session {
+    Window window;
+    Engine engine;
+    Settings settings;
+    std::future<Result> pending;
+    std::shared_ptr<Image> image,b;
+    void* owner=nullptr;
+    void* source=nullptr;
+    Snapshot shown;
+    RenderBackend currentBackend=RenderBackend::automatic;
+    Time stamp{};
+    bool dirty=true,freeze=false,gpu=false,locked=false;
+    int oldX=0,oldY=0,buttons=0,anchorX=0,anchorY=0;
+    std::string error;
+    unsigned generation=0,submitted=0;
+    void input(int iw,int ih){
+        auto& s=settings;auto& w=window;
+        for(char key:w.keys){
+            switch(std::tolower(static_cast<unsigned char>(key))){
+            case 'f':s.zoom=1;s.panX=s.panY=s.overscan=0;break;
+            case '1':s.overscan=0;s.zoom=std::max(double(iw)/w.w,double(ih)/w.h);break;
+            case '+':case '=':s.zoom=std::min(64.,s.zoom*1.25);break;
+            case '-':s.zoom=std::max(.02,s.zoom/1.25);break;
+            case 's':s.overscan=s.overscan?0:.15;break;
+            case 'a':s.mode=0;break;
+            case 'b':if(b)s.mode=1;else freeze=true;break;
+            case 'v':freeze=true;break;
+            case 'x':b.reset();freeze=false;s.mode=0;break;
+            case 'w':case 'd':if(b)s.mode=key=='w'||key=='W'?2:3;else freeze=true;break;
+            case 'c':s.channel=(s.channel+1)%5;break;
+            case 'i':s.inspect=!s.inspect;break;
+            case 'r':s.roi=!s.roi;s.x0=s.y0=0;s.x1=iw;s.y1=ih;break;
+            case 'l':lock();break;
+            case 'u':s.raw=!s.raw;break;
+            case 'e':case 'g':case 'o':edit(s,char(std::tolower(static_cast<unsigned char>(key))));break;
+            case 27:w.close=true;break;
+            }
+            dirty=true;
+        }
+        w.keys.clear();
+        if(w.buttons && w.my>=0 && w.my<w.h){
+            if((w.buttons&2) && (buttons&2)){s.panX+=w.mx-oldX;s.panY+=w.my-oldY;dirty=true;}
+            if(w.buttons&1){
+                if(s.roi){
+                    View view{w.w,w.h,iw,ih,s.zoom,s.panX,s.panY,s.overscan};
+                    auto [x,y]=view.source(w.mx,w.my);
+                    if(!(buttons&1)){anchorX=x;anchorY=y;}
+                    s.x0=std::clamp(std::min(anchorX,x),0,iw);s.x1=std::clamp(std::max(anchorX,x)+1,0,iw);
+                    s.y0=std::clamp(std::min(anchorY,y),0,ih);s.y1=std::clamp(std::max(anchorY,y)+1,0,ih);
+                }else s.wipe=std::clamp(double(w.mx)/w.w,0.,1.);
+                dirty=true;
+            }
+        }
+        buttons=w.buttons;oldX=w.mx;oldY=w.my;
+    }
+    void paint(const std::vector<unsigned>& pixels={}){
+        static const char* modes[]={"A","B","Wipe","Difference"};
+        static const char* channels[]={"RGB","R","G","B","Alpha"};
+        auto& s=settings;auto& w=window;
+        std::ostringstream title,status;
+        title<<"ReaMier Viewer  |  "<<modes[s.mode]<<"  "<<channels[s.channel]<<(locked?"  LOCK":"")
+            <<(gpu?"  Vulkan":"  FP32")<<"  EV "<<s.exposure<<"  Gamma "<<s.gamma<<"  "<<int(s.zoom*100)<<"% fit  "
+            <<(s.raw?"Raw":s.path.empty()?"sRGB":s.display+" / "+s.view+" / "+s.look)
+            <<(b?"  B stored":"  V: capture B")<<(s.roi?"  ROI":"");
+        if(!error.empty())status<<error;
+        else if(s.inspect && image){
+            View view{w.w,w.h,image->w,image->h,s.zoom,s.panX,s.panY,s.overscan};
+            auto [x,y]=view.source(w.mx,w.my);
+            status<<x<<", "<<y<<"  "<<spaces[image->space]<<" premult  A";
+            for(float v:image->at(x,y)) status<<" "<<std::setprecision(9)<<v;
+            if(b){status<<"   B";for(float v:b->at(x,y)) status<<" "<<v;}
+        }else status<<"V  Store B    C  Channels    I  Pixel values    S  Overscan    1  Actual size    Wheel  Zoom    Right drag  Pan    U  Raw";
+        w.paint(pixels,title.str(),status.str());
+    }
+};
+std::unique_ptr<Session> session;
+}
+bool active(){return bool(session);}
+void shutdown(){session.reset();}
+void toggle(){
+    if(session){session->window.close=true;return;}
+    auto v=std::make_unique<Session>();v->window.open();session=std::move(v);
+}
+void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden){
+    if(!session)return;
+    auto& v=*session;auto& w=v.window;
+    w.poll();
+    if(hidden) w.close=true;
+    if(w.close){
+        if(!v.pending.valid() || v.pending.wait_for(std::chrono::seconds(0))==std::future_status::ready) shutdown();
+        return;
+    }
+    if(!root || !snap){
+        if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();++v.generation;}
+        return;
+    }
+    if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds))return;
+    if(v.owner!=root){
+        v.owner=root;v.b.reset();v.image.reset();v.freeze=false;v.settings={};
+        v.settings.path=snap->scene.ocio_config;v.settings.display=snap->scene.ocio_display;v.settings.view=snap->scene.ocio_view;
+        v.dirty=true;
+    }
+    if(v.source!=project || w.dirty || v.locked!=locked || options.backend!=v.currentBackend){
+        v.currentBackend=options.backend;
+        v.source=project;v.locked=locked;w.dirty=false;v.dirty=true;
+    }
+    bool moved=w.mx!=v.oldX || w.my!=v.oldY;
+    v.input(snap->scene.width,snap->scene.height);
+    if(v.dirty){++v.generation;v.dirty=false;v.shown.reset();}
+    if(v.pending.valid()){
+        if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        try{
+            auto r=v.pending.get();
+            if(v.submitted==v.generation){
+                v.error.clear();v.image=r.image;v.gpu=r.gpu;
+                if(v.freeze && r.image){v.b=r.image;v.freeze=false;v.settings.mode=1;v.dirty=true;}
+                v.paint(r.pixels);
+            }
+        }catch(const std::exception& e){v.error=e.what();v.paint();}
+    }
+    if(moved && v.settings.inspect)v.paint();
+    auto rate=snap->scene.frame_rate;
+    const auto time=frame_time(std::llround(seconds*rate.to_double()),rate);
+    if(v.shown==snap && v.stamp==time)return;
+    v.shown=snap;v.stamp=time;v.submitted=v.generation;
+    auto settings=v.settings;
+    if(v.freeze){settings.inspect=true;settings.mode=0;}
+    Target target{w.platform,w.canvas,w.w,w.h};
+    v.pending=std::async(std::launch::async,[&v,snap,time,options,target,settings,b=v.b]{
+        return v.engine.draw(snap,time,options,target,settings,b);
+    });
+}
+}

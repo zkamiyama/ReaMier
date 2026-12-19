@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Unlicense
+#include "viewer_math.hpp"
 #include "workspace.hpp"
 #include <cmath>
 #include "composition_graph.hpp"
@@ -258,6 +259,9 @@ int main() {
         } else if (op=="cancel") {
             std::cin>>a>>b>>v;
             ok=job_priority(a&1,a&2)==b && stop_work(a&1,a&2,a&4)==v;
+        } else if (op=="viewer") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::side(a,b,8)==c && rv::inside(3,12,b)==d && rv::direct(b&1,b&2,b&4,b&8)==v;
         } else if (op=="viewtime") {
             int tick,expected; std::cin>>tick>>expected;
             ok=rm_workspace::parent_time(10,3,1,tick)==expected;
@@ -315,5 +319,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=5914;
+    return errors || cases!=5978;
 }

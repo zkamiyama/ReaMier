@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "viewer_math.hpp"
+#include <cmath>
+#include <stdexcept>
+static void expect(bool b){if(!b) throw std::runtime_error("Viewer contract failed");}
+int main(){
+    for(int mask=0;mask<16;++mask)
+        expect(rv::direct(mask&1,mask&2,mask&4,mask&8)==(mask==7));
+    expect(rv::side(2,49,50)==0 && rv::side(2,50,50)==1 && rv::side(3,99,50)==2);
+    expect(!rv::inside(5,5,5) && !rv::inside(0,4,-1));
+    rv::Pixel a{2,-1,.25f,.5f}, b{1,1,.125f,.25f};
+    auto delta=rv::select(2,a,b);
+    expect(delta[0]==1 && delta[1]==2 && delta[3]==.25f);
+    expect(rv::channel(a,4)[0]==.5f && rv::channel(a,1)[2]==2);
+    expect(rv::grade(.25f,2)==.5f && rv::grade(-1,1)==0);
+    rv::View view{200,100,100,100,1,0,0,0};
+    expect(view.source(49,0).first==-1 && view.source(50,0).first==0);
+    view.overscan=.5;
+    // At half scale, output pixel center 100.5 maps one source pixel right of center.
+    expect(view.source(100,50).first==51 && view.source(50,0).first<0);
+}

@@ -15,7 +15,11 @@
 namespace reamier {
 // Borrowed VkDevice and VkBuffer (RGBA32F, tightly packed) after GPU completion.
 // Finish access during the callback. Do not reenter the renderer.
-struct VulkanPreview { void* device; void* buffer; };
+struct VulkanPreview { void* device; void* buffer;
+    void* instance=nullptr; void* physical=nullptr; void* queue=nullptr;
+    unsigned family=0;
+    std::shared_ptr<void>* presentation=nullptr;
+};
 using PreviewSink=std::function<void(VulkanPreview texture,int width,int height)>;
 
 Affine compose(const Affine&, const Affine&);
@@ -62,6 +66,7 @@ struct RendererOptions {
     unsigned workers=4;
     std::uint64_t parallel_bytes=256ULL<<20;
     std::string checkpoint_directory{};
+    bool viewer_surface=false;
 };
 
 struct RendererDiagnostics {

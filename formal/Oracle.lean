@@ -212,3 +212,6 @@ def main : IO Unit := do
     IO.println s!"workspace {f} {bit (usePinned (f.testBit 0) a l (f.testBit 3))} {workspaceTarget a l 11 22}"
   for x in [(-4 : Int), 0, 2, 9] do
     IO.println s!"viewtime {x} {viewerParent 10 3 x}"
+  for m in [:4] do
+    for x in [:16] do
+      IO.println s!"viewer {m} {x} {viewerSide m x 8} {bit (viewerInside 3 12 x)} {bit (viewerDirect (x.testBit 0) (x.testBit 1) (x.testBit 2) (x.testBit 3))}"
