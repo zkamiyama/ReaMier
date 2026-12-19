@@ -53,4 +53,43 @@ return {
   { name="Posterize", plugin="ReaMier/posterize_v1.jsfx", values={
     { initial=8, discrete=true, choices={} },
   } },
+  { name="Box Blur", plugin="ReaMier/box_blur_v1.jsfx", values={
+    { initial=2, discrete=true, choices={} },
+    { initial=2, discrete=true, choices={} },
+    { initial=0, discrete=true, choices={"Repeat","Transparent"} },
+  } },
+  { name="Gaussian Blur", plugin="ReaMier/gaussian_blur_v1.jsfx", values={
+    { initial=3, discrete=true, choices={} },
+    { initial=1.2, discrete=false, choices={} },
+    { initial=0, discrete=true, choices={"Repeat","Transparent"} },
+  } },
+  { name="Directional Blur", plugin="ReaMier/directional_blur_v1.jsfx", values={
+    { initial=3, discrete=true, choices={} },
+    { initial=0, discrete=false, choices={} },
+    { initial=0, discrete=true, choices={"Repeat","Transparent"} },
+  } },
+  { name="Median Filter", plugin="ReaMier/median_filter_v1.jsfx", values={
+    { initial=1, discrete=false, choices={} },
+    { initial=0, discrete=true, choices={"Repeat","Transparent"} },
+  } },
+  { name="Unsharp Mask", plugin="ReaMier/unsharp_mask_v1.jsfx", values={
+    { initial=2, discrete=true, choices={} },
+    { initial=0.8, discrete=false, choices={} },
+    { initial=0.02, discrete=false, choices={} },
+    { initial=0, discrete=true, choices={"Repeat","Transparent"} },
+  } },
+  { name="Sobel Edges", plugin="ReaMier/sobel_edges_v1.jsfx", values={
+    { initial=1, discrete=false, choices={} },
+    { initial=1, discrete=false, choices={} },
+    { initial=0, discrete=true, choices={"Repeat","Transparent"} },
+  } },
+  { name="Matte Morphology", plugin="ReaMier/matte_morphology_v1.jsfx", values={
+    { initial=1, discrete=true, choices={} },
+    { initial=0, discrete=true, choices={"Expand","Contract"} },
+    { initial=1, discrete=true, choices={"Repeat","Transparent"} },
+  } },
+  { name="Mosaic", plugin="ReaMier/mosaic_v1.jsfx", values={
+    { initial=8, discrete=true, choices={} },
+    { initial=8, discrete=true, choices={} },
+  } },
 }

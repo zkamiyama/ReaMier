@@ -2,6 +2,7 @@
 // Earlier portions remain available under LICENSE.Unlicense.
 #include "reamier/renderer.hpp"
 #include "point_effects.hpp"
+#include "spatial_effects.hpp"
 #include "gpu_compositor.hpp"
 #include "vulkan_timeline.hpp"
 #include <algorithm>
@@ -715,6 +716,9 @@ colorspaces:
             pointOptions.software_only=device=="software";
             Renderer pointRenderer(pointOptions);
             checks+=point_fixture::check(pointRenderer,true);
+            pointOptions.tile_rows=3;
+            Renderer spatialRenderer(pointOptions);
+            checks+=spatial_fixture::check(spatialRenderer,true,4);
         }
         const auto completed = gpu->diagnostics();
         if (device != "optional")

@@ -7,6 +7,7 @@
 #define RM_CHECK_CPU_ABI
 #include "slang_cpu.hpp"
 #include "fusion.hpp"
+#include "reamier/point_registry.hpp"
 
 namespace reamier::detail {
 template<class T>
@@ -28,7 +29,7 @@ void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b
         op==10 ? !m || (k.formats[0]==0 ? !baked || baked->size()!=4*m : a.size()!=m) :
         op!=9 && op!=14 && a.size()!=n) ||
        (binary && (!b || b->size()!=n)) || (op==7 && (!mask || mask->size()!=n)) ||
-       ((op==3 || op==10) && &a==&out))
+       ((op==3 || op==10 || k.operation==spatial_dispatch) && &a==&out))
         throw std::invalid_argument("Invalid Slang image extent or sampling alias");
     Constants_0 params{};
     std::memcpy(&params,&k,sizeof(k));

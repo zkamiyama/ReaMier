@@ -24,7 +24,7 @@ def validate(records):
         key, ident, name, neutral, params = (e[k] for k in
             ("key", "id", "name", "neutral", "parameters"))
         if (not IDENT.fullmatch(key) or not LABEL.fullmatch(name) or type(neutral) is not bool
-                or type(ident) is not int or not 0 < ident <= 65535 or key in keys or
+                or type(e.get("spatial", False)) is not bool or type(ident) is not int or not 0 < ident <= 65535 or key in keys or
                 ident in ids or name in names or not 0 < len(params) <= MAX_PARAMS):
             raise ValueError(f"Invalid or duplicate point effect {key}")
         keys.add(key)
@@ -53,6 +53,7 @@ def outputs(records):
            "#include <string_view>", "", "namespace reamier {",
            f"inline constexpr int point_max_parameters = {MAX_PARAMS};",
            "inline constexpr int point_dispatch = 15;",
+           "inline constexpr int spatial_dispatch = (1 << 21) | point_dispatch;",
            "enum class PointId : int {"]
     cpp += [f"    {e['key']} = {e['id']}," for e in records]
     cpp += ["};",
@@ -62,16 +63,19 @@ def outputs(records):
             "    const char* service;",
             "    const char* plugin;",
             "    bool neutral;",
+            "    bool spatial;",
             "    int count;",
             "    PointParameter parameters[point_max_parameters];",
             "};",
             "inline constexpr PointEffect point_effects[] = {"]
-    slang = ["// SPDX-License-Identifier: GPL-3.0-or-later", note.rstrip(), "#define RM_POINT_DISPATCH 15"]
+    slang = ["// SPDX-License-Identifier: GPL-3.0-or-later", note.rstrip(), "#define RM_POINT_DISPATCH 15",
+             "#define RM_SPATIAL_DISPATCH ((1 << 21) | RM_POINT_DISPATCH)"]
     lua = ["-- SPDX-License-Identifier: GPL-3.0-or-later", "-- " + note[3:].rstrip(), "return {"]
     for e in records:
         key, ident, name, params = (e[k] for k in ("key", "id", "name", "parameters"))
         plugin = f"ReaMier/{key}_v1.jsfx"
-        cpp += [f'    {{PointId::{key}, "reamier.{key}", "{plugin}", {str(e["neutral"]).lower()}, {len(params)}, {{']
+        kind = str(e.get("spatial", False)).lower()
+        cpp += [f'    {{PointId::{key}, "reamier.{key}", "{plugin}", {str(e["neutral"]).lower()}, {kind}, {len(params)}, {{']
         slang += [f"#define RM_POINT_{key.upper()} {ident}"]
         lua += [f'  {{ name={quote(name)}, plugin={quote(plugin)}, values={{']
         marker = [f"desc:ReaMier {name}", "// SPDX-License-Identifier: GPL-3.0-or-later",
@@ -98,7 +102,7 @@ def outputs(records):
             "}",
             "inline constexpr int point_operation(int id, int count) {",
             "    if (count <= 0 || count > point_max_parameters) return 0;",
-            "    for (const auto& e : point_effects) if (id == int(e.id) && count == e.count) return point_dispatch;",
+            "    for (const auto& e : point_effects) if (id == int(e.id) && count == e.count) return e.spatial ? spatial_dispatch : point_dispatch;",
             "    return 0;",
             "}",
             "}", ""]
