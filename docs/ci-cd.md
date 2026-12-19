@@ -12,7 +12,7 @@
 
 Windowsの依存ビルドにはソースアーカイブとバイナリのキャッシュを使います。キャッシュキーにはビルドレシピとvcpkg manifestを含めます。OSのrunner名だけを依存関係の固定とは扱いません。
 
-通常のLinuxジョブではMesa llvmpipeを使い、実際にOpenGLシェーダーを実行してCPU版と画素を比較します。これはCPU上で動くソフトウェアOpenGLの試験です。GPUの無い環境でCPU fallbackしただけの結果を、シェーダー試験の成功として扱いません。GL vendor／renderer／version、実行経路、比較結果は診断JSONとしてartifactへ保存します。
+通常のLinuxジョブではMesaのソフトウェアVulkanでSlangから生成したSPIR-Vを実行し、CPU用の生成コードと画素を比較します。GPUの無い環境でCPU fallbackしただけの結果を、シェーダー試験の成功として扱いません。Vulkanのベンダー／デバイス名／バージョン、実行経路、比較結果は診断JSONとしてartifactへ保存します。
 
 ## 物理GPUの試験
 
@@ -20,10 +20,10 @@ Windowsの依存ビルドにはソースアーカイブとバイナリのキャ�
 
 | 環境 | 必要なもの |
 | --- | --- |
-| Linux | C++17、CMake、Ninja、Python、MLT 7の開発環境、FFmpeg、EGL／OpenGLと物理GPU用ドライバー |
-| Windows | Visual Studio 2022のx64環境、PowerShell 7、CMake、Ninja、Python、`REAMIER_RUNTIME_PREFIX`で指定したMLT runtime、WGLからGPUを使えるデスクトップセッション |
+| Linux | C++17、CMake、Ninja、Python、MLT 7の開発環境、FFmpeg、Vulkan開発環境と物理GPU用ドライバー |
+| Windows | Visual Studio 2022のx64環境、PowerShell 7、CMake、Ninja、Python、`REAMIER_RUNTIME_PREFIX`で指定したMLT runtime、Vulkan SDKと物理GPU用ドライバー |
 
-OpenGL 3.3以降が必要です。CUDAが利用できることだけでは、この試験の要件を満たしたことにはなりません。`--device hardware`はsoftware rendererやCPU fallbackを検出すると失敗します。通常CIのMesaの結果とは別のartifactに保存します。
+CUDAが利用できることだけでは、この試験の要件を満たしたことにはなりません。`--device hardware`はsoftware rendererやCPU fallbackを検出すると失敗します。通常CIのMesaの結果とは別のartifactに保存します。
 
 GitHubが提供するGPU付きlarger runnerを使う選択肢もあります。公式の一覧にはLinux／WindowsのTesla T4が掲載されています。利用には対象となる組織プランとrunner設定が必要で、公開リポジトリでも通常runnerと同じ無償扱いにはなりません。現在のworkflowはself-hosted向けで、有料runnerの作成や割当ては行いません。条件と料金は[larger runnerの仕様](https://docs.github.com/en/actions/reference/runners/larger-runners)と[料金表](https://docs.github.com/en/billing/reference/actions-runner-pricing)を確認してください。
 
@@ -37,7 +37,7 @@ GitHubが提供するGPU付きlarger runnerを使う選択肢もあります。�
 
 `v*`タグのpushでは同じビルド・試験を実行し、全ジョブが成功した場合にReleaseのドラフトを作ります。公開用ZIPはその実行で試験したパッケージから作り、ソースのアーカイブとSHA-256一覧を添付します。ドラフトの確認後に公開できます。
 
-v0.3.0に限り、mainへのpushでコミットメッセージが `Release ReaMier v0.3.0` と一致すると、3ジョブの成功後にそのコミットからタグを作成し、成果物を添付して公開します。
+mainにpushしたコミットのメッセージが `Release ReaMier v0.12.0` で始まると、Lean、Linux、Windowsのコアとランタイムの全ジョブが成功した後に、そのコミットからタグを作成し、成果物を添付して公開します。
 
 ## REAPERを起動する試験
 

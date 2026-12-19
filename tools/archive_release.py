@@ -16,7 +16,8 @@ def main() -> None:
     args.output.mkdir(parents=True, exist_ok=True)
     for platform, extension in (('linux', 'reaper_reamier.so'), ('windows', 'reaper_reamier.dll')):
         package = args.artifacts / f'ReaMier-{platform}-x64-development'
-        required = ['licenses/LZ4/LICENSE', 'licenses/LZ4/lz4.c', 'licenses/LZ4/lz4.h', 'tools/render_project.lua', 'tools/render_project.py', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md',
+        required = ['licenses/Slang/LICENSE', 'licenses/Slang/include/slang-cpp-prelude.h',
+                    'licenses/LZ4/LICENSE', 'licenses/LZ4/lz4.c', 'licenses/LZ4/lz4.h', 'tools/render_project.lua', 'tools/render_project.py', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md',
                     f'UserPlugins/{extension}', 'Effects/ReaMier/opacity_v1.jsfx', 'Effects/ReaMier/time_remap_v1.jsfx',
                     'Effects/ReaMier/brightness_v1.jsfx', 'Effects/ReaMier/transform_v1.jsfx',
                     'UserPlugins/FX/ReaMier.clap', 'UserPlugins/ReaMier/normalize_media.py',

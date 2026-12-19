@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <cstdint>
+#include <cstring>
+#include <stdexcept>
+#define SLANG_PRELUDE_NAMESPACE rm_host
+#include "host.cpp"
+#define RM_CHECK_CPU_ABI
+#include "slang_cpu.hpp"
+#include "fusion.hpp"
+
+namespace reamier::detail {
+template<class T>
+static StructuredBuffer<T> input(const std::vector<T>* values) {
+    // Slang's generated read-only buffer ABI stores T* even for Load().
+    return values ? StructuredBuffer<T>{const_cast<T*>(values->data()),values->size()}
+                  : StructuredBuffer<T>{};
+}
+
+void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b,
+                  const Pixels* mask,const std::vector<std::uint8_t>* src,
+                  std::vector<std::uint8_t>* dst,const std::vector<float>* baked) {
+    const auto w=unsigned(k.canvas[0]),h=unsigned(k.canvas[1]);
+    const auto n=std::size_t(w)*h, m=std::size_t(k.source_size[0])*k.source_size[1];
+    const auto op=k.operation&15;
+    const bool binary=op==4 || op==6 || op==7 || (k.operation&terminal_over);
+    if(!n || (op==5 ? !dst || dst->size()!=4*n : out.size()!=n) ||
+       (op==0 ? !src || !m || src->size()!=4*m :
+        op==10 ? !m || (k.formats[0]==0 ? !baked || baked->size()!=4*m : a.size()!=m) :
+        op!=9 && a.size()!=n) ||
+       (binary && (!b || b->size()!=n)) || (op==7 && (!mask || mask->size()!=n)) ||
+       ((op==3 || op==10) && &a==&out))
+        throw std::invalid_argument("Invalid Slang image extent or sampling alias");
+    Constants_0 params{};
+    std::memcpy(&params,&k,sizeof(k));
+    GlobalParams_0 globals{&params,input(&a),input(b),input(mask),{out.data(),out.size()},
+                            input(src),{dst?dst->data():nullptr,dst?dst->size():0},input(baked)};
+    ComputeVaryingInput groups{{0,0,0},{(w+7)/8,(h+7)/8,1}};
+    reamierComposite(&groups,nullptr,&globals);
+}
+}

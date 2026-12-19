@@ -53,6 +53,12 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON -DREAMIER_REQUIRE_OCIO_GPU=ON
       - name: Build
         run: cmake --build build --parallel 4
+      - name: Validate Slang SPIR-V and CPU-only renderer
+        run: |
+          spirv-val --target-env vulkan1.0 build/kernels/device.spv
+          cmake -S . -B cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DREAMIER_BUILD_HOST=OFF -DREAMIER_BUILD_BRIDGE=OFF -DREAMIER_BUILD_GPU=OFF -DREAMIER_SLANG_ROOT="$PWD/build/_deps/reamier_slang-src"
+          cmake --build cpu --target reamier_render_tests --parallel 4
+          ctest --test-dir cpu -R '^render$' --no-tests=error --output-on-failure
       - name: Test core, decoder, normalization and bridge
         run: ctest --test-dir build --output-on-failure --output-junit test-results.xml
       - name: Compare Vulkan shaders against CPU with software Mesa
@@ -163,7 +169,7 @@ jobs:
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-       github.event.head_commit.message == 'Release ReaMier v0.11.0')
+       startsWith(github.event.head_commit.message, 'Release ReaMier v0.12.0'))
     needs: [formal, linux, windows-core, windows-full]
     runs-on: ubuntu-24.04
     permissions:
@@ -181,13 +187,13 @@ jobs:
           cd release
           sha256sum *.zip *.tar.gz > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
-      - name: Publish v0.11.0 from the tested main commit
+      - name: Publish v0.12.0 from the tested main commit
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.11.0 release/* --target "$GITHUB_SHA" --draft --title "ReaMier v0.11.0" --notes-file docs/release-notes.md
-          gh release edit v0.11.0 --draft=false
+          gh release create v0.12.0 release/* --target "$GITHUB_SHA" --draft --title "ReaMier v0.12.0" --notes-file docs/release-notes.md
+          gh release edit v0.12.0 --draft=false
       - name: Create a draft for review
         if: startsWith(github.ref, 'refs/tags/v')
         env:

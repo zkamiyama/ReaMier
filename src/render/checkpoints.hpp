@@ -45,7 +45,7 @@ public:
 inline std::string history_key(const Scene& scene,const Clip& clip,const Effect& fx,Time phase) {
     if((scene.animation && scene.automation_key.empty()) || !scene.ocio_config.empty()) return {};
     HistoryKey h;
-    h.fields(3,scene.width,scene.height,scene.frame_rate,scene.preview_history,phase,
+    h.fields(4,scene.width,scene.height,scene.frame_rate,scene.preview_history,phase,
              scene.viewed_source,scene.automation_key,clip.id,fx.id,scene.working.empty());
     auto effects=[&](const std::vector<Effect>& list) {
         h.add(list.size());

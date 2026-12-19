@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Unlicense
+#include "../src/render/fusion.hpp"
 #include "viewer_math.hpp"
 #include "workspace.hpp"
 #include <cmath>
@@ -275,6 +276,12 @@ int main() {
             std::cin>>a>>b>>v;
             ok=timeline_enabled(a&1,a&2,a&4)==b &&
                timeline_enabled(a&1,a&2,published_timeline(a&4,a&8))==v;
+        } else if (op=="kernel") {
+            std::cin>>a>>b>>c>>v;
+            ok=detail::kernel_append(a,b)==c && detail::kernel_code(3,a,b)==unsigned(v);
+        } else if (op=="variant") {
+            std::cin>>a>>b>>c>>v;
+            ok=detail::specialized_key(a,b,c)==unsigned(v);
         } else if (op=="point") {
             std::uint64_t issued,completed,after,target;
             std::cin>>issued>>completed>>a>>after>>target;
@@ -322,5 +329,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=5994;
+    return errors || cases!=6618;
 }

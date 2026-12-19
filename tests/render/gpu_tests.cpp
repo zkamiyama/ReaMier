@@ -15,6 +15,7 @@
 #include <iostream>
 #include <sstream>
 #include <thread>
+#include <chrono>
 
 using namespace reamier;
 namespace {
@@ -155,7 +156,7 @@ int main(int argc, char** argv) {
                 auto work=scene(root);
                 auto& c=work.tracks.front().clips.front();
                 c.kind=LayerKind::solid; c.rgb=0xff0000;
-                for(int i=0;i<215;++i)
+                for(int i=0;i<860;++i)
                     c.effects.push_back(effect("reamier.brightness",{{"gain",1}}));
                 uniform(owned.render(work,0,{}),{255,0,0,255},"timeline bank reuse");
                 require(owned.info().timeline && owned.info().submissions>=3,"standalone timeline execution");
@@ -169,7 +170,7 @@ int main(int argc, char** argv) {
                 auto& source=chain.tracks.front().clips.front();
                 source.kind=LayerKind::solid;
                 source.rgb=0xff0000;
-                for(int i=0;i<215;++i)
+                for(int i=0;i<860;++i)
                     source.effects.push_back(effect("reamier.brightness",{{"gain",1}}));
                 for(int repeat=0;repeat<3;++repeat) {
                     const auto prev=mixed.info().timeline_completed;
@@ -235,6 +236,62 @@ int main(int argc, char** argv) {
                     "Vulkan device does not match the requested test category");
         }
 
+        if(initial.gpu_frames) {
+            auto fused=scene(root);
+            auto& stack=fused.tracks.front().effects;
+            stack={effect("reamier.transform",{{"translate_x",1}}),
+                   effect("reamier.brightness",{{"gain",.5}}),
+                   effect("reamier.opacity",{{"value",.5}})};
+            auto result=compare(cpu,*gpu,fused,0,"transform plus point stages and Over");
+            require(result.rgba[0]==0 && result.rgba[3]==0 && result.rgba[4]==64 &&
+                    result.rgba[7]==128,"fused transform must preserve transparent border");
+            require(gpu->diagnostics().gpu_dispatches==initial.gpu_dispatches,
+                    "sampling, two point stages and track Over must share a dispatch");
+            stack[1].parameters["gain"]=.25;
+            require(compare(cpu,*gpu,fused,0,"animated fused gain").rgba[4]==32,
+                    "specialization captured a mutable gain");
+        }
+        if(initial.gpu_frames) {
+            auto timeline=scene(root);
+            auto& track=timeline.tracks.front();
+            auto& fill=track.clips.front();
+            fill.kind=LayerKind::solid;
+            fill.rgb=0xff0000;
+            auto& fx=track.effects;
+            fx={effect("reamier.brightness",{{"gain",2}}),
+                effect("reamier.brightness",{{"gain",.5}}),
+                effect("reamier.opacity",{{"value",.5}})};
+            fx[1].id="after-clamp";
+            // The non-managed clamp must happen before the second gain.
+            detail::GpuCompositor specialized(device=="software");
+            uniform(specialized.render(timeline,0,{}),{64,0,0,128},"generic fused clamp");
+            require(specialized.info().fused==3 && !specialized.info().specialized,
+                    "cold pass must fuse without waiting for a variant");
+            auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+            do {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                fx[1].parameters["gain"]=.25;
+                uniform(specialized.render(timeline,0,{}),{32,0,0,128},"specialized dynamic gain");
+            } while(!specialized.info().specialized && std::chrono::steady_clock::now()<deadline);
+            require(specialized.info().specialized==1,"asynchronous specialization never published");
+            std::swap(fx[0],fx[2]);
+            uniform(specialized.render(timeline,0,{}),{64,0,0,128},"reordered gain and opacity");
+            require(!specialized.info().specialized,"reordered chain reused stale code");
+            for(int d=1;d<=4;++d) {
+                timeline.working[""]={d,1};
+                fx.clear();
+                for(int j=0;j<7;++j) {
+                    auto e=effect("reamier.brightness",{{"gain",j%2 ? 1.7 : .41}});
+                    e.id="stage"+std::to_string(j);
+                    fx.push_back(e);
+                }
+                auto result=compare(cpu,*gpu,timeline,0,"storage rounding after every fused stage");
+                float v=1;
+                for(int j=0;j<7;++j) v=sample_depth(v*(j%2 ? 1.7f : .41f),d);
+                uniform(result,{int(std::min(1.f,v)*255+.5f),0,0,255},"independent precision oracle");
+                require(gpu->diagnostics().gpu_fused==6,"capacity cut or final Over lost");
+            }
+        }
         {
             auto nested = scene(root);
             auto& base = nested.tracks.front();
@@ -628,7 +685,7 @@ colorspaces:
         // Bank reuse must survive more than two full command buffers.
         if(initial.gpu_frames){
             auto chain=scene(root);
-            for(int i=0;i<136;++i){
+            for(int i=0;i<544;++i){
                 auto gain=effect("reamier.brightness",{{"gain",1.0}});
                 gain.id="chain"+std::to_string(i);
                 chain.tracks.front().clips.front().effects.push_back(gain);
