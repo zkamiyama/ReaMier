@@ -14,6 +14,13 @@ struct Settings {
 struct Window {
     void* platform=nullptr;
     uintptr_t handle=0,canvas=0;
+    uintptr_t wrapper=0,bridge=0,embed=0;
+    int placement=-1;
+    bool failed=false;
+    std::string layout;
+    void place(int mode);
+    void release();
+    bool arrange(bool audio,bool enabled,bool flip);
     int w=0,h=0,mx=0,my=0,buttons=0;
     bool close=false,dirty=true;
     std::string keys;
@@ -25,6 +32,8 @@ struct Window {
 struct Target {void* platform; uintptr_t canvas; int w,h;};
 bool present(const Target&,reamier::VulkanPreview,int,int);
 void toggle();
+void show(bool flip=false);
+void disposePanel(Window&);
 bool active();
 void shutdown();
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,

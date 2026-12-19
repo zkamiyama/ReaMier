@@ -215,3 +215,5 @@ def main : IO Unit := do
   for m in [:4] do
     for x in [:16] do
       IO.println s!"viewer {m} {x} {viewerSide m x 8} {bit (viewerInside 3 12 x)} {bit (viewerDirect (x.testBit 0) (x.testBit 1) (x.testBit 2) (x.testBit 3))}"
+  for f in [:16] do
+    IO.println s!"panel {f} {panelMode (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3)}"

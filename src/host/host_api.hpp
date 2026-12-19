@@ -4,6 +4,12 @@
 #include <cmath>
 #include "reaper_plugin.h"
 #define REAPERAPI_MINIMAL
+#define REAPERAPI_WANT_DockWindowAddEx
+#define REAPERAPI_WANT_DockWindowActivate
+#define REAPERAPI_WANT_DockWindowRemove
+#define REAPERAPI_WANT_DockIsChildOfDock
+#define REAPERAPI_WANT_Dock_UpdateDockID
+#define REAPERAPI_WANT_DockGetPosition
 #define REAPERAPI_WANT_Main_SaveProject
 #define REAPERAPI_WANT_IsProjectDirty
 #define REAPERAPI_WANT_GetCurrentProjectInLoadSave

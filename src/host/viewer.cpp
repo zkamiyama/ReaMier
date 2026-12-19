@@ -157,6 +157,7 @@ struct Session {
     Snapshot shown;
     RenderBackend currentBackend=RenderBackend::automatic;
     Time stamp{};
+    bool flip=false;
     bool dirty=true,freeze=false,gpu=false,locked=false;
     int oldX=0,oldY=0,buttons=0,anchorX=0,anchorY=0;
     std::string error;
@@ -229,11 +230,25 @@ void toggle(){
     if(session){session->window.close=true;return;}
     auto v=std::make_unique<Session>();v->window.open();session=std::move(v);
 }
+void show(bool flip){
+    if(!session)toggle();
+    session->window.close=false;
+    session->flip=flip;
+    session->dirty=true;
+}
 void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden){
     if(!session)return;
     auto& v=*session;auto& w=v.window;
     w.poll();
+#ifdef REAMIER_DOCK
+    if(!w.close){
+        bool visible=w.arrange(hidden,true,v.flip);
+        v.flip=false;
+        if(!visible){v.dirty=true;return;}
+    }
+#else
     if(hidden) w.close=true;
+#endif
     if(w.close){
         if(!v.pending.valid() || v.pending.wait_for(std::chrono::seconds(0))==std::future_status::ready) shutdown();
         return;

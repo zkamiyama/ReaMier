@@ -138,3 +138,7 @@ if(REAMIER_BUILD_TESTS AND REAMIER_BUILD_GPU AND CMAKE_SYSTEM_NAME STREQUAL "Lin
     set_tests_properties(viewer_surface PROPERTIES TIMEOUT 90 ENVIRONMENT "GALLIUM_DRIVER=llvmpipe")
   endif()
 endif()
+target_compile_definitions(reaper_reamier PRIVATE REAMIER_DOCK=1)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_sources(reaper_reamier PRIVATE "${REAMIER_WDL_DIR}/WDL/swell/swell-modstub-generic.cpp")
+endif()

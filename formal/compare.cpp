@@ -259,6 +259,9 @@ int main() {
         } else if (op=="cancel") {
             std::cin>>a>>b>>v;
             ok=job_priority(a&1,a&2)==b && stop_work(a&1,a&2,a&4)==v;
+        } else if (op=="panel") {
+            std::cin>>a>>v;
+            ok=rm_workspace::panel_mode(a&1,a&2,a&4,a&8)==v;
         } else if (op=="viewer") {
             std::cin>>a>>b>>c>>d>>v;
             ok=rv::side(a,b,8)==c && rv::inside(3,12,b)==d && rv::direct(b&1,b&2,b&4,b&8)==v;
@@ -319,5 +322,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=5978;
+    return errors || cases!=5994;
 }
