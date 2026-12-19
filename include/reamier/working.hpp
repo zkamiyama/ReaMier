@@ -154,6 +154,10 @@ constexpr bool flush_batch(unsigned count,unsigned capacity,bool host) {
 constexpr int stripe_rows(int remaining,int limit,bool local) {
     return local?std::min(remaining,std::max(1,limit)):remaining;
 }
+// Software Vulkan can compile the shader on its first queue submission.
+constexpr std::uint64_t compute_wait_ns(bool software,bool first) {
+    return software && first ? 10000000000ULL : 2000000000ULL;
+}
 constexpr bool device_allowed(bool cpu,bool force,bool opt) { return force?cpu:(!cpu||opt); }
 
 constexpr bool reuse_sample(bool valid,bool mapped,bool previous,std::int64_t i,std::int64_t j) {

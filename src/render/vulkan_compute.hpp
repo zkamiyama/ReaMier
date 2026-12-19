@@ -3,6 +3,8 @@
 #include "gpu_compositor.hpp"
 #include "vulkan_timeline.hpp"
 #include "compute_spv.h"
+#include "kernel_layout.hpp"
+#include "kernel_variants.hpp"
 #ifdef REAMIER_OCIO_GPU
 #include "view_shader.hpp"
 #endif
@@ -16,18 +18,6 @@ extern "C" {
 #include <cstring>
 #include <array>
 namespace reamier::detail {
-struct Constants {
-    float color[4], inverse_transform[4];
-    int bounds[4];
-    float canvas[2];
-    int source_size[2];
-    float inverse_scale[2],translation[2],parent_offset[2];
-    int operation;
-    float amount;
-    int in_space,out_space,depth_code,managed;
-    int formats[4];
-};
-static_assert(sizeof(Constants)==128);
 class Compute {
     VkInstance instance{},sharedInstance{};
     PFN_vkGetPhysicalDeviceMemoryProperties2 getHeaps=nullptr;
@@ -38,7 +28,7 @@ class Compute {
     QueueLock lock{},unlock{};
     void* context{};
     uint32_t family{};
-    bool pending=false;
+    bool pending=false, first_wait=true;
     // Renderer keeps the MLT factory alive until all worker resources are gone.
     bool borrow(){
 #if LIBMLT_VERSION_MINOR >= 43
@@ -99,6 +89,7 @@ class Compute {
     GpuInfo* stats=nullptr;
     VkPipelineLayout pipelineLayout{};
     VkPipeline pipeline{};
+    KernelVariants variants;
     VkPipeline viewPipeline{};
     std::string viewKey;
     bool hasCube=false;
@@ -117,7 +108,8 @@ class Compute {
     }
     void waitUntil(uint64_t value) {
         if(bank_ready(value,completed)) return;
-        check(waitForSignal(value,2000000000ULL));
+        check(waitForSignal(value,compute_wait_ns(stats->software,first_wait)));
+        first_wait=false;
         stats->timeline_completed=completed=value;
         pending=pending_signal(issued,completed)!=0;
     }
@@ -159,6 +151,7 @@ public:
             for(auto& b:buffers) release(b);
             vkDestroyFence(device,fence,nullptr);
             vkDestroyCommandPool(device,pool,nullptr);
+            variants.close();
             vkDestroyPipeline(device,pipeline,nullptr);
             vkDestroyPipeline(device,viewPipeline,nullptr);
             vkDestroyShaderModule(device,shader,nullptr);
@@ -280,6 +273,7 @@ public:
         cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; cp.stage.module=shader; cp.stage.pName="main";
         cp.layout=pipelineLayout;
         check(vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&pipeline));
+        variants.initialize(device,cp,caps);
         // The device may be shared. The semaphore and its counter never are.
         if(waitTimeline) timeline=create_timeline(device,vkCreateSemaphore);
         info.timeline=timeline!=VK_NULL_HANDLE;
@@ -328,6 +322,7 @@ public:
         count=0;
         stats->node_hits=stats->uploads=stats->spills=stats->retries=0;
         stats->peak_bytes=used();
+        stats->fused=stats->specialized=0;
         stats->views=stats->tiles=stats->storage_mask=stats->submissions=stats->dispatches=0;
     }
     void nextTile(){ ++stats->tiles; }
@@ -482,7 +477,18 @@ public:
         barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
         if(p.operation==11) ++stats->views;
-        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,p.operation==11?viewPipeline:pipeline);
+        auto selected=p.operation==11?viewPipeline:pipeline;
+        const unsigned code=unsigned(p.operation);
+        if(code==13 || code==14) ++stats->fused;
+        if(code>15) {
+            unsigned stages=(code&15)==chain_source?0:1;
+            for(unsigned j=1;j<=max_points;++j) stages+=bool((code>>(4*j))&15);
+            stages+=bool(code&terminal_over);
+            stats->fused+=stages-1;
+            if(stages>1) selected=variants.select(code,pipeline);
+            if(selected!=pipeline) ++stats->specialized;
+        }
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,selected);
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&set,0,nullptr);
         vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(cmd,(unsigned(p.canvas[0])+7)/8,(unsigned(p.canvas[1])+7)/8,1);
@@ -491,7 +497,8 @@ public:
     void drain(){
         if(!pending) return;
         if(timeline) { waitUntil(issued); return; }
-        check(vkWaitForFences(device,1,&fence,VK_TRUE,2000000000ULL));
+        check(vkWaitForFences(device,1,&fence,VK_TRUE,compute_wait_ns(stats->software,first_wait)));
+        first_wait=false;
         pending=false;
     }
     void flush(){

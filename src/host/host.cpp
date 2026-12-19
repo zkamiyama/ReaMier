@@ -1602,6 +1602,7 @@ const char* get_render_diagnostics() {
                   {"ahead_hits",diagnostic.ahead_hits},{"sample_hits",diagnostic.sample_hits},{"gpu_node_hits",diagnostic.gpu_node_hits},{"gpu_uploads",diagnostic.gpu_uploads},{"gpu_peak_bytes",diagnostic.gpu_peak_bytes},
                   {"gpu_spills",diagnostic.gpu_spills},{"gpu_retries",diagnostic.gpu_retries},
                   {"gpu_views",diagnostic.gpu_views},{"gpu_tiles",diagnostic.gpu_tiles},{"gpu_submissions",diagnostic.gpu_submissions},
+                  {"gpu_fused",diagnostic.gpu_fused},{"gpu_specialized",diagnostic.gpu_specialized},
                   {"gpu_dispatches",diagnostic.gpu_dispatches},{"gpu_storage_mask",diagnostic.gpu_storage_mask},
                   {"software_only",configured.software_only},{"gpu_attempts", diagnostic.gpu_attempts}}.dump();
     return output.c_str();

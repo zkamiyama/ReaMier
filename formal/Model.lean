@@ -847,4 +847,64 @@ theorem panel_closed (a f s : Bool) : panelMode a false f s = 0 := by
 theorem panel_video : panelMode false true false true = 2 := rfl
 theorem panel_fallback (f : Bool) : panelMode false true f false = 1 := by
   cases f <;> rfl
+
+-- One invocation may evaluate a sampler, up to four same-pixel stages and a
+-- terminal Over. A separate prefix/ROI request always starts a new plan.
+def kernelAppend (slots op : Nat) : Bool :=
+  slots < 4 && (op == 1 || op == 2)
+def kernelCode (base slots op : Nat) : Nat :=
+  if kernelAppend slots op then base + op * 16^(slots+1) else base
+theorem kernel_barrier (s op : Nat) (a : op ≠ 1) (b : op ≠ 2) :
+    kernelAppend s op = false := by simp [kernelAppend, a, b]
+theorem kernel_capacity (s op : Nat) (h : 4 ≤ s) :
+    kernelCode 3 s op = 3 := by simp [kernelCode, kernelAppend, Nat.not_lt.mpr h]
+theorem kernel_reject (b s op : Nat) (h : kernelAppend s op = false) :
+    kernelCode b s op = b := by simp [kernelCode, h]
+theorem kernel_prefix (b s op : Nat) (h : b < 16^(s+1)) :
+    kernelCode b s op % 16^(s+1) = b := by
+  unfold kernelCode
+  split <;> simp [Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt h]
+
+-- The supplied store function includes format rounding, including at the
+-- internal edges of a fused pass. No algebraic reassociation is assumed.
+def fusedPixel {α : Type} (store : α → α) (x : α) : List (α → α) → α
+  | [] => x
+  | f :: fs => fusedPixel store (store (f x)) fs
+theorem kernel_order {α : Type} (store : α → α) (x : α) (fs : List (α → α)) :
+    fusedPixel store x fs = fs.foldl (fun a f => store (f a)) x := by
+  induction fs generalizing x with
+  | nil => rfl
+  | cons _ _ ih => simp [fusedPixel, ih]
+theorem kernel_split {α : Type} (store : α → α) (x : α) (l r : List (α → α)) :
+    fusedPixel store x (l ++ r) = fusedPixel store (fusedPixel store x l) r := by
+  simp [kernel_order, List.foldl_append]
+def specializedKey (request ready : Nat) (ok : Bool) : Nat :=
+  if ok && ready == request then ready else 0
+theorem kernel_fallback (a b : Nat) : specializedKey a b false = 0 := rfl
+theorem kernel_stale (a b : Nat) (h : b ≠ a) : specializedKey a b true = 0 := by
+  simp [specializedKey, h]
+
+-- A uniform solid is converted once per row on the host.
+theorem kernel_solid {α β : Type} (f : α → β) (color : α) (width : Nat) :
+    (List.replicate width color).map f = List.replicate width (f color) := by
+  induction width with
+  | zero => rfl
+  | succ n ih => simp [List.replicate_succ, ih]
+
+def computeWaitMs (software first : Bool) : Nat :=
+  if software && first then 10000 else 2000
+theorem wait_hardware (first : Bool) : computeWaitMs false first = 2000 := rfl
+theorem wait_steady (sw : Bool) : computeWaitMs sw false = 2000 := by simp [computeWaitMs]
+theorem wait_bounded (sw first : Bool) : computeWaitMs sw first ≤ 10000 := by
+  unfold computeWaitMs
+  split <;> decide
+
+def fuseOutput (managed view finish : Bool) : Bool := managed && !view && !finish
+theorem output_external (m v : Bool) : fuseOutput m v true = false := by simp [fuseOutput]
+theorem output_display (m f : Bool) : fuseOutput m true f = false := by simp [fuseOutput]
+theorem output_raw (v f : Bool) : fuseOutput false v f = false := rfl
+theorem output_row (w y x : Nat) (h : x < w) :
+    y*w ≤ y*w+x ∧ y*w+x < (y+1)*w := by
+  rw [Nat.add_mul, Nat.one_mul]
+  omega
 end ReaMier

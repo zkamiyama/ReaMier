@@ -2,7 +2,7 @@
 // Earlier portions remain available under LICENSE.Unlicense.
 #include "gpu_compositor.hpp"
 #include "vulkan_compute.hpp"
-#include "render_parameters.hpp"
+#include "kernel_plan.hpp"
 #include "mlt_scene.hpp"
 #include "jobs.hpp"
 #include <algorithm>
@@ -95,7 +95,7 @@ public:
     void pass(int operation,unsigned a,unsigned b,unsigned target,float amount=1,int format=0){
         unsigned mask=operation==7?mask_slot:0;
         if(!safe_dispatch(a,b,mask,target)) throw GpuError("Vulkan buffer feedback");
-        if(operation==3) affineFootprint();
+        if((operation&15)==3) affineFootprint();
         p.operation=operation;
         p.amount=amount;
         vk.dispatch(a,b,mask,target,format?format:depth);
@@ -127,37 +127,10 @@ public:
             uploaded[slot]=image.sample_token;
             vk.uploaded();
         }
-        double sx = static_cast<double>(width) / image.width;
-        double sy = static_cast<double>(fullHeight) / image.height;
-        if (mode == FitMode::contain) sx = sy = std::min(sx, sy);
-        else if (mode == FitMode::cover) sx = sy = std::max(sx, sy);
-        else if (mode == FitMode::original) sx = sy = 1;
-        // CPU-double coverage tests keep hard fit edges identical even when a
-        // shader's float coordinate is exactly on a half-pixel boundary.
-        const auto coverage = [](int canvas, int source, double scale) {
-            std::pair<int, int> result{canvas, canvas};
-            for (int pixel = 0; pixel < canvas; ++pixel) {
-                const double at = (pixel + 0.5 - canvas * 0.5) / scale + source * 0.5 - 0.5;
-                if (at >= -0.5 && at < source - 0.5) {
-                    if (result.first == canvas) result.first = pixel;
-                    result.second = pixel + 1;
-                }
-            }
-            return result;
-        };
-        const auto x = coverage(width, image.width, sx), y = coverage(fullHeight, image.height, sy);
-        p.translation[0]=float(row); p.translation[1]=float(fullHeight);
-        p.bounds[0]=x.first; p.bounds[1]=y.first; p.bounds[2]=x.second; p.bounds[3]=y.second;
-        p.source_size[0]=image.width; p.source_size[1]=image.height;
-        p.inverse_scale[0]=static_cast<float>(1 / sx); p.inverse_scale[1]=static_cast<float>(1 / sy);
-        pass(hdr?10:0, source, 0, target,1,hdr?4:depth);
-        p.translation[0]=p.translation[1]=0;
-    }
-
-    void apply_opacity(unsigned& texture, unsigned& scratch, double value) {
-        validate_opacity(value);
-        if (value == 1) return;
-        pass(1, texture, 0, scratch, static_cast<float>(value)); std::swap(texture, scratch);
+        const auto managed=p.managed;
+        p=fit_kernel(width,fullHeight,image.width,image.height,mode,0,row,width,height,hdr);
+        p.managed=managed;
+        pass(p.operation,source,0,target,1,hdr?4:depth);
     }
 
     const Bridge* bridge=nullptr;
@@ -197,40 +170,26 @@ public:
         pass(8,target,0,scratch);
         std::swap(target,scratch);
     }
-    void effects(Time at,Working profile,unsigned& texture, unsigned& scratch, const std::vector<Effect>& values,const Clip* input=nullptr) {
-        for (const auto& effect : values) {
-            if (!effect.enabled) continue;
-            if (effect.service=="reamier.feedback" || effect.service.rfind("openfx.",0)==0) {
-                bridge_pass(texture,at,&effect,profile.space,profile,input);
-            } else if (effect.service == "reamier.opacity") {
-                check_parameters(effect, {"value"});
-                apply_opacity(texture, scratch, parameter(effect, "value", 1, 0, 1));
-            } else if (effect.service == "reamier.brightness") {
-                check_parameters(effect, {"gain"});
-                pass(2, texture, 0, scratch, static_cast<float>(parameter(effect, "gain", 1, 0, 4)));
-                std::swap(texture, scratch);
-            } else if (effect.service == "reamier.parent") {
-                const auto& m = effect.affine;
-                p.translation[0]=0; p.translation[1]=0;
-                p.parent_offset[0]=float(m[2]); p.parent_offset[1]=float(m[5]);
-                p.inverse_transform[0]=float(m[0]); p.inverse_transform[1]=float(m[1]); p.inverse_transform[2]=float(m[3]); p.inverse_transform[3]=float(m[4]);
-                pass(3,texture,0,scratch);
+    void effects(Time at,Working profile,unsigned& texture,unsigned& scratch,
+                 const std::vector<Effect>& values,const Clip* input=nullptr,
+                 double opacity=1,unsigned* background=nullptr) {
+        plan_effects(values,opacity,background!=nullptr,[&](Constants k) {
+            k.managed=p.managed;
+            k.canvas[0]=float(width); k.canvas[1]=float(height);
+            p=k;
+            if(k.operation==6 || (k.operation&terminal_over)) {
+                pass(k.operation,texture,*background,scratch);
+                std::swap(*background,scratch);
+            } else {
+                pass(k.operation,texture,0,scratch);
                 std::swap(texture,scratch);
-                p.parent_offset[0]=0; p.parent_offset[1]=0;
-            } else if (effect.service == "reamier.transform") {
-                check_parameters(effect, {"translate_x", "translate_y", "scale_x", "scale_y", "rotation_degrees"});
-                const double tx = parameter(effect, "translate_x", 0, -16384, 16384);
-                const double ty = parameter(effect, "translate_y", 0, -16384, 16384);
-                const double sx = parameter(effect, "scale_x", 1, 0.01, 16);
-                const double sy = parameter(effect, "scale_y", 1, 0.01, 16);
-                const double angle = parameter(effect, "rotation_degrees", 0, -3600, 3600) * 3.14159265358979323846 / 180;
-                if (tx == 0 && ty == 0 && sx == 1 && sy == 1 && angle == 0) continue;
-                const double cosine = std::cos(angle), sine = std::sin(angle);
-                p.translation[0]=static_cast<float>(tx); p.translation[1]=static_cast<float>(ty);
-                p.inverse_transform[0]=static_cast<float>(cosine / sx); p.inverse_transform[1]=static_cast<float>(sine / sx); p.inverse_transform[2]=static_cast<float>(-sine / sy); p.inverse_transform[3]=static_cast<float>(cosine / sy);
-                pass(3, texture, 0, scratch); std::swap(texture, scratch);
-            } else throw RenderError(RenderErrorCode::unsupported_effect, "Unsupported enabled effect: " + effect.service);
-        }
+            }
+        },[&](const Effect& effect) {
+            if(effect.service=="reamier.feedback" || effect.service.rfind("openfx.",0)==0)
+                bridge_pass(texture,at,&effect,profile.space,profile,input);
+            else throw RenderError(RenderErrorCode::unsupported_effect,
+                                   "Unsupported enabled effect: "+effect.service);
+        });
     }
 
     // The slots below base are live in the caller. Each nested group can reuse
@@ -296,10 +255,8 @@ public:
                 else clear(track);
             };
             const auto flush = [&] {
-                effects(time,work,track,scratch,evaluated(scene,item.effects,time));
-                apply_opacity(track,scratch,item.opacity);
-                pass(6,track,output,scratch);
-                std::swap(output,scratch);
+                effects(time,work,track,scratch,evaluated(scene,item.effects,time),
+                        nullptr,item.opacity,&output);
             };
             const auto image = [&](const Clip& c, std::size_t offset) {
                 auto& target = slot(base+offset);
@@ -314,7 +271,8 @@ public:
                     if(!frame->linear_premultiplied.empty()) input_space=work.space==4?4:2;
                     fit(*frame,c.fit,target);
                 } else if (c.kind == LayerKind::solid) {
-                    clear(target,float(c.rgb>>16 & 255)/255,float(c.rgb>>8 & 255)/255,float(c.rgb & 255)/255,1);
+                    p=solid_kernel(width,height,c.rgb,p.managed,work);
+                    pass(p.operation,0,0,target);
                 } else {
                     const auto local = video_source_time(scene,c,time);
                     DecodedFrame cached;
@@ -323,13 +281,12 @@ public:
                     if(!cached.rgba.empty() || !cached.linear_premultiplied.empty()) fit(cached,FitMode::stretch,target);
                     else child(scene,c,c.composition_start+local,decode,base+offset,visits);
                 }
-                if (!scene.working.empty()) {
+                if (p.managed && c.kind!=LayerKind::solid) {
                     const bool child=c.kind==LayerKind::composition;
                     convert(target,scratch,child ? scene.profile(c.source_id).space : input_space,work,
                             child ? c.boundary : automatic_view);
                 }
-                effects(time,work,target,scratch,evaluated(scene,c.effects,time),&c);
-                apply_opacity(target,scratch,clip_opacity_at(c,time));
+                effects(time,work,target,scratch,evaluated(scene,c.effects,time),&c,clip_opacity_at(c,time));
                 effects(time,work,target,scratch,inherited(scene,c,time));
             };
             node.draw=[&,image,flush](const Layer& layer) {
@@ -497,7 +454,9 @@ public:
             }
             return;
         }
-        if (!scene.working.empty()) convert(output,scratch,scene.profile(scene.bake_owner).space,{1,1});
+        const int space=scene.profile(scene.bake_owner).space;
+        const bool fused=fuse_output(p.managed,needs_view(space,1,automatic_view),scene.placebo_finish);
+        if(p.managed && !fused) convert(output,scratch,space,{1,1});
         if(scene.placebo_finish){
             Effect finish;
             finish.id="output:placebo";
@@ -505,7 +464,8 @@ public:
             bridge_pass(output,time,&finish,1,{1,1});
         }
         // Explicit half-up byte quantization and canonical transparent pixels.
-        pass(5,output,0,defer?204:201,1,sink?4:1);
+        p.in_space=space;
+        pass(fused?13:5,output,0,defer?204:201,1,sink?4:1);
         if(defer){ vk.submitBatch(); return; }
         vk.flush();
 

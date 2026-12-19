@@ -217,3 +217,15 @@ def main : IO Unit := do
       IO.println s!"viewer {m} {x} {viewerSide m x 8} {bit (viewerInside 3 12 x)} {bit (viewerDirect (x.testBit 0) (x.testBit 1) (x.testBit 2) (x.testBit 3))}"
   for f in [:16] do
     IO.println s!"panel {f} {panelMode (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3)}"
+
+  for s in [:7] do
+    for op in [:16] do
+      IO.println s!"kernel {s} {op} {bit (kernelAppend s op)} {kernelCode 3 s op}"
+  for a in [:16] do
+    for b in [:16] do
+      for ok in [false,true] do
+        IO.println s!"variant {a} {b} {bit ok} {specializedKey a b ok}"
+  for bits in [:8] do
+    IO.println s!"output {bits} {bit (fuseOutput (bits.testBit 0) (bits.testBit 1) (bits.testBit 2))}"
+  for bits in [:4] do
+    IO.println s!"computeWait {bits} {computeWaitMs (bits.testBit 0) (bits.testBit 1)}"

@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#ifdef RM_CPU
+// Host surfaces are float4. Keep input/output byte arrays typed so even
+// unaligned decoder buffers can be consumed without aliasing casts.
+StructuredBuffer<float4> raw;
+StructuredBuffer<float4> other;
+StructuredBuffer<float4> mask;
+RWStructuredBuffer<float4> outputData;
+StructuredBuffer<uint8_t> sourceBytes;
+RWStructuredBuffer<uint8_t> resultBytes;
+StructuredBuffer<float> baked;
+float4 readA(int i) { return raw[i]; }
+float4 readB(int i) { return other[i]; }
+float4 readMask(int i) { return mask[i]; }
+float4 readSource(int i, int op) {
+    if (op == 0) {
+        int k = i*4;
+        return float4(sourceBytes[k],sourceBytes[k+1],sourceBytes[k+2],sourceBytes[k+3])/255.f;
+    }
+    if (p.formats.x == 0) {
+        int k = i*4;
+        return float4(baked[k],baked[k+1],baked[k+2],baked[k+3]);
+    }
+    return raw[i];
+}
+void writePixel(int i, float4 v) {
+    outputData[i] = storePrecision(v,p.formats.w);
+}
+#else
+[[vk::binding(0)]] StructuredBuffer<uint> raw;
+[[vk::binding(1)]] StructuredBuffer<uint> other;
+[[vk::binding(2)]] StructuredBuffer<uint> mask;
+[[vk::binding(3)]] RWStructuredBuffer<uint> outputData;
+float4 unpackPixel(StructuredBuffer<uint> image, int i, int d) {
+    if (d == 1) return float4((uint4(image[i]) >> uint4(0,8,16,24)) & 255u)/255.f;
+    if (d == 4) return asfloat(uint4(image[4*i],image[4*i+1],image[4*i+2],image[4*i+3]));
+    uint2 words = uint2(image[2*i],image[2*i+1]);
+    uint4 q = (words.xxyy >> uint4(0,16,0,16)) & 65535u;
+    return d == 2 ? float4(q)/65535.f : float4(unpackHalf2x16(words.x),unpackHalf2x16(words.y));
+}
+float4 readA(int i) { return unpackPixel(raw,i,p.formats.x); }
+float4 readB(int i) { return unpackPixel(other,i,p.formats.y); }
+float4 readMask(int i) { return unpackPixel(mask,i,p.formats.z); }
+float4 readSource(int i, int op) { return readA(i); }
+void writePixel(int i, float4 v) {
+    int d = p.formats.w;
+    if (d == 4) {
+        [unroll] for (int j=0; j<4; ++j) outputData[4*i+j] = asuint(v[j]);
+    } else if (d == 1) {
+        uint4 q = quantize(v,255.f);
+        outputData[i] = q.x | (q.y<<8) | (q.z<<16) | (q.w<<24);
+    } else {
+        if (d == 3) {
+            v = clamp(v,-65504.f,65504.f);
+            outputData[2*i] = packHalf2x16(v.xy);
+            outputData[2*i+1] = packHalf2x16(v.zw);
+            return;
+        }
+        uint4 q = quantize(v,65535.f);
+        outputData[2*i] = q.x | (q.y<<16);
+        outputData[2*i+1] = q.z | (q.w<<16);
+    }
+}
+#endif

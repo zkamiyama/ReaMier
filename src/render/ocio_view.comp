@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(push_constant) uniform Parameters {
+    vec4 color, inverse_transform;
+    ivec4 fit_bounds;
+    vec2 canvas_size;
+    ivec2 source_size;
+    vec2 inverse_scale,translation,parent_offset;
+    int operation;
+    float amount;
+    int in_space,out_space,depth_code,managed;
+    ivec4 formats;
+};
+layout(std430,binding=0) readonly buffer A { uint raw[]; };
+layout(std430,binding=1) readonly buffer B { uint other[]; };
+layout(std430,binding=2) readonly buffer Mask { uint mask_data[]; };
+layout(std430,binding=3) writeonly buffer OutputPixels { uint output_data[]; };
+
+vec4 unpack_pixel(uvec4 v,int depth) {
+    if(depth==1) return unpackUnorm4x8(v.x);
+    if(depth==2) return vec4(unpackUnorm2x16(v.x),unpackUnorm2x16(v.y));
+    if(depth==3) return vec4(unpackHalf2x16(v.x),unpackHalf2x16(v.y));
+    return uintBitsToFloat(v);
+}
+void write_pixel(int i,vec4 v) {
+    int d=formats.w;
+    if(d==1) { output_data[i]=packUnorm4x8(v); return; }
+    if(d==2) {
+        output_data[2*i]=packUnorm2x16(v.xy);
+        output_data[2*i+1]=packUnorm2x16(v.zw);
+    } else if(d==3) {
+        v=clamp(v,-65504.,65504.);
+        output_data[2*i]=packHalf2x16(v.xy);
+        output_data[2*i+1]=packHalf2x16(v.zw);
+    } else {
+        for(int j=0;j<4;j++) output_data[4*i+j]=floatBitsToUint(v[j]);
+    }
+}
+
+vec4 read_pixel(int i) {
+    int d=formats[0];
+    int stride=d==1?1:d==4?4:2;
+    uvec4 words=uvec4(0);
+    for(int j=0;j<stride;j++) words[j]=raw[stride*i+j];
+    return unpack_pixel(words,d);
+}
+
+// OpenColorIO supplies this function and LUT lookups in GLSL.
+vec4 applyView(vec4 value){return value;}
+void main() {
+    ivec2 xy=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(xy,ivec2(canvas_size)))) return;
+    int i=xy.y*int(canvas_size.x)+xy.x;
+    vec4 a=read_pixel(i);
+    write_pixel(i,a.a>0. ? vec4(applyView(vec4(a.rgb/a.a,1.)).rgb*a.a,a.a) : vec4(0.));
+}

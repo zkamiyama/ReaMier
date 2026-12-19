@@ -13,6 +13,7 @@ struct GpuCapacity : GpuError { using GpuError::GpuError; };
 struct GpuInfo {
     std::uint64_t uploads=0, node_hits=0, peak_bytes=0, spills=0, retries=0;
     std::uint64_t dispatches=0, submissions=0, storage_mask=0, tiles=0, views=0;
+    std::uint64_t fused=0, specialized=0;
     bool timeline = false;
     std::uint64_t timeline_completed=0; // last successful wait, across frames
     std::uint64_t decode_jobs=0;

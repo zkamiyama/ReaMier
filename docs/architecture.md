@@ -9,11 +9,11 @@ Parameter Bridgeは映像エフェクトのパラメータをREAPERのFXとEnvel
 | REAPER拡張 | native編集状態を読み、Video素材と編集の対応を管理 | `src/host` |
 | Parameter Bridge | 値、Envelope、FXの並び順をnative状態として保持 | `tools/jsfx` |
 | 編集モデル | 有理数の時刻、素材対応、レイヤー、遷移 | `include/reamier/model.hpp`、`src/core` |
-| Renderer | MLTでデコードし、CPUまたはOpenGLで合成 | `src/render` |
+| Renderer | MLTでデコードし、共通のSlangコードでCPUまたはVulkan向けに合成 | `src/render` |
 | Video Bridge | native Sound背景と合成し、REAPERの映像コールバックへ返却 | `src/bridge` |
 | 素材準備 | FFmpegによるCFR化、検査、内容ハッシュ、完了後の公開 | `tools/normalize_media.py`、`media_preparation.cpp` |
 
-現段階でMLTが担当するのは素材のデコードです。レイヤーとエフェクトにはCPU実装と、同じ画素の扱いに合わせたOpenGL実装を使います。MLT Tractorへの全面投影や任意のMLTフィルターの公開を実装済みとは扱いません。
+MLTは素材をデコードし、レイヤー順の評価と外部サービスの呼び出しに使います。ReaMierが決めた時刻と領域で、CPUとVulkanが同じ順序で組み込みエフェクトを処理します。
 
 ## Parameter BridgeをJSFXにした理由
 
@@ -79,17 +79,23 @@ Windowsでは、MLTをビルドしたFFmpegヘッダーから、必要なavutil�
 
 ネイティブの素材検査はmainスレッド上で独立した`PCM_source`を作り、型、長さ、音声の有無、デコーダー情報を読みます。projectのsourceは変更しません。現行SDKの`renderInputVideoFrame`は処理中のnative入力グラフを読むもので、素材パスと独立した素材時刻を指定するAPIではありません。`PCM_SOURCE_EXT_GETIMAGE`にも時刻引数がありません。このため、独立Videoの任意時刻デコードをREAPERへ切り替えるfallbackは提供していません。Soundは従来どおりREAPERのnativeグラフを使用します。
 
-## OpenGL合成
+## SlangによるCPUとVulkanの合成
 
-MLTのMovitは今回の合成経路には使いません。Movitの色・座標の扱いをそのまま導入すると、既存のSDR RGB合成やTransformの結果を変えるためです。MLTのデコード結果をReaMierのOpenGL実装へ渡し、Opacity、Brightness、Transform、source-over、ディゾルブを実行します。CPU版は比較の基準とfallbackの実装として維持します。
+ビルド時に `tools/compile_kernels.py` が `src/render/slang/composite.slang` からCPU用のC++とVulkan用のSPIR-Vを生成します。両者は同じエントリーポイントを使います。Reflectionの結果から128バイトの定数ブロックを生成し、フィールドの位置、バッファの割り当て、ワークグループのサイズを照合します。CPUでは1行分の配列を順に読み書きします。Vulkanでは8×8画素ずつ処理し、作業精度に応じて画素を32ビット単位で格納します。
 
-GPU専用スレッドがEGLまたはWGLのcontextを作成し、使用と破棄も同じスレッドで行います。GPUスレッドからREAPER APIは呼びません。MLTのデコードと画素コピーには既存の直列化を使います。OpenGL関数は実行時に取得するため、GPUが使えなくてもCPU描画を利用できます。
+`kernel_plan.hpp` は同じ時刻、領域、作業精度で要求された範囲だけを走査します。Transformや親座標変換から始め、その後に続くBrightnessとOpacityを順番に最大4段まで実行できます。トラックの末尾では背景との合成も同じカーネルで実行します。各段で保存時の丸めを再現し、明るさの上限処理も元の位置で適用します。Transformが連続する場合は補間を省略せず、別のパスに分けます。横帯の境界では変換による参照範囲を計算し、必要なら上下に読み込む行を増やします。
 
-作業用のRGBA32Fテクスチャ五つと入力用のRGBA8テクスチャを再利用し、GPU作業領域の予算を1GiB未満に制限します。GPUとCPUは同じ素材時刻・レイヤー順・エフェクト順を使用します。RGBA8へ戻すときの丸めもそろえます。画素のuploadとreadbackは残っており、zero-copyやハードウェアデコードは実装していません。
+単色レイヤーでは、指定したsRGBの色を作業色空間に変換して塗りつぶします。CPUでの変換は1行につき1回です。最終出力では、OCIOの表示変換やlibplaceboの仕上げが不要な場合、色変換とRGBA8への書き込みを1回の処理にまとめます。
+
+別の時刻や途中の画像を要求するFeedback、OpenFX、キャッシュ用の出力、OCIOの表示変換をまたいで融合しません。OCIOのGPU経路では生成されたGLSLを専用のシェーダーに組み込みます。CPU経路ではOCIOのプロセッサーを使います。
+
+Vulkanは汎用パイプラインを最初に作ります。融合した処理の並びを特殊化定数に渡し、コンパイル用のスレッドで専用パイプラインを最大32個作ります。準備中や失敗時、上限到達後の新しい並びには汎用版を使います。係数は毎回更新でき、特殊化のキーに含めません。GPUの処理が完了してからコンパイル用スレッドを終了し、パイプラインを破棄します。
+
+GPUのデバイス情報、ドライバー、キャッシュUUID、SPIR-Vのハッシュ、ポインターのサイズを使って保存先を区別します。終了時に最大16 MiBのドライバーキャッシュを保存し、次の起動時にはサイズ、チェックサム、ヘッダーを確認してから読み込みます。保存できる内容はドライバーに依存します。
 
 GPUの初期化や描画で障害を検出した場合は、GPUの資源を解放してから同じスナップショットと時刻をCPUで描き直します。障害後はそのRendererのGPUを無効にし、毎フレームの再初期化を避けます。素材やエフェクトのエラーをGPU障害として隠しません。backendを変更した場合は、変更後に投入されたjobから新しい設定を使います。
 
-既定の`auto`はソフトウェアOpenGLを選択しません。試験では`gpu`と`REAMIER_GPU_ALLOW_SOFTWARE=1`の組み合わせで明示的に許可します。診断には要求されたbackend、実際のbackend、GL vendor／renderer／version、hardware判定、CPU／GPUの描画数、fallback理由を残します。
+既定の`auto`はソフトウェアVulkanを選択しません。試験では`gpu`と`REAMIER_GPU_ALLOW_SOFTWARE=1`の組み合わせで明示的に許可します。診断には要求されたbackend、実際のbackend、Vulkanのベンダー／デバイス名／バージョン、hardware判定、CPU／GPUの描画数、fallback理由を残します。
 
 | ReaScript API | 返す内容・操作 |
 | --- | --- |

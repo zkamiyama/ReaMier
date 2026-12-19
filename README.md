@@ -72,7 +72,7 @@ WindowsのMLTデコードでは、REAPER内に既に読み込まれたFFmpegのD
 | `cpu` | CPU合成を使います。 |
 | `gpu` | Vulkan合成を試みます。GPUの初期化や描画に失敗した場合は、同じフレームをCPUで描き直して理由を記録します。 |
 
-GPUが担当するのはOpacity、Brightness、Transform、レイヤー合成、マスク、ディゾルブ、作業色空間の変換です。MLT 7.43のplacebo.renderが公開するVulkanデバイスを優先し、共有できない場合はReaMierがデバイスを作成します。REAPERへの出力はCPU上のRGBA画像で渡します。
+CPUとVulkanは、素材の配置、Opacity、Brightness、Transform、レイヤー合成、マスク、ディゾルブ、作業色空間の変換に共通のSlangコードを使います。MLT 7.43のplacebo.renderが公開するVulkanデバイスを優先し、共有できない場合はReaMierがデバイスを作成します。REAPERへの出力はCPU上のRGBA画像で渡します。
 
 環境変数 `REAMIER_RENDERER=software` でCPU上のVulkan実装を選べます。Lavapipeなどを別途インストールしてください。OCIOのGPU変換にはglslangが必要です。対応する1D・3D LUTの組み合わせや行列変換はGPUで処理し、未対応の変換はCPU経路を使います。
 
@@ -105,6 +105,8 @@ python tools/render_project.py shot.rpp /tmp/shot.mp4 --backend software
 このコマンドはREAPERを別インスタンスで起動します。第2引数は保存済みの出力先と一致する必要があります。実行ファイルを指定する場合は `--reaper` を使います。プラグインのダイアログなどで操作が必要になる場合があります。
 
 実際の処理経路は`ReaMier_GetRenderDiagnostics()`で確認できます。`gpu_shared_device` と `gpu_timeline` が両方とも `true` なら、MLT と共有する Vulkan デバイスで ReaMier 専用の Timeline Semaphore を使っています。機能の有効化を確認できない場合やセマフォを作成できない場合は、フェンスで同期します。
+
+`gpu_fused` は直近のGPU描画で融合により省いたDispatchの数、`gpu_specialized` はエフェクトの並びに合わせた専用パイプラインを使ったDispatchの数です。専用版の準備中も汎用版で融合します。キャッシュの保存先はWindowsでは `%LOCALAPPDATA%/ReaMier/kernels`、Linuxでは `$XDG_CACHE_HOME/reamier/kernels`（既定は `~/.cache/reamier/kernels`）です。`REAMIER_KERNEL_CACHE` に絶対パスを指定すると保存先を変更でき、空文字にするとディスクへの保存を停止します。
 
 GPUの障害を検出した後は同じRendererで再試行を繰り返しません。GPUを再試行するときは、いったん`cpu`に切り替えてから`auto`または`gpu`に戻します。ソフトウェアVulkanは通常の自動選択から除外しており、試験で使うときだけ`gpu`と`REAMIER_GPU_ALLOW_SOFTWARE=1`を指定します。
 
@@ -241,7 +243,9 @@ ctest --test-dir build --output-on-failure
 
 MLT・FFmpegを使わず、編集モデルとCLAPだけをビルドする場合は`-DREAMIER_BUILD_RENDERER=OFF -DREAMIER_BUILD_HOST=OFF`を指定できます。
 
-GPU合成は既定でビルドします。CPUだけの構成にする場合は`-DREAMIER_BUILD_GPU=OFF`を指定します。GPU対応ビルドにはVulkan開発用ヘッダー、ローダーとglslangValidatorが必要です。WindowsではVulkan SDKを先にインストールしてください。
+レンダラーのビルドにはPython 3.9以降とSlang 2026.24.2が必要です。WindowsとLinuxのx64環境では、初回のCMake構成時にSlang SDKを取得し、SHA-256を照合します。手元のSDKを使う場合は `-DREAMIER_SLANG_ROOT=展開先` を指定します。利用時にSlang SDKをインストールする必要はありません。
+
+GPU合成は既定でビルドします。CPUだけの構成にする場合は`-DREAMIER_BUILD_GPU=OFF`を指定します。GPU対応ビルドにはVulkan開発用ヘッダーとローダーが必要です。WindowsではVulkan SDKを先にインストールしてください。
 
 ## 開発資料
 
