@@ -14,7 +14,13 @@ constexpr int catalog_key(int op,int id) {
 constexpr bool needs_warmup(bool first,std::uint64_t completed,std::uint64_t cold) {
     return first || completed<cold;
 }
-constexpr int parameter_bank(int slot) { return slot<8 ? slot/4 : 2+(slot-8)/2; }
+constexpr bool fits_stream(std::size_t used,std::size_t count,std::size_t limit) {
+    return used<=limit && count<=limit-used;
+}
+constexpr std::size_t stream_start(std::uint64_t issued,std::uint64_t completed,std::size_t used) {
+    return issued<=completed ? 0 : used;
+}
+
 enum class SpatialAxis { whole=0, horizontal=1, vertical=2 };
 constexpr int blur_pass_count(PointId id) {
     return id==PointId::box_blur || id==PointId::gaussian_blur ? 2 : 1;

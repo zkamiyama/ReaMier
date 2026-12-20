@@ -897,7 +897,7 @@ def pointArity (id : Nat) : Nat :=
   | 66 => 6 | 67 => 5 | 68 => 4 | 69 => 6 | 70 => 6
   | 71 => 9 | 72 => 7 | 73 => 4 | 74 => 7 | 75 => 6
   | 76 => 6 | 77 => 5 | 78 => 5 | 79 => 9 | 80 => 3
-  | 81 => 8 | 82 => 13 | 83 => 5 | 84 => 7 | 85 => 9
+  | 81 => 8 | 82 => 15 | 83 => 5 | 84 => 7 | 85 => 9
   | 86 => 9 | 87 => 10 | 88 => 8 | 89 => 7 | 90 => 7
   | 91 => 8 | 92 => 6 | 93 => 8 | 94 => 12 | 95 => 8
   | 96 => 4 | 97 => 13 | 98 => 9 | 99 => 5 | 100 => 5
@@ -905,11 +905,11 @@ def pointArity (id : Nat) : Nat :=
   | _ => 0
 def spatialDispatch : Nat := 2^21 + 15
 def pointOperation (id argc : Nat) : Nat :=
-  if 0 < argc && argc ≤ 14 && argc == pointArity id
+  if 0 < pointArity id && (argc == pointArity id || (id == 101 && pointArity id ≤ argc))
   then if (12 ≤ id && id ≤ 19) || 32 ≤ id then spatialDispatch else 15 else 0
-theorem point_reject_oversized (id argc : Nat) (h : 14 < argc) :
+theorem point_reject_oversized (id argc : Nat) (fixed : id ≠ 101) (h : pointArity id < argc) :
     pointOperation id argc = 0 := by
-  simp [pointOperation, Nat.not_le.mpr h]
+  simp [pointOperation, fixed, Nat.ne_of_gt h]
 theorem point_unknown (id argc : Nat) (h : pointArity id = 0) :
     pointOperation id argc = 0 := by
   cases argc <;> simp [pointOperation, h]
@@ -953,10 +953,22 @@ theorem catalog_outside_chain (op id : Nat) (live : catalogKey op id ≠ 0) :
   by_cases h : op = spatialDispatch ∧ 12 ≤ id ∧ id ≤ 102
   · rw [catalogKey, if_pos h]; omega
   · simp [catalogKey, h] at live
-def parameterBank (slot : Nat) : Nat :=
-  if slot < 8 then slot / 4 else 2 + (slot - 8) / 2
-theorem bounded_parameter_banks (slot : Nat) (h : slot < 14) :
-    parameterBank slot < 5 := by unfold parameterBank; split <;> omega
+def fitsStream (used count limit : Nat) : Bool := decide (used + count ≤ limit)
+def streamStart (issued completed used : Nat) : Option Nat :=
+  if issued ≤ completed then some 0 else some used
+theorem stream_read_bound (used count limit i : Nat) (ok : fitsStream used count limit = true)
+    (valid : i < count) : used + i < limit := by
+  simp [fitsStream] at ok
+  omega
+theorem stream_no_overlap (used count i : Nat) (valid : i < count) :
+    used ≤ used + i ∧ used + i < used + count := by omega
+theorem stream_pending (issued completed used : Nat) (h : completed < issued) :
+    streamStart issued completed used = some used := by simp [streamStart,Nat.not_le.mpr h]
+theorem stream_retired (issued completed used : Nat) (h : issued ≤ completed) :
+    streamStart issued completed used = some 0 := by simp [streamStart,h]
+theorem stream_audio_tail (extra : Nat) : pointOperation 101 (14 + extra) = spatialDispatch := by
+  have h : pointArity 101 = 14 := by decide
+  simp [pointOperation, h]
 def blurPassCount (id : Nat) : Nat := if id == 12 || id == 13 then 2 else 1
 def blurPassAxis (id stage : Nat) : Nat :=
   if blurPassCount id == 2 && stage < 2 then stage+1 else 0

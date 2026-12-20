@@ -68,8 +68,8 @@ public:
     void affineFootprint(){
         p.bounds[0]=row; p.bounds[1]=fullHeight;
         if(height==fullHeight) return;
-        const double a=p.inverse_transform[2], b=p.inverse_transform[3];
-        const double shift=p.parent_offset[1]-a*p.translation[0]-b*p.translation[1];
+        const double a=p.scalar(2), b=p.scalar(3);
+        const double shift=p.scalar(7)-a*p.scalar(4)-b*p.scalar(5);
         const double span=std::abs(a)*width*.5+std::abs(b-1)*fullHeight*.5+std::abs(shift);
         const int radius=std::isfinite(span) && span<fullHeight ? int(std::ceil(span))+1 : fullHeight;
         needed=std::min(fullHeight,needed+radius);
@@ -104,7 +104,7 @@ public:
             const auto id=PointId(p.depth_code);
             if(!blur_valid_axis(id,axis)) throw GpuError("Invalid spatial pass axis");
             if(height!=fullHeight) {
-                const int extent=blur_pass_halo(id,int(p.color[0]),int(p.color[1]),axis);
+                const int extent=blur_pass_halo(id,int(p.scalar(0)),int(p.scalar(1)),axis);
                 needed=extent>=4096 ? fullHeight : accumulate_halo(fullHeight,needed,extent);
             }
         }

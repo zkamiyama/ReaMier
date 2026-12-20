@@ -567,6 +567,8 @@ return {
     { key="br_g", initial=1, discrete=false, choices={} },
     { key="br_b", initial=1, discrete=false, choices={} },
     { key="mix", initial=1, discrete=false, choices={} },
+    { key="bias_x", initial=1, discrete=false, choices={} },
+    { key="bias_y", initial=1, discrete=false, choices={} },
   } },
   { group="Generate", name="Cell Pattern", plugin="ReaMier/cell_pattern_v1.jsfx", values={
     { key="scale", initial=6, discrete=false, choices={} },

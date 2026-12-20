@@ -35,9 +35,12 @@ void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b
        (k.operation==spatial_dispatch && !blur_valid_axis(PointId(k.depth_code),SpatialAxis(k.bounds[2]))))
         throw std::invalid_argument("Invalid Slang image extent or sampling alias");
     Constants_0 params{};
-    std::memcpy(&params,&k,sizeof(k));
+    if(uses_parameter_stream(k.operation) &&
+       (k.parameter_span[0]!=0 || k.parameter_span[1]<=0 || std::size_t(k.parameter_span[1])!=k.values.size()))
+        throw std::invalid_argument("Invalid CPU parameter span");
+    std::memcpy(&params,static_cast<const PushConstants*>(&k),sizeof(params));
     GlobalParams_0 globals{&params,input(&a),input(b),input(mask),{out.data(),out.size()},
-                            input(src),{dst?dst->data():nullptr,dst?dst->size():0},input(baked)};
+                            input(src),{dst?dst->data():nullptr,dst?dst->size():0},input(baked),input(&k.values)};
     parallel_rows(w,h,[&](unsigned begin,unsigned end) {
         ComputeVaryingInput groups{{0,begin,0},{1,end,1}};
         auto local=globals;

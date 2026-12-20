@@ -16,7 +16,7 @@ static bool same(Pixel a,Pixel b) {
 
 static Pixels draw(Constants k,const Pixels& image,int rows) {
     Pixels output;
-    const int halo=spatial_halo(PointId(k.depth_code),int(k.color[0]),int(k.color[1]));
+    const int halo=spatial_halo(PointId(k.depth_code),int(k.scalar(0)),int(k.scalar(1)));
     for(int y=0;y<height;y+=rows) {
         const int first=std::max(0,y-halo), end=std::min(height,y+rows);
         const int last=std::min(height,end+halo);
@@ -29,6 +29,42 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
         output.insert(output.end(),result.begin()+(y-first)*width,result.begin()+(end-first)*width);
     }
     return output;
+}
+
+static void variable_payload(Renderer& renderer,bool gpu) {
+    auto s=point_fixture::source();
+    s.width=129; s.height=17;
+    auto fx=point_fixture::effect("reamier.audio_display",{{"mode",1},{"amount",1}});
+    for(int i=8;i<129;++i) fx.parameters["band_"+std::to_string(i)]=0;
+    // Force multiple command bank rotations. The last band is outside JSFX.
+    for(int i=0;i<140;++i) {
+        auto pass=point_fixture::effect("reamier.color_offset",{{"red",.001},{"blue",0}});
+        pass.id=std::to_string(i);
+        s.tracks.front().effects.push_back(pass);
+    }
+    const auto before=renderer.diagnostics().gpu_frames;
+    s.tracks.front().effects.push_back(fx);
+    auto empty=point_fixture::capture(renderer,s);
+    s.tracks.front().effects.back().parameters["band_128"]=1;
+    auto full=point_fixture::capture(renderer,s);
+    if(full[128*4+3]!=1.f || empty[128*4+3]!=.5f || full[3]!=.5f ||
+       std::abs(full[0]-float(.5*(point_fixture::decode(128)+.14)))>.0001f)
+        throw std::runtime_error("Parameter offset, tail or reuse mismatch");
+    if(gpu && renderer.diagnostics().gpu_frames!=before+2)
+        throw std::runtime_error("Variable-length Vulkan test fell back to CPU");
+    // Exceed the initial 1024-word page and read the very last word.
+    s.width=2049; s.height=1;
+    s.tracks.front().effects.clear();
+    for(int i=129;i<2049;++i) fx.parameters["band_"+std::to_string(i)]=i==2048 ? 1 : 0;
+    s.tracks.front().effects.push_back(fx);
+    auto wide=point_fixture::capture(renderer,s);
+    if(wide[2048*4+3]!=1.f || wide[2047*4+3]!=.5f ||
+       (gpu && renderer.diagnostics().gpu_frames!=before+3))
+        throw std::runtime_error("Parameter page growth mismatch");
+    fx.parameters.erase("band_9");
+    try { standalone_point(fx,*point_effect(fx.service)); }
+    catch(const RenderError&) { return; }
+    throw std::runtime_error("Sparse audio tail accepted");
 }
 
 static int parity() {
@@ -67,12 +103,23 @@ static int parity() {
     }
     auto frames=pointRenderer.diagnostics().gpu_frames;
     std::cout<<frames<<" catalog frames on "<<pointRenderer.diagnostics().vk_renderer<<"\n";
+    variable_payload(pointRenderer,true);
     return frames!=83;
 }
 
 int main(int argc,char** argv) {
     if(argc==2 && std::string_view(argv[1])=="--software-vulkan") return parity();
     if(argc!=1) return 2;
+    bool fused=false;
+    auto xf=point_fixture::effect("reamier.transform",{{"translate_y",4}});
+    auto gain=point_fixture::effect("reamier.brightness",{{"gain",.25}});
+    plan_effects({xf,gain},.5,false,[&](const Constants& k) {
+        fused=uses_parameter_stream(k.operation) && k.values.size()==10 &&
+              k.scalar(5)==4 && k.scalar(8)==.25f && k.scalar(9)==.5f;
+    },[](const Effect&){});
+    if(!fused) throw std::runtime_error("Missing affine/gain parameter stream");
+    Renderer cpu;
+    variable_payload(cpu,false);
     Pixels image;
     for(int i=0;i<width*height;++i) {
         float a=i%9==0 ? 0.f : .5f;

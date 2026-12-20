@@ -2,7 +2,7 @@
 #version 450
 layout(local_size_x=8,local_size_y=8) in;
 layout(push_constant) uniform Parameters {
-    vec4 color, inverse_transform;
+    vec4 color; ivec4 parameter_span;
     ivec4 fit_bounds;
     vec2 canvas_size;
     ivec2 source_size;

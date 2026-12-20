@@ -4,7 +4,6 @@
 #include <string_view>
 
 namespace reamier {
-inline constexpr int point_max_parameters = 14;
 inline constexpr int point_dispatch = 15;
 inline constexpr int spatial_dispatch = (1 << 21) | point_dispatch;
 enum class PointId : int {
@@ -119,37 +118,25 @@ struct PointEffect {
     bool neutral;
     bool spatial;
     int count;
-    PointParameter parameters[point_max_parameters];
+    int jsfx_count;
+    const PointParameter* parameters;
 };
-inline constexpr PointEffect point_effects[] = {
-    {PointId::exposure, "reamier.exposure", "ReaMier/exposure_v1.jsfx", true, false, 3, {
+inline constexpr PointParameter point_fields[] = {
         {"ev", 0, -10, 10, false},
         {"offset", 0, -2, 2, false},
         {"gamma", 1, 0.25, 4, false},
-    }},
-    {PointId::contrast, "reamier.contrast", "ReaMier/contrast_v1.jsfx", true, false, 2, {
         {"amount", 1, 0, 4, false},
         {"pivot", 0.18, 0, 1, false},
-    }},
-    {PointId::levels, "reamier.levels", "ReaMier/levels_v1.jsfx", true, false, 5, {
         {"input_black", 0, -1, 2, false},
         {"input_white", 1, -1, 2, false},
         {"output_black", 0, -2, 2, false},
         {"output_white", 1, -2, 4, false},
         {"gamma", 1, 0.25, 4, false},
-    }},
-    {PointId::saturation, "reamier.saturation", "ReaMier/saturation_v1.jsfx", true, false, 1, {
         {"amount", 1, 0, 4, false},
-    }},
-    {PointId::hue_rotate, "reamier.hue_rotate", "ReaMier/hue_rotate_v1.jsfx", true, false, 1, {
         {"angle", 0, -180, 180, false},
-    }},
-    {PointId::rgb_gain, "reamier.rgb_gain", "ReaMier/rgb_gain_v1.jsfx", true, false, 3, {
         {"red", 1, 0, 8, false},
         {"green", 1, 0, 8, false},
         {"blue", 1, 0, 8, false},
-    }},
-    {PointId::tint, "reamier.tint", "ReaMier/tint_v1.jsfx", false, false, 7, {
         {"black_r", 0, 0, 1, false},
         {"black_g", 0, 0, 1, false},
         {"black_b", 0, 0, 1, false},
@@ -157,75 +144,45 @@ inline constexpr PointEffect point_effects[] = {
         {"white_g", 1, 0, 1, false},
         {"white_b", 1, 0, 1, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::invert, "reamier.invert", "ReaMier/invert_v1.jsfx", false, false, 2, {
         {"channel", 0, 0, 3, true},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::channel_swizzle, "reamier.channel_swizzle", "ReaMier/channel_swizzle_v1.jsfx", true, false, 3, {
         {"red_source", 0, 0, 6, true},
         {"green_source", 1, 0, 6, true},
         {"blue_source", 2, 0, 6, true},
-    }},
-    {PointId::threshold, "reamier.threshold", "ReaMier/threshold_v1.jsfx", false, false, 2, {
         {"level", 0.5, 0, 1, false},
         {"softness", 0, 0, 1, false},
-    }},
-    {PointId::posterize, "reamier.posterize", "ReaMier/posterize_v1.jsfx", false, false, 1, {
         {"levels", 8, 2, 255, true},
-    }},
-    {PointId::box_blur, "reamier.box_blur", "ReaMier/box_blur_v1.jsfx", false, true, 3, {
         {"radius_x", 2, 0, 8, true},
         {"radius_y", 2, 0, 8, true},
         {"edges", 0, 0, 1, true},
-    }},
-    {PointId::gaussian_blur, "reamier.gaussian_blur", "ReaMier/gaussian_blur_v1.jsfx", false, true, 3, {
         {"radius", 3, 0, 8, true},
         {"sigma", 1.2, 0.25, 8, false},
         {"edges", 0, 0, 1, true},
-    }},
-    {PointId::directional_blur, "reamier.directional_blur", "ReaMier/directional_blur_v1.jsfx", false, true, 3, {
         {"radius", 3, 0, 8, true},
         {"angle", 0, -180, 180, false},
         {"edges", 0, 0, 1, true},
-    }},
-    {PointId::median_filter, "reamier.median_filter", "ReaMier/median_filter_v1.jsfx", false, true, 2, {
         {"mix", 1, 0, 1, false},
         {"edges", 0, 0, 1, true},
-    }},
-    {PointId::unsharp_mask, "reamier.unsharp_mask", "ReaMier/unsharp_mask_v1.jsfx", false, true, 4, {
         {"radius", 2, 0, 8, true},
         {"amount", 0.8, 0, 4, false},
         {"threshold", 0.02, 0, 1, false},
         {"edges", 0, 0, 1, true},
-    }},
-    {PointId::sobel_edges, "reamier.sobel_edges", "ReaMier/sobel_edges_v1.jsfx", false, true, 3, {
         {"strength", 1, 0, 4, false},
         {"mix", 1, 0, 1, false},
         {"edges", 0, 0, 1, true},
-    }},
-    {PointId::matte_morphology, "reamier.matte_morphology", "ReaMier/matte_morphology_v1.jsfx", false, true, 3, {
         {"radius", 1, 0, 8, true},
         {"mode", 0, 0, 1, true},
         {"edges", 1, 0, 1, true},
-    }},
-    {PointId::mosaic, "reamier.mosaic", "ReaMier/mosaic_v1.jsfx", false, true, 2, {
         {"block_x", 8, 1, 16, true},
         {"block_y", 8, 1, 16, true},
-    }},
-    {PointId::fill, "reamier.fill", "ReaMier/fill_v1.jsfx", false, false, 4, {
         {"red", 1, 0, 1, false},
         {"green", 0, 0, 1, false},
         {"blue", 0, 0, 1, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::monochrome, "reamier.monochrome", "ReaMier/monochrome_v1.jsfx", false, false, 4, {
         {"red", 1, 0, 1, false},
         {"green", 0.8, 0, 1, false},
         {"blue", 0.5, 0, 1, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::color_replace, "reamier.color_replace", "ReaMier/color_replace_v1.jsfx", false, false, 8, {
         {"source_red", 0, 0, 1, false},
         {"source_green", 1, 0, 1, false},
         {"source_blue", 0, 0, 1, false},
@@ -234,35 +191,23 @@ inline constexpr PointEffect point_effects[] = {
         {"target_blue", 0, 0, 1, false},
         {"tolerance", 0.15, 0, 1, false},
         {"feather", 0.1, 0.001, 1, false},
-    }},
-    {PointId::leave_color, "reamier.leave_color", "ReaMier/leave_color_v1.jsfx", false, false, 5, {
         {"source_red", 0, 0, 1, false},
         {"source_green", 1, 0, 1, false},
         {"source_blue", 0, 0, 1, false},
         {"tolerance", 0.15, 0, 1, false},
         {"feather", 0.1, 0.001, 1, false},
-    }},
-    {PointId::color_offset, "reamier.color_offset", "ReaMier/color_offset_v1.jsfx", false, false, 3, {
         {"red", 0.1, -2, 2, false},
         {"green", 0, -2, 2, false},
         {"blue", -0.1, -2, 2, false},
-    }},
-    {PointId::vibrance, "reamier.vibrance", "ReaMier/vibrance_v1.jsfx", false, false, 1, {
         {"amount", 0.5, -1, 2, false},
-    }},
-    {PointId::photo_filter, "reamier.photo_filter", "ReaMier/photo_filter_v1.jsfx", false, false, 4, {
         {"red", 1, 0, 1, false},
         {"green", 0.65, 0, 1, false},
         {"blue", 0.3, 0, 1, false},
         {"density", 0.4, 0, 1, false},
-    }},
-    {PointId::color_balance, "reamier.color_balance", "ReaMier/color_balance_v1.jsfx", false, false, 4, {
         {"shadows", -0.1, -1, 1, false},
         {"midtones", 0, -1, 1, false},
         {"highlights", 0.1, -1, 1, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::three_tone, "reamier.three_tone", "ReaMier/three_tone_v1.jsfx", false, false, 7, {
         {"middle_red", 0.7, 0, 1, false},
         {"middle_green", 0.35, 0, 1, false},
         {"middle_blue", 0.12, 0, 1, false},
@@ -270,40 +215,26 @@ inline constexpr PointEffect point_effects[] = {
         {"white_green", 0.95, 0, 1, false},
         {"white_blue", 0.8, 0, 1, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::solarize, "reamier.solarize", "ReaMier/solarize_v1.jsfx", false, false, 2, {
         {"threshold", 0.5, 0, 1, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::channel_gamma, "reamier.channel_gamma", "ReaMier/channel_gamma_v1.jsfx", false, false, 3, {
         {"red", 1.2, 0.05, 8, false},
         {"green", 1, 0.05, 8, false},
         {"blue", 0.8, 0.05, 8, false},
-    }},
-    {PointId::black_and_white, "reamier.black_and_white", "ReaMier/black_and_white_v1.jsfx", false, false, 3, {
         {"red", 0.3, -2, 2, false},
         {"green", 0.59, -2, 2, false},
         {"blue", 0.11, -2, 2, false},
-    }},
-    {PointId::noise, "reamier.noise", "ReaMier/noise_v1.jsfx", false, true, 5, {
         {"amount", 0.1, 0, 1, false},
         {"seed", 1, 0, 65535, true},
         {"color_mix", 0, 0, 1, false},
         {"rate", 0, 0, 120, false},
         {"mode", 0, 0, 3, true},
-    }},
-    {PointId::scanlines, "reamier.scanlines", "ReaMier/scanlines_v1.jsfx", false, true, 3, {
         {"period_px", 4, 2, 512, true},
         {"strength", 0.5, 0, 1, false},
         {"phase_deg", 0, -3600, 3600, false},
-    }},
-    {PointId::vignette, "reamier.vignette", "ReaMier/vignette_v1.jsfx", false, true, 4, {
         {"center_x", 0.5, -1, 2, false},
         {"center_y", 0.5, -1, 2, false},
         {"radius", 0.5, 0.001, 3, false},
         {"strength", 0.8, 0, 1, false},
-    }},
-    {PointId::checkerboard, "reamier.checkerboard", "ReaMier/checkerboard_v1.jsfx", false, true, 12, {
         {"size_px", 32, 2, 2048, true},
         {"offset_x", 0, -4096, 4096, true},
         {"offset_y", 0, -4096, 4096, true},
@@ -316,8 +247,6 @@ inline constexpr PointEffect point_effects[] = {
         {"light_g", 1, 0, 1, false},
         {"light_b", 1, 0, 1, false},
         {"coverage", 0, 0, 1, true},
-    }},
-    {PointId::grid, "reamier.grid", "ReaMier/grid_v1.jsfx", false, true, 11, {
         {"size_px", 32, 2, 2048, true},
         {"width_px", 2, 1, 128, true},
         {"brightness", 1, 0, 4, false},
@@ -329,8 +258,6 @@ inline constexpr PointEffect point_effects[] = {
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
         {"coverage", 0, 0, 1, true},
-    }},
-    {PointId::gradient_ramp, "reamier.gradient_ramp", "ReaMier/gradient_ramp_v1.jsfx", false, true, 11, {
         {"angle_deg", 0, -360, 360, false},
         {"offset", 0, -2, 2, false},
         {"scale", 1, 0.01, 10, false},
@@ -342,8 +269,6 @@ inline constexpr PointEffect point_effects[] = {
         {"end_g", 1, 0, 1, false},
         {"end_b", 1, 0, 1, false},
         {"coverage", 0, 0, 1, true},
-    }},
-    {PointId::radial_ramp, "reamier.radial_ramp", "ReaMier/radial_ramp_v1.jsfx", false, true, 11, {
         {"center_x", 0.5, -1, 2, false},
         {"center_y", 0.5, -1, 2, false},
         {"radius", 0.5, 0.001, 3, false},
@@ -355,14 +280,10 @@ inline constexpr PointEffect point_effects[] = {
         {"end_g", 1, 0, 1, false},
         {"end_b", 1, 0, 1, false},
         {"coverage", 0, 0, 1, true},
-    }},
-    {PointId::venetian_blinds, "reamier.venetian_blinds", "ReaMier/venetian_blinds_v1.jsfx", false, true, 4, {
         {"size_px", 32, 2, 2048, true},
         {"completion", 0.5, 0, 1, false},
         {"angle_deg", 0, -360, 360, false},
         {"phase_deg", 0, -3600, 3600, false},
-    }},
-    {PointId::raster_wave, "reamier.raster_wave", "ReaMier/raster_wave_v1.jsfx", false, true, 8, {
         {"shift_px", 8, -2048, 2048, false},
         {"wavelength_px", 64, 1, 4096, false},
         {"phase_deg", 0, -3600, 3600, false},
@@ -371,14 +292,10 @@ inline constexpr PointEffect point_effects[] = {
         {"direction_deg", 0, -360, 360, false},
         {"wave", 0, 0, 3, true},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::color_shift, "reamier.color_shift", "ReaMier/color_shift_v1.jsfx", false, true, 4, {
         {"shift_px", 8, -2048, 2048, false},
         {"green_px", 0, -2048, 2048, false},
         {"blue_px", -8, -2048, 2048, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::mirror, "reamier.mirror", "ReaMier/mirror_v1.jsfx", false, true, 7, {
         {"center_x", 0.5, -1, 2, false},
         {"side", 0, 0, 1, true},
         {"softness_px", 0, 0, 512, false},
@@ -386,35 +303,23 @@ inline constexpr PointEffect point_effects[] = {
         {"center_y", 0.5, -2, 3, false},
         {"angle_deg", 0, -360, 360, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::slant, "reamier.slant", "ReaMier/slant_v1.jsfx", false, true, 4, {
         {"slope", 0.2, -4, 4, false},
         {"center_y", 0.5, -1, 2, false},
         {"repeat_edge", 0, 0, 1, true},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::cross_blur, "reamier.cross_blur", "ReaMier/cross_blur_v1.jsfx", false, true, 3, {
         {"radius_px", 2, 1, 8, true},
         {"vertical_share", 0.5, 0, 1, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::emboss, "reamier.emboss", "ReaMier/emboss_v1.jsfx", false, true, 4, {
         {"radius_px", 2, 1, 8, true},
         {"amount", 1, 0, 4, false},
         {"bias", 0.5, 0, 1, false},
         {"color_mix", 0, 0, 1, false},
-    }},
-    {PointId::sharpen, "reamier.sharpen", "ReaMier/sharpen_v1.jsfx", false, true, 3, {
         {"radius_px", 2, 1, 8, true},
         {"amount", 1, 0, 4, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::glow, "reamier.glow", "ReaMier/glow_v1.jsfx", false, true, 3, {
         {"radius_px", 2, 1, 8, true},
         {"amount", 1, 0, 4, false},
         {"threshold", 0.2, 0, 8, false},
-    }},
-    {PointId::fractal_noise, "reamier.fractal_noise", "ReaMier/fractal_noise_v1.jsfx", false, true, 8, {
         {"scale", 6, 0.01, 200, false},
         {"octaves", 5, 1, 9, true},
         {"evolution", 0, -1000, 1000, false},
@@ -423,28 +328,20 @@ inline constexpr PointEffect point_effects[] = {
         {"type", 0, 0, 2, true},
         {"persistence", 0.5, 0.01, 0.99, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::dust_removal, "reamier.dust_removal", "ReaMier/dust_removal_v1.jsfx", false, true, 3, {
         {"radius_px", 2, 1, 8, true},
         {"threshold", 0.2, 0, 1, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::rough_edges, "reamier.rough_edges", "ReaMier/rough_edges_v1.jsfx", false, true, 6, {
         {"radius_px", 2, 1, 8, true},
         {"scale", 6, 0.01, 200, false},
         {"evolution", 0, -1000, 1000, false},
         {"speed", 1, -20, 20, false},
         {"seed", 13, 0, 65535, true},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::scatter, "reamier.scatter", "ReaMier/scatter_v1.jsfx", false, true, 5, {
         {"distance_px", 10, -256, 256, false},
         {"seed", 13, 0, 65535, true},
         {"speed", 1, -20, 20, false},
         {"mix", 1, 0, 1, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::surface_lighting, "reamier.surface_lighting", "ReaMier/surface_lighting_v1.jsfx", false, true, 7, {
         {"radius_px", 2, 1, 8, true},
         {"amount", 0.5, 0, 4, false},
         {"angle_deg", 30, -360, 360, false},
@@ -452,55 +349,37 @@ inline constexpr PointEffect point_effects[] = {
         {"distance_px", 10, -256, 256, false},
         {"mix", 1, 0, 1, false},
         {"map_track", 0, 0, 512, true},
-    }},
-    {PointId::color_smooth, "reamier.color_smooth", "ReaMier/color_smooth_v1.jsfx", false, true, 3, {
         {"radius_px", 2, 1, 8, true},
         {"levels", 6, 2, 32, true},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::film_burn, "reamier.film_burn", "ReaMier/film_burn_v1.jsfx", false, true, 4, {
         {"progress", 0.5, 0, 1, false},
         {"scale", 6, 0.01, 200, false},
         {"seed", 13, 0, 65535, true},
         {"feather", 0.1, 0.001, 1, false},
-    }},
-    {PointId::block_reveal, "reamier.block_reveal", "ReaMier/block_reveal_v1.jsfx", false, true, 3, {
         {"scale", 6, 0.01, 200, false},
         {"completion", 0.5, 0, 1, false},
         {"seed", 13, 0, 65535, true},
-    }},
-    {PointId::rgb_threshold, "reamier.rgb_threshold", "ReaMier/rgb_threshold_v1.jsfx", false, true, 4, {
         {"threshold_r", 0.5, 0, 1, false},
         {"threshold_g", 0.5, 0, 1, false},
         {"threshold_b", 0.5, 0, 1, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::cartoon, "reamier.cartoon", "ReaMier/cartoon_v1.jsfx", false, true, 4, {
         {"radius_px", 2, 1, 8, true},
         {"levels", 5, 2, 32, true},
         {"amount", 0.5, 0, 4, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::brush_strokes, "reamier.brush_strokes", "ReaMier/brush_strokes_v1.jsfx", false, true, 4, {
         {"radius_px", 2, 1, 8, true},
         {"angle_deg", 30, -360, 360, false},
         {"seed", 13, 0, 65535, true},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::texturize, "reamier.texturize", "ReaMier/texturize_v1.jsfx", false, true, 5, {
         {"radius_px", 2, 1, 8, true},
         {"amount", 0.5, 0, 4, false},
         {"angle_deg", 30, -360, 360, false},
         {"mix", 1, 0, 1, false},
         {"map_track", 0, 0, 512, true},
-    }},
-    {PointId::bevel, "reamier.bevel", "ReaMier/bevel_v1.jsfx", false, true, 4, {
         {"radius_px", 2, 1, 8, true},
         {"angle_deg", 30, -360, 360, false},
         {"amount", 0.5, 0, 4, false},
         {"source", 0, 0, 1, true},
-    }},
-    {PointId::shadow, "reamier.shadow", "ReaMier/shadow_v1.jsfx", false, true, 10, {
         {"distance_px", 10, -256, 256, false},
         {"angle_deg", 30, -360, 360, false},
         {"radius_px", 2, 1, 8, true},
@@ -511,8 +390,6 @@ inline constexpr PointEffect point_effects[] = {
         {"mode", 0, 0, 1, true},
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
-    }},
-    {PointId::strobe, "reamier.strobe", "ReaMier/strobe_v1.jsfx", false, true, 7, {
         {"frequency", 8, 0.01, 60, false},
         {"duty", 0.5, 0, 1, false},
         {"phase", 0, -100, 100, false},
@@ -520,8 +397,6 @@ inline constexpr PointEffect point_effects[] = {
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::corner_pin, "reamier.corner_pin", "ReaMier/corner_pin_v1.jsfx", false, true, 10, {
         {"top_left_x", 0.05, -2, 3, false},
         {"top_left_y", 0.05, -2, 3, false},
         {"top_right_x", 0.95, -2, 3, false},
@@ -532,8 +407,6 @@ inline constexpr PointEffect point_effects[] = {
         {"bottom_left_y", 1, -2, 3, false},
         {"direction", 0, 0, 1, true},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::polar_coordinates, "reamier.polar_coordinates", "ReaMier/polar_coordinates_v1.jsfx", false, true, 7, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"radius", 0.35, 0.001, 2, false},
@@ -541,49 +414,35 @@ inline constexpr PointEffect point_effects[] = {
         {"direction", 0, 0, 1, true},
         {"mix", 1, 0, 1, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::offset, "reamier.offset", "ReaMier/offset_v1.jsfx", false, true, 2, {
         {"offset_x", 0.2, -2, 3, false},
         {"offset_y", 0.1, -2, 3, false},
-    }},
-    {PointId::lens, "reamier.lens", "ReaMier/lens_v1.jsfx", false, true, 6, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"radius", 0.35, 0.001, 2, false},
         {"power", 0.6, -2, 2, false},
         {"mode", 0, 0, 3, true},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::twirl, "reamier.twirl", "ReaMier/twirl_v1.jsfx", false, true, 5, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"radius", 0.35, 0.001, 2, false},
         {"angle_deg", 30, -360, 360, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::warp, "reamier.warp", "ReaMier/warp_v1.jsfx", false, true, 4, {
         {"amount", 0.5, 0, 4, false},
         {"shape", 0, 0, 2, true},
         {"phase", 0, -100, 100, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::bend, "reamier.bend", "ReaMier/bend_v1.jsfx", false, true, 6, {
         {"start_x", 0.5, -2, 3, false},
         {"start_y", 1, -2, 3, false},
         {"end_x", 0.5, -2, 3, false},
         {"end_y", 0, -2, 3, false},
         {"angle_deg", 30, -360, 360, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::split, "reamier.split", "ReaMier/split_v1.jsfx", false, true, 6, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"angle_deg", 30, -360, 360, false},
         {"distance_px", 10, -256, 256, false},
         {"gap_px", 5, 0, 512, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::ripple, "reamier.ripple", "ReaMier/ripple_v1.jsfx", false, true, 9, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"radius", 0.35, 0.001, 2, false},
@@ -593,8 +452,6 @@ inline constexpr PointEffect point_effects[] = {
         {"count", 8, 1, 64, true},
         {"decay", 0.4, 0, 1, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::turbulent_displace, "reamier.turbulent_displace", "ReaMier/turbulent_displace_v1.jsfx", false, true, 7, {
         {"scale", 6, 0.01, 200, false},
         {"octaves", 5, 1, 9, true},
         {"evolution", 0, -1000, 1000, false},
@@ -602,14 +459,10 @@ inline constexpr PointEffect point_effects[] = {
         {"seed", 13, 0, 65535, true},
         {"distance_px", 10, -256, 256, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::displacement_map, "reamier.displacement_map", "ReaMier/displacement_map_v1.jsfx", false, true, 4, {
         {"x_px", 15, -512, 512, false},
         {"y_px", 10, -512, 512, false},
         {"map_track", 0, 0, 512, true},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::flow, "reamier.flow", "ReaMier/flow_v1.jsfx", false, true, 7, {
         {"first_x", 0.25, -2, 3, false},
         {"first_y", 0.5, -2, 3, false},
         {"second_x", 0.75, -2, 3, false},
@@ -617,38 +470,28 @@ inline constexpr PointEffect point_effects[] = {
         {"radius", 0.35, 0.001, 2, false},
         {"height", 0.5, -2, 2, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::smear, "reamier.smear", "ReaMier/smear_v1.jsfx", false, true, 6, {
         {"start_x", 0.25, -2, 3, false},
         {"start_y", 0.5, -2, 3, false},
         {"end_x", 0.75, -2, 3, false},
         {"end_y", 0.5, -2, 3, false},
         {"radius", 0.35, 0.001, 2, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::tile, "reamier.tile", "ReaMier/tile_v1.jsfx", false, true, 6, {
         {"columns", 3, 0.1, 100, false},
         {"rows", 3, 0.1, 100, false},
         {"offset_x", 0, -2, 3, false},
         {"offset_y", 0, -2, 3, false},
         {"pattern", 0, 0, 2, true},
         {"angle_deg", 30, -360, 360, false},
-    }},
-    {PointId::kaleidoscope, "reamier.kaleidoscope", "ReaMier/kaleidoscope_v1.jsfx", false, true, 5, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"count", 8, 1, 64, true},
         {"angle_deg", 30, -360, 360, false},
         {"scale", 6, 0.01, 200, false},
-    }},
-    {PointId::grid_displace, "reamier.grid_displace", "ReaMier/grid_displace_v1.jsfx", false, true, 5, {
         {"scale", 6, 0.01, 200, false},
         {"distance_px", 10, -256, 256, false},
         {"phase", 0, -100, 100, false},
         {"speed", 1, -20, 20, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::bezier_warp, "reamier.bezier_warp", "ReaMier/bezier_warp_v1.jsfx", false, true, 9, {
         {"top_a", 0.1, -2, 2, false},
         {"top_b", 0, -2, 2, false},
         {"bottom_a", 0, -2, 2, false},
@@ -658,13 +501,9 @@ inline constexpr PointEffect point_effects[] = {
         {"right_a", 0, -2, 2, false},
         {"right_b", 0, -2, 2, false},
         {"edges", 0, 0, 3, true},
-    }},
-    {PointId::page_curl, "reamier.page_curl", "ReaMier/page_curl_v1.jsfx", false, true, 3, {
         {"progress", 0.45, 0, 1, false},
         {"radius", 0.35, 0.001, 2, false},
         {"angle_deg", 30, -360, 360, false},
-    }},
-    {PointId::surface_projection, "reamier.surface_projection", "ReaMier/surface_projection_v1.jsfx", false, true, 8, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"radius", 0.35, 0.001, 2, false},
@@ -673,8 +512,6 @@ inline constexpr PointEffect point_effects[] = {
         {"pitch", 10, -360, 360, false},
         {"perspective", 0.3, 0, 0.8, false},
         {"shading", 0.4, 0, 1, false},
-    }},
-    {PointId::four_color_gradient, "reamier.four_color_gradient", "ReaMier/four_color_gradient_v1.jsfx", false, true, 13, {
         {"tl_r", 1, 0, 1, false},
         {"tl_g", 0, 0, 1, false},
         {"tl_b", 0, 0, 1, false},
@@ -688,15 +525,13 @@ inline constexpr PointEffect point_effects[] = {
         {"br_g", 1, 0, 1, false},
         {"br_b", 1, 0, 1, false},
         {"mix", 1, 0, 1, false},
-    }},
-    {PointId::cell_pattern, "reamier.cell_pattern", "ReaMier/cell_pattern_v1.jsfx", false, true, 5, {
+        {"bias_x", 1, 0.1, 10, false},
+        {"bias_y", 1, 0.1, 10, false},
         {"scale", 6, 0.01, 200, false},
         {"seed", 13, 0, 65535, true},
         {"speed", 1, -20, 20, false},
         {"evolution", 0, -1000, 1000, false},
         {"mode", 0, 0, 2, true},
-    }},
-    {PointId::fractal, "reamier.fractal", "ReaMier/fractal_v1.jsfx", false, true, 7, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"zoom", 1, 0.1, 1000, false},
@@ -704,8 +539,6 @@ inline constexpr PointEffect point_effects[] = {
         {"constant_x", -0.8, -2, 3, false},
         {"constant_y", 0.156, -2, 3, false},
         {"iterations", 64, 4, 256, true},
-    }},
-    {PointId::ellipse, "reamier.ellipse", "ReaMier/ellipse_v1.jsfx", false, true, 9, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"radius_x", 0.35, 0.001, 2, false},
@@ -715,8 +548,6 @@ inline constexpr PointEffect point_effects[] = {
         {"color_r", 1, 0, 1, false},
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
-    }},
-    {PointId::beam, "reamier.beam", "ReaMier/beam_v1.jsfx", false, true, 9, {
         {"start_x", 0.15, -2, 3, false},
         {"start_y", 0.5, -2, 3, false},
         {"end_x", 0.85, -2, 3, false},
@@ -726,8 +557,6 @@ inline constexpr PointEffect point_effects[] = {
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
         {"amount", 0.5, 0, 4, false},
-    }},
-    {PointId::radio_waves, "reamier.radio_waves", "ReaMier/radio_waves_v1.jsfx", false, true, 10, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"radius", 0.35, 0.001, 2, false},
@@ -738,8 +567,6 @@ inline constexpr PointEffect point_effects[] = {
         {"color_r", 1, 0, 1, false},
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
-    }},
-    {PointId::threads, "reamier.threads", "ReaMier/threads_v1.jsfx", false, true, 8, {
         {"scale", 6, 0.01, 200, false},
         {"seed", 13, 0, 65535, true},
         {"speed", 1, -20, 20, false},
@@ -748,8 +575,6 @@ inline constexpr PointEffect point_effects[] = {
         {"color_r", 1, 0, 1, false},
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
-    }},
-    {PointId::edge_light, "reamier.edge_light", "ReaMier/edge_light_v1.jsfx", false, true, 7, {
         {"radius_px", 2, 1, 8, true},
         {"color_r", 1, 0, 1, false},
         {"color_g", 1, 0, 1, false},
@@ -757,8 +582,6 @@ inline constexpr PointEffect point_effects[] = {
         {"amount", 0.5, 0, 4, false},
         {"phase", 0, -100, 100, false},
         {"speed", 1, -20, 20, false},
-    }},
-    {PointId::lens_flare, "reamier.lens_flare", "ReaMier/lens_flare_v1.jsfx", false, true, 7, {
         {"light_x", 0.3, -2, 3, false},
         {"light_y", 0.3, -2, 3, false},
         {"amount", 0.5, 0, 4, false},
@@ -766,8 +589,6 @@ inline constexpr PointEffect point_effects[] = {
         {"color_r", 1, 0, 1, false},
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
-    }},
-    {PointId::light_sweep, "reamier.light_sweep", "ReaMier/light_sweep_v1.jsfx", false, true, 8, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"angle_deg", 30, -360, 360, false},
@@ -776,16 +597,12 @@ inline constexpr PointEffect point_effects[] = {
         {"color_r", 1, 0, 1, false},
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
-    }},
-    {PointId::light_rays, "reamier.light_rays", "ReaMier/light_rays_v1.jsfx", false, true, 6, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"amount", 0.5, 0, 4, false},
         {"radius", 0.35, 0.001, 2, false},
         {"samples", 16, 2, 64, true},
         {"mode", 0, 0, 1, true},
-    }},
-    {PointId::spotlight, "reamier.spotlight", "ReaMier/spotlight_v1.jsfx", false, true, 8, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"radius", 0.35, 0.001, 2, false},
@@ -794,8 +611,6 @@ inline constexpr PointEffect point_effects[] = {
         {"color_r", 1, 0, 1, false},
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
-    }},
-    {PointId::lightning, "reamier.lightning", "ReaMier/lightning_v1.jsfx", false, true, 12, {
         {"start_x", 0.1, -2, 3, false},
         {"start_y", 0.2, -2, 3, false},
         {"end_x", 0.9, -2, 3, false},
@@ -808,8 +623,6 @@ inline constexpr PointEffect point_effects[] = {
         {"color_r", 1, 0, 1, false},
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
-    }},
-    {PointId::caustics, "reamier.caustics", "ReaMier/caustics_v1.jsfx", false, true, 8, {
         {"scale", 6, 0.01, 200, false},
         {"speed", 1, -20, 20, false},
         {"evolution", 0, -1000, 1000, false},
@@ -818,14 +631,10 @@ inline constexpr PointEffect point_effects[] = {
         {"color_r", 1, 0, 1, false},
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
-    }},
-    {PointId::raindrops, "reamier.raindrops", "ReaMier/raindrops_v1.jsfx", false, true, 4, {
         {"scale", 6, 0.01, 200, false},
         {"speed", 1, -20, 20, false},
         {"seed", 13, 0, 65535, true},
         {"distance_px", 10, -256, 256, false},
-    }},
-    {PointId::particles, "reamier.particles", "ReaMier/particles_v1.jsfx", false, true, 13, {
         {"center_x", 0.5, -2, 3, false},
         {"center_y", 0.5, -2, 3, false},
         {"count", 32, 1, 256, true},
@@ -839,8 +648,6 @@ inline constexpr PointEffect point_effects[] = {
         {"color_b", 1, 0, 1, false},
         {"lifetime", 2, 0.1, 20, false},
         {"mode", 0, 0, 3, true},
-    }},
-    {PointId::weather, "reamier.weather", "ReaMier/weather_v1.jsfx", false, true, 9, {
         {"scale", 6, 0.01, 200, false},
         {"speed", 1, -20, 20, false},
         {"seed", 13, 0, 65535, true},
@@ -850,22 +657,16 @@ inline constexpr PointEffect point_effects[] = {
         {"color_r", 1, 0, 1, false},
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
-    }},
-    {PointId::image_tiles, "reamier.image_tiles", "ReaMier/image_tiles_v1.jsfx", false, true, 5, {
         {"scale", 6, 0.01, 200, false},
         {"progress", 0.3, 0, 1, false},
         {"seed", 13, 0, 65535, true},
         {"mode", 0, 0, 2, true},
         {"angle_deg", 30, -360, 360, false},
-    }},
-    {PointId::hair, "reamier.hair", "ReaMier/hair_v1.jsfx", false, true, 5, {
         {"scale", 6, 0.01, 200, false},
         {"seed", 13, 0, 65535, true},
         {"distance_px", 10, -256, 256, false},
         {"angle_deg", 30, -360, 360, false},
         {"speed", 1, -20, 20, false},
-    }},
-    {PointId::audio_display, "reamier.audio_display", "ReaMier/audio_display_v1.jsfx", false, true, 14, {
         {"mode", 0, 0, 1, true},
         {"amount", 0.5, 0, 4, false},
         {"width_px", 3, 0.1, 256, false},
@@ -880,8 +681,6 @@ inline constexpr PointEffect point_effects[] = {
         {"band_5", 0, -1, 1, false},
         {"band_6", 0, -1, 1, false},
         {"band_7", 0, -1, 1, false},
-    }},
-    {PointId::readout, "reamier.readout", "ReaMier/readout_v1.jsfx", false, true, 8, {
         {"mode", 0, 0, 1, true},
         {"value", 123, -999999, 999999, true},
         {"origin_x", 0.05, -2, 3, false},
@@ -890,7 +689,110 @@ inline constexpr PointEffect point_effects[] = {
         {"color_r", 1, 0, 1, false},
         {"color_g", 1, 0, 1, false},
         {"color_b", 1, 0, 1, false},
-    }},
+};
+inline constexpr PointEffect point_effects[] = {
+    {PointId::exposure, "reamier.exposure", "ReaMier/exposure_v1.jsfx", true, false, 3, 3, point_fields+0},
+    {PointId::contrast, "reamier.contrast", "ReaMier/contrast_v1.jsfx", true, false, 2, 2, point_fields+3},
+    {PointId::levels, "reamier.levels", "ReaMier/levels_v1.jsfx", true, false, 5, 5, point_fields+5},
+    {PointId::saturation, "reamier.saturation", "ReaMier/saturation_v1.jsfx", true, false, 1, 1, point_fields+10},
+    {PointId::hue_rotate, "reamier.hue_rotate", "ReaMier/hue_rotate_v1.jsfx", true, false, 1, 1, point_fields+11},
+    {PointId::rgb_gain, "reamier.rgb_gain", "ReaMier/rgb_gain_v1.jsfx", true, false, 3, 3, point_fields+12},
+    {PointId::tint, "reamier.tint", "ReaMier/tint_v1.jsfx", false, false, 7, 7, point_fields+15},
+    {PointId::invert, "reamier.invert", "ReaMier/invert_v1.jsfx", false, false, 2, 2, point_fields+22},
+    {PointId::channel_swizzle, "reamier.channel_swizzle", "ReaMier/channel_swizzle_v1.jsfx", true, false, 3, 3, point_fields+24},
+    {PointId::threshold, "reamier.threshold", "ReaMier/threshold_v1.jsfx", false, false, 2, 2, point_fields+27},
+    {PointId::posterize, "reamier.posterize", "ReaMier/posterize_v1.jsfx", false, false, 1, 1, point_fields+29},
+    {PointId::box_blur, "reamier.box_blur", "ReaMier/box_blur_v1.jsfx", false, true, 3, 3, point_fields+30},
+    {PointId::gaussian_blur, "reamier.gaussian_blur", "ReaMier/gaussian_blur_v1.jsfx", false, true, 3, 3, point_fields+33},
+    {PointId::directional_blur, "reamier.directional_blur", "ReaMier/directional_blur_v1.jsfx", false, true, 3, 3, point_fields+36},
+    {PointId::median_filter, "reamier.median_filter", "ReaMier/median_filter_v1.jsfx", false, true, 2, 2, point_fields+39},
+    {PointId::unsharp_mask, "reamier.unsharp_mask", "ReaMier/unsharp_mask_v1.jsfx", false, true, 4, 4, point_fields+41},
+    {PointId::sobel_edges, "reamier.sobel_edges", "ReaMier/sobel_edges_v1.jsfx", false, true, 3, 3, point_fields+45},
+    {PointId::matte_morphology, "reamier.matte_morphology", "ReaMier/matte_morphology_v1.jsfx", false, true, 3, 3, point_fields+48},
+    {PointId::mosaic, "reamier.mosaic", "ReaMier/mosaic_v1.jsfx", false, true, 2, 2, point_fields+51},
+    {PointId::fill, "reamier.fill", "ReaMier/fill_v1.jsfx", false, false, 4, 4, point_fields+53},
+    {PointId::monochrome, "reamier.monochrome", "ReaMier/monochrome_v1.jsfx", false, false, 4, 4, point_fields+57},
+    {PointId::color_replace, "reamier.color_replace", "ReaMier/color_replace_v1.jsfx", false, false, 8, 8, point_fields+61},
+    {PointId::leave_color, "reamier.leave_color", "ReaMier/leave_color_v1.jsfx", false, false, 5, 5, point_fields+69},
+    {PointId::color_offset, "reamier.color_offset", "ReaMier/color_offset_v1.jsfx", false, false, 3, 3, point_fields+74},
+    {PointId::vibrance, "reamier.vibrance", "ReaMier/vibrance_v1.jsfx", false, false, 1, 1, point_fields+77},
+    {PointId::photo_filter, "reamier.photo_filter", "ReaMier/photo_filter_v1.jsfx", false, false, 4, 4, point_fields+78},
+    {PointId::color_balance, "reamier.color_balance", "ReaMier/color_balance_v1.jsfx", false, false, 4, 4, point_fields+82},
+    {PointId::three_tone, "reamier.three_tone", "ReaMier/three_tone_v1.jsfx", false, false, 7, 7, point_fields+86},
+    {PointId::solarize, "reamier.solarize", "ReaMier/solarize_v1.jsfx", false, false, 2, 2, point_fields+93},
+    {PointId::channel_gamma, "reamier.channel_gamma", "ReaMier/channel_gamma_v1.jsfx", false, false, 3, 3, point_fields+95},
+    {PointId::black_and_white, "reamier.black_and_white", "ReaMier/black_and_white_v1.jsfx", false, false, 3, 3, point_fields+98},
+    {PointId::noise, "reamier.noise", "ReaMier/noise_v1.jsfx", false, true, 5, 5, point_fields+101},
+    {PointId::scanlines, "reamier.scanlines", "ReaMier/scanlines_v1.jsfx", false, true, 3, 3, point_fields+106},
+    {PointId::vignette, "reamier.vignette", "ReaMier/vignette_v1.jsfx", false, true, 4, 4, point_fields+109},
+    {PointId::checkerboard, "reamier.checkerboard", "ReaMier/checkerboard_v1.jsfx", false, true, 12, 12, point_fields+113},
+    {PointId::grid, "reamier.grid", "ReaMier/grid_v1.jsfx", false, true, 11, 11, point_fields+125},
+    {PointId::gradient_ramp, "reamier.gradient_ramp", "ReaMier/gradient_ramp_v1.jsfx", false, true, 11, 11, point_fields+136},
+    {PointId::radial_ramp, "reamier.radial_ramp", "ReaMier/radial_ramp_v1.jsfx", false, true, 11, 11, point_fields+147},
+    {PointId::venetian_blinds, "reamier.venetian_blinds", "ReaMier/venetian_blinds_v1.jsfx", false, true, 4, 4, point_fields+158},
+    {PointId::raster_wave, "reamier.raster_wave", "ReaMier/raster_wave_v1.jsfx", false, true, 8, 8, point_fields+162},
+    {PointId::color_shift, "reamier.color_shift", "ReaMier/color_shift_v1.jsfx", false, true, 4, 4, point_fields+170},
+    {PointId::mirror, "reamier.mirror", "ReaMier/mirror_v1.jsfx", false, true, 7, 7, point_fields+174},
+    {PointId::slant, "reamier.slant", "ReaMier/slant_v1.jsfx", false, true, 4, 4, point_fields+181},
+    {PointId::cross_blur, "reamier.cross_blur", "ReaMier/cross_blur_v1.jsfx", false, true, 3, 3, point_fields+185},
+    {PointId::emboss, "reamier.emboss", "ReaMier/emboss_v1.jsfx", false, true, 4, 4, point_fields+188},
+    {PointId::sharpen, "reamier.sharpen", "ReaMier/sharpen_v1.jsfx", false, true, 3, 3, point_fields+192},
+    {PointId::glow, "reamier.glow", "ReaMier/glow_v1.jsfx", false, true, 3, 3, point_fields+195},
+    {PointId::fractal_noise, "reamier.fractal_noise", "ReaMier/fractal_noise_v1.jsfx", false, true, 8, 8, point_fields+198},
+    {PointId::dust_removal, "reamier.dust_removal", "ReaMier/dust_removal_v1.jsfx", false, true, 3, 3, point_fields+206},
+    {PointId::rough_edges, "reamier.rough_edges", "ReaMier/rough_edges_v1.jsfx", false, true, 6, 6, point_fields+209},
+    {PointId::scatter, "reamier.scatter", "ReaMier/scatter_v1.jsfx", false, true, 5, 5, point_fields+215},
+    {PointId::surface_lighting, "reamier.surface_lighting", "ReaMier/surface_lighting_v1.jsfx", false, true, 7, 7, point_fields+220},
+    {PointId::color_smooth, "reamier.color_smooth", "ReaMier/color_smooth_v1.jsfx", false, true, 3, 3, point_fields+227},
+    {PointId::film_burn, "reamier.film_burn", "ReaMier/film_burn_v1.jsfx", false, true, 4, 4, point_fields+230},
+    {PointId::block_reveal, "reamier.block_reveal", "ReaMier/block_reveal_v1.jsfx", false, true, 3, 3, point_fields+234},
+    {PointId::rgb_threshold, "reamier.rgb_threshold", "ReaMier/rgb_threshold_v1.jsfx", false, true, 4, 4, point_fields+237},
+    {PointId::cartoon, "reamier.cartoon", "ReaMier/cartoon_v1.jsfx", false, true, 4, 4, point_fields+241},
+    {PointId::brush_strokes, "reamier.brush_strokes", "ReaMier/brush_strokes_v1.jsfx", false, true, 4, 4, point_fields+245},
+    {PointId::texturize, "reamier.texturize", "ReaMier/texturize_v1.jsfx", false, true, 5, 5, point_fields+249},
+    {PointId::bevel, "reamier.bevel", "ReaMier/bevel_v1.jsfx", false, true, 4, 4, point_fields+254},
+    {PointId::shadow, "reamier.shadow", "ReaMier/shadow_v1.jsfx", false, true, 10, 10, point_fields+258},
+    {PointId::strobe, "reamier.strobe", "ReaMier/strobe_v1.jsfx", false, true, 7, 7, point_fields+268},
+    {PointId::corner_pin, "reamier.corner_pin", "ReaMier/corner_pin_v1.jsfx", false, true, 10, 10, point_fields+275},
+    {PointId::polar_coordinates, "reamier.polar_coordinates", "ReaMier/polar_coordinates_v1.jsfx", false, true, 7, 7, point_fields+285},
+    {PointId::offset, "reamier.offset", "ReaMier/offset_v1.jsfx", false, true, 2, 2, point_fields+292},
+    {PointId::lens, "reamier.lens", "ReaMier/lens_v1.jsfx", false, true, 6, 6, point_fields+294},
+    {PointId::twirl, "reamier.twirl", "ReaMier/twirl_v1.jsfx", false, true, 5, 5, point_fields+300},
+    {PointId::warp, "reamier.warp", "ReaMier/warp_v1.jsfx", false, true, 4, 4, point_fields+305},
+    {PointId::bend, "reamier.bend", "ReaMier/bend_v1.jsfx", false, true, 6, 6, point_fields+309},
+    {PointId::split, "reamier.split", "ReaMier/split_v1.jsfx", false, true, 6, 6, point_fields+315},
+    {PointId::ripple, "reamier.ripple", "ReaMier/ripple_v1.jsfx", false, true, 9, 9, point_fields+321},
+    {PointId::turbulent_displace, "reamier.turbulent_displace", "ReaMier/turbulent_displace_v1.jsfx", false, true, 7, 7, point_fields+330},
+    {PointId::displacement_map, "reamier.displacement_map", "ReaMier/displacement_map_v1.jsfx", false, true, 4, 4, point_fields+337},
+    {PointId::flow, "reamier.flow", "ReaMier/flow_v1.jsfx", false, true, 7, 7, point_fields+341},
+    {PointId::smear, "reamier.smear", "ReaMier/smear_v1.jsfx", false, true, 6, 6, point_fields+348},
+    {PointId::tile, "reamier.tile", "ReaMier/tile_v1.jsfx", false, true, 6, 6, point_fields+354},
+    {PointId::kaleidoscope, "reamier.kaleidoscope", "ReaMier/kaleidoscope_v1.jsfx", false, true, 5, 5, point_fields+360},
+    {PointId::grid_displace, "reamier.grid_displace", "ReaMier/grid_displace_v1.jsfx", false, true, 5, 5, point_fields+365},
+    {PointId::bezier_warp, "reamier.bezier_warp", "ReaMier/bezier_warp_v1.jsfx", false, true, 9, 9, point_fields+370},
+    {PointId::page_curl, "reamier.page_curl", "ReaMier/page_curl_v1.jsfx", false, true, 3, 3, point_fields+379},
+    {PointId::surface_projection, "reamier.surface_projection", "ReaMier/surface_projection_v1.jsfx", false, true, 8, 8, point_fields+382},
+    {PointId::four_color_gradient, "reamier.four_color_gradient", "ReaMier/four_color_gradient_v1.jsfx", false, true, 15, 15, point_fields+390},
+    {PointId::cell_pattern, "reamier.cell_pattern", "ReaMier/cell_pattern_v1.jsfx", false, true, 5, 5, point_fields+405},
+    {PointId::fractal, "reamier.fractal", "ReaMier/fractal_v1.jsfx", false, true, 7, 7, point_fields+410},
+    {PointId::ellipse, "reamier.ellipse", "ReaMier/ellipse_v1.jsfx", false, true, 9, 9, point_fields+417},
+    {PointId::beam, "reamier.beam", "ReaMier/beam_v1.jsfx", false, true, 9, 9, point_fields+426},
+    {PointId::radio_waves, "reamier.radio_waves", "ReaMier/radio_waves_v1.jsfx", false, true, 10, 10, point_fields+435},
+    {PointId::threads, "reamier.threads", "ReaMier/threads_v1.jsfx", false, true, 8, 8, point_fields+445},
+    {PointId::edge_light, "reamier.edge_light", "ReaMier/edge_light_v1.jsfx", false, true, 7, 7, point_fields+453},
+    {PointId::lens_flare, "reamier.lens_flare", "ReaMier/lens_flare_v1.jsfx", false, true, 7, 7, point_fields+460},
+    {PointId::light_sweep, "reamier.light_sweep", "ReaMier/light_sweep_v1.jsfx", false, true, 8, 8, point_fields+467},
+    {PointId::light_rays, "reamier.light_rays", "ReaMier/light_rays_v1.jsfx", false, true, 6, 6, point_fields+475},
+    {PointId::spotlight, "reamier.spotlight", "ReaMier/spotlight_v1.jsfx", false, true, 8, 8, point_fields+481},
+    {PointId::lightning, "reamier.lightning", "ReaMier/lightning_v1.jsfx", false, true, 12, 12, point_fields+489},
+    {PointId::caustics, "reamier.caustics", "ReaMier/caustics_v1.jsfx", false, true, 8, 8, point_fields+501},
+    {PointId::raindrops, "reamier.raindrops", "ReaMier/raindrops_v1.jsfx", false, true, 4, 4, point_fields+509},
+    {PointId::particles, "reamier.particles", "ReaMier/particles_v1.jsfx", false, true, 13, 13, point_fields+513},
+    {PointId::weather, "reamier.weather", "ReaMier/weather_v1.jsfx", false, true, 9, 9, point_fields+526},
+    {PointId::image_tiles, "reamier.image_tiles", "ReaMier/image_tiles_v1.jsfx", false, true, 5, 5, point_fields+535},
+    {PointId::hair, "reamier.hair", "ReaMier/hair_v1.jsfx", false, true, 5, 5, point_fields+540},
+    {PointId::audio_display, "reamier.audio_display", "ReaMier/audio_display_v1.jsfx", false, true, 14, 14, point_fields+545},
+    {PointId::readout, "reamier.readout", "ReaMier/readout_v1.jsfx", false, true, 8, 8, point_fields+559},
 };
 inline constexpr const PointEffect* point_effect(std::string_view service) {
     for (const auto& e : point_effects) if (service == e.service) return &e;
@@ -901,8 +803,8 @@ inline constexpr const PointEffect* point_plugin(std::string_view plugin) {
     return nullptr;
 }
 inline constexpr int point_operation(int id, int count) {
-    if (count <= 0 || count > point_max_parameters) return 0;
-    for (const auto& e : point_effects) if (id == int(e.id) && count == e.count) return e.spatial ? spatial_dispatch : point_dispatch;
+    if (count <= 0) return 0;
+    for (const auto& e : point_effects) if (id == int(e.id) && (count == e.count || (e.id == PointId::audio_display && count > e.count))) return e.spatial ? spatial_dispatch : point_dispatch;
     return 0;
 }
 }

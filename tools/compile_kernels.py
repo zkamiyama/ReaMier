@@ -30,12 +30,16 @@ def layout(reflection, host):
         suffix = f'[{ty["elementCount"]}]' if ty["kind"] == "vector" else ""
         fields.append(f"    {ctype} {name}{suffix};")
         offset = field["binding"]["offset"]
-        checks.append(f"static_assert(offsetof(Constants, {name}) == {offset});")
+        checks.append(f"static_assert(offsetof(PushConstants, {name}) == {offset});")
         # Slang may disambiguate identical field names with different suffixes.
         cpu_name, = re.findall(r"\b(" + name + r"_\d+);", host.split("struct Constants_0", 1)[1].split("};", 1)[0])
         cpu_checks.append(f"static_assert(offsetof(Constants_0, {cpu_name}) == {offset});")
-    return "\n".join(["#pragma once", "#include <cstddef>", "namespace reamier::detail {",
-                      "struct Constants {", *fields, "};", "static_assert(sizeof(Constants)==128);",
+    return "\n".join(["#pragma once", "#include <cstddef>", "#include <vector>", "namespace reamier::detail {",
+                      "struct PushConstants {", *fields, "};", "static_assert(sizeof(PushConstants)==128);",
+                      "struct Constants : PushConstants {",
+                      "    std::vector<float> values;",
+                      "    float scalar(std::size_t i) const { return i<values.size()?values[i]:0.f; }",
+                      "};",
                       *checks, "}", "#ifdef RM_CHECK_CPU_ABI", "static_assert(sizeof(Constants_0)==128);",
                       *cpu_checks, "#endif", ""])
 

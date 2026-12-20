@@ -366,8 +366,8 @@ std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& 
     if (const auto* point = point_plugin(plugin)) {
         service = point->service;
         std::vector<ParameterDefinition> parameters;
-        parameters.reserve(point->count);
-        for (int i = 0; i < point->count; ++i) {
+        parameters.reserve(point->jsfx_count);
+        for (int i = 0; i < point->jsfx_count; ++i) {
             const auto& p = point->parameters[i];
             parameters.push_back({p.key, p.low, p.high});
         }

@@ -72,16 +72,16 @@ inline bool set_transform(Constants& k,const Effect& fx) {
     double c=std::cos(angle),s=std::sin(angle);
     const auto m=parent?fx.affine:Affine{c/sx,s/sx,0,-s/sy,c/sy,0};
     k.operation=3;
-    k.translation[0]=float(tx); k.translation[1]=float(ty);
-    k.inverse_transform[0]=float(m[0]); k.inverse_transform[1]=float(m[1]);
-    k.inverse_transform[2]=float(m[3]); k.inverse_transform[3]=float(m[4]);
-    k.parent_offset[0]=float(m[2]); k.parent_offset[1]=float(m[5]);
+    // Affine record: inverse linear part, translation, parent offset.
+    // Any fused gains follow this prefix in evaluation order.
+    k.values={float(m[0]),float(m[1]),float(m[3]),float(m[4]),
+              float(tx),float(ty),float(m[2]),float(m[5])};
+    k.parameter_span[1]=int(k.values.size());
     return true;
 }
 
 inline void set_gaussian_weights(Constants& k,int radius,double sigma) {
-    // Repurpose unused affine fields only for this Gaussian dispatch. The
-    // existing reflected 128-byte layout and descriptor set do not change.
+    // Normalized taps follow the three public controls in the same record.
     double weights[9]{};
     weights[0]=1.;
     double total=1.;
@@ -89,15 +89,9 @@ inline void set_gaussian_weights(Constants& k,int radius,double sigma) {
         weights[i]=std::exp(-double(i*i)/(2.*sigma*sigma));
         total+=2.*weights[i];
     }
-    float* slots[]{&k.inverse_transform[0],&k.inverse_transform[1],
-                   &k.inverse_transform[2],&k.inverse_transform[3],
-                   &k.inverse_scale[0],&k.inverse_scale[1],
-                   &k.translation[0],&k.translation[1],&k.parent_offset[0]};
-    for(int i=0;i<=radius;++i) *slots[i]=float(weights[i]/total);
+    for(int i=0;i<=radius;++i) k.values.push_back(float(weights[i]/total));
 }
 
-// Catalog point and spatial passes both use bounded scalar metadata.
-// Reuse the transform banks for variable arity without enlarging Vulkan push constants.
 inline void spatial_clock(Constants& k,double seconds,double fps) {
     if(k.operation!=spatial_dispatch) return;
     k.source_size[0]=int(std::clamp(std::round(seconds*1000.),-2147483647.,2147483647.));
@@ -106,9 +100,9 @@ inline void spatial_clock(Constants& k,double seconds,double fps) {
 inline int map_track(const Constants& k) {
     if(k.operation!=spatial_dispatch) return 0;
     switch(PointId(k.depth_code)) {
-    case PointId::displacement_map: return int(k.color[2]);
-    case PointId::surface_lighting: return int(k.inverse_transform[2]);
-    case PointId::texturize: return int(k.inverse_transform[0]);
+    case PointId::displacement_map: return int(k.scalar(2));
+    case PointId::surface_lighting: return int(k.scalar(6));
+    case PointId::texturize: return int(k.scalar(4));
     default: return 0;
     }
 }
@@ -126,20 +120,31 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
     if(!k.operation) throw RenderError(RenderErrorCode::unsupported_effect,"Invalid point effect manifest");
     std::set<std::string> names;
     bool neutral=spec.neutral;
+    k.values.reserve(spec.count);
     for(int i=0;i<spec.count;++i) {
         const auto& def=spec.parameters[i];
         auto value=parameter(fx,def.key,def.initial,def.low,def.high);
         if(def.discrete) value=std::floor(value+0.5);
         neutral=neutral && value==def.initial;
-        float* banks[]={k.color,k.inverse_transform,k.inverse_scale,k.translation,k.parent_offset};
-        banks[parameter_bank(i)][i<8 ? i%4 : i%2]=float(value);
+        k.values.push_back(float(value));
         names.emplace(def.key);
     }
+    if(spec.id==PointId::audio_display) {
+        // Dense optional band tail. Unknown or sparse keys still fail validation.
+        for(std::size_t i=8;;++i) {
+            const auto key="band_"+std::to_string(i);
+            if(!fx.parameters.count(key)) break;
+            k.values.push_back(float(parameter(fx,key.c_str(),0,-1,1)));
+            names.insert(key);
+        }
+    }
     check_parameters(fx,names);
-    if(spec.id==PointId::levels && !(k.color[1]>k.color[0]))
+    if(spec.id==PointId::levels && !(k.values[1]>k.values[0]))
         throw RenderError(RenderErrorCode::unsupported_effect,"Levels Input White must exceed Input Black");
     if(spec.id==PointId::gaussian_blur)
-        set_gaussian_weights(k,int(k.color[0]),double(k.color[1]));
+        set_gaussian_weights(k,int(k.values[0]),double(k.values[1]));
+    if(k.values.size()>INT32_MAX) throw RenderError(RenderErrorCode::unsupported_effect,"Effect payload exceeds address space");
+    k.parameter_span[1]=int(k.values.size());
     if(neutral) k.operation=0;
     return k;
 }
@@ -160,7 +165,9 @@ void plan_effects(const std::vector<Effect>& effects,double opacity,bool composi
         if(!kernel_append(slots,op)) flush();
         if(!plan.operation) plan.operation=chain_source;
         plan.operation=int(kernel_code(plan.operation,slots,op));
-        plan.color[slots++]=amount;
+        plan.values.push_back(amount);
+        plan.parameter_span[1]=int(plan.values.size());
+        ++slots;
     };
     for(const auto& fx:effects) {
         if(!fx.enabled) continue;
@@ -180,7 +187,7 @@ void plan_effects(const std::vector<Effect>& effects,double opacity,bool composi
                 const int count=blur_pass_count(spec->id);
                 for(int i=0;i<count;++i){
                     const auto axis=blur_pass_axis(spec->id,i);
-                    if(!blur_pass_needed(axis,int(next.color[0]))) continue;
+                    if(!blur_pass_needed(axis,int(next.scalar(0)))) continue;
                     next.bounds[2]=int(axis);
                     emit(next);
                 }

@@ -295,9 +295,12 @@ int main() {
         } else if (op=="warmup") {
             std::cin>>a>>b>>c>>v;
             ok=detail::needs_warmup(a,b,c)==bool(v);
-        } else if (op=="parameterBank") {
-            std::cin>>a>>v;
-            ok=detail::parameter_bank(a)==v;
+        } else if (op=="stream") {
+            std::cin>>a>>b>>v;
+            ok=detail::fits_stream(a,b,4096)==bool(v);
+        } else if (op=="retire") {
+            std::cin>>a>>b>>v;
+            ok=detail::stream_start(a,b,27)==unsigned(v);
         } else if (op=="pointProgram") {
             std::cin>>a>>b>>v;
             ok=point_operation(a,b)==v && !detail::kernel_append(0,point_operation(a,b));
@@ -373,5 +376,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=14118;
+    return errors || cases!=14566;
 }
