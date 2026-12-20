@@ -22,6 +22,7 @@ extern "C" {
 namespace reamier::detail {
 class Compute {
 #ifdef _WIN32
+    LoaderLease loader;
     PrivateDriver privateDriver;
 #endif
     VkInstance instance{},sharedInstance{};

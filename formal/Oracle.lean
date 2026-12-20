@@ -248,3 +248,6 @@ def main : IO Unit := do
     for b in [false,true] do
       IO.println s!"retrySoftware {bit a} {bit b} {bit (retrySoftware a b)}"
       IO.println s!"chosenBackend {bit a} {bit b} {chosenBackend a b}"
+      for h in [false,true] do
+        for s in [false,true] do
+          IO.println s!"privateLoader {bit a} {bit b} {bit h} {bit s} {loaderRoute a b h s}"

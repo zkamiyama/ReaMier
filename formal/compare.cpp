@@ -343,6 +343,9 @@ int main() {
         } else if (op=="dispatch") {
             std::cin>>a>>b>>c>>d>>v;
             ok=safe_dispatch(a,b,c,d)==v;
+        } else if (op=="privateLoader") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=(detail::private_ready(a,b)?(c?0:(detail::retry_software(true,false)&&d?1:2)):2)==v;
         } else if (op=="retrySoftware") {
             std::cin>>a>>b>>v;
             ok=detail::retry_software(a,b)==v;
@@ -361,5 +364,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=7967;
+    return errors || cases!=7983;
 }

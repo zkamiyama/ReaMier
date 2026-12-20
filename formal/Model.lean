@@ -1034,4 +1034,15 @@ def chosenBackend (hw sw : Bool) : Nat :=
 theorem hardware_first (sw : Bool) : chosenBackend true sw = 0 := rfl
 theorem software_second : chosenBackend false true = 1 := rfl
 theorem cpu_last : chosenBackend false false = 2 := rfl
+-- The bundled module must be present and its complete dispatch table
+-- validated before publishing any entry point. No system lookup.
+def privateReady (found complete : Bool) := found && complete
+def loaderRoute (found complete hw sw : Bool) :=
+  if privateReady found complete then chosenBackend hw sw else 2
+theorem loader_absent (complete hw sw : Bool) :
+    loaderRoute false complete hw sw = 2 := rfl
+theorem loader_partial (found hw sw : Bool) :
+    loaderRoute found false hw sw = 2 := by cases found <;> rfl
+theorem loader_preserves_order (hw sw : Bool) :
+    loaderRoute true true hw sw = chosenBackend hw sw := rfl
 end ReaMier
