@@ -1002,7 +1002,7 @@ theorem output_row (w y x : Nat) (h : x < w) :
   omega
 def stripeEnd (h y step : Nat) := min h (y + step)
 
-theorem stripe_progress (h y step : Nat) (inside : y < h) (positive : 0 < step) :
+theorem cpu_stripe_progress (h y step : Nat) (inside : y < h) (positive : 0 < step) :
     y < stripeEnd h y step ∧ stripeEnd h y step ≤ h := by
   unfold stripeEnd
   omega

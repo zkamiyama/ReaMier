@@ -74,6 +74,7 @@ jobs:
         run: |
           export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
           test -f "$VK_ICD_FILENAMES"
+          if test -f build/slang-vectorization.txt; then head -30 build/slang-vectorization.txt; fi
           build/reamier_row_bench
       - name: Stage extension and JSFX
         run: cmake --install build --prefix build/package
