@@ -15,7 +15,7 @@ missing_feature_fence no_wait_api_fence no_ambiguous_features no_inferred_featur
 submit_failure_preserves accepted_advances no_signal_wrap signal_bounded await_own_signal completed_no_wait
 no_early_recycle increasing_signal strict_survives stale_stops replay_suffix
 ordered_parallel intact_proxy no_stale_history playback_progress drop_old_queue identical_exports capture_not_shared
-terminal_progress bounded_fanout expanding_needs_fuel suffix_preserved canonical_replay prior_is_canonical""".split())
+terminal_progress bounded_fanout expanding_needs_fuel suffix_preserved canonical_replay prior_is_canonical stripe_progress stripe_disjoint stripe_cover""".split())
 if not required.issubset(names):
     sys.exit(f"Missing proofs: {required.difference(names)}")
 for file in pathlib.Path(".").glob("*.lean"):

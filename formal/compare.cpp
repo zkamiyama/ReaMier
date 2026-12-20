@@ -1,3 +1,4 @@
+#include "../src/render/cpu_rows.hpp"
 // SPDX-License-Identifier: Unlicense
 #include "../src/render/fusion.hpp"
 #include "reamier/point_registry.hpp"
@@ -341,6 +342,9 @@ int main() {
         } else if (op=="dispatch") {
             std::cin>>a>>b>>c>>d>>v;
             ok=safe_dispatch(a,b,c,d)==v;
+        } else if (op=="stripe") {
+            std::cin>>a>>b>>c>>v;
+            ok=int(reamier::detail::stripe_end(a,b,c))==v;
         } else if (op=="present") {
             std::cin>>a>>v;
             ok=direct_preview(a&1,a&2,a&4)==v;
@@ -350,5 +354,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=7911;
+    return errors || cases!=7959;
 }
