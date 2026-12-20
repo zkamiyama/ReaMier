@@ -16,7 +16,46 @@ local function defaults(kind,p)
   if kind=="Time Remap" then return 0 end
   return (kind=="Transform" and p~=2 and p~=3) and 0 or 1
 end
-if ...=="test" then return {defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+local function catalogMenu(entries,query)
+  local labels,index={},{}
+  for _,group in ipairs({"Color","Blur and detail","Transform","Generate","Stylize"}) do
+    local first=true
+    for _,entry in ipairs(entries) do
+      if entry.group==group and (group.." "..entry.name):lower():find(query,1,true) then
+        if first then labels[#labels+1]=">"..group first=false end
+        labels[#labels+1]=entry.name
+        index[#index+1]=entry
+      end
+    end
+    if not first then labels[#labels]="<"..labels[#labels] end
+  end
+  return table.concat(labels,"|"),index
+end
+
+-- Eight signed time-domain peaks or logarithmically spaced DFT measurements.
+local function analyze(samples,spectrum)
+  local values={}
+  for band,bin in ipairs({1,2,4,8,16,32,64,100}) do
+    if spectrum then
+      local re,im=0,0
+      for j=0,255 do
+        local angle=2*math.pi*j*bin/256
+        local v=samples[j+1]*(1-math.cos(2*math.pi*j/256))
+        re=re+v*math.cos(angle)
+        im=im+v*math.sin(angle)
+      end
+      values[band]=math.min(1,math.sqrt(re*re+im*im)/128)
+    else
+      local peak=0
+      for i=(band-1)*32+1,band*32 do
+        if math.abs(samples[i])>math.abs(peak) then peak=samples[i] end
+      end
+      values[band]=clamp(peak,-1,1)
+    end
+  end
+  return values
+end
+if ...=="test" then return {catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue} end
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
@@ -99,6 +138,44 @@ local function loop()
   local start=item and r.GetMediaItemInfo_Value(item,"D_POSITION") or 0
   local rate=take and r.GetMediaItemTakeInfo_Value(take,"D_PLAYRATE") or 1
   local pos=localTime(r.GetCursorPosition(),start,rate)
+  local function bakeAudio(i)
+    local ok,answer=r.GetUserInputs("Bake audio in time selection",1,"Audio track number","1")
+    if not ok then return end
+    local number=tonumber(answer)
+    local source=number and number>=1 and number%1==0 and r.GetTrack(0,number-1)
+    assert(source,"Choose an existing audio track")
+    local left,right=r.GetSet_LoopTimeRange(false,false,0,0,false)
+    if item then left=math.max(left,start) right=math.min(right,start+r.GetMediaItemInfo_Value(item,"D_LENGTH")) end
+    assert(right>left and rate>0,"Select a time range within the target")
+    local fps=r.TimeMap_curFrameRate(0)
+    assert(fps>0 and (right-left)*fps<=100000,"Choose a shorter time selection")
+    local spectrum=fx("GetParam",i,0)>.5
+    local accessor=assert(r.CreateTrackAudioAccessor(source))
+    local frames={}
+    local success,msg=pcall(function()
+      local buffer=r.new_array(256)
+      for j=0,math.ceil((right-left)*fps)-1 do
+        local t=left+j/fps
+        buffer.clear()
+        assert(r.GetAudioAccessorSamples(accessor,24000,1,t,256,buffer)>=0,"Audio read failed")
+        frames[#frames+1]={localTime(t,start,rate),analyze(buffer.table(),spectrum)}
+      end
+    end)
+    r.DestroyAudioAccessor(accessor)
+    assert(success,msg)
+    for band=1,8 do
+      local param=band+5
+      local env
+      if take then env=fx("GetEnvelope",i,param,true)
+      else env=r.GetFXEnvelope(track,i,param,true) end
+      assert(env,"Cannot create audio envelope")
+      r.DeleteEnvelopePointRange(env,localTime(left,start,rate),localTime(right,start,rate))
+      for _,frame in ipairs(frames) do
+        assert(r.InsertEnvelopePoint(env,frame[1],(frame[2][band]+1)*.5,0,0,false,true))
+      end
+      r.Envelope_SortPoints(env)
+    end
+  end
   local count=fx("GetCount")
   local entries,found={},{}
   for i=0,count-1 do
@@ -127,10 +204,18 @@ local function loop()
     if row((j-1)*width,50,width,"+ "..tag) then
       if cmd~="POINT" then action("ADD_"..cmd)
       else
-        local labels={}
-        for _,entry in ipairs(pointCatalog) do labels[#labels+1]=entry.name end
+        local labels,index=catalogMenu(pointCatalog,"")
         gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-        local selected=pointCatalog[gfx.showmenu(table.concat(labels,"|"))]
+        local pick=gfx.showmenu("Search...|"..labels)
+        local selected=index[pick-1]
+        if pick==1 then
+          local ok,q=r.GetUserInputs("Find effect",1,"Effect or category","")
+          if ok then
+            labels,index=catalogMenu(pointCatalog,q:lower())
+            if #index>0 then selected=index[gfx.showmenu(labels)]
+            else r.ShowMessageBox("No matching effect","Effect Controls",0) end
+          end
+        end
         if selected then edit("Add "..selected.name,function()
           local function add(name)
             if take then return fx("AddByName",name,-1) end
@@ -200,7 +285,10 @@ local function loop()
       if row(w-130,y,58,enabled and "On" or "Off") then edit("Toggle FX",function() fx("SetEnabled",i,not enabled) end) end
       if row(w-72,y,72,"Options") then
         gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-        local pick=gfx.showmenu("Open|Duplicate|Remove|Move up|Move down|Copy values|Paste values")
+        local audio=e.title=="Audio Display"
+        local pick=gfx.showmenu("Open|Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
+          (audio and "|Bake audio (replace bands in time selection)" or ""))
+        if audio and pick==8 then edit("Bake audio bands",function() bakeAudio(i) end) end
         if pick==6 then
           clipboard={kind=e.title}
           for n=1,e.params do clipboard[n]=fx("GetParam",i,n-1) end
@@ -243,8 +331,32 @@ local function loop()
           end
           local t=time(idx)
           local here=t and math.abs(t-pos)<1e-7
-          row(12,y,w-254,label)
           local param=e.point and e.point.values[p+1]
+          if row(12,y,w-254,label) and param then
+            local function put(n,v)
+              fx("SetParam",i,n,v)
+              fx("EndParamEdit",i,n)
+            end
+            local key=param.key
+            local values=e.point.values
+            if key:match("_r$") and values[p+3] and values[p+3].key==key:gsub("_r$","_b") then
+              local function byte(n) return math.floor(fx("GetParam",i,n)*255+.5) end
+              local ok,color=r.GR_SelectColor(0,r.ColorToNative(byte(p),byte(p+1),byte(p+2)))
+              if ok==1 then
+                local red,green,blue=r.ColorFromNative(color)
+                edit("Set color",function() put(p,red/255) put(p+1,green/255) put(p+2,blue/255) end)
+              end
+            elseif key:match("_x$") and values[p+2] and values[p+2].key==key:gsub("_x$","_y") then
+              local ok,result=r.GetUserInputs("Point",2,"X,Y",value..","..fx("GetParam",i,p+1))
+              if ok then
+                local x,y=result:match("^([^,]+),([^,]+)$")
+                if tonumber(x) and tonumber(y) then
+                  local _,low,high=fx("GetParam",i,p+1)
+                  edit("Set point",function() put(p,clamp(tonumber(x),lo,hi)) put(p+1,clamp(tonumber(y),low,high)) end)
+                end
+              end
+            end
+          end
           local choices=param and param.choices or {}
           local choice=choices[enumValue(param,value)+1] or ("%.5g"):format(value)
           local reset=row(w-242,y,44,"Reset")

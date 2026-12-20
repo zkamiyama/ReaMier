@@ -103,9 +103,10 @@ public:
             const auto axis=SpatialAxis(p.bounds[2]);
             const auto id=PointId(p.depth_code);
             if(!blur_valid_axis(id,axis)) throw GpuError("Invalid spatial pass axis");
-            if(height!=fullHeight)
-                needed=accumulate_halo(fullHeight,needed,
-                    blur_pass_halo(id,int(p.color[0]),int(p.color[1]),axis));
+            if(height!=fullHeight) {
+                const int extent=blur_pass_halo(id,int(p.color[0]),int(p.color[1]),axis);
+                needed=extent>=4096 ? fullHeight : accumulate_halo(fullHeight,needed,extent);
+            }
         }
         p.operation=operation;
         p.amount=amount;
@@ -181,13 +182,28 @@ public:
         pass(8,target,0,scratch);
         std::swap(target,scratch);
     }
-    void effects(Time at,Working profile,unsigned& texture,unsigned& scratch,
+    void effects(const Scene& scene,const DecodeClip& decode,Time at,Working profile,unsigned& texture,unsigned& scratch,
                  const std::vector<Effect>& values,const Clip* input=nullptr,
                  double opacity=1,unsigned* background=nullptr) {
         plan_effects(values,opacity,background!=nullptr,[&](Constants k) {
             k.managed=p.managed;
             if(k.operation==point_dispatch || k.operation==spatial_dispatch) k.in_space=k.managed?profile.space:1;
             k.canvas[0]=float(width); k.canvas[1]=float(height);
+            spatial_clock(k,at.to_double(),scene.frame_rate.to_double());
+            unsigned map=0;
+            if(int index=map_track(k)) {
+                const auto* c=map_clip(scene,index,at);
+                if(!c) throw RenderError(RenderErrorCode::invalid_scene,"Missing active map media or solid");
+                map=156;
+                unsigned temp=157;
+                if(c->kind==LayerKind::solid) {
+                    p=solid_kernel(width,height,c->rgb,k.managed,profile);
+                    pass(p.operation,0,0,map);
+                } else if(auto frame=decode(*c,at)) {
+                    fit(*frame,c->fit,map);
+                    if(k.managed) convert(map,temp,frame->linear_premultiplied.empty()?1:(profile.space==4?4:2),profile,automatic_view);
+                } else clear(map);
+            }
             p=k;
             if(k.operation==6 || (k.operation&terminal_over)) {
                 pass(k.operation,texture,*background,scratch);
@@ -195,7 +211,7 @@ public:
             } else {
                 const auto format=k.operation==spatial_dispatch ?
                     blur_pass_depth(SpatialAxis(k.bounds[2]),depth) : 0;
-                pass(k.operation,texture,0,scratch,1,format);
+                pass(k.operation,texture,map,scratch,1,format);
                 std::swap(texture,scratch);
             }
         },[&](const Effect& effect) {
@@ -269,7 +285,7 @@ public:
                 else clear(track);
             };
             const auto flush = [&] {
-                effects(time,work,track,scratch,evaluated(scene,item.effects,time),
+                effects(scene,decode,time,work,track,scratch,evaluated(scene,item.effects,time),
                         nullptr,item.opacity,&output);
             };
             const auto image = [&](const Clip& c, std::size_t offset) {
@@ -300,8 +316,8 @@ public:
                     convert(target,scratch,child ? scene.profile(c.source_id).space : input_space,work,
                             child ? c.boundary : automatic_view);
                 }
-                effects(time,work,target,scratch,evaluated(scene,c.effects,time),&c,clip_opacity_at(c,time));
-                effects(time,work,target,scratch,inherited(scene,c,time));
+                effects(scene,decode,time,work,target,scratch,evaluated(scene,c.effects,time),&c,clip_opacity_at(c,time));
+                effects(scene,decode,time,work,target,scratch,inherited(scene,c,time));
             };
             node.draw=[&,image,flush](const Layer& layer) {
                 auto& c = *(layer.outgoing ? layer.outgoing : layer.incoming);
@@ -316,11 +332,11 @@ public:
                         fx.erase(fx.begin());
                     }
                     pass(1,output,0,first);
-                    effects(time,work,first,scratch,fx);
+                    effects(scene,decode,time,work,first,scratch,fx);
                     if (!mask.empty()) {
 
                         clear(second,0,0,0,1);
-                        effects(time,work,second,scratch,mask);
+                        effects(scene,decode,time,work,second,scratch,mask);
                         mask_slot=second;
                     }
                     pass(mask.empty()?4:7,output,first,scratch,weight);

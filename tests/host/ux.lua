@@ -100,3 +100,16 @@ vars.mode="Compositing" vars["Compositing.slot"]="2" draw()
 assert(fx[40455]==1 and fx[7]==2)
 exit()
 assert(vars.running=="")
+
+local controls=assert(loadfile("tools/effect_controls.lua"))("test")
+local catalog=assert(loadfile("tools/point_effects.lua"))()
+local menu,index=controls.catalogMenu(catalog,"")
+assert(#index==#catalog and menu:find(">Transform",1,true))
+local _,filtered=controls.catalogMenu(catalog,"lens")
+assert(#filtered==2 and filtered[1].name=="Lens" and filtered[2].name=="Lens Flare")
+local samples={}
+for i=1,256 do samples[i]=math.sin(2*math.pi*8*(i-1)/256) end
+local bands=controls.analyze(samples,true)
+assert(bands[4]>.9 and bands[1]<.01 and bands[8]<.01)
+local wave=controls.analyze(samples,false)
+assert(#wave==8 and wave[1]>.9)

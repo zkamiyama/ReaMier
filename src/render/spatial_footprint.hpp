@@ -2,8 +2,19 @@
 #pragma once
 #include "reamier/point_registry.hpp"
 #include <algorithm>
+#include <cstdint>
 
 namespace reamier::detail {
+// Compile spatial kernels lazily, once per ID, never per slider value.
+inline constexpr int catalog_first=int(PointId::box_blur);
+inline constexpr int catalog_last=int(PointId::readout);
+constexpr int catalog_key(int op,int id) {
+    return op==spatial_dispatch && id>=catalog_first && id<=catalog_last ? (1<<22)+id : 0;
+}
+constexpr bool needs_warmup(bool first,std::uint64_t completed,std::uint64_t cold) {
+    return first || completed<cold;
+}
+constexpr int parameter_bank(int slot) { return slot<8 ? slot/4 : 2+(slot-8)/2; }
 enum class SpatialAxis { whole=0, horizontal=1, vertical=2 };
 constexpr int blur_pass_count(PointId id) {
     return id==PointId::box_blur || id==PointId::gaussian_blur ? 2 : 1;
@@ -29,8 +40,24 @@ constexpr int blur_pass_depth(SpatialAxis axis,int originalDepth) {
 // Call with already-validated, rounded parameters. Input/output strips are
 // full width; only vertical support contributes to the row halo.
 constexpr int spatial_halo(PointId id,int first,int second) {
+    // Nonlocal transforms may sample any row. Never publish a trial strip.
+    if ((int(id)>=63 && int(id)<=81) || id==PointId::raster_wave || id==PointId::mirror ||
+        id==PointId::scatter || id==PointId::surface_lighting || id==PointId::shadow ||
+        id==PointId::edge_light || id==PointId::light_rays || id==PointId::raindrops ||
+        id==PointId::image_tiles || id==PointId::hair) return 4096;
     switch(id) {
+    case PointId::dust_removal:
+    case PointId::rough_edges:
+    case PointId::color_smooth:
+    case PointId::cartoon:
+    case PointId::brush_strokes:
+    case PointId::texturize:
+    case PointId::bevel: return first;
     case PointId::box_blur: return second;
+    case PointId::cross_blur:
+    case PointId::emboss:
+    case PointId::sharpen:
+    case PointId::glow:
     case PointId::gaussian_blur:
     case PointId::unsharp_mask:
     case PointId::matte_morphology: return first;

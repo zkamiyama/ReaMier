@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 IDENT = re.compile(r"[a-z][a-z0-9_]*")
 LABEL = re.compile(r"[A-Za-z0-9 ()-]+")
-MAX_PARAMS = 8
+MAX_PARAMS = 14
 
 
 def quote(s):
@@ -77,13 +77,17 @@ def outputs(records):
         kind = str(e.get("spatial", False)).lower()
         cpp += [f'    {{PointId::{key}, "reamier.{key}", "{plugin}", {str(e["neutral"]).lower()}, {kind}, {len(params)}, {{']
         slang += [f"#define RM_POINT_{key.upper()} {ident}"]
-        lua += [f'  {{ name={quote(name)}, plugin={quote(plugin)}, values={{']
+        group = ("Color" if ident <= 11 or 20 <= ident <= 31 else
+                 "Blur and detail" if 12 <= ident <= 19 or 44 <= ident <= 47 else
+                 "Transform" if 40 <= ident <= 43 or 63 <= ident <= 81 else
+                 "Generate" if 35 <= ident <= 38 or ident >= 82 else "Stylize")
+        lua += [f'  {{ group={quote(group)}, name={quote(name)}, plugin={quote(plugin)}, values={{']
         marker = [f"desc:ReaMier {name}", "// SPDX-License-Identifier: GPL-3.0-or-later",
                   note.rstrip(), "// Video parameter marker only. Does not alter audio samples."]
         for idx, (pkey, label, initial, low, high, step, *choices) in enumerate(params, 1):
             discrete = str(step == 1).lower()
             cpp += [f"        {{\"{pkey}\", {initial}, {low}, {high}, {discrete}}},"]
-            lua += ["    { initial=" + str(initial) + ", discrete=" + discrete + ", choices={" +
+            lua += ["    { key=" + quote(pkey) + ", initial=" + str(initial) + ", discrete=" + discrete + ", choices={" +
                     ",".join(quote(c) for c in (choices[0] if choices else [])) + "} },"]
             enum = "{" + ",".join(choices[0]) + "}" if choices else ""
             marker += [f"slider{idx}:{initial}<{low},{high},{step}{enum}>{label}"]

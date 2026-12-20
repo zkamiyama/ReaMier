@@ -881,15 +881,33 @@ theorem kernel_split {α : Type} (store : α → α) (x : α) (l r : List (α �
 -- A standalone point pass has a fixed opcode and a typed ID and arity.
 def pointArity (id : Nat) : Nat :=
   match id with
-  | 1 => 3 | 2 => 2 | 3 => 5 | 4 => 1 | 5 => 1 | 6 => 3
-  | 7 => 7 | 8 => 2 | 9 => 3 | 10 => 2 | 11 => 1
-  | 12 => 3 | 13 => 3 | 14 => 3 | 15 => 2
-  | 16 => 4 | 17 => 3 | 18 => 3 | 19 => 2 | _ => 0
+  | 1 => 3 | 2 => 2 | 3 => 5 | 4 => 1 | 5 => 1
+  | 6 => 3 | 7 => 7 | 8 => 2 | 9 => 3 | 10 => 2
+  | 11 => 1 | 12 => 3 | 13 => 3 | 14 => 3 | 15 => 2
+  | 16 => 4 | 17 => 3 | 18 => 3 | 19 => 2 | 20 => 4
+  | 21 => 4 | 22 => 8 | 23 => 5 | 24 => 3 | 25 => 1
+  | 26 => 4 | 27 => 4 | 28 => 7 | 29 => 2 | 30 => 3
+  | 31 => 3 | 32 => 5 | 33 => 3 | 34 => 4 | 35 => 12
+  | 36 => 11 | 37 => 11 | 38 => 11 | 39 => 4 | 40 => 8
+  | 41 => 4 | 42 => 7 | 43 => 4 | 44 => 3 | 45 => 4
+  | 46 => 3 | 47 => 3 | 48 => 8 | 49 => 3 | 50 => 6
+  | 51 => 5 | 52 => 7 | 53 => 3 | 54 => 4 | 55 => 3
+  | 56 => 4 | 57 => 4 | 58 => 4 | 59 => 5 | 60 => 4
+  | 61 => 10 | 62 => 7 | 63 => 10 | 64 => 7 | 65 => 2
+  | 66 => 6 | 67 => 5 | 68 => 4 | 69 => 6 | 70 => 6
+  | 71 => 9 | 72 => 7 | 73 => 4 | 74 => 7 | 75 => 6
+  | 76 => 6 | 77 => 5 | 78 => 5 | 79 => 9 | 80 => 3
+  | 81 => 8 | 82 => 13 | 83 => 5 | 84 => 7 | 85 => 9
+  | 86 => 9 | 87 => 10 | 88 => 8 | 89 => 7 | 90 => 7
+  | 91 => 8 | 92 => 6 | 93 => 8 | 94 => 12 | 95 => 8
+  | 96 => 4 | 97 => 13 | 98 => 9 | 99 => 5 | 100 => 5
+  | 101 => 14 | 102 => 8
+  | _ => 0
 def spatialDispatch : Nat := 2^21 + 15
 def pointOperation (id argc : Nat) : Nat :=
-  if 0 < argc && argc ≤ 8 && argc == pointArity id
-  then if id ≥ 12 then spatialDispatch else 15 else 0
-theorem point_reject_oversized (id argc : Nat) (h : 8 < argc) :
+  if 0 < argc && argc ≤ 14 && argc == pointArity id
+  then if (12 ≤ id && id ≤ 19) || 32 ≤ id then spatialDispatch else 15 else 0
+theorem point_reject_oversized (id argc : Nat) (h : 14 < argc) :
     pointOperation id argc = 0 := by
   simp [pointOperation, Nat.not_le.mpr h]
 theorem point_unknown (id argc : Nat) (h : pointArity id = 0) :
@@ -904,14 +922,41 @@ theorem point_not_fused (id argc slots : Nat) :
 
 -- Strips are full width. Horizontal taps do not enlarge the vertical halo.
 -- For a fractional-direction sample count one more row for bilinear support.
+def fullSource (id : Nat) : Bool :=
+  [40,42,51,52,61,89,92,96,99,100].contains id || (63 ≤ id && id ≤ 81)
 def spatialHalo (id x y : Nat) : Nat :=
+  if fullSource id then 4096 else
   match id with
   | 12 => y
   | 13 | 16 | 18 => x
   | 14 => if x = 0 then 0 else x+1
   | 15 | 17 => 1
   | 19 => y/2
+  | 44 | 45 | 46 | 47 | 49 | 50 | 53 | 57 | 58 | 59 | 60 => x
   | _ => 0
+theorem neighborhood_support (x y : Nat) :
+    spatialHalo 44 x y = x ∧ spatialHalo 45 x y = x ∧
+    spatialHalo 46 x y = x ∧ spatialHalo 47 x y = x := by simp [spatialHalo, fullSource]
+theorem global_source_covered (id x y h : Nat) (g : fullSource id = true) (bound : h ≤ 4096) :
+    min h (spatialHalo id x y) = h := by
+  simp [spatialHalo, g, Nat.min_eq_left bound]
+-- Bit 22 is outside both the fused operation and strip dispatch encodings.
+def catalogKey (op id : Nat) : Nat :=
+  if op = spatialDispatch ∧ 12 ≤ id ∧ id ≤ 102 then 4194304 + id else 0
+theorem catalog_roundtrip (id : Nat) (lo : 12 ≤ id) (hi : id ≤ 102) :
+    catalogKey spatialDispatch id - 4194304 = id := by
+  simp [catalogKey, lo, hi] <;> omega
+theorem catalog_generic (op id : Nat) (other : op ≠ spatialDispatch) :
+    catalogKey op id = 0 := by simp [catalogKey, other]
+theorem catalog_outside_chain (op id : Nat) (live : catalogKey op id ≠ 0) :
+    4194304 < catalogKey op id := by
+  by_cases h : op = spatialDispatch ∧ 12 ≤ id ∧ id ≤ 102
+  · rw [catalogKey, if_pos h]; omega
+  · simp [catalogKey, h] at live
+def parameterBank (slot : Nat) : Nat :=
+  if slot < 8 then slot / 4 else 2 + (slot - 8) / 2
+theorem bounded_parameter_banks (slot : Nat) (h : slot < 14) :
+    parameterBank slot < 5 := by unfold parameterBank; split <;> omega
 def blurPassCount (id : Nat) : Nat := if id == 12 || id == 13 then 2 else 1
 def blurPassAxis (id stage : Nat) : Nat :=
   if blurPassCount id == 2 && stage < 2 then stage+1 else 0
@@ -984,6 +1029,13 @@ theorem kernel_solid {α β : Type} (f : α → β) (color : α) (width : Nat) :
   | zero => rfl
   | succ n ih => simp [List.replicate_succ, ih]
 
+def needsWarmup (first : Bool) (completed cold : Nat) : Bool :=
+  first || decide (completed < cold)
+theorem warmup_complete (completed cold : Nat) (done : cold ≤ completed) :
+    needsWarmup false completed cold = false := by
+  simp [needsWarmup, Nat.not_lt.mpr done]
+theorem warmup_pending (first : Bool) (completed cold : Nat) (pending : completed < cold) :
+    needsWarmup first completed cold = true := by simp [needsWarmup,pending]
 def computeWaitMs (software first : Bool) : Nat :=
   if software && first then 10000 else 2000
 theorem wait_hardware (first : Bool) : computeWaitMs false first = 2000 := rfl

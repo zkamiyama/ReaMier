@@ -6,6 +6,7 @@
 #include "compute_spv.h"
 #include "kernel_layout.hpp"
 #include "kernel_variants.hpp"
+#include "spatial_footprint.hpp"
 #include "reamier/point_registry.hpp"
 #ifdef REAMIER_OCIO_GPU
 #include "view_shader.hpp"
@@ -35,6 +36,10 @@ class Compute {
     void* context{};
     uint32_t family{};
     bool pending=false, first_wait=true;
+    // Lavapipe may defer native compilation until a pipeline's first submission.
+    // Keep the original bounded first-use timeout until that submission retires.
+    bool cold_batch=false;
+    std::uint64_t cold_signal=0;
     // Renderer keeps the MLT factory alive until all worker resources are gone.
     bool borrow(){
 #if LIBMLT_VERSION_MINOR >= 43
@@ -96,6 +101,28 @@ class Compute {
     VkPipelineLayout pipelineLayout{};
     VkPipeline pipeline{};
     KernelVariants variants;
+    std::array<VkPipeline,catalog_last-catalog_first+1> catalog{};
+    VkPipeline effectPipeline(int key) {
+        auto& cached=catalog[p.depth_code-catalog_first];
+        if(cached) return cached;
+        VkSpecializationMapEntry slot{0,0,sizeof(key)};
+        VkSpecializationInfo params{1,&slot,sizeof(key),&key};
+        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cp.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
+        cp.stage.module=shader;
+        cp.stage.pName="main";
+        cp.stage.pSpecializationInfo=&params;
+        cp.layout=pipelineLayout;
+        VkPipeline handle{};
+        auto result=vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&handle);
+        if(result!=VK_SUCCESS) {
+            if(handle) vkDestroyPipeline(device,handle,nullptr);
+            check(result);
+        }
+        cached=handle;
+        return cached;
+    }
     VkPipeline viewPipeline{};
     std::string viewKey;
     bool hasCube=false;
@@ -114,7 +141,7 @@ class Compute {
     }
     void waitUntil(uint64_t value) {
         if(bank_ready(value,completed)) return;
-        check(waitForSignal(value,compute_wait_ns(stats->software,first_wait)));
+        check(waitForSignal(value,compute_wait_ns(stats->software,needs_warmup(first_wait,completed,cold_signal))));
         first_wait=false;
         stats->timeline_completed=completed=value;
         pending=pending_signal(issued,completed)!=0;
@@ -158,6 +185,7 @@ public:
             vkDestroyFence(device,fence,nullptr);
             vkDestroyCommandPool(device,pool,nullptr);
             variants.close();
+            for(auto handle:catalog) if(handle) vkDestroyPipeline(device,handle,nullptr);
             vkDestroyPipeline(device,pipeline,nullptr);
             vkDestroyPipeline(device,viewPipeline,nullptr);
             vkDestroyShaderModule(device,shader,nullptr);
@@ -296,7 +324,7 @@ public:
     void abandon(){
         drain();
         if(count) check(vkResetCommandBuffer(cmd,0));
-        count=0;
+        count=0; cold_batch=false;
     }
     void retry(){
         abandon();
@@ -459,6 +487,9 @@ public:
     }
     VulkanPreview preview(unsigned id){return {device,buffers.at(id).buffer,instance,physical,queue,family,windowed?&presentation:nullptr};}
     void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target,int depth){
+        const int key=catalog_key(p.operation,p.depth_code);
+        const bool cold=key && !catalog[p.depth_code-catalog_first];
+        auto selected=key ? effectPipeline(key) : (p.operation==11 ? viewPipeline : pipeline);
         if(flush_batch(count,capacity,false)) submitBatch();
         // Descriptor updates and command-buffer reuse must wait for this bank,
         // even when the other bank is already recording the next frame.
@@ -486,7 +517,7 @@ public:
         barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
         if(p.operation==11) ++stats->views;
-        auto selected=p.operation==11?viewPipeline:pipeline;
+
         const unsigned code=unsigned(p.operation);
         if(code==13 || code==14) ++stats->fused;
         if(code>15 && code!=unsigned(spatial_dispatch)) {
@@ -497,6 +528,7 @@ public:
             if(stages>1) selected=variants.select(code,pipeline);
             if(selected!=pipeline) ++stats->specialized;
         }
+        cold_batch|=cold;
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,selected);
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&set,0,nullptr);
         vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
@@ -543,6 +575,11 @@ public:
         if(context) unlock(context,family,0);
         if(timeline) issued=signal_after(issued,submitted==VK_SUCCESS);
         check(submitted);
+        if(cold_batch) {
+            if(timeline) cold_signal=issued;
+            else first_wait=true;
+            cold_batch=false;
+        }
         if(timeline) lastUse[bank]=issued;
         pending=true;
         count=0; ++stats->submissions;

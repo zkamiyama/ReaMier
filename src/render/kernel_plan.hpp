@@ -97,8 +97,28 @@ inline void set_gaussian_weights(Constants& k,int radius,double sigma) {
 }
 
 // Catalog point and spatial passes both use bounded scalar metadata.
-// The first four values use color; the next four reuse inverse_transform.
-// Neither block is used for its original purpose during these passes.
+// Reuse the transform banks for variable arity without enlarging Vulkan push constants.
+inline void spatial_clock(Constants& k,double seconds,double fps) {
+    if(k.operation!=spatial_dispatch) return;
+    k.source_size[0]=int(std::clamp(std::round(seconds*1000.),-2147483647.,2147483647.));
+    k.source_size[1]=int(std::clamp(std::round(fps*1000.),1.,1000000.));
+}
+inline int map_track(const Constants& k) {
+    if(k.operation!=spatial_dispatch) return 0;
+    switch(PointId(k.depth_code)) {
+    case PointId::displacement_map: return int(k.color[2]);
+    case PointId::surface_lighting: return int(k.inverse_transform[2]);
+    case PointId::texturize: return int(k.inverse_transform[0]);
+    default: return 0;
+    }
+}
+// Maps read raw sources only. A reference cannot recurse into another effect stack.
+inline const Clip* map_clip(const Scene& scene,int track,Time at) {
+    if(track<=0 || std::size_t(track)>scene.tracks.size()) return nullptr;
+    for(const auto& c:scene.tracks[track-1].clips)
+        if(c.enabled && c.range.contains(at) && (c.kind==LayerKind::media || c.kind==LayerKind::solid)) return &c;
+    return nullptr;
+}
 inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
     Constants k{};
     k.operation=point_operation(int(spec.id),spec.count);
@@ -111,7 +131,8 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
         auto value=parameter(fx,def.key,def.initial,def.low,def.high);
         if(def.discrete) value=std::floor(value+0.5);
         neutral=neutral && value==def.initial;
-        (i<4 ? k.color[i] : k.inverse_transform[i-4])=float(value);
+        float* banks[]={k.color,k.inverse_transform,k.inverse_scale,k.translation,k.parent_offset};
+        banks[parameter_bank(i)][i<8 ? i%4 : i%2]=float(value);
         names.emplace(def.key);
     }
     check_parameters(fx,names);
