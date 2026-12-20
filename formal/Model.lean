@@ -884,11 +884,19 @@ def pointArity (id : Nat) : Nat :=
   | 1 => 3 | 2 => 2 | 3 => 5 | 4 => 1 | 5 => 1 | 6 => 3
   | 7 => 7 | 8 => 2 | 9 => 3 | 10 => 2 | 11 => 1
   | 12 => 3 | 13 => 3 | 14 => 3 | 15 => 2
-  | 16 => 4 | 17 => 3 | 18 => 3 | 19 => 2 | _ => 0
+  | 16 => 4 | 17 => 3 | 18 => 3 | 19 => 2
+  | 20 => 4 | 21 => 4 | 22 => 8 | 23 => 5
+  | 24 => 3 | 25 => 1 | 26 => 4 | 27 => 4
+  | 28 => 7 | 29 => 2 | 30 => 3 | 31 => 3
+  | 32 => 3 | 33 => 3 | 34 => 4 | 35 => 4
+  | 36 => 4 | 37 => 4 | 38 => 4 | 39 => 4
+  | 40 => 4 | 41 => 4 | 42 => 4 | 43 => 4
+  | 44 => 3 | 45 => 3 | 46 => 3 | 47 => 3
+  | _ => 0
 def spatialDispatch : Nat := 2^21 + 15
 def pointOperation (id argc : Nat) : Nat :=
   if 0 < argc && argc ≤ 8 && argc == pointArity id
-  then if id ≥ 12 then spatialDispatch else 15 else 0
+  then if (12 ≤ id && id ≤ 19) || 32 ≤ id then spatialDispatch else 15 else 0
 theorem point_reject_oversized (id argc : Nat) (h : 8 < argc) :
     pointOperation id argc = 0 := by
   simp [pointOperation, Nat.not_le.mpr h]
@@ -911,7 +919,11 @@ def spatialHalo (id x y : Nat) : Nat :=
   | 14 => if x = 0 then 0 else x+1
   | 15 | 17 => 1
   | 19 => y/2
+  | 44 | 45 | 46 | 47 => x
   | _ => 0
+theorem neighborhood_support (x y : Nat) :
+    spatialHalo 44 x y = x ∧ spatialHalo 45 x y = x ∧
+    spatialHalo 46 x y = x ∧ spatialHalo 47 x y = x := by simp [spatialHalo]
 def blurPassCount (id : Nat) : Nat := if id == 12 || id == 13 then 2 else 1
 def blurPassAxis (id stage : Nat) : Nat :=
   if blurPassCount id == 2 && stage < 2 then stage+1 else 0

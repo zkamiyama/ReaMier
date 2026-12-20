@@ -31,6 +31,10 @@ constexpr int blur_pass_depth(SpatialAxis axis,int originalDepth) {
 constexpr int spatial_halo(PointId id,int first,int second) {
     switch(id) {
     case PointId::box_blur: return second;
+    case PointId::cross_blur:
+    case PointId::emboss:
+    case PointId::sharpen:
+    case PointId::glow:
     case PointId::gaussian_blur:
     case PointId::unsharp_mask:
     case PointId::matte_morphology: return first;

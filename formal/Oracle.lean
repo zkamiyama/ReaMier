@@ -221,7 +221,7 @@ def main : IO Unit := do
   for s in [:7] do
     for op in [:16] do
       IO.println s!"kernel {s} {op} {bit (kernelAppend s op)} {kernelCode 3 s op}"
-  for id in [:21] do
+  for id in [:49] do
     for argc in [:10] do
       IO.println s!"pointProgram {id} {argc} {pointOperation id argc}"
     for stage in [:3] do

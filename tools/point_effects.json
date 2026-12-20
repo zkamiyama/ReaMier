@@ -84,5 +84,167 @@
   {"id":19,"key":"mosaic","name":"Mosaic","neutral":false,"spatial":true,"parameters":[
     ["block_x","Block Width (px)",8,1,16,1],
     ["block_y","Block Height (px)",8,1,16,1]
+  ]},
+  {"id":20,"key":"fill","name":"Fill","neutral":false,"parameters":[
+    ["red","Red",1,0,1,0.001],
+    ["green","Green",0,0,1,0.001],
+    ["blue","Blue",0,0,1,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":21,"key":"monochrome","name":"Monochrome","neutral":false,"parameters":[
+    ["red","Red",1,0,1,0.001],
+    ["green","Green",0.8,0,1,0.001],
+    ["blue","Blue",0.5,0,1,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":22,"key":"color_replace","name":"Color Replace","neutral":false,"parameters":[
+    ["source_red","Source Red",0,0,1,0.001],
+    ["source_green","Source Green",1,0,1,0.001],
+    ["source_blue","Source Blue",0,0,1,0.001],
+    ["target_red","Target Red",1,0,1,0.001],
+    ["target_green","Target Green",0,0,1,0.001],
+    ["target_blue","Target Blue",0,0,1,0.001],
+    ["tolerance","Tolerance",0.15,0,1,0.001],
+    ["feather","Feather",0.1,0.001,1,0.001]
+  ]},
+  {"id":23,"key":"leave_color","name":"Leave Color","neutral":false,"parameters":[
+    ["source_red","Source Red",0,0,1,0.001],
+    ["source_green","Source Green",1,0,1,0.001],
+    ["source_blue","Source Blue",0,0,1,0.001],
+    ["tolerance","Tolerance",0.15,0,1,0.001],
+    ["feather","Feather",0.1,0.001,1,0.001]
+  ]},
+  {"id":24,"key":"color_offset","name":"Color Offset","neutral":false,"parameters":[
+    ["red","Red",0.1,-2,2,0.001],
+    ["green","Green",0,-2,2,0.001],
+    ["blue","Blue",-0.1,-2,2,0.001]
+  ]},
+  {"id":25,"key":"vibrance","name":"Vibrance","neutral":false,"parameters":[
+    ["amount","Amount",0.5,-1,2,0.001]
+  ]},
+  {"id":26,"key":"photo_filter","name":"Photo Filter","neutral":false,"parameters":[
+    ["red","Red",1,0,1,0.001],
+    ["green","Green",0.65,0,1,0.001],
+    ["blue","Blue",0.3,0,1,0.001],
+    ["density","Density",0.4,0,1,0.001]
+  ]},
+  {"id":27,"key":"color_balance","name":"Color Balance","neutral":false,"parameters":[
+    ["shadows","Shadows",-0.1,-1,1,0.001],
+    ["midtones","Midtones",0,-1,1,0.001],
+    ["highlights","Highlights",0.1,-1,1,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":28,"key":"three_tone","name":"Three Tone","neutral":false,"parameters":[
+    ["middle_red","Middle Red",0.7,0,1,0.001],
+    ["middle_green","Middle Green",0.35,0,1,0.001],
+    ["middle_blue","Middle Blue",0.12,0,1,0.001],
+    ["white_red","White Red",1,0,1,0.001],
+    ["white_green","White Green",0.95,0,1,0.001],
+    ["white_blue","White Blue",0.8,0,1,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":29,"key":"solarize","name":"Solarize","neutral":false,"parameters":[
+    ["threshold","Threshold",0.5,0,1,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":30,"key":"channel_gamma","name":"Channel Gamma","neutral":false,"parameters":[
+    ["red","Red",1.2,0.05,8,0.001],
+    ["green","Green",1,0.05,8,0.001],
+    ["blue","Blue",0.8,0.05,8,0.001]
+  ]},
+  {"id":31,"key":"black_and_white","name":"Black and White","neutral":false,"parameters":[
+    ["red","Red",0.3,-2,2,0.001],
+    ["green","Green",0.59,-2,2,0.001],
+    ["blue","Blue",0.11,-2,2,0.001]
+  ]},
+  {"id":32,"key":"noise","name":"Noise","neutral":false,"spatial":true,"parameters":[
+    ["amount","Amount",0.1,0,1,0.001],
+    ["seed","Seed",1,0,65535,1],
+    ["color_mix","Color Mix",0,0,1,0.001]
+  ]},
+  {"id":33,"key":"scanlines","name":"Scanlines","neutral":false,"spatial":true,"parameters":[
+    ["period_px","Period Px",4,2,512,1],
+    ["strength","Strength",0.5,0,1,0.001],
+    ["phase_deg","Phase Deg",0,-3600,3600,0.001]
+  ]},
+  {"id":34,"key":"vignette","name":"Vignette","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-1,2,0.001],
+    ["center_y","Center Y",0.5,-1,2,0.001],
+    ["radius","Radius",0.5,0.001,3,0.001],
+    ["strength","Strength",0.8,0,1,0.001]
+  ]},
+  {"id":35,"key":"checkerboard","name":"Checkerboard","neutral":false,"spatial":true,"parameters":[
+    ["size_px","Size Px",32,2,2048,1],
+    ["offset_x","Offset X",0,-4096,4096,1],
+    ["offset_y","Offset Y",0,-4096,4096,1],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":36,"key":"grid","name":"Grid","neutral":false,"spatial":true,"parameters":[
+    ["size_px","Size Px",32,2,2048,1],
+    ["width_px","Width Px",2,1,128,1],
+    ["brightness","Brightness",1,0,4,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":37,"key":"gradient_ramp","name":"Gradient Ramp","neutral":false,"spatial":true,"parameters":[
+    ["angle_deg","Angle Deg",0,-360,360,0.001],
+    ["offset","Offset",0,-2,2,0.001],
+    ["scale","Scale",1,0.01,10,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":38,"key":"radial_ramp","name":"Radial Ramp","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-1,2,0.001],
+    ["center_y","Center Y",0.5,-1,2,0.001],
+    ["radius","Radius",0.5,0.001,3,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":39,"key":"venetian_blinds","name":"Venetian Blinds","neutral":false,"spatial":true,"parameters":[
+    ["size_px","Size Px",32,2,2048,1],
+    ["completion","Completion",0.5,0,1,0.001],
+    ["angle_deg","Angle Deg",0,-360,360,0.001],
+    ["phase_deg","Phase Deg",0,-3600,3600,0.001]
+  ]},
+  {"id":40,"key":"raster_wave","name":"Raster Wave","neutral":false,"spatial":true,"parameters":[
+    ["shift_px","Shift Px",8,-2048,2048,0.001],
+    ["wavelength_px","Wavelength Px",64,1,4096,0.001],
+    ["phase_deg","Phase Deg",0,-3600,3600,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":41,"key":"color_shift","name":"Color Shift","neutral":false,"spatial":true,"parameters":[
+    ["shift_px","Shift Px",8,-2048,2048,0.001],
+    ["green_px","Green Px",0,-2048,2048,0.001],
+    ["blue_px","Blue Px",-8,-2048,2048,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":42,"key":"mirror","name":"Mirror","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-1,2,0.001],
+    ["side","Side",0,0,1,1,["Left","Right"]],
+    ["softness_px","Softness Px",0,0,512,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":43,"key":"slant","name":"Slant","neutral":false,"spatial":true,"parameters":[
+    ["slope","Slope",0.2,-4,4,0.001],
+    ["center_y","Center Y",0.5,-1,2,0.001],
+    ["repeat_edge","Repeat Edge",0,0,1,1],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":44,"key":"cross_blur","name":"Cross Blur","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["vertical_share","Vertical Share",0.5,0,1,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":45,"key":"emboss","name":"Emboss","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["amount","Amount",1,0,4,0.001],
+    ["bias","Bias",0.5,0,1,0.001]
+  ]},
+  {"id":46,"key":"sharpen","name":"Sharpen","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["amount","Amount",1,0,4,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":47,"key":"glow","name":"Glow","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["amount","Amount",1,0,4,0.001],
+    ["threshold","Threshold",0.2,0,8,0.001]
   ]}
 ]

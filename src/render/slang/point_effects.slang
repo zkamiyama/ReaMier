@@ -64,6 +64,37 @@ float4 standalonePoint(float4 v, int id, int space, float4 a, float4 b) {
     } else if (id == RM_POINT_POSTERIZE) {
         float bins = a.x-1.f;
         x = floor(clamp(x,0.f,1.f)*bins+.5f)/bins;
+    } else if (id == RM_POINT_FILL) {
+        x = lerp(x,a.xyz,a.w);
+    } else if (id == RM_POINT_MONOCHROME) {
+        x = lerp(x,y*a.xyz,a.w);
+    } else if (id == RM_POINT_COLOR_REPLACE) {
+        float mask = 1.f-smoothstep(b.z,b.z+b.w,length(x-a.xyz));
+        x = lerp(x,float3(a.w,b.xy),mask);
+    } else if (id == RM_POINT_LEAVE_COLOR) {
+        x = lerp(x,float3(y),smoothstep(a.w,a.w+b.x,length(x-a.xyz)));
+    } else if (id == RM_POINT_COLOR_OFFSET) {
+        x += a.xyz;
+    } else if (id == RM_POINT_VIBRANCE) {
+        float high = max(x.r,max(x.g,x.b));
+        float low = min(x.r,min(x.g,x.b));
+        x += (x-y)*a.x*(1.f-saturate((high-low)/max(high,.00001f)));
+    } else if (id == RM_POINT_PHOTO_FILTER) {
+        x *= lerp(float3(1.f),a.xyz,a.w);
+    } else if (id == RM_POINT_COLOR_BALANCE) {
+        float t = saturate(y);
+        float shift = lerp(lerp(a.x,a.y,t),lerp(a.y,a.z,t),t);
+        x += float3(1.f,0.f,-1.f)*shift*a.w;
+    } else if (id == RM_POINT_THREE_TONE) {
+        float3 hi = float3(a.w,b.xy);
+        float3 tone = y < .5f ? a.xyz*(2.f*y) : lerp(a.xyz,hi,2.f*y-1.f);
+        x = lerp(x,tone,b.z);
+    } else if (id == RM_POINT_SOLARIZE) {
+        x = lerp(x,select(x>=a.x,1.f-x,x),a.y);
+    } else if (id == RM_POINT_CHANNEL_GAMMA) {
+        x = sign(x)*pow(abs(x),1.f/a.xyz);
+    } else if (id == RM_POINT_BLACK_AND_WHITE) {
+        x = dot(x,a.xyz);
     }
     x = float3(encodeChannel(x.r,space),encodeChannel(x.g,space),encodeChannel(x.b,space));
     return float4(x*v.a,v.a);
