@@ -342,7 +342,7 @@ int main() {
         } else if (op=="dispatch") {
             std::cin>>a>>b>>c>>d>>v;
             ok=safe_dispatch(a,b,c,d)==v;
-        } else if (op=="stripe") {
+        } else if (op=="cpuStripe") {
             std::cin>>a>>b>>c>>v;
             ok=int(reamier::detail::stripe_end(a,b,c))==v;
         } else if (op=="present") {

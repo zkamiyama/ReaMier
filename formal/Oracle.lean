@@ -243,4 +243,4 @@ def main : IO Unit := do
   for h in [0,1,17,1081] do
     for y in [0,1,16,1080] do
       for step in [1,8,64] do
-        IO.println s!"stripe {h} {y} {step} {stripeEnd h y step}"
+        IO.println s!"cpuStripe {h} {y} {step} {stripeEnd h y step}"
