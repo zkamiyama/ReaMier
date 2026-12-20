@@ -1,4 +1,5 @@
 #include "../src/render/cpu_rows.hpp"
+#include "../src/render/backend_retry.hpp"
 // SPDX-License-Identifier: Unlicense
 #include "../src/render/fusion.hpp"
 #include "reamier/point_registry.hpp"
@@ -342,6 +343,12 @@ int main() {
         } else if (op=="dispatch") {
             std::cin>>a>>b>>c>>d>>v;
             ok=safe_dispatch(a,b,c,d)==v;
+        } else if (op=="retrySoftware") {
+            std::cin>>a>>b>>v;
+            ok=detail::retry_software(a,b)==v;
+        } else if (op=="chosenBackend") {
+            std::cin>>a>>b>>v;
+            ok=(a?0:(detail::retry_software(true,false)&&b?1:2))==v;
         } else if (op=="cpuStripe") {
             std::cin>>a>>b>>c>>v;
             ok=int(reamier::detail::stripe_end(a,b,c))==v;
@@ -354,5 +361,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=7959;
+    return errors || cases!=7967;
 }

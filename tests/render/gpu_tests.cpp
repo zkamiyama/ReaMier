@@ -75,7 +75,7 @@ std::string quoted(const std::string& input) {
     out << '"'; return out.str();
 }
 void report(const std::filesystem::path& path, const RendererDiagnostics& d, bool success,
-            const std::string& error, bool fallback, bool software_rejected) {
+            const std::string& error, bool fallback, bool auto_software) {
     std::ofstream out(path);
     out << "{\n  \"success\": " << (success ? "true" : "false")
         << ",\n  \"requested_backend\": " << quoted(d.requested_backend == RenderBackend::gpu ? "gpu" : d.requested_backend == RenderBackend::automatic ? "auto" : "cpu")
@@ -94,7 +94,7 @@ void report(const std::filesystem::path& path, const RendererDiagnostics& d, boo
         << ",\n  \"cases\": " << cases << ",\n  \"checks\": " << checks
         << ",\n  \"parity_max_error\": " << maximum_error
         << ",\n  \"failure_fallback_verified\": " << (fallback ? "true" : "false")
-        << ",\n  \"software_auto_rejected\": " << (software_rejected ? "true" : "false")
+        << ",\n  \"software_auto_selected\": " << (auto_software ? "true" : "false")
         << ",\n  \"error\": " << quoted(error) << "\n}\n";
 }
 MediaAsset asset(const std::filesystem::path& root, const std::string& name, int width = 16, int height = 16) {
@@ -143,7 +143,7 @@ int main(int argc, char** argv) {
     const auto root = std::filesystem::u8path(argv[1]), diagnostics_path = std::filesystem::u8path(argv[3]);
     const std::string device = argv[2];
     std::unique_ptr<Renderer> gpu;
-    bool fallback_verified = false, software_rejected = false;
+    bool fallback_verified = false, auto_software = false;
     try {
         test_timeline_capabilities();
         Renderer cpu;
@@ -488,12 +488,14 @@ int main(int argc, char** argv) {
         // Device lifetimes must be independent.
         if (gpu->diagnostics().software_vulkan) {
             {
-                Renderer automatic(RendererOptions{RenderBackend::automatic, true});
-                const auto expected = cpu.render(value, Time(1, 3));
-                require(automatic.render(value, Time(1, 3)).rgba == expected.rgba, "Software auto fallback is not same-frame CPU output");
+                Renderer automatic(RendererOptions{RenderBackend::automatic});
+                compare(cpu, automatic, value, Time(1,3), "automatic same-frame software retry");
                 const auto d = automatic.diagnostics();
-                software_rejected = d.active_backend == "cpu" && d.software_vulkan && !d.hardware_accelerated && !d.fallback_reason.empty();
-                require(software_rejected, "Automatic mode accepted software Vulkan");
+                auto_software = d.active_backend=="vulkan-software" && d.software_vulkan &&
+                    !d.hardware_accelerated && d.gpu_attempts==2 && !d.fallback_reason.empty();
+                require(auto_software,"Automatic mode skipped software Vulkan");
+                compare(cpu,automatic,value,Time(1,3),"reuse software instance");
+                require(automatic.diagnostics().gpu_attempts==2,"Auto retried failed hardware");
             }
             compare(cpu, *gpu, value, Time(1, 3), "surviving Vulkan device owner");
         }
@@ -727,12 +729,12 @@ colorspaces:
                     "Some parity cases silently used CPU fallback instead of the required shader path");
         require(cpu.diagnostics().gpu_attempts == 0 && cpu.diagnostics().gpu_frames == 0,
                 "The reference renderer unexpectedly attempted GPU execution");
-        report(diagnostics_path, completed, true, "", fallback_verified, software_rejected);
+        report(diagnostics_path, completed, true, "", fallback_verified, auto_software);
         std::cout << cases << " composition cases; " << checks << " checks; maximum CPU/Vulkan byte difference " << maximum_error
                   << "; backend=" << gpu->diagnostics().active_backend << "; renderer=" << gpu->diagnostics().vk_renderer << '\n';
         return 0;
     } catch (const std::exception& error) {
-        report(diagnostics_path, gpu ? gpu->diagnostics() : RendererDiagnostics{}, false, error.what(), fallback_verified, software_rejected);
+        report(diagnostics_path, gpu ? gpu->diagnostics() : RendererDiagnostics{}, false, error.what(), fallback_verified, auto_software);
         std::cerr << error.what() << '\n'; return 1;
     }
 }

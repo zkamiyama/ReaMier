@@ -244,3 +244,7 @@ def main : IO Unit := do
     for y in [0,1,16,1080] do
       for step in [1,8,64] do
         IO.println s!"cpuStripe {h} {y} {step} {stripeEnd h y step}"
+  for a in [false,true] do
+    for b in [false,true] do
+      IO.println s!"retrySoftware {bit a} {bit b} {bit (retrySoftware a b)}"
+      IO.println s!"chosenBackend {bit a} {bit b} {chosenBackend a b}"
