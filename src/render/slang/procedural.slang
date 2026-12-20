@@ -112,7 +112,7 @@ float4 shadeFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c) {
     }
     if(id==RM_POINT_COLOR_SMOOTH || id==RM_POINT_CARTOON) {
         float4 avg=spatialAverage(xy,int(a.x),int(a.x),true,0.f);
-        if(avg.a>0.f) avg.rgb=round(avg.rgb/avg.a*(a.y-1.f))*avg.a/(a.y-1.f);
+        if(avg.a>0.f) avg.rgb=floor(avg.rgb/avg.a*(a.y-1.f)+.500001f)*avg.a/(a.y-1.f);
         if(id==RM_POINT_CARTOON) avg.rgb*=1.f-saturate(spatialSobel(xy,true)*a.z);
         return blend(src,avg,id==RM_POINT_CARTOON?a.w:a.z);
     }
@@ -142,7 +142,7 @@ float4 shadeFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c) {
     }
     if(id==RM_POINT_SHADOW) {
         float2 delta=b.w>0.f ? (uv-c.xy)*a.x : dirFX(a.y)*a.x;
-        float alpha=spatialAverage(xy-int2(round(delta)),int(a.z),int(a.z),false,0.f).a;
+        float alpha=spatialAverage(xy-int2(floor(delta+.5f)),int(a.z),int(a.z),false,0.f).a;
         return over(src,patternFX(b.xyz,alpha*a.w));
     }
     if(id==RM_POINT_STROBE && frac(time*a.x+a.z)<a.y)

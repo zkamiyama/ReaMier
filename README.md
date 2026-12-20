@@ -32,7 +32,7 @@ The [Slang effect catalog](docs/slang-effects.md) lists the available color, cha
 | Windows | x64、MSVC ABIでビルド。MLT・FFmpegの専用ランタイムを同梱する構成です。Visual C++のx64ランタイムが必要です。 |
 | Linux | x64。MLT 7の開発・実行環境、FFmpeg、ffprobeを使用します。CIはUbuntu 24.04です。 |
 | 素材準備用FFmpeg | `ffmpeg`と`ffprobe`の同じ構成の組。FFmpeg 6以降を対象とします。REAPERが使うデコード用ライブラリとは別に検出します。 |
-| GPU（任意） | Vulkan Computeを使用します。GPU対応ビルドにはVulkanローダーが必要です。GPUを使えない環境ではCPU合成を使用します。 |
+| GPU（任意） | Vulkan Computeを使用します。Windows x64版には専用Vulkanローダーを同梱します。GPUを使えない環境ではCPU合成を使用します。 |
 | Python | Python 3.10以降。素材の準備処理が使用します。REAPER本体のReaScript Python設定は不要です。 |
 | ビルド | C++17、CMake 3.24以降、Ninja、Git。WindowsではPowerShell 7とVisual Studio 2022のC++開発環境を使用します。 |
 
@@ -76,7 +76,7 @@ WindowsのMLTデコードでは、REAPER内に既に読み込まれたFFmpegのD
 
 CPUとVulkanは、素材の配置、Opacity、Brightness、Transform、レイヤー合成、マスク、ディゾルブ、作業色空間の変換に共通のSlangコードを使います。MLT 7.43のplacebo.renderが公開するVulkanデバイスを優先し、共有できない場合はReaMierがデバイスを作成します。REAPERへの出力はCPU上のRGBA画像で渡します。
 
-環境変数 `REAMIER_RENDERER=software` でCPU上のVulkan実装を選べます。Windows x64 版には Lavapipe を同梱しています。Vulkan ローダーの VK_LUNARG_direct_driver_loading 対応が必要です。同梱 DLL は ReaMier 専用の Vulkan インスタンスで読み込みます。Linux では Mesa の Vulkan ドライバーを別途インストールしてください。OCIOのGPU変換にはglslangが必要です。対応する1D・3D LUTの組み合わせや行列変換はGPUで処理し、未対応の変換はCPU経路を使います。
+環境変数 `REAMIER_RENDERER=software` でCPU上のVulkan実装を選べます。Windows x64 版には Khronos Vulkan Loader と Lavapipe を同梱しています。Windows への Vulkan のインストールは不要です。同梱 DLL は ReaMier 専用の Vulkan インスタンスで読み込みます。Linux では Mesa の Vulkan ドライバーを別途インストールしてください。OCIOのGPU変換にはglslangが必要です。対応する1D・3D LUTの組み合わせや行列変換はGPUで処理し、未対応の変換はCPU経路を使います。
 
 ### 再生とプレビューキャッシュ
 
@@ -247,7 +247,7 @@ MLT・FFmpegを使わず、編集モデルとCLAPだけをビルドする場合�
 
 レンダラーのビルドにはPython 3.9以降とSlang 2026.24.2が必要です。WindowsとLinuxのx64環境では、初回のCMake構成時にSlang SDKを取得し、SHA-256を照合します。手元のSDKを使う場合は `-DREAMIER_SLANG_ROOT=展開先` を指定します。利用時にSlang SDKをインストールする必要はありません。
 
-GPU合成は既定でビルドします。CPUだけの構成にする場合は`-DREAMIER_BUILD_GPU=OFF`を指定します。GPU対応ビルドにはVulkan開発用ヘッダーとローダーが必要です。WindowsではVulkan SDKを先にインストールしてください。
+GPU合成は既定でビルドします。CPUだけの構成にする場合は`-DREAMIER_BUILD_GPU=OFF`を指定します。GPU対応ビルドにはVulkan開発用ヘッダーとローダーが必要です。Windowsでは `./tools/build_loader.ps1 -Root C:\\build\\vk` を実行し、`VULKAN_SDK` に生成した `sdk`、`REAMIER_VK_PRIVATE` に `private` の絶対パスを指定します。
 
 ## 開発資料
 

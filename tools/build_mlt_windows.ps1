@@ -140,6 +140,32 @@ $Stat = @'
 '@
 $Code = (Get-Content -Raw $PlaceboFactory).Replace('#include <sys/stat.h>', $Stat)
 Set-Content $PlaceboFactory $Code -Encoding utf8
+# libplacebo accepts an explicit GPA. Resolve the same private loader as
+# ReaMier relative to runtime/lib/mlt/mltplacebo.dll, never through PATH.
+$Context=Join-Path $Patched 'src/modules/placebo/gpu_context.c'
+$Code=Get-Content -Raw $Context
+$OldLoader='s_vulkan_dll = LoadLibraryA("vulkan-1.dll");'
+if (!$Code.Contains($OldLoader)) {throw 'MLT loader patch needs review'}
+$PrivateLoader=@'
+    if (!s_vulkan_dll) {
+        HMODULE owner = NULL;
+        wchar_t path[32768];
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&s_vulkan_dll, &owner))
+            return 0;
+        DWORD n = GetModuleFileNameW(owner, path, 32768);
+        if (!n || n >= 32768) return 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            wchar_t *slash = wcsrchr(path, L'\\');
+            if (!slash) return 0;
+            *slash = 0;
+        }
+        if (wcscat_s(path, 32768, L"\\vulkan\\reamier_vk_loader.dll")) return 0;
+        s_vulkan_dll = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+'@
+$Code=$Code.Replace($OldLoader,$PrivateLoader).Replace('vulkan-1.dll','reamier_vk_loader.dll')
+Set-Content $Context $Code -Encoding utf8
 $Options = @(
     '-S', $Patched, '-B', $MltBuild, '-G', 'Ninja',
     "-DCMAKE_TOOLCHAIN_FILE=$VcpkgSource/scripts/buildsystems/vcpkg.cmake",

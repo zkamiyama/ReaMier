@@ -940,6 +940,19 @@ theorem neighborhood_support (x y : Nat) :
 theorem global_source_covered (id x y h : Nat) (g : fullSource id = true) (bound : h ≤ 4096) :
     min h (spatialHalo id x y) = h := by
   simp [spatialHalo, g, Nat.min_eq_left bound]
+-- Bit 22 is outside both the fused operation and strip dispatch encodings.
+def catalogKey (op id : Nat) : Nat :=
+  if op = spatialDispatch ∧ 12 ≤ id ∧ id ≤ 102 then 4194304 + id else 0
+theorem catalog_roundtrip (id : Nat) (lo : 12 ≤ id) (hi : id ≤ 102) :
+    catalogKey spatialDispatch id - 4194304 = id := by
+  simp [catalogKey, lo, hi] <;> omega
+theorem catalog_generic (op id : Nat) (other : op ≠ spatialDispatch) :
+    catalogKey op id = 0 := by simp [catalogKey, other]
+theorem catalog_outside_chain (op id : Nat) (live : catalogKey op id ≠ 0) :
+    4194304 < catalogKey op id := by
+  by_cases h : op = spatialDispatch ∧ 12 ≤ id ∧ id ≤ 102
+  · rw [catalogKey, if_pos h]; omega
+  · simp [catalogKey, h] at live
 def parameterBank (slot : Nat) : Nat :=
   if slot < 8 then slot / 4 else 2 + (slot - 8) / 2
 theorem bounded_parameter_banks (slot : Nat) (h : slot < 14) :
@@ -1016,6 +1029,13 @@ theorem kernel_solid {α β : Type} (f : α → β) (color : α) (width : Nat) :
   | zero => rfl
   | succ n ih => simp [List.replicate_succ, ih]
 
+def needsWarmup (first : Bool) (completed cold : Nat) : Bool :=
+  first || decide (completed < cold)
+theorem warmup_complete (completed cold : Nat) (done : cold ≤ completed) :
+    needsWarmup false completed cold = false := by
+  simp [needsWarmup, Nat.not_lt.mpr done]
+theorem warmup_pending (first : Bool) (completed cold : Nat) (pending : completed < cold) :
+    needsWarmup first completed cold = true := by simp [needsWarmup,pending]
 def computeWaitMs (software first : Bool) : Nat :=
   if software && first then 10000 else 2000
 theorem wait_hardware (first : Bool) : computeWaitMs false first = 2000 := rfl
@@ -1066,4 +1086,15 @@ def chosenBackend (hw sw : Bool) : Nat :=
 theorem hardware_first (sw : Bool) : chosenBackend true sw = 0 := rfl
 theorem software_second : chosenBackend false true = 1 := rfl
 theorem cpu_last : chosenBackend false false = 2 := rfl
+-- The bundled module must be present and its complete dispatch table
+-- validated before publishing any entry point. No system lookup.
+def privateReady (found complete : Bool) := found && complete
+def loaderRoute (found complete hw sw : Bool) :=
+  if privateReady found complete then chosenBackend hw sw else 2
+theorem loader_absent (complete hw sw : Bool) :
+    loaderRoute false complete hw sw = 2 := rfl
+theorem loader_partial (found hw sw : Bool) :
+    loaderRoute found false hw sw = 2 := by cases found <;> rfl
+theorem loader_preserves_order (hw sw : Bool) :
+    loaderRoute true true hw sw = chosenBackend hw sw := rfl
 end ReaMier

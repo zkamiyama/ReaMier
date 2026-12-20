@@ -35,13 +35,13 @@ try {
     $env:LIB="$Colors/lib;$env:VULKAN_SDK/Lib;$env:LIB"
     $env:PATH="$env:VULKAN_SDK/Bin;$env:PATH"
     $Vulkan="$Src/src/vulkan/meson.build"
-    $Code=(Get-Content -Raw $Vulkan).Replace("dependency('vulkan', required: false)","declare_dependency(link_args: ['vulkan-1.lib'])")
+    $Code=(Get-Content -Raw $Vulkan).Replace("dependency('vulkan', required: false)","declare_dependency()")
     Set-Content $Vulkan $Code -Encoding utf8
     $Registry=(Get-ChildItem $env:VULKAN_SDK -Recurse -Filter vk.xml | Select-Object -First 1).FullName
     if(!$Registry){throw 'Missing Vulkan SDK vk.xml'}
     $Setup=@('-m','mesonbuild.mesonmain','setup',$Bin,$Src,"--prefix=$Prefix",'--libdir=lib','--buildtype=release',
         '-Db_vscrt=md','-Ddefault_library=shared','-Dprefer_static=false','-Dauto_features=disabled',
-        '-Dvulkan=enabled','-Dvk-proc-addr=enabled',"-Dvulkan-registry=$Registry",'-Dglslang=enabled','-Ddemos=false')
+        '-Dvulkan=enabled','-Dvk-proc-addr=disabled',"-Dvulkan-registry=$Registry",'-Dglslang=enabled','-Ddemos=false')
     if(Test-Path "$Bin/meson-private/coredata.dat") {$Setup+='--wipe'}
     Invoke-Checked $PythonExe $Setup
     Invoke-Checked $PythonExe @('-m','mesonbuild.mesonmain','install','-C',$Bin)

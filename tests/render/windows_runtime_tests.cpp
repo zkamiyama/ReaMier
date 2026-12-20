@@ -37,6 +37,8 @@ void decode_from_private_runtime(const fs::path& root, const fs::path& fixture,
     const auto data_before = environment("MLT_DATA");
     {
         reamier::host::WindowsRuntime runtime(root.u8string(), host_directories);
+        require(environment("MLT_REPOSITORY")==repository_before && environment("MLT_DATA")==data_before,
+                "Private runtime changed host MLT environment while active");
         require(GetModuleHandleW(L"mltplacebo.dll")!=nullptr,"Private placebo module was not preloaded");
         const auto diagnostic = runtime.diagnostics();
         require(diagnostic.ffmpeg_source == expected_source, "Unexpected selected FFmpeg source");

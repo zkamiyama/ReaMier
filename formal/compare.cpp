@@ -289,6 +289,12 @@ int main() {
         } else if (op=="kernel") {
             std::cin>>a>>b>>c>>v;
             ok=detail::kernel_append(a,b)==c && detail::kernel_code(3,a,b)==unsigned(v);
+        } else if (op=="catalogKey") {
+            std::cin>>a>>b>>v;
+            ok=detail::catalog_key(a,b)==v;
+        } else if (op=="warmup") {
+            std::cin>>a>>b>>c>>v;
+            ok=detail::needs_warmup(a,b,c)==bool(v);
         } else if (op=="parameterBank") {
             std::cin>>a>>v;
             ok=detail::parameter_bank(a)==v;
@@ -346,6 +352,9 @@ int main() {
         } else if (op=="dispatch") {
             std::cin>>a>>b>>c>>d>>v;
             ok=safe_dispatch(a,b,c,d)==v;
+        } else if (op=="privateLoader") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=(detail::private_ready(a,b)?(c?0:(detail::retry_software(true,false)&&d?1:2)):2)==v;
         } else if (op=="retrySoftware") {
             std::cin>>a>>b>>v;
             ok=detail::retry_software(a,b)==v;
@@ -364,5 +373,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=13668;
+    return errors || cases!=14118;
 }

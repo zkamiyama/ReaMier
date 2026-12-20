@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "point_effects.hpp"
 #include "kernel_plan.hpp"
 #include "slang_cpu.hpp"
 #include <iostream>
@@ -30,7 +31,48 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
     return output;
 }
 
-int main() {
+static int parity() {
+    RendererOptions options;
+    options.backend=RenderBackend::gpu;
+    options.software_only=true;
+    options.allow_software_vulkan=true;
+    options.tile_rows=4;
+    Renderer pointRenderer(options);
+    auto require=[](bool ok,const std::string& message) {
+        if(!ok) throw std::runtime_error(message);
+    };
+    // Use a patterned non-uniform input so identity or missing passes
+    // cannot hide behind a solid. Reject fallback even on the last pass.
+    Renderer catalogReference;
+    for(const auto& spec:point_effects) {
+        if(int(spec.id)<20 || int(spec.id)>102) continue;
+        auto s=point_fixture::source();
+        auto background=point_fixture::effect("reamier.four_color_gradient");
+        background.id="pattern";
+        auto fx=point_fixture::effect(spec.service);
+        if(spec.id==PointId::surface_lighting || spec.id==PointId::texturize ||
+           spec.id==PointId::displacement_map) fx.parameters["map_track"]=1;
+        s.tracks.front().effects={background,fx};
+        const auto expected=point_fixture::capture(catalogReference,s);
+        const auto before=pointRenderer.diagnostics().gpu_frames;
+        const auto actual=point_fixture::capture(pointRenderer,s);
+        require(pointRenderer.diagnostics().gpu_frames==before+1,
+                fx.service+" used fallback: "+pointRenderer.diagnostics().fallback_reason);
+        for(std::size_t i=0;i<expected.size();++i) {
+            require(std::isfinite(expected[i]) && std::isfinite(actual[i]) &&
+                    std::abs(actual[i]-expected[i])<.002f,
+                    fx.service+" CPU/Vulkan mismatch at channel "+std::to_string(i)+
+                    " CPU "+std::to_string(expected[i])+" Vulkan "+std::to_string(actual[i]));
+        }
+    }
+    auto frames=pointRenderer.diagnostics().gpu_frames;
+    std::cout<<frames<<" catalog frames on "<<pointRenderer.diagnostics().vk_renderer<<"\n";
+    return frames!=83;
+}
+
+int main(int argc,char** argv) {
+    if(argc==2 && std::string_view(argv[1])=="--software-vulkan") return parity();
+    if(argc!=1) return 2;
     Pixels image;
     for(int i=0;i<width*height;++i) {
         float a=i%9==0 ? 0.f : .5f;

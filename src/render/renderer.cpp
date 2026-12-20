@@ -5,6 +5,7 @@
 #include "kernel_plan.hpp"
 #include "slang_cpu.hpp"
 #include "backend_retry.hpp"
+#include "private_mlt.hpp"
 #include "cpu_rows.hpp"
 #include "demand.hpp"
 #include "checkpoints.hpp"
@@ -591,6 +592,7 @@ public:
     explicit Impl(std::string repository, RendererOptions selected) : options(selected) {
         diagnostic.requested_backend = options.backend;
         std::lock_guard<std::mutex> guard(mlt_mutex);
+        if (repository.empty()) repository=detail::private_repository;
         if (repository.empty()) {
             if (const char* configured = std::getenv("MLT_REPOSITORY")) repository = configured;
         }
@@ -599,6 +601,10 @@ public:
         if (!runtime_users) {
             if (!mlt_factory_init(repository.empty() ? nullptr : repository.c_str()))
                 throw RenderError(RenderErrorCode::decode_failed, "MLT factory initialization failed");
+            if(!detail::private_data.empty()) {
+                mlt_environment_set("MLT_DATA",detail::private_data.c_str());
+                mlt_environment_set("MLT_PRESETS_PATH",(detail::private_data+"/presets").c_str());
+            }
             runtime_repository = repository;
         }
         ++runtime_users;

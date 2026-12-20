@@ -222,8 +222,7 @@ float4 stylize(int2 xy,float4 center,int id,float4 a) {
     return center;
 }
 
-float4 spatialEffect(int2 xy) {
-    int id = p.depth_code;
+float4 spatialEffect(int2 xy,int id) {
     float4 a = p.color;
     float4 center = spatialLoad(xy,true);
     if (id == RM_POINT_BOX_BLUR || id == RM_POINT_GAUSSIAN_BLUR)

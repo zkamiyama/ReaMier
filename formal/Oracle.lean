@@ -221,6 +221,13 @@ def main : IO Unit := do
   for s in [:7] do
     for op in [:16] do
       IO.println s!"kernel {s} {op} {bit (kernelAppend s op)} {kernelCode 3 s op}"
+  for op in [0,15,2097151,spatialDispatch] do
+    for id in [:104] do
+      IO.println s!"catalogKey {op} {id} {catalogKey op id}"
+  for first in [true,false] do
+    for finished in [:3] do
+      for cold in [:3] do
+        IO.println s!"warmup {bit first} {finished} {cold} {bit (needsWarmup first finished cold)}"
   for slot in [:14] do
     IO.println s!"parameterBank {slot} {parameterBank slot}"
   for id in [:104] do
@@ -250,3 +257,6 @@ def main : IO Unit := do
     for b in [false,true] do
       IO.println s!"retrySoftware {bit a} {bit b} {bit (retrySoftware a b)}"
       IO.println s!"chosenBackend {bit a} {bit b} {chosenBackend a b}"
+      for h in [false,true] do
+        for s in [false,true] do
+          IO.println s!"privateLoader {bit a} {bit b} {bit h} {bit s} {loaderRoute a b h s}"

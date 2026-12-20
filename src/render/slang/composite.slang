@@ -90,10 +90,12 @@ float4 finishPixel(float4 v, int i, int code, int depth) {
     return v;
 }
 void evaluatePixel(int2 xy, int i, int code) {
+#ifdef RM_CPU
     if (code == RM_SPATIAL_DISPATCH) {
-        writePixel(i,spatialEffect(xy + int2(0,p.bounds.x)));
+        writePixel(i,spatialEffect(xy + int2(0,p.bounds.x),p.depth_code));
         return;
     }
+#endif
     int op = code & 15;
     float4 v = finishPixel(sourcePixel(xy,i,op),i,code,p.formats.w);
     writePixel(i,v);
@@ -137,6 +139,12 @@ void reamierComposite(uint3 id : SV_DispatchThreadID) {
 void reamierComposite(uint3 id : SV_DispatchThreadID) {
     int2 xy = int2(id.xy);
     if (any(xy >= int2(p.canvas))) return;
-    evaluatePixel(xy,xy.y*int(p.canvas.x)+xy.x,specialized != 0 ? specialized : p.operation);
+    int i=xy.y*int(p.canvas.x)+xy.x;
+    if (specialized >= (1<<22)) {
+        int2 globalXY=xy+int2(0,p.bounds.x);
+        writePixel(i,spatialEffect(globalXY,specialized-(1<<22)));
+    } else {
+        evaluatePixel(xy,i,specialized != 0 ? specialized : p.operation);
+    }
 }
 #endif

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Unlicense
 
 #include "windows_runtime.hpp"
+#include "../render/private_mlt.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -168,17 +169,6 @@ fs::path compatible_module_root(const fs::path& root) {
                              "no usable Windows short-path alias exists for " + root.u8string());
 }
 
-std::optional<std::string> environment_value(const char* name) {
-    if (const char* value = std::getenv(name)) return std::string(value);
-    return std::nullopt;
-}
-
-void restore_environment(const char* name, const std::optional<std::string>& previous,
-                         const std::string& installed) noexcept {
-    const char* current = std::getenv(name);
-    // Preserve a later change made by another component.
-    if (current && installed == current) _putenv_s(name, previous ? previous->c_str() : "");
-}
 } // namespace
 
 class WindowsRuntime::Impl {
@@ -188,7 +178,6 @@ public:
         if (loader_active) throw std::runtime_error("A ReaMier Windows runtime is already active");
         try {
             libraries_.reserve(ffmpeg_specs.size() + 5);
-            directories_.reserve(3);
             const auto physical_root = fs::canonical(fs::u8path(prefix));
             const auto root = compatible_module_root(physical_root);
             const auto bin = root / L"bin";
@@ -198,31 +187,18 @@ public:
                 if (!fs::is_regular_file(path)) throw std::runtime_error("Bundled MLT runtime file is missing: " + path.u8string());
 
             check_non_ffmpeg_conflicts(bin, modules);
-            for (const auto& directory : {bin, modules}) {
-                const auto cookie = AddDllDirectory(directory.c_str());
-                if (!cookie) throw std::runtime_error("Cannot add the private runtime directory: " + windows_error(GetLastError()));
-                directories_.push_back(cookie);
-            }
             select_ffmpeg(bin, host_directories);
             // A shared FFmpeg may itself load dependencies. It must not replace
             // MLT's runtime or bind a different build of another bundled DLL.
             check_non_ffmpeg_conflicts(bin, modules);
-            for (const auto& dll : {bin / L"mlt-7.dll", modules / L"mltcore.dll", modules / L"mltavformat.dll", modules / L"mltopenfx.dll", modules / L"mltplacebo.dll"}) {
+            for (const auto& dll : {bin / L"mlt-7.dll", bin / L"libplacebo-351.dll", modules / L"mltcore.dll", modules / L"mltavformat.dll", modules / L"mltopenfx.dll", modules / L"mltplacebo.dll"}) {
                 const auto module = LoadLibraryExW(dll.c_str(), nullptr,
-                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
                 if (!module) throw std::runtime_error("Cannot load " + dll.u8string() + ": " + windows_error(GetLastError()));
                 libraries_.push_back(module);
             }
-            // Explicitly preload the modules with the above flags: upstream
-            // dlfcn uses LOAD_WITH_ALTERED_SEARCH_PATH for its later dlopen, which
-            // does not by itself adopt this AddDllDirectory search policy.
-            repository_ = modules.u8string();
-            data_ = (root / L"share" / L"mlt").u8string();
-            previous_repository_ = environment_value("MLT_REPOSITORY");
-            previous_data_ = environment_value("MLT_DATA");
-            if (_putenv_s("MLT_REPOSITORY", repository_.c_str())) throw std::runtime_error("Cannot configure MLT_REPOSITORY");
-            environment_installed_ = true;
-            if (_putenv_s("MLT_DATA", data_.c_str())) throw std::runtime_error("Cannot configure MLT_DATA");
+            detail::private_repository = modules.u8string();
+            detail::private_data = (root / L"share" / L"mlt").u8string();
             loader_active = true;
             active_ = true;
         } catch (...) {
@@ -278,9 +254,6 @@ private:
         pending.reserve(ffmpeg_specs.size());
         records.reserve(ffmpeg_specs.size());
         libraries_.reserve(libraries_.size() + ffmpeg_specs.size());
-        directories_.reserve(directories_.size() + 1);
-        auto cookie = AddDllDirectory(directory.c_str());
-        if (!cookie) throw std::runtime_error("Cannot register the selected FFmpeg directory");
         try {
             for (const auto& spec : ffmpeg_specs) {
                 const auto path = directory / spec.filename();
@@ -291,7 +264,7 @@ private:
                     validate_ffmpeg_version(existing, spec);
                 }
                 const auto module = LoadLibraryExW(path.c_str(), nullptr,
-                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
                 if (!module) throw std::runtime_error("Cannot load the selected FFmpeg library "
                                                        + path.u8string() + ": " + windows_error(GetLastError()));
                 pending.push_back(module); // Own a reference even when the host loaded it first.
@@ -313,15 +286,12 @@ private:
             next.ffmpeg_directory = directory.u8string();
             next.ffmpeg_libraries = std::move(records);
             // All potentially allocating preparation is complete. Transfer
-            // each owned handle/cookie once, before publishing diagnostics.
+            // each owned handle once, before publishing diagnostics.
             libraries_.insert(libraries_.end(), pending.begin(), pending.end());
             pending.clear();
-            directories_.push_back(cookie);
-            cookie = nullptr;
             diagnostics = std::move(next);
         } catch (...) {
             for (auto it = pending.rbegin(); it != pending.rend(); ++it) FreeLibrary(*it);
-            if (cookie) RemoveDllDirectory(cookie);
             throw;
         }
     }
@@ -365,20 +335,12 @@ private:
     }
 
     void cleanup() noexcept {
-        if (environment_installed_) {
-            restore_environment("MLT_REPOSITORY", previous_repository_, repository_);
-            restore_environment("MLT_DATA", previous_data_, data_);
-        }
+        detail::private_repository.clear();
+        detail::private_data.clear();
         for (auto module = libraries_.rbegin(); module != libraries_.rend(); ++module) FreeLibrary(*module);
         libraries_.clear();
-        for (auto directory = directories_.rbegin(); directory != directories_.rend(); ++directory) RemoveDllDirectory(*directory);
-        directories_.clear();
     }
     std::vector<HMODULE> libraries_;
-    std::vector<DLL_DIRECTORY_COOKIE> directories_;
-    std::optional<std::string> previous_repository_, previous_data_;
-    std::string repository_, data_;
-    bool environment_installed_ = false;
     bool active_ = false;
 };
 

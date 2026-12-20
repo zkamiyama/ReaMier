@@ -53,5 +53,11 @@ hashes before loading. All third-party notices remain applicable to those librar
 $Instructions | Set-Content -LiteralPath (Join-Path $Sources 'README.txt') -Encoding utf8
 & $Python $SourceTool verify --bundle $Sources --runtime-manifest (Join-Path $Destination 'dependency-manifest.json')
 if ($LASTEXITCODE -ne 0) { throw 'Packaged corresponding-source verification failed.' }
+if (!$env:REAMIER_VK_PRIVATE -or !(Test-Path "$env:REAMIER_VK_PRIVATE/reamier_vk_loader.dll")) {
+    throw 'Run tools/build_loader.ps1 and set REAMIER_VK_PRIVATE to its private directory'
+}
+$Vulkan=Join-Path $Destination 'vulkan'
+New-Item -Type Directory -Force $Vulkan | Out-Null
+Copy-Item "$env:REAMIER_VK_PRIVATE/*" $Vulkan -Recurse -Force
 & "$PSScriptRoot/stage_lavapipe.ps1" -Root (Join-Path $Package 'UserPlugins')
 Write-Host "Development package staged at $Package"

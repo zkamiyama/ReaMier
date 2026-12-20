@@ -2,8 +2,18 @@
 #pragma once
 #include "reamier/point_registry.hpp"
 #include <algorithm>
+#include <cstdint>
 
 namespace reamier::detail {
+// Compile spatial kernels lazily, once per ID, never per slider value.
+inline constexpr int catalog_first=int(PointId::box_blur);
+inline constexpr int catalog_last=int(PointId::readout);
+constexpr int catalog_key(int op,int id) {
+    return op==spatial_dispatch && id>=catalog_first && id<=catalog_last ? (1<<22)+id : 0;
+}
+constexpr bool needs_warmup(bool first,std::uint64_t completed,std::uint64_t cold) {
+    return first || completed<cold;
+}
 constexpr int parameter_bank(int slot) { return slot<8 ? slot/4 : 2+(slot-8)/2; }
 enum class SpatialAxis { whole=0, horizontal=1, vertical=2 };
 constexpr int blur_pass_count(PointId id) {
