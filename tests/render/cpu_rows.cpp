@@ -6,6 +6,7 @@
 #include <stdexcept>
 using namespace reamier::detail;
 int main() {
+    auto runtime=row_runtime();
     auto check=[]{
         for(unsigned h:{1u,17u,1081u,2160u}) {
             std::array<std::atomic<unsigned>,2160> hits;

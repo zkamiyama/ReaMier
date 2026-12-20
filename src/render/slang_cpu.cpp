@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "cpu_rows.hpp"
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -37,7 +38,10 @@ void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b
     std::memcpy(&params,&k,sizeof(k));
     GlobalParams_0 globals{&params,input(&a),input(b),input(mask),{out.data(),out.size()},
                             input(src),{dst?dst->data():nullptr,dst?dst->size():0},input(baked)};
-    ComputeVaryingInput groups{{0,0,0},{1,h,1}};
-    reamierComposite(&groups,nullptr,&globals);
+    parallel_rows(w,h,[&](unsigned begin,unsigned end) {
+        ComputeVaryingInput groups{{0,begin,0},{1,end,1}};
+        auto local=globals;
+        reamierComposite(&groups,nullptr,&local);
+    });
 }
 }

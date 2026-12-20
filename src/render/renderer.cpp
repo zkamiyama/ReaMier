@@ -4,6 +4,7 @@
 #include "reamier/renderer.hpp"
 #include "kernel_plan.hpp"
 #include "slang_cpu.hpp"
+#include "cpu_rows.hpp"
 #include "demand.hpp"
 #include "checkpoints.hpp"
 #include "mlt_scene.hpp"
@@ -283,6 +284,7 @@ std::vector<Effect> inherited(const Scene& scene, const Clip& clip, Time time) {
 }
 
 class Renderer::Impl {
+    std::shared_ptr<detail::RowRuntime> rows_=detail::row_runtime();
 public:
     struct Native {
         std::string id, service;
