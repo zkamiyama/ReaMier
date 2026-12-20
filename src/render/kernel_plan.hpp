@@ -3,6 +3,7 @@
 #include "fusion.hpp"
 #include "kernel_layout.hpp"
 #include "render_parameters.hpp"
+#include "reamier/point_registry.hpp"
 #include <algorithm>
 #include <utility>
 
@@ -77,6 +78,30 @@ inline bool set_transform(Constants& k,const Effect& fx) {
     return true;
 }
 
+// The first four values use color; the next four reuse inverse_transform.
+// Neither block is used for its original purpose during the standalone pass.
+inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
+    Constants k{};
+    k.operation=point_operation(int(spec.id),spec.count);
+    k.depth_code=int(spec.id);
+    if(!k.operation) throw RenderError(RenderErrorCode::unsupported_effect,"Invalid point effect manifest");
+    std::set<std::string> names;
+    bool neutral=spec.neutral;
+    for(int i=0;i<spec.count;++i) {
+        const auto& def=spec.parameters[i];
+        auto value=parameter(fx,def.key,def.initial,def.low,def.high);
+        if(def.discrete) value=std::floor(value+0.5);
+        neutral=neutral && value==def.initial;
+        (i<4 ? k.color[i] : k.inverse_transform[i-4])=float(value);
+        names.emplace(def.key);
+    }
+    check_parameters(fx,names);
+    if(spec.id==PointId::levels && !(k.color[1]>k.color[0]))
+        throw RenderError(RenderErrorCode::unsupported_effect,"Levels Input White must exceed Input Black");
+    if(neutral) k.operation=0;
+    return k;
+}
+
 // Scope is one evaluated graph prefix at one time, ROI and working format.
 // Sampling starts a new pass. External consumers must see a complete prefix.
 // The optional final Over reads a separate, immutable background.
@@ -107,6 +132,11 @@ void plan_effects(const std::vector<Effect>& effects,double opacity,bool composi
         } else if(fx.service=="reamier.transform" || fx.service=="reamier.parent") {
             Constants next{};
             if(set_transform(next,fx)) { flush(); plan=next; }
+        } else if(const auto* spec=point_effect(fx.service)) {
+            if(auto next=standalone_point(fx,*spec); next.operation) {
+                flush();
+                emit(next);
+            }
         } else {
             flush();
             external(fx);

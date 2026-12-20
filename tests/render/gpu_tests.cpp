@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Earlier portions remain available under LICENSE.Unlicense.
 #include "reamier/renderer.hpp"
+#include "point_effects.hpp"
 #include "gpu_compositor.hpp"
 #include "vulkan_timeline.hpp"
 #include <algorithm>
@@ -705,6 +706,15 @@ colorspaces:
             }
             compare(cpu,*gpu,chain,0,"descriptor bank rotation");
             require(gpu->diagnostics().gpu_submissions>=3,"command banks did not rotate");
+        }
+        if(initial.gpu_frames){
+            // Do not perturb the existing parity counters or warm its cache.
+            // This independent oracle checks all new effects on odd strips.
+            auto pointOptions=options;
+            pointOptions.tile_rows=4;
+            pointOptions.software_only=device=="software";
+            Renderer pointRenderer(pointOptions);
+            checks+=point_fixture::check(pointRenderer,true);
         }
         const auto completed = gpu->diagnostics();
         if (device != "optional")

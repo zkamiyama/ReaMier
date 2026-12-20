@@ -4,6 +4,8 @@ ReaMierはREAPERのArrangeとEnvelopeを使って映像を編集する拡張で�
 
 独自のタイムラインやグラフエディターは持たず、アイテムの移動・トリム・分割、FXの並べ替え、Envelopeの編集にはREAPERの操作を使います。ReaMier全体を[GNU GPL バージョン3以降](LICENSE)（GPL-3.0-or-later）で提供します。従来の[Unlicense](LICENSE.Unlicense)で公開された部分には引き続きその許諾も適用されます。依存ライブラリにはそれぞれのライセンスが適用されます。
 
+The [Slang effect catalog](docs/slang-effects.md) lists the available color and channel effects, their controls and the separately tracked expansion backlog.
+
 ## できること
 
 | 操作 | ReaMierの扱い |

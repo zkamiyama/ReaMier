@@ -1,0 +1,49 @@
+[
+  {"id":1,"key":"exposure","name":"Exposure","neutral":true,"parameters":[
+    ["ev","Exposure (EV)",0,-10,10,0.01],
+    ["offset","Offset",0,-2,2,0.001],
+    ["gamma","Gamma",1,0.25,4,0.001]
+  ]},
+  {"id":2,"key":"contrast","name":"Contrast","neutral":true,"parameters":[
+    ["amount","Amount",1,0,4,0.001],
+    ["pivot","Pivot",0.18,0,1,0.001]
+  ]},
+  {"id":3,"key":"levels","name":"Levels","neutral":true,"parameters":[
+    ["input_black","Input Black",0,-1,2,0.001],
+    ["input_white","Input White",1,-1,2,0.001],
+    ["output_black","Output Black",0,-2,2,0.001],
+    ["output_white","Output White",1,-2,4,0.001],
+    ["gamma","Gamma",1,0.25,4,0.001]
+  ]},
+  {"id":4,"key":"saturation","name":"Saturation","neutral":true,"parameters":[
+    ["amount","Amount",1,0,4,0.001]
+  ]},
+  {"id":5,"key":"hue_rotate","name":"Hue Rotate","neutral":true,"parameters":[
+    ["angle","Angle (deg)",0,-180,180,0.1]
+  ]},
+  {"id":6,"key":"rgb_gain","name":"RGB Gain","neutral":true,"parameters":[
+    ["red","Red Gain",1,0,8,0.001],
+    ["green","Green Gain",1,0,8,0.001],
+    ["blue","Blue Gain",1,0,8,0.001]
+  ]},
+  {"id":7,"key":"tint","name":"Tint","neutral":false,"parameters":[
+    ["black_r","Black Red",0,0,1,0.001], ["black_g","Black Green",0,0,1,0.001], ["black_b","Black Blue",0,0,1,0.001],
+    ["white_r","White Red",1,0,1,0.001], ["white_g","White Green",1,0,1,0.001], ["white_b","White Blue",1,0,1,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":8,"key":"invert","name":"Invert","neutral":false,"parameters":[
+    ["channel","Channel",0,0,3,1,["RGB","Red","Green","Blue"]],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":9,"key":"channel_swizzle","name":"Channel Swizzle","neutral":true,"parameters":[
+    ["red_source","Red Source",0,0,6,1,["Red","Green","Blue","Alpha","Luminance","Black","White"]],
+    ["green_source","Green Source",1,0,6,1,["Red","Green","Blue","Alpha","Luminance","Black","White"]],
+    ["blue_source","Blue Source",2,0,6,1,["Red","Green","Blue","Alpha","Luminance","Black","White"]]
+  ]},
+  {"id":10,"key":"threshold","name":"Threshold","neutral":false,"parameters":[
+    ["level","Level",0.5,0,1,0.001], ["softness","Softness",0,0,1,0.001]
+  ]},
+  {"id":11,"key":"posterize","name":"Posterize","neutral":false,"parameters":[
+    ["levels","Levels",8,2,255,1]
+  ]}
+]

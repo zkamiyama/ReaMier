@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export LEAN_PATH="$tmp"
+python3 ../tools/generate_point_effects.py --check
 "${CXX:-c++}" -std=c++17 -I../include ../tests/working.cpp ../src/core/model.cpp -o "$tmp/working"
 "$tmp/working"
 lean -DwarningAsError=true -o "$tmp/Model.olean" Model.lean

@@ -543,6 +543,7 @@ public:
                        double alpha=1,Surface* background=nullptr) {
         detail::plan_effects(effects,alpha,background!=nullptr,[&](detail::Constants k) {
             k.managed=!scene.working.empty();
+            if(k.operation==point_dispatch) k.in_space=k.managed?profile.space:1;
             k.formats[3]=k.managed && profile.depth ? profile.depth : 4;
             k.canvas[0]=float(surface.width); k.canvas[1]=float(surface.height);
             k.bounds[1]=surface.height;
@@ -887,7 +888,7 @@ public:
         if(!fx.enabled) return true;
         if(fx.service=="reamier.parent" || fx.service=="reamier.transform" ||
            fx.service=="reamier.time_remap") return true;
-        return fx.service=="reamier.brightness" || fx.service=="reamier.opacity";
+        return fx.service=="reamier.brightness" || fx.service=="reamier.opacity" || point_effect(fx.service);
     }
     bool prefetch(const Scene& scene,const Clip& clip,Time at,std::size_t count,int depth,
                   bool temporal=false) {

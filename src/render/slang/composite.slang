@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pixel.slang"
+#include "point_effects.slang"
 struct Constants {
     float4 color; // solid color or four point parameters
     float4 inverse_transform;
@@ -62,6 +63,7 @@ float4 sourcePixel(int2 xy, int i, int op) {
     if (op == 14) a = p.color;
     else a = readA(i);
     if (op == 8 || op == 14) return convertPixel(a,p.in_space,p.out_space,p.depth_code);
+    if (op == RM_POINT_DISPATCH) return standalonePoint(a,p.depth_code,p.in_space,p.color,p.inverse_transform);
     if (op == 1 || op == 2) return pointEffect(op,a,p.amount,p.managed != 0);
     if (op == 4) return blend(a,readB(i),p.amount);
     if (op == 7) return blend(a,readB(i),p.amount*readMask(i).a);

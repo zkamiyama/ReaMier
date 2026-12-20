@@ -5,6 +5,7 @@
 #include "project_audit.hpp"
 #include "host_api.hpp"
 #include "reamier/bridge_api.h"
+#include "reamier/point_registry.hpp"
 
 #include <cerrno>
 #include <climits>
@@ -27,7 +28,7 @@ std::string track_name(MediaTrack* track) {
 }
 
 bool parameter_fx(const std::string& id) {
-    return id == REAMIER_PLUGIN_OPACITY || id == REAMIER_PLUGIN_TRANSFORM ||
+    return point_plugin(id) || id == REAMIER_PLUGIN_OPACITY || id == REAMIER_PLUGIN_TRANSFORM ||
            id == REAMIER_PLUGIN_BRIGHTNESS || id == REAMIER_PLUGIN_TIME_REMAP;
 }
 
