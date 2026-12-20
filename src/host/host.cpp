@@ -1820,7 +1820,7 @@ Action actions[] = {
     {"REAMIER_CANCEL_RENDER_PREPARATION", "ReaMier: Cancel opening Render after preparation", Command::cancel_render},
     {"REAMIER_VIDEO_SIZE", "ReaMier: Set project video dimensions", Command::video_size},
     {"REAMIER_PERFORMANCE", "ReaMier: Preview and memory settings", Command::performance},
-    {"REAMIER_RENDER_BACKEND", "ReaMier: Set rendering backend (auto, cpu, gpu)", Command::render_backend},
+    {"REAMIER_RENDER_BACKEND", "ReaMier: Set rendering backend (auto, cpu [Experimental], gpu)", Command::render_backend},
 };
 bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     Action* action = nullptr;
@@ -2173,7 +2173,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         } else if (action->command == Command::render_backend) {
             char value[32]{};
             std::strncpy(value, backend_name(worker->configuration().backend), sizeof(value) - 1);
-            if (GetUserInputs("ReaMier rendering backend", 1, "Backend (auto / cpu / gpu)", value, sizeof(value)))
+            if (GetUserInputs("ReaMier rendering backend", 1, "Backend (auto / cpu [Experimental] / gpu)", value, sizeof(value)))
                 if (!set_renderer_backend(value)) throw std::runtime_error("Choose auto, cpu or gpu");
         } else if (action->command == Command::prepare_render) {
             begin_render_preparation(project, 40015, 0);

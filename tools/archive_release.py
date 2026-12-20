@@ -30,7 +30,10 @@ def main() -> None:
         required += ['UserPlugins/ReaMier/point_effects.lua']
         required += [f"Effects/ReaMier/{effect['key']}_v1.jsfx" for effect in points]
         if platform == 'windows':
-            required += ['UserPlugins/ReaMier/runtime/dependency-manifest.json',
+            required += ['UserPlugins/ReaMier/runtime/lavapipe/reamier_lvp.dll',
+                         'UserPlugins/ReaMier/runtime/lavapipe/license.rst',
+                         'UserPlugins/ReaMier/runtime/lavapipe/LLVM-LICENSE.txt',
+                         'UserPlugins/ReaMier/runtime/dependency-manifest.json',
                          'UserPlugins/ReaMier/runtime/lib/mlt/mltplacebo.dll',
                          'UserPlugins/ReaMier/runtime/licenses/libplacebo-source.tar.gz',
                          'DependencySources/mlt-source.tar.gz', 'DependencySources/vcpkg-source.tar.gz',

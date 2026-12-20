@@ -52,8 +52,8 @@ enum class RenderBackend { automatic, cpu, gpu };
 
 struct RendererOptions {
     RenderBackend backend = RenderBackend::cpu;
-    // Explicit test/development opt-in; automatic mode always rejects a
-    // software Vulkan implementation. Software Vulkan is never reported as GPU hardware.
+    // Explicit GPU mode may opt into CPU devices. Auto retries on a
+    // dedicated software instance before using the experimental CPU path.
     bool allow_software_vulkan = false;
     bool software_only = false;
     int tile_rows = 0; // Zero selects a bounded automatic strip height.

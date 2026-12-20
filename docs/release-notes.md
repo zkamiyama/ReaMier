@@ -1,5 +1,5 @@
-# ReaMier v0.14.0
+# ReaMier v0.15.0
 
-Slang の CPU 描画で大きな画像の走査線を並列処理します。小さな領域や別の描画がワーカーを使用中の場合は呼び出し元で処理します。
+Windows x64 版に Mesa Lavapipe 26.3.2 を同梱しました。Auto はハードウェア Vulkan、ソフトウェア Vulkan、Slang CPU（Experimental）の順に同じフレームを描画します。
 
-既定の並列数は呼び出し元を含めて最大8です。環境変数 `REAMIER_CPU_THREADS=1` で逐次実行に戻せます。設定は REAPER の起動前に行ってください。
+Windows では VK_LUNARG_direct_driver_loading 対応の Vulkan ローダーが必要です。ドライバーをシステムに登録する必要はありません。Linux のソフトウェア描画にはシステムの Vulkan ドライバーを使います。CPU を明示的に選ぶ既存の設定は維持されます。
