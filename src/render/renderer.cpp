@@ -4,6 +4,7 @@
 #include "reamier/renderer.hpp"
 #include "kernel_plan.hpp"
 #include "slang_cpu.hpp"
+#include "backend_retry.hpp"
 #include "cpu_rows.hpp"
 #include "demand.hpp"
 #include "checkpoints.hpp"
@@ -1238,14 +1239,15 @@ public:
             return direct_exr(true,a.state==MediaState::ready,a.is_still_image,!a.exr_path.empty());
         });
         const auto route=gpu_route(!scene.working.empty(),exr,scene.placebo_finish,false,false);
-        if (route!=cpu_path && options.backend!=RenderBackend::cpu && !gpu_disabled) {
+        while (route!=cpu_path && options.backend!=RenderBackend::cpu && !gpu_disabled) {
 #if defined(REAMIER_BUILD_GPU)
             try {
                 if (!gpu) {
                     ++diagnostic.gpu_attempts;
                     std::lock_guard<std::mutex> factory(mlt_mutex);
                     gpu = std::make_unique<detail::GpuCompositor>(
-                        options.backend == RenderBackend::gpu && options.allow_software_vulkan,options.software_only,options.tile_rows,options.buffer_limit,options.viewer_surface);
+                        software_stage || options.software_only || (options.backend == RenderBackend::gpu && options.allow_software_vulkan),
+                        software_stage || options.software_only,options.tile_rows,options.buffer_limit,options.viewer_surface);
                     const auto& info = gpu->info();
                     diagnostic.vk_vendor = info.vendor; diagnostic.vk_renderer = info.renderer;
                     diagnostic.vk_version = info.version; diagnostic.software_vulkan = info.software;
@@ -1317,6 +1319,7 @@ public:
               catch (const std::system_error& error) { disable_gpu(std::string("Vulkan worker failed: ") + error.what()); }
 #else
             disable_gpu("Vulkan compositor was disabled at build time");
+            break;
 #endif
         }
         if (sink) return {};
@@ -1357,12 +1360,17 @@ public:
     }
 
     void disable_gpu(std::string reason) {
-        gpu_disabled = true;
+        const bool retry=detail::retry_software(options.backend==RenderBackend::automatic,
+                                                software_stage || options.software_only);
+        gpu_disabled = !retry;
+        software_stage = true;
+        diagnostic.software_vulkan=false;
         diagnostic.gpu_available = false;
         diagnostic.gpu_timeline = diagnostic.gpu_shared_device = false;
         diagnostic.hardware_accelerated = false;
         diagnostic.active_backend = "cpu";
-        diagnostic.fallback_reason = std::move(reason);
+        if(!diagnostic.fallback_reason.empty()) diagnostic.fallback_reason+="; ";
+        diagnostic.fallback_reason+=reason;
 #if defined(REAMIER_BUILD_GPU)
         gpu.reset(); // Release GPU allocations before allocating CPU surfaces.
 #endif
@@ -1370,7 +1378,7 @@ public:
 
     RendererOptions options;
     RendererDiagnostics diagnostic;
-    bool gpu_disabled = false;
+    bool gpu_disabled = false, software_stage = false;
 #if defined(REAMIER_BUILD_GPU)
     std::unique_ptr<detail::GpuCompositor> gpu;
 #endif

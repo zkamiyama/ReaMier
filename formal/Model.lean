@@ -1020,4 +1020,18 @@ theorem stripe_cover (h row step : Nat) (inside : row < h) (positive : 0 < step)
   rw [Nat.mul_comm step] at e
   unfold stripeEnd
   omega
+-- After a failed Vulkan attempt only Auto can advance to software.
+def retrySoftware (auto software : Bool) := auto && !software
+
+theorem fallback_order : retrySoftware true false = true := rfl
+theorem fallback_terminates (auto : Bool) : retrySoftware auto true = false := by
+  simp [retrySoftware]
+theorem fallback_explicit (sw : Bool) : retrySoftware false sw = false := rfl
+
+def chosenBackend (hw sw : Bool) : Nat :=
+  if hw then 0 else if retrySoftware true false && sw then 1 else 2
+
+theorem hardware_first (sw : Bool) : chosenBackend true sw = 0 := rfl
+theorem software_second : chosenBackend false true = 1 := rfl
+theorem cpu_last : chosenBackend false false = 2 := rfl
 end ReaMier

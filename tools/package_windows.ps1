@@ -53,4 +53,5 @@ hashes before loading. All third-party notices remain applicable to those librar
 $Instructions | Set-Content -LiteralPath (Join-Path $Sources 'README.txt') -Encoding utf8
 & $Python $SourceTool verify --bundle $Sources --runtime-manifest (Join-Path $Destination 'dependency-manifest.json')
 if ($LASTEXITCODE -ne 0) { throw 'Packaged corresponding-source verification failed.' }
+& "$PSScriptRoot/stage_lavapipe.ps1" -Root (Join-Path $Package 'UserPlugins')
 Write-Host "Development package staged at $Package"

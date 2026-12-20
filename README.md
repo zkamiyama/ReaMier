@@ -70,13 +70,13 @@ WindowsのMLTデコードでは、REAPER内に既に読み込まれたFFmpegのD
 
 | 設定 | 動作 |
 | --- | --- |
-| `auto`（既定） | ハードウェアVulkanを使える場合にGPU合成を選び、それ以外はCPUで描画します。 |
-| `cpu` | CPU合成を使います。 |
+| `auto`（既定） | ハードウェアVulkan → ソフトウェアVulkan → Slang CPU（Experimental）の順に同じフレームを再試行します。失敗した経路はレンダラーを作り直すまで再試行しません。 |
+| `cpu` | Slang CPU（Experimental）で合成します。 |
 | `gpu` | Vulkan合成を試みます。GPUの初期化や描画に失敗した場合は、同じフレームをCPUで描き直して理由を記録します。 |
 
 CPUとVulkanは、素材の配置、Opacity、Brightness、Transform、レイヤー合成、マスク、ディゾルブ、作業色空間の変換に共通のSlangコードを使います。MLT 7.43のplacebo.renderが公開するVulkanデバイスを優先し、共有できない場合はReaMierがデバイスを作成します。REAPERへの出力はCPU上のRGBA画像で渡します。
 
-環境変数 `REAMIER_RENDERER=software` でCPU上のVulkan実装を選べます。Lavapipeなどを別途インストールしてください。OCIOのGPU変換にはglslangが必要です。対応する1D・3D LUTの組み合わせや行列変換はGPUで処理し、未対応の変換はCPU経路を使います。
+環境変数 `REAMIER_RENDERER=software` でCPU上のVulkan実装を選べます。Windows x64 版には Lavapipe を同梱しています。Vulkan ローダーの VK_LUNARG_direct_driver_loading 対応が必要です。同梱 DLL は ReaMier 専用の Vulkan インスタンスで読み込みます。Linux では Mesa の Vulkan ドライバーを別途インストールしてください。OCIOのGPU変換にはglslangが必要です。対応する1D・3D LUTの組み合わせや行列変換はGPUで処理し、未対応の変換はCPU経路を使います。
 
 ### 再生とプレビューキャッシュ
 

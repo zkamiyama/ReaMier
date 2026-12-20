@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "gpu_compositor.hpp"
+#include "private_driver.hpp"
 #include "vulkan_timeline.hpp"
 #include "compute_spv.h"
 #include "kernel_layout.hpp"
@@ -20,6 +21,9 @@ extern "C" {
 #include <array>
 namespace reamier::detail {
 class Compute {
+#ifdef _WIN32
+    PrivateDriver privateDriver;
+#endif
     VkInstance instance{},sharedInstance{};
     PFN_vkGetPhysicalDeviceMemoryProperties2 getHeaps=nullptr;
     VkPhysicalDevice physical{};
@@ -183,6 +187,9 @@ public:
 #endif
             };
             if(surface){ic.enabledExtensionCount=2;ic.ppEnabledExtensionNames=enabled;}
+#ifdef _WIN32
+            if(force) privateDriver.attach(ic);
+#endif
             check(vkCreateInstance(&ic,nullptr,&instance));
             uint32_t count=0;
             check(vkEnumeratePhysicalDevices(instance,&count,nullptr));
