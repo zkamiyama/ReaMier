@@ -228,10 +228,14 @@ def main : IO Unit := do
     for finished in [:3] do
       for cold in [:3] do
         IO.println s!"warmup {bit first} {finished} {cold} {bit (needsWarmup first finished cold)}"
-  for slot in [:14] do
-    IO.println s!"parameterBank {slot} {parameterBank slot}"
+  for used in [0,14,64,4096,4097] do
+    for count in [0,1,14,15,65,4096] do
+      IO.println s!"stream {used} {count} {bit (fitsStream used count 4096)}"
+  for issued in [:4] do
+    for completed in [:4] do
+      IO.println s!"retire {issued} {completed} {(streamStart issued completed 27).getD 99}"
   for id in [:104] do
-    for argc in [:16] do
+    for argc in [:20] do
       IO.println s!"pointProgram {id} {argc} {pointOperation id argc}"
     for stage in [:3] do
       for depth in [:5] do

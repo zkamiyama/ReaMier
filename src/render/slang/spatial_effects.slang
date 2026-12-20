@@ -40,23 +40,20 @@ float4 spatialAverage(int2 xy,int rx,int ry,bool repeatEdge,float sigma) {
 }
 
 float gaussianTap(int n) {
-    if (n<4) return p.inverse_transform[n];
-    if (n<6) return p.inverse_scale[n-4];
-    if (n<8) return p.translation[n-6];
-    return p.parent_offset.x;
+    return control(3+n);
 }
 
 float4 spatialBlurLine(int2 xy,float4 center,bool gaussian) {
     const bool vertical = p.bounds.z==2;
     const int2 axis = vertical ? int2(0,1) : int2(1,0);
-    const int radius = (!vertical || gaussian) ? int(p.color.x) : int(p.color.y);
-    const bool repeatEdge = p.color.z==0.f;
+    const int radius = (!vertical || gaussian) ? int(control(0)) : int(control(1));
+    const bool repeatEdge = control(2)==0.f;
     if (radius==0) return center;
 
     // Gaussian weights are normalized once by the host under the same
     // finite parameter bounds as the radius. Neither edge mode discards
     // the out-of-canvas tap's weight.
-    float4 sum = gaussian ? center*p.inverse_transform.x : center;
+    float4 sum = gaussian ? center*gaussianTap(0) : center;
     for (int i=1;i<=radius;++i) {
         const int2 step=axis*i;
         const float4 pair = spatialLoad(xy-step,repeatEdge)+spatialLoad(xy+step,repeatEdge);
@@ -113,8 +110,8 @@ float4 stylize(int2 xy,float4 center,int id,float4 a) {
     float2 pos = float2(xy)+.5f;
     float2 uv = pos/size;
     float tau = 6.28318530718f;
-    float4 b=p.inverse_transform, c=float4(p.inverse_scale,p.translation);
-    float2 e=p.parent_offset;
+    float4 b=control4(4), c=control4(8);
+    float2 e=float2(control(12),control(13));
     if(id>=RM_POINT_FOUR_COLOR_GRADIENT) return generateFX(xy,center,id,a,b,c,e);
     if(id>=RM_POINT_CORNER_PIN) return warpFX(xy,center,id,a,b,c);
     if(id>=RM_POINT_FRACTAL_NOISE) return shadeFX(xy,center,id,a,b,c);
@@ -223,7 +220,7 @@ float4 stylize(int2 xy,float4 center,int id,float4 a) {
 }
 
 float4 spatialEffect(int2 xy,int id) {
-    float4 a = p.color;
+    float4 a = control4(0);
     float4 center = spatialLoad(xy,true);
     if (id == RM_POINT_BOX_BLUR || id == RM_POINT_GAUSSIAN_BLUR)
         return spatialBlurLine(xy,center,id==RM_POINT_GAUSSIAN_BLUR);

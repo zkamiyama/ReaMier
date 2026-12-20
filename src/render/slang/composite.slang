@@ -2,8 +2,8 @@
 #include "pixel.slang"
 #include "point_effects.slang"
 struct Constants {
-    float4 color; // solid color or four point parameters
-    float4 inverse_transform;
+    float4 color; // solid color
+    int4 parameter_span; // base, count (FP32 words), two reserved fields
     int4 bounds;
     float2 canvas;
     int2 source_size;
@@ -36,9 +36,10 @@ float4 sampleImage(int2 xy, int op) {
     if (op == 3) {
         float2 center = float2(p.canvas.x,p.bounds.y)*.5f;
         xy.y += p.bounds.x;
-        float2 delta = float2(xy)+.5f-center-p.translation;
-        uv = float2(dot(p.inverse_transform.xy,delta),dot(p.inverse_transform.zw,delta))
-             + p.parent_offset + center - .5f;
+        float4 linear=control4(0), offsets=control4(4);
+        float2 delta = float2(xy)+.5f-center-offsets.xy;
+        uv = float2(dot(linear.xy,delta),dot(linear.zw,delta))
+             + offsets.zw + center - .5f;
         uv.y -= float(p.bounds.x);
         if (any(uv < -1.f) || any(uv > p.canvas)) return 0.f;
     } else {
@@ -64,7 +65,7 @@ float4 sourcePixel(int2 xy, int i, int op) {
     if (op == 14) a = p.color;
     else a = readA(i);
     if (op == 8 || op == 14) return convertPixel(a,p.in_space,p.out_space,p.depth_code);
-    if (op == RM_POINT_DISPATCH) return standalonePoint(a,p.depth_code,p.in_space,p.color,p.inverse_transform);
+    if (op == RM_POINT_DISPATCH) return standalonePoint(a,p.depth_code,p.in_space,control4(0),control4(4));
     if (op == 1 || op == 2) return pointEffect(op,a,p.amount,p.managed != 0);
     if (op == 4) return blend(a,readB(i),p.amount);
     if (op == 7) return blend(a,readB(i),p.amount*readMask(i).a);
@@ -83,7 +84,7 @@ float4 finishPixel(float4 v, int i, int code, int depth) {
         int stage = (code >> (4*(j+1))) & 15;
         if (stage != 0) {
             if (j != 0 || op != 12) v = storePrecision(v,depth);
-            v = pointEffect(stage,v,p.color[j],p.managed != 0);
+            v = pointEffect(stage,v,control((op==3?8:0)+j),p.managed != 0);
         }
     }
     if ((code & (1<<20)) != 0) v = over(storePrecision(v,depth),readB(i));

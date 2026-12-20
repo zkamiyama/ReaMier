@@ -45,6 +45,7 @@ float4 generateFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c,float2 e)
     float2 d=pos-size*a.xy;
     float time=secondsFX(),r=length(d)/size.y;
     if(id==RM_POINT_FOUR_COLOR_GRADIENT) {
+        uv=pow(uv,float2(control(13),control(14)));
         float3 top=lerp(a.xyz,float3(a.w,b.xy),uv.x);
         float3 bottom=lerp(float3(b.zw,c.x),c.yzw,uv.x);
         return blend(src,float4(lerp(top,bottom,uv.y),1.f),e.x);
@@ -211,12 +212,13 @@ float4 generateFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c,float2 e)
         return spatialBilinear(float2(xy)+delta*n,true);
     }
     if(id==RM_POINT_AUDIO_DISPLAY) {
-        float bins[8]={b.z,b.w,c.x,c.y,c.z,c.w,e.x,e.y};
-        float index=uv.x*7.f;
-        int i=min(6,int(index));
-        float val=lerp(bins[i],bins[i+1],frac(index));
+        int bands=p.parameter_span.y-6;
+        float index=uv.x*float(bands-1);
+        int i=min(bands-2,int(index));
+        float val=lerp(control(6+i),control(7+i),frac(index));
+        int column=min(bands-1,int(uv.x*float(bands)));
         float f=a.x==0.f ? glowLine(abs(uv.y-.5f+val*a.y)*size.y,a.z*.5f)
-                          : float(1.f-uv.y<=abs(bins[min(7,int(uv.x*8.f))])*a.y);
+                          : float(1.f-uv.y<=abs(control(6+column))*a.y);
         return over(patternFX(float3(a.w,b.xy),f),src);
     }
     if(id==RM_POINT_READOUT) return over(patternFX(b.yzw,readoutFX(pos,a,b.x)),src);

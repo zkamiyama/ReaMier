@@ -564,7 +564,9 @@
     ["br_r","Br R",0,0,1,0.001],
     ["br_g","Br G",1,0,1,0.001],
     ["br_b","Br B",1,0,1,0.001],
-    ["mix","Mix",1,0,1,0.001]
+    ["mix","Mix",1,0,1,0.001],
+    ["bias_x","Horizontal Bias",1,0.1,10,0.001],
+    ["bias_y","Vertical Bias",1,0.1,10,0.001]
   ]},
   {"id":83,"key":"cell_pattern","name":"Cell Pattern","neutral":false,"spatial":true,"parameters":[
     ["scale","Scale",6,0.01,200,0.001],

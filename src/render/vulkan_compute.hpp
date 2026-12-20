@@ -156,6 +156,14 @@ class Compute {
         bool referenced=false;
     };
     std::deque<Buffer> buffers;
+    // One persistently mapped, append-only parameter page per command bank.
+    // IDs follow the last staging slot (204); allocation counts against vk.limit.
+    static constexpr unsigned paramBase=205;
+    std::size_t paramUsed[2]{};
+    std::size_t pageSize() const {
+        unsigned id=paramBase+unsigned(bank);
+        return id<buffers.size()?std::size_t(buffers[id].size/sizeof(float)):0;
+    }
     static void check(VkResult result) {
         if(result!=VK_SUCCESS) throw GpuError("Vulkan failure "+std::to_string(result));
     }
@@ -298,7 +306,7 @@ public:
         VkDescriptorSetAllocateInfo sa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         sa.descriptorPool=descriptors; sa.descriptorSetCount=1; sa.pSetLayouts=&layout;
         for(auto& set:sets) check(vkAllocateDescriptorSets(device,&sa,&set));
-        VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p)};
+        VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(PushConstants)};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount=1; pl.pSetLayouts=&layout; pl.pushConstantRangeCount=1; pl.pPushConstantRanges=&range;
         check(vkCreatePipelineLayout(device,&pl,nullptr,&pipelineLayout));
@@ -491,10 +499,37 @@ public:
         const bool cold=key && !catalog[p.depth_code-catalog_first];
         auto selected=key ? effectPipeline(key) : (p.operation==11 ? viewPipeline : pipeline);
         if(flush_batch(count,capacity,false)) submitBatch();
-        // Descriptor updates and command-buffer reuse must wait for this bank,
-        // even when the other bank is already recording the next frame.
-        if(!count && timeline) waitUntil(lastUse[bank]);
+        // Target reallocation can flush and change the recording bank.
         allocate(target,VkDeviceSize(p.canvas[0])*VkDeviceSize(p.canvas[1])*pixel_bytes(depth),depth,target>=200);
+        const bool streamed=uses_parameter_stream(p.operation);
+        const std::size_t n=streamed?p.values.size():0;
+        if(streamed && (!n || n!=std::size_t(p.parameter_span[1]) || mask ||
+                            n>caps.limits.maxStorageBufferRange/sizeof(float)))
+            throw GpuCapacity("Invalid effect parameter span");
+        if(n && count && paramUsed[bank] && !fits_stream(paramUsed[bank],n,pageSize()))
+            submitBatch();
+        if(!count) {
+            // The fence path drains the preceding submission before switching
+            // banks. Timeline waits target only this bank's last successful use.
+            if(timeline) waitUntil(lastUse[bank]);
+            paramUsed[bank]=stream_start(lastUse[bank],completed,paramUsed[bank]);
+        }
+        if(n) {
+            const unsigned id=paramBase+unsigned(bank);
+            auto& used=paramUsed[bank];
+            if(!used) {
+                if(id<buffers.size()) buffers[id].referenced=false;
+                if(n>pageSize()) {
+                    const auto words=std::max(n,std::min<std::size_t>(1024,limit/sizeof(float)/32));
+                    allocate(id,words*sizeof(float),4,true);
+                }
+            }
+            if(!fits_stream(used,n,pageSize())) throw GpuCapacity("Parameter page exhausted");
+            std::memcpy(static_cast<float*>(buffers[id].mapped)+used,p.values.data(),n*sizeof(float));
+            p.parameter_span[0]=int(used);
+            used+=n;
+            mask=id; // Binding 2 is mutually exclusive with the mask operation.
+        }
         stats->storage_mask|=1u<<depth;
         ++stats->dispatches;
         auto set=sets[unsigned(bank)*capacity+count];
@@ -531,7 +566,7 @@ public:
         cold_batch|=cold;
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,selected);
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&set,0,nullptr);
-        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(PushConstants),static_cast<const PushConstants*>(&p));
         vkCmdDispatch(cmd,(unsigned(p.canvas[0])+7)/8,(unsigned(p.canvas[1])+7)/8,1);
         ++count;
     }

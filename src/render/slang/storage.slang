@@ -9,6 +9,7 @@ RWStructuredBuffer<float4> outputData;
 StructuredBuffer<uint8_t> sourceBytes;
 RWStructuredBuffer<uint8_t> resultBytes;
 StructuredBuffer<float> baked;
+StructuredBuffer<float> controls;
 float4 readA(int i) { return raw[i]; }
 float4 readB(int i) { return other[i]; }
 float4 readMask(int i) { return mask[i]; }
@@ -62,3 +63,18 @@ void writePixel(int i, float4 v) {
     }
 }
 #endif
+
+// Catalog passes never sample a compositing mask. Binding 2 is their read-only
+// FP32 stream, keeping the existing four storage-buffer descriptor layout.
+// parameter_span.x and parameter_span.y are the float offset and count for these opcodes.
+float control(int i) {
+    if(i<0 || i>=p.parameter_span.y) return 0.f;
+#ifdef RM_CPU
+    return controls[p.parameter_span.x+i];
+#else
+    return asfloat(mask[p.parameter_span.x+i]);
+#endif
+}
+float4 control4(int i) {
+    return float4(control(i),control(i+1),control(i+2),control(i+3));
+}

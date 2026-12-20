@@ -147,14 +147,21 @@ extend the Lean arity model and oracle. The formal pass checks that generated
 files match the manifest. The release archiver requires the generated files in
 both packages.
 
-The first point dispatch uses at most eight scalar values in existing reflected
-128-byte push constants: four in color, four in inverse_transform, and a
-separate effect ID in depth_code. This is **not** another encoded stage
-inside the legacy Brightness/Opacity fusion. Materialize this pass before
-sampling, outside plugins, following stages or parent composition. Later
-effects that need more values, curves, additional images or a stencil require
-a typed buffer/resource contract and new acceptance tests rather than squeezing
-them into this point ABI.
+Each dispatch carries a span into an immutable stream of FP32 values. The
+reflected 128-byte push block stores the base and count in words in
+`parameter_span.xy`. The CPU binds one record at offset zero. Vulkan binds
+the current bank's mapped storage buffer at binding 2. Mask compositing uses
+that slot in separate passes. A whole record must fit the device's storage
+range and the renderer's memory budget. A full page ends the current batch.
+The next page can be reused after its last timeline value completes, or after
+the fence path retires the previous submission.
+
+Catalog values follow manifest order. Gaussian taps follow the three blur
+controls. Affine passes start with eight transform coefficients followed by
+any fused scalar gains. Audio Display accepts additional contiguous
+`band_8`, `band_9`, ... values through the renderer API. The JSFX and Lua
+adapters expose only the slider prefix (up to 64); the renderer reads the
+entire schema and uses defaults for omitted fields.
 
 For a spatial effect set spatial=true, implement its original kernel in
 spatial_effects.slang, and add its maximum vertical support to

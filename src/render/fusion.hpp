@@ -4,8 +4,12 @@
 
 namespace reamier::detail {
 // Low nibble = source operation. Four nibbles in evaluation order follow.
-// Scalars live in the push constants, never in a specialization key.
+// Scalars live in the parameter stream, never in a specialization key.
 constexpr unsigned chain_source=12, terminal_over=1u<<20, max_points=4;
+constexpr bool uses_parameter_stream(unsigned code) {
+    const auto op=code&15u;
+    return op==3 || op==chain_source || op==15;
+}
 constexpr bool fuse_output(bool managed,bool view,bool finish) {
     return managed && !view && !finish;
 }
