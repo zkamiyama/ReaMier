@@ -240,3 +240,7 @@ def main : IO Unit := do
     IO.println s!"output {bits} {bit (fuseOutput (bits.testBit 0) (bits.testBit 1) (bits.testBit 2))}"
   for bits in [:4] do
     IO.println s!"computeWait {bits} {computeWaitMs (bits.testBit 0) (bits.testBit 1)}"
+  for h in [0,1,17,1081] do
+    for y in [0,1,16,1080] do
+      for step in [1,8,64] do
+        IO.println s!"cpuStripe {h} {y} {step} {stripeEnd h y step}"

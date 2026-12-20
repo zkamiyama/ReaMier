@@ -1000,4 +1000,24 @@ theorem output_row (w y x : Nat) (h : x < w) :
     y*w ≤ y*w+x ∧ y*w+x < (y+1)*w := by
   rw [Nat.add_mul, Nat.one_mul]
   omega
+def stripeEnd (h y step : Nat) := min h (y + step)
+
+theorem cpu_stripe_progress (h y step : Nat) (inside : y < h) (positive : 0 < step) :
+    y < stripeEnd h y step ∧ stripeEnd h y step ≤ h := by
+  unfold stripeEnd
+  omega
+
+theorem stripe_disjoint (h y step z row : Nat) (next : y + step ≤ z)
+    (part : row < stripeEnd h y step) : row < z := by
+  unfold stripeEnd at part
+  omega
+
+theorem stripe_cover (h row step : Nat) (inside : row < h) (positive : 0 < step) :
+    ∃ i, i * step ≤ row ∧ row < stripeEnd h (i * step) step := by
+  refine ⟨row / step, Nat.div_mul_le_self row step, ?_⟩
+  have e := Nat.mod_add_div row step
+  have b := Nat.mod_lt row positive
+  rw [Nat.mul_comm step] at e
+  unfold stripeEnd
+  omega
 end ReaMier
