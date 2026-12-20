@@ -49,6 +49,7 @@ int main(int argc,char** argv) {
             fx.push_back(effect("reamier.sobel_edges",{{"strength",1.3},{"mix",.6},{"edges",1}}));
             fx.push_back(effect("reamier.invert",{{"mix",.4}}));
         }
+        for(std::size_t i=0;i<fx.size();++i) fx[i].id="fx-"+std::to_string(i);
         std::vector<double> times;
         double cpu=0,total=0,cold=0;
         for(int i=-2;i<5;++i) {

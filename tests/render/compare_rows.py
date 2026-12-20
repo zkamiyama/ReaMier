@@ -1,4 +1,4 @@
-import os, subprocess, tempfile, numpy as np
+import os, subprocess, tempfile, sys
 from pathlib import Path
 cores=sorted(os.sched_getaffinity(0))
 print("Affinity",cores,flush=True)
@@ -17,8 +17,12 @@ with tempfile.TemporaryDirectory() as d:
                         failed=True
                         break
                 else:
-                    a,b=[np.fromfile(f,dtype=np.float32) for f in files]
-                    err=np.max(np.abs(a-b))
-                    print("DIFF",w,k,n,err,flush=True)
-                    if not np.isfinite(err) or err>4e-5: failed=True
+                    p=subprocess.run([sys.executable,"-c","""
+import sys, numpy as np
+a,b=[np.fromfile(f,dtype=np.float32) for f in sys.argv[1:3]]
+err=np.max(np.abs(a-b))
+print('DIFF',*sys.argv[3:],err,flush=True)
+assert np.isfinite(err) and err<=4e-5
+""",*files,str(w),str(k),str(n)])
+                    if p.returncode: failed=True
 assert not failed
