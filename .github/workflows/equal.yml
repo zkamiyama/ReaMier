@@ -1,0 +1,53 @@
+name: Equal CPU benchmark
+on:
+  push:
+    branches: [bench/equal-cpu-4k]
+  pull_request:
+    paths: ['tests/render/compare_rows.py']
+permissions:
+  contents: read
+jobs:
+  linux:
+    name: Linux / MLT / host / software Vulkan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev xvfb xauth ninja-build libopenexr-dev libopencolorio-dev ffmpeg libavdevice-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libavfilter-dev libswresample-dev libxml2-dev libplacebo-dev libvulkan-dev mesa-vulkan-drivers glslang-tools glslang-dev spirv-tools lua5.4
+          lua5.4 tests/render/cli_test.lua
+      - name: Build MLT fork with avformat and placebo
+        run: |
+          git clone https://github.com/zkamiyama/mlt.git "$RUNNER_TEMP/mlt"
+          cd "$RUNNER_TEMP/mlt"
+          git checkout --detach "$(cat "$GITHUB_WORKSPACE/mlt/fork.sha")"
+          cmp src/modules/openfx/mlt_openfx_requests.h "$GITHUB_WORKSPACE/src/render/mlt_openfx_requests.h"
+          cc -std=c11 -Wall -Werror src/modules/openfx/test_requests.c -lm -o "$RUNNER_TEMP/ofx-test"
+          "$RUNNER_TEMP/ofx-test"
+          options=()
+          while read -r mod; do
+            case "$mod" in MOD_CORE|MOD_AVFORMAT|MOD_PLACEBO|MOD_XML) continue;; esac
+            options+=("-D$mod=OFF")
+          done < <(sed -nE 's/^option\((MOD_[A-Z0-9_]+) .*/\1/p' CMakeLists.txt)
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMOD_AVFORMAT=ON -DMOD_PLACEBO=ON -DBUILD_TESTING=OFF "${options[@]}"
+          cmake --build build --parallel 4
+          sudo cmake --install build
+          sudo ldconfig
+          melt -query filters | grep placebo.render
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DREAMIER_BUILD_GPU=ON -DREAMIER_REQUIRE_OCIO_GPU=ON
+      - name: Build
+        run: cmake --build build --parallel 4 --target reamier_row_bench
+      - name: Profile FP32
+        run: |
+          python3 -m pip install numpy
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          lscpu
+          dpkg-query -W mesa-vulkan-drivers
+          python3 tests/render/compare_rows.py
