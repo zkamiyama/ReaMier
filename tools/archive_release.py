@@ -27,7 +27,7 @@ def main() -> None:
                     'licenses/REAPER_SDK/LICENSE', 'licenses/CLAP/LICENSE',
                     'licenses/JSON/LICENSE.MIT', 'licenses/WDL/swell.h',
                     'docs/architecture.md', 'docs/testing.md', 'docs/ci-cd.md']
-        required += ['UserPlugins/ReaMier/point_effects.lua']
+        required += ['UserPlugins/ReaMier/video_stack.lua','Effects/ReaMier/video_control_v1.jsfx','UserPlugins/ReaMier/point_effects.lua']
         required += [f"Effects/ReaMier/{effect['key']}_v1.jsfx" for effect in points]
         if platform == 'windows':
             required += ['UserPlugins/ReaMier/runtime/vulkan/reamier_vk_loader.dll',

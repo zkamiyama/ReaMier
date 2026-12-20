@@ -5,6 +5,20 @@ local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
 local pointCatalog=assert(loadfile(directory.."point_effects.lua"))()
 local pointByPlugin={}
 for _,e in ipairs(pointCatalog) do pointByPlugin[e.plugin]=e end
+local video=assert(loadfile(directory.."video_stack.lua"))()
+local definitions={}
+for id,e in pairs(pointByPlugin) do definitions[id]=e end
+local function field(key,label,initial,low,high)
+  return {key=key,label=label,initial=initial,low=low,high=high,choices={}}
+end
+local function basic(name,values)
+  local plugin="ReaMier/"..name:lower().."_v1.jsfx"
+  definitions[plugin]={plugin=plugin,name=name,values=values}
+end
+basic("Transform",{field("translate_x","Position X",0,-16384,16384),field("translate_y","Position Y",0,-16384,16384),
+  field("scale_x","Scale X",1,.01,16),field("scale_y","Scale Y",1,.01,16),field("rotation_degrees","Rotation",0,-3600,3600)})
+basic("Opacity",{field("value","Opacity",1,0,1)})
+basic("Brightness",{field("gain","Gain",1,0,4)})
 local function enumValue(param,v)
   if param and param.discrete then return math.floor(v+.5) end
   return v
@@ -138,6 +152,89 @@ local function loop()
   local start=item and r.GetMediaItemInfo_Value(item,"D_POSITION") or 0
   local rate=take and r.GetMediaItemTakeInfo_Value(take,"D_PLAYRATE") or 1
   local pos=localTime(r.GetCursorPosition(),start,rate)
+  local ext=take and r.GetSetMediaItemTakeInfo_String or r.GetSetMediaTrackInfo_String
+  local field="P_EXT:ReaMier.videoStack"
+  local function read() return select(2,ext(target,field,"",false)) or "" end
+  local original=read()
+  local stack=video.decode(original,definitions)
+  local function save()
+    assert(read()==original,"Video effects changed. Retry the edit.")
+    local text=video.encode(stack)
+    if text==original then return end
+    if not ext(target,field,text,true) or read()~=text then
+      ext(target,field,original,true)
+      error("Could not persist video stack. Edit cancelled.")
+    end
+    original=text
+    if item then r.UpdateItemInProject(item) end
+    r.MarkProjectDirty(r.EnumProjects(-1,""))
+  end
+  local function change(name,f)
+    edit(name,function() f() save() end)
+  end
+  local function addEffect(def)
+    local e=video.new(def,r.genGuid(""))
+    stack[#stack+1]=e
+    return e
+  end
+  local function link(c)
+    if c.bridge=="-" then return end
+    for j=0,fx("GetCount")-1 do
+      if fx("GetFXGUID",j)==c.bridge then
+        local ok,id=fx("GetNamedConfigParm",j,"fx_ident")
+        if ok and id=="ReaMier/video_control_v1.jsfx" then return j end
+      end
+    end
+  end
+  local function unlink(c)
+    local j=link(c)
+    if j then assert(fx("Delete",j)) end
+    c.bridge="-"
+  end
+  local function publish(e,p,c)
+    local plugin="ReaMier/video_control_v1.jsfx"
+    local j
+    if take then j=fx("AddByName",plugin,-1) else j=fx("AddByName",plugin,false,-1) end
+    assert(j>=0,"Install ReaMier Video Control")
+    local ok,msg=pcall(function()
+      assert(select(2,fx("GetNamedConfigParm",j,"fx_ident"))==plugin)
+      c.bridge=assert(fx("GetFXGUID",j))
+      fx("SetNamedConfigParm",j,"renamed_name",e.def.name.." / "..p.label)
+      local function norm(v) return (v-p.low)/(p.high-p.low) end
+      assert(fx("SetParam",j,0,norm(c.base)))
+      fx("EndParamEdit",j,0)
+      local env
+      if take then env=fx("GetEnvelope",j,0,true) else env=r.GetFXEnvelope(track,j,0,true) end
+      assert(env,"Cannot create native envelope")
+      r.DeleteEnvelopePointRange(env,-1e12,1e12)
+      local keys=#c.keys>0 and c.keys or {{0,c.base}}
+      for _,k in ipairs(keys) do
+        assert(r.InsertEnvelopePoint(env,k[1],norm(k[2]),0,0,false,true))
+      end
+      r.Envelope_SortPoints(env)
+      save()
+    end)
+    if not ok then fx("Delete",j) c.bridge="-" error(msg) end
+  end
+  local hostFX=fx
+  fx=function(op,i,p,v,...)
+    if type(i)~="table" then
+      if i==nil then return hostFX(op) end
+      if p==nil then return hostFX(op,i) end
+      if v==nil then return hostFX(op,i,p) end
+      return hostFX(op,i,p,v,...)
+    end
+    if op=="GetEnabled" then return i.enabled end
+    if op=="GetNumParams" then return #i.def.values end
+    local d=i.def.values[p+1]
+    local c=i.params[d.key]
+    if op=="GetParamName" then return true,d.label end
+    if op=="GetParam" then return video.eval(c,pos),d.low,d.high end
+    if op=="SetParam" then
+      assert(c.bridge=="-","Edit the published envelope in Arrange")
+      if #c.keys==0 then c.base=v else video.put(c,pos,v) end
+    elseif op~="EndParamEdit" then error("Unknown effect operation "..op) end
+  end
   local function bakeAudio(i)
     local ok,answer=r.GetUserInputs("Bake audio in time selection",1,"Audio track number","1")
     if not ok then return end
@@ -164,6 +261,16 @@ local function loop()
     r.DestroyAudioAccessor(accessor)
     assert(success,msg)
     for band=1,8 do
+      if type(i)=="table" then
+        local c=i.params["band_"..(band-1)]
+        assert(c.bridge=="-","Unpublish the audio bands first")
+        local keys={}
+        local a,b=localTime(left,start,rate),localTime(right,start,rate)
+        for _,k in ipairs(c.keys) do if k[1]<a or k[1]>=b then keys[#keys+1]=k end end
+        for _,f in ipairs(frames) do keys[#keys+1]={f[1],f[2][band]} end
+        table.sort(keys,function(x,y) return x[1]<y[1] end)
+        c.keys=keys
+      else
       local param=band+5
       local env
       if take then env=fx("GetEnvelope",i,param,true)
@@ -174,6 +281,7 @@ local function loop()
         assert(r.InsertEnvelopePoint(env,frame[1],(frame[2][band]+1)*.5,0,0,false,true))
       end
       r.Envelope_SortPoints(env)
+      end
     end
   end
   local count=fx("GetCount")
@@ -194,6 +302,10 @@ local function loop()
       entries[#entries+1]={index=i,key=guid,title=kind,point=point,
         params=point and #point.values or kind=="Transform" and 5 or 1}
     end
+  end
+  for n,e in ipairs(stack) do
+    found[e.def.name]=true
+    entries[#entries+1]={private=true,order=n,index=e,key=e.id,title=e.def.name,point=e.def,params=#e.def.values}
   end
   local buttons={"TRANSFORM","OPACITY","BRIGHTNESS"}
   if take then buttons[4]="TIME_REMAP" end
@@ -216,19 +328,8 @@ local function loop()
             else r.ShowMessageBox("No matching effect","Effect Controls",0) end
           end
         end
-        if selected then edit("Add "..selected.name,function()
-          local function add(name)
-            if take then return fx("AddByName",name,-1) end
-            return fx("AddByName",name,false,-1)
-          end
-          local i=add(selected.plugin)
-          if i<0 then i=add("JS: ReaMier "..selected.name) end
-          assert(i>=0,"Install ReaMier "..selected.name)
-          local ok,id=fx("GetNamedConfigParm",i,"fx_ident")
-          if not ok or id~=selected.plugin then
-            fx("Delete",i)
-            error("ReaMier could not identify the added effect")
-          end
+        if selected then change("Add "..selected.name,function()
+          addEffect(selected)
         end) end
       end
     end
@@ -249,12 +350,8 @@ local function loop()
             if row(w-108,y,108,tostring(initial),true) then
               local ok,value=r.GetUserInputs(label,1,"Value",tostring(initial))
               if ok and tonumber(value) and tonumber(value)~=initial then
-                edit("Set "..label,function()
-                  local plugin="JS: ReaMier "..kind
-                  local i
-                  if take then i=fx("AddByName",plugin,-1)
-                  else i=fx("AddByName",plugin,false,-1) end
-                  assert(i>=0,"Install ReaMier "..kind)
+                change("Set "..label,function()
+                  local i=addEffect(definitions["ReaMier/"..kind:lower().."_v1.jsfx"])
                   local _,lo,hi=fx("GetParam",i,n-1)
                   fx("SetParam",i,n-1,clamp(tonumber(value),lo,hi))
                   fx("EndParamEdit",i,n-1)
@@ -269,8 +366,43 @@ local function loop()
   end
   local function draw(e)
     local i=e.index
+    local edit=e.private and change or edit
     local enabled=fx("GetEnabled",i)
-    if y>=76 then
+    if e.private then
+      local n=e.order
+      if y>=76 then
+        if row(0,y,w-130,(folded[e.key] and "+  " or "-  ")..e.title,true) then folded[e.key]=not folded[e.key] end
+        if row(w-130,y,58,enabled and "On" or "Off") then edit("Toggle FX",function() i.enabled=not enabled end) end
+        if row(w-72,y,72,"Options") then
+          gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+          local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
+            (e.title=="Audio Display" and "|Bake audio" or ""))
+          if pick==5 then
+            clipboard={kind=e.title}
+            for j=1,e.params do clipboard[j]=fx("GetParam",i,j-1) end
+          elseif pick>0 then
+            edit("Edit "..e.title,function()
+              if pick==1 then
+                local copy=video.decode(video.encode({i}),definitions)[1]
+                copy.id=r.genGuid("")
+                for _,c in pairs(copy.params) do c.bridge="-" end
+                table.insert(stack,n+1,copy)
+              elseif pick==2 then
+                table.remove(stack,n)
+                save()
+                for _,c in pairs(i.params) do unlink(c) end
+              elseif pick==3 and n>1 then stack[n],stack[n-1]=stack[n-1],i
+              elseif pick==4 and n<#stack then stack[n],stack[n+1]=stack[n+1],i
+              elseif pick==6 then
+                assert(clipboard and clipboard.kind==e.title,"Copy from the same effect type")
+                for j,v in ipairs(clipboard) do fx("SetParam",i,j-1,v) end
+              elseif pick==7 then bakeAudio(i) end
+            end)
+            return true
+          end
+        end
+      end
+    elseif y>=76 then
       if row(0,y,28,"::",true) then drag={target=target,key=e.key,y=gfx.mouse_y} end
       if drag and not down and gfx.mouse_y>=y and gfx.mouse_y<y+24 and drag.target==target then
         for _,other in ipairs(entries) do
@@ -318,21 +450,45 @@ local function loop()
       if (e.title.." "..label):lower():find(filter,1,true) then
         if y>=76 and y<h then
           local value,lo,hi=fx("GetParam",i,p)
+          local d=e.point and e.point.values[p+1]
+          local curve=e.private and i.params[d.key]
+          local env,idx,here
           local function envelope(create)
             if take then return fx("GetEnvelope",i,p,create) end
             return r.GetFXEnvelope(track,i,p,create)
           end
-          local env=envelope(false)
-          local idx=env and r.GetEnvelopePointByTime(env,pos+1e-8) or -1
           local function time(n)
+            if curve then return curve.keys[n] and curve.keys[n][1] end
             if not env or n<0 then return end
             local ok,t=r.GetEnvelopePoint(env,n)
             if ok then return t end
           end
-          local t=time(idx)
-          local here=t and math.abs(t-pos)<1e-7
+          if curve then
+            local bound=curve.bridge~="-"
+            if row(0,y,46,bound and (link(curve) and "EXT" or "Lost") or "Pub") then
+              if not bound then edit("Publish envelope",function() publish(i,d,curve) end)
+              elseif r.ShowMessageBox("Remove external envelope and restore internal keys?","ReaMier",4)==6 then
+                edit("Unpublish envelope",function()
+                  local old={bridge=curve.bridge}
+                  curve.bridge="-"
+                  save()
+                  unlink(old)
+                end)
+              end
+              return true
+            end
+            idx,here=video.find(curve,pos)
+          else
+            env=envelope(false)
+            idx=env and r.GetEnvelopePointByTime(env,pos+1e-8) or -1
+            local t=time(idx)
+            here=t and math.abs(t-pos)<1e-7
+          end
+          if curve and curve.bridge~="-" then
+            row(46,y,w-46,label.." / Arrange envelope (internal fallback "..("%.5g"):format(value)..")")
+          else
           local param=e.point and e.point.values[p+1]
-          if row(12,y,w-254,label) and param then
+          if row(curve and 46 or 12,y,w-(curve and 288 or 254),label) and param then
             local function put(n,v)
               fx("SetParam",i,n,v)
               fx("EndParamEdit",i,n)
@@ -382,6 +538,13 @@ local function loop()
           if row(w-80,y,48,here and "- K" or "+ K",here) then
             edit("Toggle key",function()
               assert(not item or (pos>=0 and pos<=r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate),"Cursor outside item")
+              if curve then
+                if here then
+                  table.remove(curve.keys,idx)
+                  if #curve.keys==0 then curve.base=value end
+                else video.put(curve,pos,value) end
+                return
+              end
               assert(not env or r.CountAutomationItems(env)==0,"Edit Automation Items in Arrange")
               env=assert(envelope(true),"Envelope unavailable")
               if here then assert(r.DeleteEnvelopePointEx(env,-1,idx))
@@ -394,6 +557,7 @@ local function loop()
               end
               r.Envelope_SortPoints(env)
             end)
+          end
           end
         end
         y=y+25

@@ -1109,4 +1109,21 @@ theorem loader_partial (found hw sw : Bool) :
     loaderRoute found false hw sw = 2 := by cases found <;> rfl
 theorem loader_preserves_order (hw sw : Bool) :
     loaderRoute true true hw sw = chosenBackend hw sw := rfl
+-- An external envelope overrides a curve only while bound and active.
+def videoRoute (bound active keyed : Bool) : Nat :=
+  if bound && active then 2 else if keyed then 1 else 0
+theorem private_video (active keyed : Bool) :
+    videoRoute false active keyed = if keyed then 1 else 0 := by simp [videoRoute]
+theorem exposed_video (keyed : Bool) : videoRoute true true keyed = 2 := rfl
+theorem recover_video (keyed : Bool) :
+    videoRoute true false keyed = videoRoute false false keyed := rfl
+def commitStack (old next : List Nat) (valid : Bool) := if valid then next else old
+theorem stack_rejected (old next : List Nat) : commitStack old next false = old := rfl
+theorem stack_restored (old next : List Nat) :
+    commitStack (commitStack old next true) old true = old := rfl
+def videoTime (cursor start rate : Int) := (cursor-start)*rate
+theorem video_moved (cursor start rate delta : Int) :
+    videoTime (cursor+delta) (start+delta) rate = videoTime cursor start rate := by
+  unfold videoTime
+  rw [show cursor+delta-(start+delta) = cursor-start by omega]
 end ReaMier

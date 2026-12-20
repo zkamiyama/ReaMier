@@ -1,0 +1,7 @@
+desc:ReaMier Video Control
+// SPDX-License-Identifier: GPL-3.0-or-later
+slider1:0<0,1,0.000001>Value
+options:no_meter
+@init
+ext_nodenorm = 1;
+ext_tail_size = -2;

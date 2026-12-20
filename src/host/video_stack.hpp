@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <locale>
+#include <iomanip>
+#include <map>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace video {
+inline int source(bool bound,bool active,bool keyed) {
+    return bound && active ? 2 : keyed ? 1 : 0;
+}
+inline double local_time(double cursor,double start,double rate) { return (cursor-start)*rate; }
+struct Curve {
+    double base{};
+    std::string bridge;
+    std::map<double,double> keys;
+    double eval(double t) const {
+        if(keys.empty()) return base;
+        auto right=keys.lower_bound(t);
+        if(right==keys.end()) return keys.rbegin()->second;
+        if(right==keys.begin()) return right->second;
+        auto left=std::prev(right);
+        return left->second+(right->second-left->second)*((t-left->first)/(right->first-left->first));
+    }
+};
+struct Entry {
+    std::string id,plugin;
+    bool enabled{};
+    std::map<std::string,Curve> params;
+};
+// RM1 E id schema enabled [P parameter base bridge keyCount (time value)*]*
+inline std::vector<Entry> parse(const std::string& data) {
+    std::vector<Entry> entries;
+    if(data.empty()) return entries;
+    std::istringstream in(data);
+    in.imbue(std::locale::classic());
+    auto require=[](bool ok){if(!ok) throw std::runtime_error("Invalid ReaMier video effect stack");};
+    std::string token;
+    std::set<std::string> ids,bridges;
+    require(bool(in>>token) && token=="RM1");
+    while(in>>token) {
+        if(token=="E") {
+            Entry e;
+            require(bool(in>>e.id>>e.plugin>>e.enabled) && ids.insert(e.id).second);
+            entries.push_back(std::move(e));
+        } else {
+            std::string name;
+            Curve c;
+            int count;
+            require(token=="P" && !entries.empty() && bool(in>>name>>c.base>>c.bridge>>count)
+                && std::isfinite(c.base) && count>=0 && (c.bridge=="-" || bridges.insert(c.bridge).second));
+            for(int i=0;i<count;++i) {
+                double t,v;
+                require(bool(in>>t>>v) && std::isfinite(t) && std::isfinite(v) &&
+                        (c.keys.empty() || c.keys.rbegin()->first<t));
+                c.keys.emplace_hint(c.keys.end(),t,v);
+            }
+            require(entries.back().params.emplace(name,std::move(c)).second);
+        }
+    }
+    return entries;
+}
+inline std::string shifted(const std::vector<Entry>& entries,double delta) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out<<std::setprecision(17)<<"RM1";
+    for(const auto& e:entries) {
+        out<<" E "<<e.id<<" "<<e.plugin<<" "<<e.enabled;
+        for(const auto& pair:e.params) {
+            const auto& c=pair.second;
+            out<<" P "<<pair.first<<" "<<c.base<<" "<<c.bridge<<" "<<c.keys.size();
+            for(auto k:c.keys) out<<" "<<k.first-delta<<" "<<k.second;
+        }
+    }
+    return out.str();
+}
+}

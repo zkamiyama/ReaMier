@@ -4,6 +4,12 @@ open ReaMier
 def bit (b : Bool) : Nat := if b then 1 else 0
 
 def emitCoreCases : IO Unit := do
+  for a in [false,true] do
+    for b in [false,true] do
+      for k in [false,true] do
+        IO.println s!"videoSource {bit a} {bit b} {bit k} {videoRoute a b k}"
+  for t in [:7] do
+    IO.println s!"videoTime {t} {videoTime (Int.ofNat t) 2 3}"
   let nodes := [1,2,3]
   for mask in [:512] do
     let g := fun i => nodes.filter fun j => mask.testBit ((i-1)*3+j-1)

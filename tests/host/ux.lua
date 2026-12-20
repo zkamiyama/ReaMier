@@ -55,6 +55,7 @@ local function frame()
   reaper.GetSelectedMediaItem=function() return item end
   reaper.GetMediaItemTrack=function() return {} end
   reaper.GetSetMediaTrackInfo_String=function(_,k) return true,k:find("kind") and "video" or "" end
+  reaper.GetSetMediaItemTakeInfo_String=function() return true,"" end
   reaper.GetTakeName=function() return "素材" end
   reaper.GetMediaItemTakeInfo_Value=function() return 1 end
   reaper.GetCursorPosition=function() return 3 end
@@ -113,3 +114,18 @@ local bands=controls.analyze(samples,true)
 assert(bands[4]>.9 and bands[1]<.01 and bands[8]<.01)
 local wave=controls.analyze(samples,false)
 assert(#wave==8 and wave[1]>.9)
+
+local stack=assert(loadfile("tools/video_stack.lua"))()
+local def={plugin="test",values={{key="gain",initial=1,low=0,high=4}}}
+local entry=stack.new(def,"guid")
+local c=entry.params.gain
+stack.put(c,2,3)
+stack.put(c,0,1)
+assert(stack.eval(c,1)==2)
+local saved=stack.encode({entry})
+stack.put(c,2,2)
+assert(#c.keys==2 and stack.eval(c,1)==1.5)
+local restored=stack.decode(saved,{test=def})
+assert(stack.encode(restored)==saved and stack.eval(restored[1].params.gain,1)==2)
+assert(not pcall(stack.decode,saved.." E guid test 1",{test=def}))
+assert(not pcall(stack.decode,"RM2",{test=def}))
