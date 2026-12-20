@@ -1,0 +1,24 @@
+name: Windows Lavapipe
+on:
+  push:
+    branches: [feature/private-lavapipe]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: windows-2022
+    steps:
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - shell: pwsh
+        run: |
+          $r=Invoke-RestMethod https://api.github.com/repos/pal1000/mesa-dist-win/releases/latest
+          $r.assets | Format-List name,digest
+          $a=$r.assets | Where-Object name -like '*release-msvc.7z' | Select-Object -First 1
+          curl.exe -fLsS -o m.7z $a.browser_download_url
+          if ("sha256:"+ (Get-FileHash m.7z).Hash.ToLower() -ne $a.digest) {throw 'digest'}
+          7z x m.7z -om | Out-Null
+          ls m
+          ls m/x64
+          dumpbin /dependents m/x64/vulkan_lvp.dll
+          dumpbin /exports m/x64/vulkan_lvp.dll | Select-String vk_icd
+          Get-ChildItem m -Recurse -File | Where-Object Name -Match 'license|copying' | ForEach-Object FullName
