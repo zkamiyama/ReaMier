@@ -2,13 +2,15 @@
 #include "viewer.hpp"
 #ifdef REAMIER_VIEWER_VK
 #ifdef _WIN32
-#define NOMINMAX
-#define VK_USE_PLATFORM_WIN32_KHR
+#include "../render/windows_loader.hpp"
 #else
 #define VK_USE_PLATFORM_XLIB_KHR
 #endif
 #include <vulkan/vulkan.h>
 namespace rv {
+#ifdef _WIN32
+using namespace reamier::detail;
+#endif
 namespace {
 void check(VkResult r){if(r!=VK_SUCCESS && r!=VK_SUBOPTIMAL_KHR) throw std::runtime_error("Vulkan presentation unavailable");}
 // Resources live on the compositor worker and die before its private device.

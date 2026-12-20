@@ -1,5 +1,5 @@
-# ReaMier v0.15.0
+# ReaMier v0.16.0
 
-Windows x64 版に Mesa Lavapipe 26.3.2 を同梱しました。Auto はハードウェア Vulkan、ソフトウェア Vulkan、Slang CPU（Experimental）の順に同じフレームを描画します。
+Windows x64 版は専用の Khronos Vulkan Loader と Lavapipe を同梱します。システムに Vulkan がない環境でも拡張を読み込めます。UserPlugins 以下のディレクトリ構造を保って更新してください。
 
-Windows では VK_LUNARG_direct_driver_loading 対応の Vulkan ローダーが必要です。ドライバーをシステムに登録する必要はありません。Linux のソフトウェア描画にはシステムの Vulkan ドライバーを使います。CPU を明示的に選ぶ既存の設定は維持されます。
+Auto はハードウェア Vulkan、Lavapipe、Slang CPU（Experimental）の順に描画を試みます。専用ローダーが欠落している場合や必要な関数がそろわない場合は CPU 描画に切り替えます。
