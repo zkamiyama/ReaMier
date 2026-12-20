@@ -6,6 +6,13 @@ slider1:32<2,2048,1>Size Px
 slider2:2<1,128,1>Width Px
 slider3:1<0,4,0.001>Brightness
 slider4:1<0,1,0.001>Mix
+slider5:32<1,2048,1>Height Px
+slider6:0<-2,3,0.001>Offset X
+slider7:0<-2,3,0.001>Offset Y
+slider8:1<0,1,0.001>Color R
+slider9:1<0,1,0.001>Color G
+slider10:1<0,1,0.001>Color B
+slider11:0<0,1,1{Input,Canvas}>Coverage
 options:no_meter
 
 @init

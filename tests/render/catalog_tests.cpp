@@ -23,8 +23,8 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
         Pixels result(strip.size());
         k.canvas[0]=width; k.canvas[1]=last-first;
         k.bounds[0]=first; k.bounds[1]=height;
-        k.formats[3]=4; k.in_space=2;
-        cpu_dispatch(k,result,strip);
+        k.source_size[0]=375; k.source_size[1]=25000; k.formats[3]=4; k.in_space=2;
+        cpu_dispatch(k,result,strip,&strip);
         output.insert(output.end(),result.begin()+(y-first)*width,result.begin()+(end-first)*width);
     }
     return output;
@@ -38,7 +38,7 @@ int main() {
     }
     int count=0;
     for(const auto& spec:point_effects) {
-        if(int(spec.id)<20 || int(spec.id)>47) continue;
+        if(int(spec.id)<20 || int(spec.id)>102) continue;
         ++count;
         for(int mode=0;mode<3;++mode) {
             Effect fx{spec.service,spec.service,true,{},{}};
@@ -62,5 +62,5 @@ int main() {
         }
     }
     std::cout<<count<<" effects tested at defaults and both limits\n";
-    return count!=28;
+    return count!=83;
 }

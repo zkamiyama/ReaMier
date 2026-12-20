@@ -5,6 +5,8 @@ desc:ReaMier Noise
 slider1:0.1<0,1,0.001>Amount
 slider2:1<0,65535,1>Seed
 slider3:0<0,1,0.001>Color Mix
+slider4:0<0,120,0.001>Rate
+slider5:0<0,3,1{RGB,Film,Alpha,HLS}>Mode
 options:no_meter
 
 @init

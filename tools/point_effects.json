@@ -27,8 +27,12 @@
     ["blue","Blue Gain",1,0,8,0.001]
   ]},
   {"id":7,"key":"tint","name":"Tint","neutral":false,"parameters":[
-    ["black_r","Black Red",0,0,1,0.001], ["black_g","Black Green",0,0,1,0.001], ["black_b","Black Blue",0,0,1,0.001],
-    ["white_r","White Red",1,0,1,0.001], ["white_g","White Green",1,0,1,0.001], ["white_b","White Blue",1,0,1,0.001],
+    ["black_r","Black Red",0,0,1,0.001],
+    ["black_g","Black Green",0,0,1,0.001],
+    ["black_b","Black Blue",0,0,1,0.001],
+    ["white_r","White Red",1,0,1,0.001],
+    ["white_g","White Green",1,0,1,0.001],
+    ["white_b","White Blue",1,0,1,0.001],
     ["mix","Mix",1,0,1,0.001]
   ]},
   {"id":8,"key":"invert","name":"Invert","neutral":false,"parameters":[
@@ -41,7 +45,8 @@
     ["blue_source","Blue Source",2,0,6,1,["Red","Green","Blue","Alpha","Luminance","Black","White"]]
   ]},
   {"id":10,"key":"threshold","name":"Threshold","neutral":false,"parameters":[
-    ["level","Level",0.5,0,1,0.001], ["softness","Softness",0,0,1,0.001]
+    ["level","Level",0.5,0,1,0.001],
+    ["softness","Softness",0,0,1,0.001]
   ]},
   {"id":11,"key":"posterize","name":"Posterize","neutral":false,"parameters":[
     ["levels","Levels",8,2,255,1]
@@ -160,7 +165,9 @@
   {"id":32,"key":"noise","name":"Noise","neutral":false,"spatial":true,"parameters":[
     ["amount","Amount",0.1,0,1,0.001],
     ["seed","Seed",1,0,65535,1],
-    ["color_mix","Color Mix",0,0,1,0.001]
+    ["color_mix","Color Mix",0,0,1,0.001],
+    ["rate","Rate",0,0,120,0.001],
+    ["mode","Mode",0,0,3,1,["RGB","Film","Alpha","HLS"]]
   ]},
   {"id":33,"key":"scanlines","name":"Scanlines","neutral":false,"spatial":true,"parameters":[
     ["period_px","Period Px",4,2,512,1],
@@ -177,25 +184,54 @@
     ["size_px","Size Px",32,2,2048,1],
     ["offset_x","Offset X",0,-4096,4096,1],
     ["offset_y","Offset Y",0,-4096,4096,1],
-    ["mix","Mix",1,0,1,0.001]
+    ["mix","Mix",1,0,1,0.001],
+    ["height_px","Height Px",32,1,2048,1],
+    ["dark_r","Dark R",0,0,1,0.001],
+    ["dark_g","Dark G",0,0,1,0.001],
+    ["dark_b","Dark B",0,0,1,0.001],
+    ["light_r","Light R",1,0,1,0.001],
+    ["light_g","Light G",1,0,1,0.001],
+    ["light_b","Light B",1,0,1,0.001],
+    ["coverage","Coverage",0,0,1,1,["Input","Canvas"]]
   ]},
   {"id":36,"key":"grid","name":"Grid","neutral":false,"spatial":true,"parameters":[
     ["size_px","Size Px",32,2,2048,1],
     ["width_px","Width Px",2,1,128,1],
     ["brightness","Brightness",1,0,4,0.001],
-    ["mix","Mix",1,0,1,0.001]
+    ["mix","Mix",1,0,1,0.001],
+    ["height_px","Height Px",32,1,2048,1],
+    ["offset_x","Offset X",0,-2,3,0.001],
+    ["offset_y","Offset Y",0,-2,3,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001],
+    ["coverage","Coverage",0,0,1,1,["Input","Canvas"]]
   ]},
   {"id":37,"key":"gradient_ramp","name":"Gradient Ramp","neutral":false,"spatial":true,"parameters":[
     ["angle_deg","Angle Deg",0,-360,360,0.001],
     ["offset","Offset",0,-2,2,0.001],
     ["scale","Scale",1,0.01,10,0.001],
-    ["mix","Mix",1,0,1,0.001]
+    ["mix","Mix",1,0,1,0.001],
+    ["start_r","Start R",0,0,1,0.001],
+    ["start_g","Start G",0,0,1,0.001],
+    ["start_b","Start B",0,0,1,0.001],
+    ["end_r","End R",1,0,1,0.001],
+    ["end_g","End G",1,0,1,0.001],
+    ["end_b","End B",1,0,1,0.001],
+    ["coverage","Coverage",0,0,1,1,["Input","Canvas"]]
   ]},
   {"id":38,"key":"radial_ramp","name":"Radial Ramp","neutral":false,"spatial":true,"parameters":[
     ["center_x","Center X",0.5,-1,2,0.001],
     ["center_y","Center Y",0.5,-1,2,0.001],
     ["radius","Radius",0.5,0.001,3,0.001],
-    ["mix","Mix",1,0,1,0.001]
+    ["mix","Mix",1,0,1,0.001],
+    ["start_r","Start R",0,0,1,0.001],
+    ["start_g","Start G",0,0,1,0.001],
+    ["start_b","Start B",0,0,1,0.001],
+    ["end_r","End R",1,0,1,0.001],
+    ["end_g","End G",1,0,1,0.001],
+    ["end_b","End B",1,0,1,0.001],
+    ["coverage","Coverage",0,0,1,1,["Input","Canvas"]]
   ]},
   {"id":39,"key":"venetian_blinds","name":"Venetian Blinds","neutral":false,"spatial":true,"parameters":[
     ["size_px","Size Px",32,2,2048,1],
@@ -207,7 +243,11 @@
     ["shift_px","Shift Px",8,-2048,2048,0.001],
     ["wavelength_px","Wavelength Px",64,1,4096,0.001],
     ["phase_deg","Phase Deg",0,-3600,3600,0.001],
-    ["mix","Mix",1,0,1,0.001]
+    ["mix","Mix",1,0,1,0.001],
+    ["speed","Speed",0,-20,20,0.001],
+    ["direction_deg","Direction Deg",0,-360,360,0.001],
+    ["wave","Wave",0,0,3,1,["Sine","Triangle","Square","Saw"]],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
   ]},
   {"id":41,"key":"color_shift","name":"Color Shift","neutral":false,"spatial":true,"parameters":[
     ["shift_px","Shift Px",8,-2048,2048,0.001],
@@ -219,7 +259,10 @@
     ["center_x","Center X",0.5,-1,2,0.001],
     ["side","Side",0,0,1,1,["Left","Right"]],
     ["softness_px","Softness Px",0,0,512,0.001],
-    ["mix","Mix",1,0,1,0.001]
+    ["mix","Mix",1,0,1,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["angle_deg","Angle Deg",0,-360,360,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
   ]},
   {"id":43,"key":"slant","name":"Slant","neutral":false,"spatial":true,"parameters":[
     ["slope","Slope",0.2,-4,4,0.001],
@@ -235,7 +278,8 @@
   {"id":45,"key":"emboss","name":"Emboss","neutral":false,"spatial":true,"parameters":[
     ["radius_px","Radius Px",2,1,8,1],
     ["amount","Amount",1,0,4,0.001],
-    ["bias","Bias",0.5,0,1,0.001]
+    ["bias","Bias",0.5,0,1,0.001],
+    ["color_mix","Color Mix",0,0,1,0.001]
   ]},
   {"id":46,"key":"sharpen","name":"Sharpen","neutral":false,"spatial":true,"parameters":[
     ["radius_px","Radius Px",2,1,8,1],
@@ -246,5 +290,482 @@
     ["radius_px","Radius Px",2,1,8,1],
     ["amount","Amount",1,0,4,0.001],
     ["threshold","Threshold",0.2,0,8,0.001]
+  ]},
+  {"id":48,"key":"fractal_noise","name":"Fractal Noise","neutral":false,"spatial":true,"parameters":[
+    ["scale","Scale",6,0.01,200,0.001],
+    ["octaves","Octaves",5,1,9,1],
+    ["evolution","Evolution",0,-1000,1000,0.001],
+    ["speed","Speed",1,-20,20,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["type","Type",0,0,2,1,["Cloud","Turbulence","Ridge"]],
+    ["persistence","Persistence",0.5,0.01,0.99,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":49,"key":"dust_removal","name":"Dust Removal","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["threshold","Threshold",0.2,0,1,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":50,"key":"rough_edges","name":"Rough Edges","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["scale","Scale",6,0.01,200,0.001],
+    ["evolution","Evolution",0,-1000,1000,0.001],
+    ["speed","Speed",1,-20,20,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":51,"key":"scatter","name":"Scatter","neutral":false,"spatial":true,"parameters":[
+    ["distance_px","Distance Px",10,-256,256,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["speed","Speed",1,-20,20,0.001],
+    ["mix","Mix",1,0,1,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":52,"key":"surface_lighting","name":"Surface Lighting","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["material","Material",0,0,2,1,["Glass","Plastic","Liquid"]],
+    ["distance_px","Distance Px",10,-256,256,0.001],
+    ["mix","Mix",1,0,1,0.001],
+    ["map_track","Map Track",0,0,512,1]
+  ]},
+  {"id":53,"key":"color_smooth","name":"Color Smooth","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["levels","Levels",6,2,32,1],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":54,"key":"film_burn","name":"Film Burn","neutral":false,"spatial":true,"parameters":[
+    ["progress","Progress",0.5,0,1,0.001],
+    ["scale","Scale",6,0.01,200,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["feather","Feather",0.1,0.001,1,0.001]
+  ]},
+  {"id":55,"key":"block_reveal","name":"Block Reveal","neutral":false,"spatial":true,"parameters":[
+    ["scale","Scale",6,0.01,200,0.001],
+    ["completion","Completion",0.5,0,1,0.001],
+    ["seed","Seed",13,0,65535,1]
+  ]},
+  {"id":56,"key":"rgb_threshold","name":"RGB Threshold","neutral":false,"spatial":true,"parameters":[
+    ["threshold_r","Threshold R",0.5,0,1,0.001],
+    ["threshold_g","Threshold G",0.5,0,1,0.001],
+    ["threshold_b","Threshold B",0.5,0,1,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":57,"key":"cartoon","name":"Cartoon","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["levels","Levels",5,2,32,1],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":58,"key":"brush_strokes","name":"Brush Strokes","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":59,"key":"texturize","name":"Texturize","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["mix","Mix",1,0,1,0.001],
+    ["map_track","Map Track",0,0,512,1]
+  ]},
+  {"id":60,"key":"bevel","name":"Bevel","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["source","Source",0,0,1,1,["Alpha","Frame"]]
+  ]},
+  {"id":61,"key":"shadow","name":"Shadow","neutral":false,"spatial":true,"parameters":[
+    ["distance_px","Distance Px",10,-256,256,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["radius_px","Radius Px",2,1,8,1],
+    ["opacity","Opacity",0.7,0,1,0.001],
+    ["shadow_r","Shadow R",0,0,1,0.001],
+    ["shadow_g","Shadow G",0,0,1,0.001],
+    ["shadow_b","Shadow B",0,0,1,0.001],
+    ["mode","Mode",0,0,1,1,["Parallel","Radial"]],
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001]
+  ]},
+  {"id":62,"key":"strobe","name":"Strobe","neutral":false,"spatial":true,"parameters":[
+    ["frequency","Frequency",8,0.01,60,0.001],
+    ["duty","Duty",0.5,0,1,0.001],
+    ["phase","Phase",0,-100,100,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":63,"key":"corner_pin","name":"Corner Pin","neutral":false,"spatial":true,"parameters":[
+    ["top_left_x","Top Left X",0.05,-2,3,0.001],
+    ["top_left_y","Top Left Y",0.05,-2,3,0.001],
+    ["top_right_x","Top Right X",0.95,-2,3,0.001],
+    ["top_right_y","Top Right Y",0.05,-2,3,0.001],
+    ["bottom_right_x","Bottom Right X",1,-2,3,0.001],
+    ["bottom_right_y","Bottom Right Y",1,-2,3,0.001],
+    ["bottom_left_x","Bottom Left X",0,-2,3,0.001],
+    ["bottom_left_y","Bottom Left Y",1,-2,3,0.001],
+    ["direction","Direction",0,0,1,1,["Forward","Inverse"]],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":64,"key":"polar_coordinates","name":"Polar Coordinates","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["direction","Direction",0,0,1,1,["ToPolar","FromPolar"]],
+    ["mix","Mix",1,0,1,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":65,"key":"offset","name":"Offset","neutral":false,"spatial":true,"parameters":[
+    ["offset_x","Offset X",0.2,-2,3,0.001],
+    ["offset_y","Offset Y",0.1,-2,3,0.001]
+  ]},
+  {"id":66,"key":"lens","name":"Lens","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["power","Power",0.6,-2,2,0.001],
+    ["mode","Mode",0,0,3,1,["Bulge","Sphere","Magnify","Optics"]],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":67,"key":"twirl","name":"Twirl","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":68,"key":"warp","name":"Warp","neutral":false,"spatial":true,"parameters":[
+    ["amount","Amount",0.5,0,4,0.001],
+    ["shape","Shape",0,0,2,1,["Arch","Flag","Fish"]],
+    ["phase","Phase",0,-100,100,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":69,"key":"bend","name":"Bend","neutral":false,"spatial":true,"parameters":[
+    ["start_x","Start X",0.5,-2,3,0.001],
+    ["start_y","Start Y",1,-2,3,0.001],
+    ["end_x","End X",0.5,-2,3,0.001],
+    ["end_y","End Y",0,-2,3,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":70,"key":"split","name":"Split","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["distance_px","Distance Px",10,-256,256,0.001],
+    ["gap_px","Gap Px",5,0,512,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":71,"key":"ripple","name":"Ripple","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["distance_px","Distance Px",10,-256,256,0.001],
+    ["speed","Speed",1,-20,20,0.001],
+    ["phase","Phase",0,-100,100,0.001],
+    ["count","Count",8,1,64,1],
+    ["decay","Decay",0.4,0,1,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":72,"key":"turbulent_displace","name":"Turbulent Displace","neutral":false,"spatial":true,"parameters":[
+    ["scale","Scale",6,0.01,200,0.001],
+    ["octaves","Octaves",5,1,9,1],
+    ["evolution","Evolution",0,-1000,1000,0.001],
+    ["speed","Speed",1,-20,20,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["distance_px","Distance Px",10,-256,256,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":73,"key":"displacement_map","name":"Displacement Map","neutral":false,"spatial":true,"parameters":[
+    ["x_px","X Px",15,-512,512,0.001],
+    ["y_px","Y Px",10,-512,512,0.001],
+    ["map_track","Map Track",0,0,512,1],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":74,"key":"flow","name":"Flow","neutral":false,"spatial":true,"parameters":[
+    ["first_x","First X",0.25,-2,3,0.001],
+    ["first_y","First Y",0.5,-2,3,0.001],
+    ["second_x","Second X",0.75,-2,3,0.001],
+    ["second_y","Second Y",0.5,-2,3,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["height","Height",0.5,-2,2,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":75,"key":"smear","name":"Smear","neutral":false,"spatial":true,"parameters":[
+    ["start_x","Start X",0.25,-2,3,0.001],
+    ["start_y","Start Y",0.5,-2,3,0.001],
+    ["end_x","End X",0.75,-2,3,0.001],
+    ["end_y","End Y",0.5,-2,3,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":76,"key":"tile","name":"Tile","neutral":false,"spatial":true,"parameters":[
+    ["columns","Columns",3,0.1,100,0.001],
+    ["rows","Rows",3,0.1,100,0.001],
+    ["offset_x","Offset X",0,-2,3,0.001],
+    ["offset_y","Offset Y",0,-2,3,0.001],
+    ["pattern","Pattern",0,0,2,1,["Repeat","Mirror","Hex"]],
+    ["angle_deg","Angle Deg",30,-360,360,0.001]
+  ]},
+  {"id":77,"key":"kaleidoscope","name":"Kaleidoscope","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["count","Count",8,1,64,1],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["scale","Scale",6,0.01,200,0.001]
+  ]},
+  {"id":78,"key":"grid_displace","name":"Grid Displace","neutral":false,"spatial":true,"parameters":[
+    ["scale","Scale",6,0.01,200,0.001],
+    ["distance_px","Distance Px",10,-256,256,0.001],
+    ["phase","Phase",0,-100,100,0.001],
+    ["speed","Speed",1,-20,20,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":79,"key":"bezier_warp","name":"Bezier Warp","neutral":false,"spatial":true,"parameters":[
+    ["top_a","Top A",0.1,-2,2,0.001],
+    ["top_b","Top B",0,-2,2,0.001],
+    ["bottom_a","Bottom A",0,-2,2,0.001],
+    ["bottom_b","Bottom B",0,-2,2,0.001],
+    ["left_a","Left A",0,-2,2,0.001],
+    ["left_b","Left B",0,-2,2,0.001],
+    ["right_a","Right A",0,-2,2,0.001],
+    ["right_b","Right B",0,-2,2,0.001],
+    ["edges","Edges",0,0,3,1,["Clamp","Transparent","Wrap","Mirror"]]
+  ]},
+  {"id":80,"key":"page_curl","name":"Page Curl","neutral":false,"spatial":true,"parameters":[
+    ["progress","Progress",0.45,0,1,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001]
+  ]},
+  {"id":81,"key":"surface_projection","name":"Surface Projection","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["shape","Shape",0,0,3,1,["Sphere","Cylinder","Cube","Plane"]],
+    ["yaw","Yaw",25,-360,360,0.001],
+    ["pitch","Pitch",10,-360,360,0.001],
+    ["perspective","Perspective",0.3,0,0.8,0.001],
+    ["shading","Shading",0.4,0,1,0.001]
+  ]},
+  {"id":82,"key":"four_color_gradient","name":"Four Color Gradient","neutral":false,"spatial":true,"parameters":[
+    ["tl_r","Tl R",1,0,1,0.001],
+    ["tl_g","Tl G",0,0,1,0.001],
+    ["tl_b","Tl B",0,0,1,0.001],
+    ["tr_r","Tr R",1,0,1,0.001],
+    ["tr_g","Tr G",1,0,1,0.001],
+    ["tr_b","Tr B",0,0,1,0.001],
+    ["bl_r","Bl R",0,0,1,0.001],
+    ["bl_g","Bl G",0,0,1,0.001],
+    ["bl_b","Bl B",1,0,1,0.001],
+    ["br_r","Br R",0,0,1,0.001],
+    ["br_g","Br G",1,0,1,0.001],
+    ["br_b","Br B",1,0,1,0.001],
+    ["mix","Mix",1,0,1,0.001]
+  ]},
+  {"id":83,"key":"cell_pattern","name":"Cell Pattern","neutral":false,"spatial":true,"parameters":[
+    ["scale","Scale",6,0.01,200,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["speed","Speed",1,-20,20,0.001],
+    ["evolution","Evolution",0,-1000,1000,0.001],
+    ["mode","Mode",0,0,2,1,["Cells","Edges","Distance"]]
+  ]},
+  {"id":84,"key":"fractal","name":"Fractal","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["zoom","Zoom",1,0.1,1000,0.001],
+    ["type","Type",0,0,1,1,["Mandelbrot","Julia"]],
+    ["constant_x","Constant X",-0.8,-2,3,0.001],
+    ["constant_y","Constant Y",0.156,-2,3,0.001],
+    ["iterations","Iterations",64,4,256,1]
+  ]},
+  {"id":85,"key":"ellipse","name":"Ellipse","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["radius_x","Radius X",0.35,0.001,2,0.001],
+    ["radius_y","Radius Y",0.35,0.001,2,0.001],
+    ["width_px","Width Px",3,0.1,256,0.001],
+    ["style","Style",0,0,1,1,["Outline","Solid"]],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001]
+  ]},
+  {"id":86,"key":"beam","name":"Beam","neutral":false,"spatial":true,"parameters":[
+    ["start_x","Start X",0.15,-2,3,0.001],
+    ["start_y","Start Y",0.5,-2,3,0.001],
+    ["end_x","End X",0.85,-2,3,0.001],
+    ["end_y","End Y",0.5,-2,3,0.001],
+    ["width_px","Width Px",3,0.1,256,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001],
+    ["amount","Amount",0.5,0,4,0.001]
+  ]},
+  {"id":87,"key":"radio_waves","name":"Radio Waves","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["count","Count",8,1,64,1],
+    ["width_px","Width Px",3,0.1,256,0.001],
+    ["speed","Speed",1,-20,20,0.001],
+    ["phase","Phase",0,-100,100,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001]
+  ]},
+  {"id":88,"key":"threads","name":"Threads","neutral":false,"spatial":true,"parameters":[
+    ["scale","Scale",6,0.01,200,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["speed","Speed",1,-20,20,0.001],
+    ["width_px","Width Px",3,0.1,256,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001]
+  ]},
+  {"id":89,"key":"edge_light","name":"Edge Light","neutral":false,"spatial":true,"parameters":[
+    ["radius_px","Radius Px",2,1,8,1],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["phase","Phase",0,-100,100,0.001],
+    ["speed","Speed",1,-20,20,0.001]
+  ]},
+  {"id":90,"key":"lens_flare","name":"Lens Flare","neutral":false,"spatial":true,"parameters":[
+    ["light_x","Light X",0.3,-2,3,0.001],
+    ["light_y","Light Y",0.3,-2,3,0.001],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001]
+  ]},
+  {"id":91,"key":"light_sweep","name":"Light Sweep","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["width_px","Width Px",3,0.1,256,0.001],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001]
+  ]},
+  {"id":92,"key":"light_rays","name":"Light Rays","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["samples","Samples",16,2,64,1],
+    ["mode","Mode",0,0,1,1,["Luma","Color"]]
+  ]},
+  {"id":93,"key":"spotlight","name":"Spotlight","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["radius","Radius",0.35,0.001,2,0.001],
+    ["feather","Feather",0.1,0.001,1,0.001],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001]
+  ]},
+  {"id":94,"key":"lightning","name":"Lightning","neutral":false,"spatial":true,"parameters":[
+    ["start_x","Start X",0.1,-2,3,0.001],
+    ["start_y","Start Y",0.2,-2,3,0.001],
+    ["end_x","End X",0.9,-2,3,0.001],
+    ["end_y","End Y",0.8,-2,3,0.001],
+    ["width_px","Width Px",3,0.1,256,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["speed","Speed",1,-20,20,0.001],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["branches","Branches",3,0,8,1],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001]
+  ]},
+  {"id":95,"key":"caustics","name":"Caustics","neutral":false,"spatial":true,"parameters":[
+    ["scale","Scale",6,0.01,200,0.001],
+    ["speed","Speed",1,-20,20,0.001],
+    ["evolution","Evolution",0,-1000,1000,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001]
+  ]},
+  {"id":96,"key":"raindrops","name":"Raindrops","neutral":false,"spatial":true,"parameters":[
+    ["scale","Scale",6,0.01,200,0.001],
+    ["speed","Speed",1,-20,20,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["distance_px","Distance Px",10,-256,256,0.001]
+  ]},
+  {"id":97,"key":"particles","name":"Particles","neutral":false,"spatial":true,"parameters":[
+    ["center_x","Center X",0.5,-2,3,0.001],
+    ["center_y","Center Y",0.5,-2,3,0.001],
+    ["count","Count",32,1,256,1],
+    ["seed","Seed",13,0,65535,1],
+    ["speed","Speed",1,-20,20,0.001],
+    ["gravity","Gravity",0.3,-2,2,0.001],
+    ["spread","Spread",0.6,0,2,0.001],
+    ["width_px","Width Px",3,0.1,256,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001],
+    ["lifetime","Lifetime",2,0.1,20,0.001],
+    ["mode","Mode",0,0,3,1,["Dots","Mercury","Bubbles","Stars"]]
+  ]},
+  {"id":98,"key":"weather","name":"Weather","neutral":false,"spatial":true,"parameters":[
+    ["scale","Scale",6,0.01,200,0.001],
+    ["speed","Speed",1,-20,20,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["width_px","Width Px",3,0.1,256,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["mode","Mode",0,0,2,1,["Rain","Snow","Stars"]],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001]
+  ]},
+  {"id":99,"key":"image_tiles","name":"Image Tiles","neutral":false,"spatial":true,"parameters":[
+    ["scale","Scale",6,0.01,200,0.001],
+    ["progress","Progress",0.3,0,1,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["mode","Mode",0,0,2,1,["Balls","Shatter","Cards"]],
+    ["angle_deg","Angle Deg",30,-360,360,0.001]
+  ]},
+  {"id":100,"key":"hair","name":"Hair","neutral":false,"spatial":true,"parameters":[
+    ["scale","Scale",6,0.01,200,0.001],
+    ["seed","Seed",13,0,65535,1],
+    ["distance_px","Distance Px",10,-256,256,0.001],
+    ["angle_deg","Angle Deg",30,-360,360,0.001],
+    ["speed","Speed",1,-20,20,0.001]
+  ]},
+  {"id":101,"key":"audio_display","name":"Audio Display","neutral":false,"spatial":true,"parameters":[
+    ["mode","Mode",0,0,1,1,["Waveform","Spectrum"]],
+    ["amount","Amount",0.5,0,4,0.001],
+    ["width_px","Width Px",3,0.1,256,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001],
+    ["band_0","Band 0",0,-1,1,0.001],
+    ["band_1","Band 1",0,-1,1,0.001],
+    ["band_2","Band 2",0,-1,1,0.001],
+    ["band_3","Band 3",0,-1,1,0.001],
+    ["band_4","Band 4",0,-1,1,0.001],
+    ["band_5","Band 5",0,-1,1,0.001],
+    ["band_6","Band 6",0,-1,1,0.001],
+    ["band_7","Band 7",0,-1,1,0.001]
+  ]},
+  {"id":102,"key":"readout","name":"Readout","neutral":false,"spatial":true,"parameters":[
+    ["mode","Mode",0,0,1,1,["Timecode","Number"]],
+    ["value","Value",123,-999999,999999,1],
+    ["origin_x","Origin X",0.05,-2,3,0.001],
+    ["origin_y","Origin Y",0.1,-2,3,0.001],
+    ["height_px","Height Px",48,4,1024,0.001],
+    ["color_r","Color R",1,0,1,0.001],
+    ["color_g","Color G",1,0,1,0.001],
+    ["color_b","Color B",1,0,1,0.001]
   ]}
 ]

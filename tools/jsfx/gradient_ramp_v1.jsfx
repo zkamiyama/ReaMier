@@ -6,6 +6,13 @@ slider1:0<-360,360,0.001>Angle Deg
 slider2:0<-2,2,0.001>Offset
 slider3:1<0.01,10,0.001>Scale
 slider4:1<0,1,0.001>Mix
+slider5:0<0,1,0.001>Start R
+slider6:0<0,1,0.001>Start G
+slider7:0<0,1,0.001>Start B
+slider8:1<0,1,0.001>End R
+slider9:1<0,1,0.001>End G
+slider10:1<0,1,0.001>End B
+slider11:0<0,1,1{Input,Canvas}>Coverage
 options:no_meter
 
 @init

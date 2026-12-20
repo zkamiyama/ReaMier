@@ -552,11 +552,27 @@ public:
                 k.formats[3]=detail::blur_pass_depth(detail::SpatialAxis(k.bounds[2]),k.formats[3]);
             k.canvas[0]=float(surface.width); k.canvas[1]=float(surface.height);
             k.bounds[1]=surface.height;
+            detail::spatial_clock(k,time.to_double(),scene.frame_rate.to_double());
             if(k.operation==6 || (k.operation&detail::terminal_over)) {
                 cpu_dispatch(k,background->pixels,surface.pixels,&background->pixels);
             } else if((k.operation&15)==3 || k.operation==spatial_dispatch) {
                 Surface transformed(surface.width,surface.height);
-                cpu_dispatch(k,transformed.pixels,surface.pixels);
+                const auto* map=&surface.pixels;
+                std::optional<Surface> raw;
+                if(int track=detail::map_track(k)) {
+                    const auto* c=detail::map_clip(scene,track,time);
+                    if(!c) throw RenderError(RenderErrorCode::invalid_scene,"Missing active map media or solid");
+                    if(c->kind==LayerKind::media) raw=clip_image(scene,*c,time);
+                    else {
+                        raw.emplace(scene.width,scene.height);
+                        auto solid=detail::solid_kernel(scene.width,scene.height,c->rgb,k.managed,scene.profile(c->owner));
+                        cpu_dispatch(solid,raw->pixels,{});
+                    }
+                    if(k.managed && scene.profile(c->owner).space!=profile.space)
+                        transfer(*raw,scene,scene.profile(c->owner).space,profile);
+                    map=&raw->pixels;
+                }
+                cpu_dispatch(k,transformed.pixels,surface.pixels,map);
                 surface=std::move(transformed);
             } else cpu_dispatch(k,surface.pixels,surface.pixels);
         },[&](const Effect& effect) {

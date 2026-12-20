@@ -104,43 +104,74 @@ float grain(uint n) {
     return float(n & 0xffffffu)/8388608.f-1.f;
 }
 
+#include "procedural.slang"
+#include "warp.slang"
+#include "generate.slang"
+
 float4 stylize(int2 xy,float4 center,int id,float4 a) {
     float2 size = float2(p.canvas.x,p.bounds.y);
     float2 pos = float2(xy)+.5f;
     float2 uv = pos/size;
     float tau = 6.28318530718f;
+    float4 b=p.inverse_transform, c=float4(p.inverse_scale,p.translation);
+    float2 e=p.parent_offset;
+    if(id>=RM_POINT_FOUR_COLOR_GRADIENT) return generateFX(xy,center,id,a,b,c,e);
+    if(id>=RM_POINT_CORNER_PIN) return warpFX(xy,center,id,a,b,c);
+    if(id>=RM_POINT_FRACTAL_NOISE) return shadeFX(xy,center,id,a,b,c);
     if (id == RM_POINT_NOISE) {
-        uint n = uint(xy.x)+uint(xy.y)*uint(size.x)+uint(a.y)*2654435761u;
+        uint n = uint(xy.x)+uint(xy.y)*uint(size.x)+uint(a.y)*2654435761u+uint(int(floor(secondsFX()*a.w)))*2246822519u;
         float3 noise = float3(grain(n),grain(n^1234567u),grain(n^891011u));
-        center.rgb += lerp(noise.xxx,noise,a.z)*a.x*center.a;
+        if(b.x==2.f) {
+            float alpha=saturate(center.a+noise.x*a.x);
+            if(center.a>0.f) center.rgb*=alpha/center.a;
+            center.a=alpha;
+        } else if(b.x==3.f && center.a>0.f) {
+            float3 col=center.rgb/center.a;
+            float light=.5f*(max(col.r,max(col.g,col.b))+min(col.r,min(col.g,col.b)));
+            float3 axis=float3(.577350269f);
+            float angle=noise.x*a.x*tauFX;
+            float3 hue=col*cos(angle)+cross(axis,col)*sin(angle)+axis*dot(col,axis)*(1.f-cos(angle));
+            center.rgb=(light+noise.y*a.x+(hue-light)*(1.f+noise.z*a.x))*center.a;
+        } else {
+            float scale=b.x==1.f ? sqrt(saturate(grayFX(center)/max(center.a,.00001f))) : 1.f;
+            center.rgb+=lerp(noise.xxx,noise,a.z)*a.x*center.a*scale;
+        }
     } else if (id == RM_POINT_SCANLINES) {
         center.rgb *= 1.f-a.y*(.5f+.5f*cos(tau*(pos.y/a.x+a.z/360.f)));
     } else if (id == RM_POINT_VIGNETTE) {
         float d = length((uv-a.xy)*size)/min(size.x,size.y);
         center.rgb *= 1.f-a.w*smoothstep(0.f,a.z,d);
     } else if (id == RM_POINT_CHECKERBOARD) {
-        float2 cell = floor((pos-a.yz)/a.x);
+        float2 cell = floor((pos-a.yz)/float2(a.x,b.x));
         float value = 2.f*frac((cell.x+cell.y)*.5f);
-        center.rgb = lerp(center.rgb,float3(value*center.a),a.w);
+        if(c.w>0.f) center.a=1.f;
+        center.rgb=lerp(center.rgb,lerp(b.yzw,c.xyz,value)*center.a,a.w);
     } else if (id == RM_POINT_GRID) {
-        float2 line = frac(pos/a.x)*a.x;
+        float2 spacing=float2(a.x,b.x);
+        float2 line=frac((pos-b.yz*size)/spacing)*spacing;
+        if(c.z>0.f) center.a=1.f;
         if (min(line.x,line.y)<a.y)
-            center.rgb = lerp(center.rgb,float3(a.z*center.a),a.w);
+            center.rgb = lerp(center.rgb,float3(b.w,c.xy)*a.z*center.a,a.w);
     } else if (id == RM_POINT_GRADIENT_RAMP) {
         float angle = tau*a.x/360.f;
         float2 axis = float2(cos(angle),sin(angle));
         float t = dot(pos-.5f*size,axis)/dot(size,abs(axis));
-        center.rgb = lerp(center.rgb,float3(center.a*saturate(.5f+(t-a.y)/a.z)),a.w);
+        if(c.z>0.f) center.a=1.f;
+        center.rgb=lerp(center.rgb,center.a*lerp(b.xyz,float3(b.w,c.xy),saturate(.5f+(t-a.y)/a.z)),a.w);
     } else if (id == RM_POINT_RADIAL_RAMP) {
         float t = length((uv-a.xy)*size)/min(size.x,size.y);
-        center.rgb = lerp(center.rgb,float3(center.a*saturate(t/a.z)),a.w);
+        if(c.z>0.f) center.a=1.f;
+        center.rgb=lerp(center.rgb,center.a*lerp(b.xyz,float3(b.w,c.xy),saturate(t/a.z)),a.w);
     } else if (id == RM_POINT_VENETIAN_BLINDS) {
         float angle = tau*a.z/360.f;
         float t = dot(pos,float2(cos(angle),sin(angle)))/a.x+a.w/360.f;
         if (frac(t)<a.y) return 0.f;
     } else if (id == RM_POINT_RASTER_WAVE) {
-        float dx = a.x*sin(tau*(pos.y/a.y+a.z/360.f));
-        return blend(center,spatialBilinear(float2(xy)+float2(dx,0.f),true),a.w);
+        float2 dir=dirFX(b.y);
+        float t=frac(dot(pos,float2(-dir.y,dir.x))/a.y+a.z/360.f+secondsFX()*b.x);
+        float wave=b.z==0.f ? sin(tau*t) : b.z==1.f ? 1.f-4.f*abs(t-.5f) :
+                   b.z==2.f ? (t<.5f?1.f:-1.f) : 2.f*t-1.f;
+        return blend(center,sampleFX(uv+dir*a.x*wave/size,int(b.w)),a.w);
     } else if (id == RM_POINT_COLOR_SHIFT) {
         float3 rgb;
         for (int i=0;i<3;++i) {
@@ -149,11 +180,12 @@ float4 stylize(int2 xy,float4 center,int id,float4 a) {
         }
         if (center.a>0.f) center.rgb = lerp(center.rgb,rgb,a.w);
     } else if (id == RM_POINT_MIRROR) {
-        float dx = pos.x-size.x*a.x;
+        float2 normal=dirFX(b.y);
+        float dx=dot(pos-size*float2(a.x,b.x),normal);
         float d = a.y==0.f ? dx : -dx;
         if (d>0.f) {
             float mix = a.z>0.f ? smoothstep(0.f,a.z,d) : 1.f;
-            return blend(center,spatialBilinear(float2(xy)-float2(2.f*dx,0.f),true),mix*a.w);
+            return blend(center,sampleFX(uv-2.f*dx*normal/size,int(b.z)),mix*a.w);
         }
     } else if (id == RM_POINT_SLANT) {
         float dx = a.x*(pos.y-size.y*a.y);
@@ -170,7 +202,7 @@ float4 stylize(int2 xy,float4 center,int id,float4 a) {
     } else if (id == RM_POINT_EMBOSS) {
         int2 delta = int2(int(a.x));
         float3 diff = spatialLoad(xy+delta,true).rgb-spatialLoad(xy-delta,true).rgb;
-        center.rgb = a.z*center.a+a.y*dot(diff,lumaWeights(p.in_space));
+        center.rgb = a.z*center.a+a.y*lerp(float3(dot(diff,lumaWeights(p.in_space))),diff,a.w);
     } else if (id == RM_POINT_SHARPEN) {
         int2 h = int2(int(a.x),0);
         float4 low = .25f*(spatialLoad(xy+h,true)+spatialLoad(xy-h,true)
