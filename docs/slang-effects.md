@@ -1,6 +1,6 @@
 # Slang effect catalog
 
-Use **+ Color FX…** in Effect Controls on a selected Video take or track. The
+Use **+ More FX…** in Effect Controls on a selected Video take or track. The
 same parameter marker JSFX can be added directly in REAPER's FX chain. These
 JSFX carry controls, envelopes and saved identity; they do not process audio.
 The native renderer evaluates the effect stack, in order, on CPU or Vulkan.
@@ -9,7 +9,7 @@ effects. Existing REAPER regular wet/delta controls are not used for video.
 Unsupported nesting (an FX Container or Input FX) is rejected by the host audit,
 rather than silently ignored. Full native REAPER interaction still needs testing.
 
-## Implemented in this batch: 11
+## Color and channel batch: 11
 
 All values and ranges below are ReaMier choices except the explicitly credited
 Posterize level interval. The links describe reference applications, not
@@ -41,6 +41,38 @@ an enum is never interpolated as a mixture of operations. The integer 8/16-bit
 working formats still clip and quantize at each stored boundary. Half and float
 working formats preserve out-of-range values where the effect allows it, subject
 to existing format range, precision, and floating-point limits.
+
+## Spatial batch: 8
+
+The eight distinct effects below sample a **materialized, immutable** input.
+They operate on premultiplied samples in the current working space (choose a
+linear working profile for linear-light filtering). Unlike the earlier point
+batch these do not implicitly decode an encoded profile around every tap.
+**Repeat** clamps taps to the nearest canvas pixel; **Transparent** supplies
+zero RGBA outside the canvas. Filter support and Mosaic grids are measured in
+global project pixels, never in strip-local coordinates. Radius and block sizes
+are discrete (nearest integer, half-up).
+
+| Effect | Default controls and ReaMier bounds | Behavior |
+|---|---|---|
+| Box Blur | Horizontal and vertical radii 2 px each (0…8), Edges Repeat | Uniform rectangular average of premultiplied RGB and coverage. Set both radii to 0 for identity. |
+| Gaussian Blur | Radius 3 px (0…8), Sigma 1.2 px (0.25…8), Edges Repeat | Normalized Gaussian over a bounded square; radius truncates support and sigma controls falloff. Alpha is filtered with color. |
+| Directional Blur | Half Length 3 px (0…8), Direction 0° (−180…180), Edges Repeat | Average uniformly spaced symmetric taps along the angle, with bilinear reconstruction. At 0° the path is horizontal; positive angles rotate toward increasing screen Y. |
+| Median Filter | Mix 1 (0…1), Edges Repeat | Fixed 3×3 component-wise median; Mix blends with the center. |
+| Unsharp Mask | Radius 2 px (0…8), Amount 0.8 (0…4), Threshold 0.02 (0…1), Edges Repeat | Subtract the neighborhood's alpha-weighted color and add back scaled detail per channel when its magnitude meets Threshold. Keeps center coverage. |
+| Sobel Edges | Strength 1 (0…4), Mix 1 (0…1), Edges Repeat | 3×3 Sobel gradient magnitude of premultiplied working luminance, shown as neutral intensity with center coverage. |
+| Matte Morphology | Radius 1 px (0…8), Expand/Contract (default Expand), Edges Transparent | Expand takes the largest-alpha tap and its color; center wins ties, then row order. Contract reduces center coverage to the lowest alpha, preserving its straight RGB where defined. Two modes of one effect, not a doubled count. |
+| Mosaic | Block Width and Height 8 px each (1…16) | Use the center sample of a canvas-anchored block; the last partial block clamps at the canvas boundary. No per-block averaging. |
+
+The CPU reference renders a full image. Vulkan retains conservative full-width
+strips and adds upstream vertical support as each spatial pass runs. The
+compositor discards exploratory strips whose requested neighbor halo was too
+small and retries before publishing their cropped centers. It sums the support
+of stacked effects even across a point stage; using only the largest radius
+would produce seams. This is **not** a new arbitrary-graph ROI API or a claim
+that every CPU or external-effect allocation is cropped. Gaussian/box here are
+bounded single passes; high-radius separable filters and physical-GPU
+performance are separate work.
 
 ## Evidence from the reference tools
 
@@ -79,13 +111,13 @@ controls, docs and passing reference tests.
 | Batch | Candidate work (not shipped) | Representative controls and new contracts |
 |---|---|---|
 | More color and channels | Curves, Gradient Map, Tritone, Color Balance, Lift/Gamma/Gain, White Balance, CDL, Channel Mixer, False Color, Color Replace, Luma Roll-off, Gamut Compression, Selective Color, Color Adaptation, Chroma Smoothing, Split Toning, Luma-to-Alpha, Unpremultiply/Premultiply utility | Monotonic curves and bounded LUT interpolation; lift/gamma/gain triplets; target color, similarity, softness; explicit alpha conventions. Grayscale remains a Saturation setting. |
-| Spatial filters | Box, Gaussian, Directional, Radial, Zoom, Bilateral and Median blur; Bokeh Blur, Sharpen, Unsharp Mask, Emboss, Sobel, Laplacian, Dilate, Erode, Morphological Open/Close, Outline, Glow, Drop Shadow, Mosaic, Gradient Edge, High Pass, Local Contrast, Pixel Sort, Halftone, Dither, Oil Paint, Kuwahara | Radius, angle, sigma, threshold, iterations, edge mode, horizontal/vertical blocks, glow threshold/radius/intensity. Explicit halo bounds; tiled reference for asymmetric input and insufficient halos. Some filters may share an implementation without being offered twice. |
+| Spatial filters | Radial, Zoom, Bilateral and Bokeh blur; Sharpen, Emboss, Laplacian, Morphological Open/Close, Outline, Glow, Drop Shadow, Gradient Edge, High Pass, Local Contrast, Pixel Sort, Halftone, Dither, Oil Paint, Kuwahara | Radius, angle, sigma, threshold, iterations, edge mode, horizontal/vertical blocks, glow threshold/radius/intensity. Explicit halo bounds; tiled reference for asymmetric input and insufficient halos. Some filters may share an implementation without being offered twice. |
 | Coordinates and warp | Mirror, Tile, Crop, Lens Distortion, Pinch, Twirl, Wave, Ripple, Corner Pin, Mesh Warp, Polar Transform, Displacement Map, Vector Warp, Chromatic Aberration, Offset, Rolling Shutter, Fisheye, Page Curl | Global pixel center and normalized anchor; explicit second image and channel; amount, edge policy, mesh/inverse validity; immutable input IDs with cycle rejection. |
 | Generators and textures | Gradient Ramp, Checker/Grid, Color Bars, Blue Noise, Fractal Noise, Voronoi, Cell Noise, Turbulence, Stripes, Scanlines, Dot Matrix, Grain, Vignette, Gradient Mesh, Lens Flare, Starfield, Shape Fill, Shape Stroke, Fractal Texture, Radial Rays | Seed, scale, octave count, phase and time; angle, radius, endpoints, blend; deterministic global coordinates across tiles; no browser- or hardware-random seed. |
 | Mattes, compositing and transitions | Chroma Key, Luma Key, Difference Matte, Despill, Matte Cleanup, Edge Color Extend, Feather Matte, Blend Modes, Gradient/Image Wipe, Linear Wipe, Radial Wipe, Iris, Block Dissolve, Directional Slide, Push, Venetian Blinds, Luma Fade, Color Dip, Lens Reveal | Threshold, clip/soften, spill color/strength, masks, completion, feather and direction. Define straight versus premultiplied inputs, representative background controls, ROI and black/white-point inversion behavior. Existing dissolve is not a new effect. |
 | Time and advanced input | Echo, Temporal Median, Motion Trail, Accumulation, Strobe, Frame Hold, Temporal Denoise, Time Displacement, Adaptive Motion Blur, Flow-based Interpolation, Film Gate Weave, Frame Difference, Temporal Luma Key, Stabilization, Motion Smear, Optical Distortion with Motion Vectors | Explicit requested offsets, frame selection and duration, flow diagnostics, history reset, reverse/random access and incomplete-source fallback. No time approximation substituted for exact source times. |
 
-## Add a point effect
+## Add a catalog effect
 
 Use a stable new ID and service key in the manifest. Treat a saved JSFX slider
 order and semantics as immutable; incompatible revisions need a new identity.
@@ -104,6 +136,15 @@ sampling, outside plugins, following stages or parent composition. Later
 effects that need more values, curves, additional images or a stencil require
 a typed buffer/resource contract and new acceptance tests rather than squeezing
 them into this point ABI.
+
+For a spatial effect set spatial=true, implement its original kernel in
+spatial_effects.slang, and add its maximum vertical support to
+spatial_footprint.hpp and the independent Lean/fixture oracle. The spatial
+opcode is distinct from the point opcode and from the existing fusion encoding.
+Sampling uses a separate output and does not mutate its current source.
+If your effect cannot bound its footprint, disable strip routing instead of
+assuming its neighborhood fits. In addition to ordinary numeric tests, verify
+top, bottom, short final strips, nonuniform alpha, and cross-stage support.
 
 Verification separates model proofs, C++ conformance, analytic pixel checks
 against each backend, and native acceptance. The GPU test runs the same

@@ -882,9 +882,13 @@ theorem kernel_split {α : Type} (store : α → α) (x : α) (l r : List (α �
 def pointArity (id : Nat) : Nat :=
   match id with
   | 1 => 3 | 2 => 2 | 3 => 5 | 4 => 1 | 5 => 1 | 6 => 3
-  | 7 => 7 | 8 => 2 | 9 => 3 | 10 => 2 | 11 => 1 | _ => 0
+  | 7 => 7 | 8 => 2 | 9 => 3 | 10 => 2 | 11 => 1
+  | 12 => 3 | 13 => 3 | 14 => 3 | 15 => 2
+  | 16 => 4 | 17 => 3 | 18 => 3 | 19 => 2 | _ => 0
+def spatialDispatch : Nat := 2^21 + 15
 def pointOperation (id argc : Nat) : Nat :=
-  if 0 < argc && argc ≤ 8 && argc == pointArity id then 15 else 0
+  if 0 < argc && argc ≤ 8 && argc == pointArity id
+  then if id ≥ 12 then spatialDispatch else 15 else 0
 theorem point_reject_oversized (id argc : Nat) (h : 8 < argc) :
     pointOperation id argc = 0 := by
   simp [pointOperation, Nat.not_le.mpr h]
@@ -894,7 +898,50 @@ theorem point_unknown (id argc : Nat) (h : pointArity id = 0) :
 theorem point_not_fused (id argc slots : Nat) :
     kernelAppend slots (pointOperation id argc) = false := by
   unfold pointOperation
-  split <;> simp [kernelAppend]
+  split
+  · split <;> simp [kernelAppend, spatialDispatch]
+  · simp [kernelAppend]
+
+-- Strips are full width. Horizontal taps do not enlarge the vertical halo.
+-- For a fractional-direction sample count one more row for bilinear support.
+def spatialHalo (id x y : Nat) : Nat :=
+  match id with
+  | 12 => y
+  | 13 | 16 | 18 => x
+  | 14 => if x = 0 then 0 else x+1
+  | 15 | 17 => 1
+  | 19 => y/2
+  | _ => 0
+def accumulateHalo (height old contribution : Nat) : Nat :=
+  min height (old + contribution)
+theorem spatial_not_over : (spatialDispatch / 2^20) % 2 = 0 := by decide
+theorem spatial_low_nibble : spatialDispatch % 16 = 15 := by decide
+theorem spatial_accumulation_bound (h a b : Nat) :
+    accumulateHalo h a b ≤ h := Nat.min_le_left h _
+theorem spatial_accumulation_composes (h a b c : Nat) :
+    accumulateHalo h (accumulateHalo h a b) c = accumulateHalo h a (b+c) := by
+  unfold accumulateHalo
+  omega
+theorem spatial_strip_contains (start finish center offset radius image : Int)
+    (lo : start ≤ center) (hi : center < finish)
+    (left : -radius ≤ offset) (right : offset ≤ radius)
+    (onscreenLo : 0 ≤ center+offset) (onscreenHi : center+offset < image) :
+    max 0 (start-radius) ≤ center+offset ∧ center+offset < min image (finish+radius) := by
+  omega
+theorem mosaic_center_bounded (y block : Nat) (h : 0 < block) :
+    (y / block) * block ≤ y ∧ y < (y / block) * block + block := by
+  have := Nat.mod_add_div y block
+  have rem := Nat.mod_lt y h
+  rw [Nat.mul_comm] at this
+  omega
+
+theorem mosaic_half_extent (y block : Nat) (h : 0 < block) :
+    let center := (y / block) * block + block / 2
+    center ≤ y + block / 2 ∧ y ≤ center + block / 2 := by
+  have bounds := mosaic_center_bounded y block h
+  dsimp
+  omega
+
 theorem point_materialize {α : Type} (store f : α → α) (x : α)
     (before after : List (α → α)) :
     fusedPixel store x (before ++ [f] ++ after) =

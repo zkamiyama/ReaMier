@@ -123,7 +123,7 @@ local function loop()
   buttons[#buttons+1]="POINT"
   for j,cmd in ipairs(buttons) do
     local width=w/#buttons
-    local tag=cmd=="TIME_REMAP" and "Remap" or cmd=="POINT" and "Color FX..." or cmd
+    local tag=cmd=="TIME_REMAP" and "Remap" or cmd=="POINT" and "More FX..." or cmd
     if row((j-1)*width,50,width,"+ "..tag) then
       if cmd~="POINT" then action("ADD_"..cmd)
       else

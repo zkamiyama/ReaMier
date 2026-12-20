@@ -543,13 +543,13 @@ public:
                        double alpha=1,Surface* background=nullptr) {
         detail::plan_effects(effects,alpha,background!=nullptr,[&](detail::Constants k) {
             k.managed=!scene.working.empty();
-            if(k.operation==point_dispatch) k.in_space=k.managed?profile.space:1;
+            if(k.operation==point_dispatch || k.operation==spatial_dispatch) k.in_space=k.managed?profile.space:1;
             k.formats[3]=k.managed && profile.depth ? profile.depth : 4;
             k.canvas[0]=float(surface.width); k.canvas[1]=float(surface.height);
             k.bounds[1]=surface.height;
             if(k.operation==6 || (k.operation&detail::terminal_over)) {
                 cpu_dispatch(k,background->pixels,surface.pixels,&background->pixels);
-            } else if((k.operation&15)==3) {
+            } else if((k.operation&15)==3 || k.operation==spatial_dispatch) {
                 Surface transformed(surface.width,surface.height);
                 cpu_dispatch(k,transformed.pixels,surface.pixels);
                 surface=std::move(transformed);

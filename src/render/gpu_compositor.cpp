@@ -3,6 +3,7 @@
 #include "gpu_compositor.hpp"
 #include "vulkan_compute.hpp"
 #include "kernel_plan.hpp"
+#include "spatial_footprint.hpp"
 #include "mlt_scene.hpp"
 #include "jobs.hpp"
 #include <algorithm>
@@ -96,6 +97,12 @@ public:
         unsigned mask=operation==7?mask_slot:0;
         if(!safe_dispatch(a,b,mask,target)) throw GpuError("Vulkan buffer feedback");
         if((operation&15)==3) affineFootprint();
+        if(operation==spatial_dispatch) {
+            p.bounds[0]=row; p.bounds[1]=fullHeight;
+            if(height!=fullHeight)
+                needed=accumulate_halo(fullHeight,needed,
+                    spatial_halo(PointId(p.depth_code),int(p.color[0]),int(p.color[1])));
+        }
         p.operation=operation;
         p.amount=amount;
         vk.dispatch(a,b,mask,target,format?format:depth);
@@ -175,7 +182,7 @@ public:
                  double opacity=1,unsigned* background=nullptr) {
         plan_effects(values,opacity,background!=nullptr,[&](Constants k) {
             k.managed=p.managed;
-            if(k.operation==point_dispatch) k.in_space=k.managed?profile.space:1;
+            if(k.operation==point_dispatch || k.operation==spatial_dispatch) k.in_space=k.managed?profile.space:1;
             k.canvas[0]=float(width); k.canvas[1]=float(height);
             p=k;
             if(k.operation==6 || (k.operation&terminal_over)) {

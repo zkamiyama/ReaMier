@@ -78,8 +78,9 @@ inline bool set_transform(Constants& k,const Effect& fx) {
     return true;
 }
 
+// Catalog point and spatial passes both use bounded scalar metadata.
 // The first four values use color; the next four reuse inverse_transform.
-// Neither block is used for its original purpose during the standalone pass.
+// Neither block is used for its original purpose during these passes.
 inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
     Constants k{};
     k.operation=point_operation(int(spec.id),spec.count);

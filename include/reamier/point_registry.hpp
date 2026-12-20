@@ -6,6 +6,7 @@
 namespace reamier {
 inline constexpr int point_max_parameters = 8;
 inline constexpr int point_dispatch = 15;
+inline constexpr int spatial_dispatch = (1 << 21) | point_dispatch;
 enum class PointId : int {
     exposure = 1,
     contrast = 2,
@@ -18,6 +19,14 @@ enum class PointId : int {
     channel_swizzle = 9,
     threshold = 10,
     posterize = 11,
+    box_blur = 12,
+    gaussian_blur = 13,
+    directional_blur = 14,
+    median_filter = 15,
+    unsharp_mask = 16,
+    sobel_edges = 17,
+    matte_morphology = 18,
+    mosaic = 19,
 };
 struct PointParameter { const char* key; double initial, low, high; bool discrete; };
 struct PointEffect {
@@ -25,38 +34,39 @@ struct PointEffect {
     const char* service;
     const char* plugin;
     bool neutral;
+    bool spatial;
     int count;
     PointParameter parameters[point_max_parameters];
 };
 inline constexpr PointEffect point_effects[] = {
-    {PointId::exposure, "reamier.exposure", "ReaMier/exposure_v1.jsfx", true, 3, {
+    {PointId::exposure, "reamier.exposure", "ReaMier/exposure_v1.jsfx", true, false, 3, {
         {"ev", 0, -10, 10, false},
         {"offset", 0, -2, 2, false},
         {"gamma", 1, 0.25, 4, false},
     }},
-    {PointId::contrast, "reamier.contrast", "ReaMier/contrast_v1.jsfx", true, 2, {
+    {PointId::contrast, "reamier.contrast", "ReaMier/contrast_v1.jsfx", true, false, 2, {
         {"amount", 1, 0, 4, false},
         {"pivot", 0.18, 0, 1, false},
     }},
-    {PointId::levels, "reamier.levels", "ReaMier/levels_v1.jsfx", true, 5, {
+    {PointId::levels, "reamier.levels", "ReaMier/levels_v1.jsfx", true, false, 5, {
         {"input_black", 0, -1, 2, false},
         {"input_white", 1, -1, 2, false},
         {"output_black", 0, -2, 2, false},
         {"output_white", 1, -2, 4, false},
         {"gamma", 1, 0.25, 4, false},
     }},
-    {PointId::saturation, "reamier.saturation", "ReaMier/saturation_v1.jsfx", true, 1, {
+    {PointId::saturation, "reamier.saturation", "ReaMier/saturation_v1.jsfx", true, false, 1, {
         {"amount", 1, 0, 4, false},
     }},
-    {PointId::hue_rotate, "reamier.hue_rotate", "ReaMier/hue_rotate_v1.jsfx", true, 1, {
+    {PointId::hue_rotate, "reamier.hue_rotate", "ReaMier/hue_rotate_v1.jsfx", true, false, 1, {
         {"angle", 0, -180, 180, false},
     }},
-    {PointId::rgb_gain, "reamier.rgb_gain", "ReaMier/rgb_gain_v1.jsfx", true, 3, {
+    {PointId::rgb_gain, "reamier.rgb_gain", "ReaMier/rgb_gain_v1.jsfx", true, false, 3, {
         {"red", 1, 0, 8, false},
         {"green", 1, 0, 8, false},
         {"blue", 1, 0, 8, false},
     }},
-    {PointId::tint, "reamier.tint", "ReaMier/tint_v1.jsfx", false, 7, {
+    {PointId::tint, "reamier.tint", "ReaMier/tint_v1.jsfx", false, false, 7, {
         {"black_r", 0, 0, 1, false},
         {"black_g", 0, 0, 1, false},
         {"black_b", 0, 0, 1, false},
@@ -65,21 +75,60 @@ inline constexpr PointEffect point_effects[] = {
         {"white_b", 1, 0, 1, false},
         {"mix", 1, 0, 1, false},
     }},
-    {PointId::invert, "reamier.invert", "ReaMier/invert_v1.jsfx", false, 2, {
+    {PointId::invert, "reamier.invert", "ReaMier/invert_v1.jsfx", false, false, 2, {
         {"channel", 0, 0, 3, true},
         {"mix", 1, 0, 1, false},
     }},
-    {PointId::channel_swizzle, "reamier.channel_swizzle", "ReaMier/channel_swizzle_v1.jsfx", true, 3, {
+    {PointId::channel_swizzle, "reamier.channel_swizzle", "ReaMier/channel_swizzle_v1.jsfx", true, false, 3, {
         {"red_source", 0, 0, 6, true},
         {"green_source", 1, 0, 6, true},
         {"blue_source", 2, 0, 6, true},
     }},
-    {PointId::threshold, "reamier.threshold", "ReaMier/threshold_v1.jsfx", false, 2, {
+    {PointId::threshold, "reamier.threshold", "ReaMier/threshold_v1.jsfx", false, false, 2, {
         {"level", 0.5, 0, 1, false},
         {"softness", 0, 0, 1, false},
     }},
-    {PointId::posterize, "reamier.posterize", "ReaMier/posterize_v1.jsfx", false, 1, {
+    {PointId::posterize, "reamier.posterize", "ReaMier/posterize_v1.jsfx", false, false, 1, {
         {"levels", 8, 2, 255, true},
+    }},
+    {PointId::box_blur, "reamier.box_blur", "ReaMier/box_blur_v1.jsfx", false, true, 3, {
+        {"radius_x", 2, 0, 8, true},
+        {"radius_y", 2, 0, 8, true},
+        {"edges", 0, 0, 1, true},
+    }},
+    {PointId::gaussian_blur, "reamier.gaussian_blur", "ReaMier/gaussian_blur_v1.jsfx", false, true, 3, {
+        {"radius", 3, 0, 8, true},
+        {"sigma", 1.2, 0.25, 8, false},
+        {"edges", 0, 0, 1, true},
+    }},
+    {PointId::directional_blur, "reamier.directional_blur", "ReaMier/directional_blur_v1.jsfx", false, true, 3, {
+        {"radius", 3, 0, 8, true},
+        {"angle", 0, -180, 180, false},
+        {"edges", 0, 0, 1, true},
+    }},
+    {PointId::median_filter, "reamier.median_filter", "ReaMier/median_filter_v1.jsfx", false, true, 2, {
+        {"mix", 1, 0, 1, false},
+        {"edges", 0, 0, 1, true},
+    }},
+    {PointId::unsharp_mask, "reamier.unsharp_mask", "ReaMier/unsharp_mask_v1.jsfx", false, true, 4, {
+        {"radius", 2, 0, 8, true},
+        {"amount", 0.8, 0, 4, false},
+        {"threshold", 0.02, 0, 1, false},
+        {"edges", 0, 0, 1, true},
+    }},
+    {PointId::sobel_edges, "reamier.sobel_edges", "ReaMier/sobel_edges_v1.jsfx", false, true, 3, {
+        {"strength", 1, 0, 4, false},
+        {"mix", 1, 0, 1, false},
+        {"edges", 0, 0, 1, true},
+    }},
+    {PointId::matte_morphology, "reamier.matte_morphology", "ReaMier/matte_morphology_v1.jsfx", false, true, 3, {
+        {"radius", 1, 0, 8, true},
+        {"mode", 0, 0, 1, true},
+        {"edges", 1, 0, 1, true},
+    }},
+    {PointId::mosaic, "reamier.mosaic", "ReaMier/mosaic_v1.jsfx", false, true, 2, {
+        {"block_x", 8, 1, 16, true},
+        {"block_y", 8, 1, 16, true},
     }},
 };
 inline constexpr const PointEffect* point_effect(std::string_view service) {
@@ -92,7 +141,7 @@ inline constexpr const PointEffect* point_plugin(std::string_view plugin) {
 }
 inline constexpr int point_operation(int id, int count) {
     if (count <= 0 || count > point_max_parameters) return 0;
-    for (const auto& e : point_effects) if (id == int(e.id) && count == e.count) return point_dispatch;
+    for (const auto& e : point_effects) if (id == int(e.id) && count == e.count) return e.spatial ? spatial_dispatch : point_dispatch;
     return 0;
 }
 }

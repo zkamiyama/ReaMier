@@ -221,9 +221,13 @@ def main : IO Unit := do
   for s in [:7] do
     for op in [:16] do
       IO.println s!"kernel {s} {op} {bit (kernelAppend s op)} {kernelCode 3 s op}"
-  for id in [:13] do
+  for id in [:21] do
     for argc in [:10] do
       IO.println s!"pointProgram {id} {argc} {pointOperation id argc}"
+    for x in [0,1,2,4,8,16] do
+      for y in [0,1,2,4,8,16] do
+        let n := spatialHalo id x y
+        IO.println s!"spatialHalo {id} {x} {y} {n} {accumulateHalo 11 5 n}"
   for a in [:16] do
     for b in [:16] do
       for ok in [false,true] do

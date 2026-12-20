@@ -5,6 +5,7 @@
 #include "compute_spv.h"
 #include "kernel_layout.hpp"
 #include "kernel_variants.hpp"
+#include "reamier/point_registry.hpp"
 #ifdef REAMIER_OCIO_GPU
 #include "view_shader.hpp"
 #endif
@@ -480,7 +481,7 @@ public:
         auto selected=p.operation==11?viewPipeline:pipeline;
         const unsigned code=unsigned(p.operation);
         if(code==13 || code==14) ++stats->fused;
-        if(code>15) {
+        if(code>15 && code!=unsigned(spatial_dispatch)) {
             unsigned stages=(code&15)==chain_source?0:1;
             for(unsigned j=1;j<=max_points;++j) stages+=bool((code>>(4*j))&15);
             stages+=bool(code&terminal_over);
