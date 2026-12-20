@@ -157,11 +157,15 @@ jobs:
         run: ctest --test-dir build --output-on-failure --output-junit test-results.xml
       - name: Auto without private ICD must finish on Slang CPU
         shell: pwsh
-        run: ./build/reamier_windows_auto.exe absent
+        run: |
+          ./build/reamier_windows_auto.exe absent
+          if ($LASTEXITCODE) { throw "Absent driver test failed $LASTEXITCODE" }
       - name: Stage development package and dependency sources
+        if: success() || failure()
         shell: pwsh
         run: ./tools/package_windows.ps1 -BuildDirectory build -DependencyRoot "$env:RUNNER_TEMP/reamier-deps"
       - name: Exercise packaged Lavapipe without system registration
+        if: success() || failure()
         shell: pwsh
         run: |
           Copy-Item -Recurse build/package/UserPlugins/ReaMier/runtime/lavapipe build/PrivateICD

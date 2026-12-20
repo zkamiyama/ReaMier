@@ -21,7 +21,7 @@
 
 using namespace reamier;
 namespace {
-int checks = 0, cases = 0, maximum_error = 0;
+int checks = 0, cases = 0, auto_cases = 0, maximum_error = 0;
 void require(bool ok, const std::string& message) { ++checks; if (!ok) throw std::runtime_error(message); }
 // Run these without a driver, including on machines with no Vulkan device.
 VKAPI_ATTR VkResult VKAPI_CALL fake_wait(VkDevice,const VkSemaphoreWaitInfo*,std::uint64_t) {
@@ -130,7 +130,9 @@ Frame compare(Renderer& cpu, Renderer& gpu, const Scene& value, Time time, const
                 + " expected " + std::to_string(expected.rgba[i]) + " actual " + std::to_string(actual.rgba[i]));
         if (i % 4 != 3) require(actual.rgba[i] <= actual.rgba[(i / 4) * 4 + 3], label + ": non-premultiplied output");
     }
-    ++cases; return actual;
+    if(gpu.diagnostics().requested_backend==RenderBackend::automatic) ++auto_cases;
+    else ++cases;
+    return actual;
 }
 void uniform(const Frame& frame, std::array<int, 4> expected, const std::string& label) {
     for (std::size_t i = 0; i < frame.rgba.size(); ++i)
@@ -495,7 +497,9 @@ int main(int argc, char** argv) {
                     !d.hardware_accelerated && d.gpu_attempts==2 && !d.fallback_reason.empty();
                 require(auto_software,"Automatic mode skipped software Vulkan");
                 compare(cpu,automatic,value,Time(1,3),"reuse software instance");
-                require(automatic.diagnostics().gpu_attempts==2,"Auto retried failed hardware");
+                const auto reused=automatic.diagnostics();
+                require(reused.gpu_attempts==2 && reused.gpu_frames==2 && reused.cpu_frames==0 &&
+                        auto_cases==2,"Auto did not reuse the software device");
             }
             compare(cpu, *gpu, value, Time(1, 3), "surviving Vulkan device owner");
         }

@@ -37,7 +37,7 @@ def main() -> None:
                          'UserPlugins/ReaMier/runtime/lib/mlt/mltplacebo.dll',
                          'UserPlugins/ReaMier/runtime/licenses/libplacebo-source.tar.gz',
                          'DependencySources/mlt-source.tar.gz', 'DependencySources/vcpkg-source.tar.gz',
-                         'DependencySources/source-manifest.json']
+                         'DependencySources/mesa-26.3.2.tar.gz', 'DependencySources/source-manifest.json']
         for name in required:
             if not (package / name).is_file() or not (package / name).stat().st_size:
                 raise SystemExit(f'Incomplete {platform} package: {name}')
