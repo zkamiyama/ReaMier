@@ -2,7 +2,7 @@
 -- Parse only literal declarations. No Lua chunk or project text is executed.
 local M={}
 local overlays={alpha=1,clipping=2,edges=3}
-local editors={echo="weights",motion_trail="weights",accumulation="weights",particles="profile",beam="profile",false_color="palette",curves="curve",gradient_map="map",gradient_ramp="ramp",radial_ramp="ramp",
+local editors={channel_mixer="matrix",lens_flare="ghosts",echo="weights",motion_trail="weights",accumulation="weights",particles="profile",beam="profile",false_color="palette",curves="curve",gradient_map="map",gradient_ramp="ramp",radial_ramp="ramp",
                gradient_mesh="colors",mesh_warp="warp"}
 local function key(def)
   return assert(def.plugin:match("^ReaMier/([a-z][a-z0-9_]*)_v1%.jsfx$"))

@@ -516,6 +516,16 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         }
         if(defs.empty() || entry.plugin==REAMIER_PLUGIN_TIME_REMAP)
             throw std::runtime_error("Unknown ReaMier video schema: "+entry.plugin);
+        for(std::size_t n=0;n<entry.ghosts.size();++n) {
+            const auto& g=entry.ghosts[n];
+            auto prefix="ghost_"+std::to_string(n)+"_";
+            fx.parameters[prefix+"axis"]=g.axis;
+            fx.parameters[prefix+"radius"]=g.radius;
+            fx.parameters[prefix+"gain"]=g.gain;
+            fx.parameters[prefix+"r"]=g.r;
+            fx.parameters[prefix+"g"]=g.g;
+            fx.parameters[prefix+"b"]=g.b;
+        }
         for(std::size_t n=0;n<entry.weights.size();++n)
             fx.parameters["weight_"+std::to_string(n)]=entry.weights[n];
         if(!entry.grid.empty()) {

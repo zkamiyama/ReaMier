@@ -47,7 +47,9 @@ inline int grid_words(int w,int h,int c) {
 }
 constexpr int sample_count(int n) {return n>0 && n<=256 ? n : 0;}
 constexpr bool audio_bands(int n) {return n==8 || n==16 || n==32 || n==64 || n==128;}
+struct Ghost {std::string id; double axis,radius,gain,r,g,b;};
 struct Entry {
+    std::vector<Ghost> ghosts;
     std::string audio;
     int bands=8;
     std::vector<double> weights;
@@ -75,6 +77,13 @@ inline std::vector<Entry> parse(const std::string& data) {
             Entry e;
             require(bool(in>>e.id>>e.plugin>>e.enabled) && ids.insert(e.id).second);
             entries.push_back(std::move(e));
+        } else if(token=="F") {
+            require(!entries.empty() && entries.back().ghosts.size()<64);
+            Ghost g{};
+            require(bool(in>>g.id>>g.axis>>g.radius>>g.gain>>g.r>>g.g>>g.b) && points.insert(g.id).second);
+            require(g.axis>=-8 && g.axis<=8 && g.radius>=0 && g.radius<=4 && g.gain>=0 && g.gain<=8);
+            for(auto v:{g.r,g.g,g.b}) require(v>=0 && v<=1);
+            entries.back().ghosts.push_back(g);
         } else if(token=="A") {
             require(!entries.empty());
             auto& e=entries.back();
@@ -109,9 +118,10 @@ inline std::vector<Entry> parse(const std::string& data) {
             if(k.profile) require(bool(in>>k.size>>k.opacity) && k.size>=0 && k.size<=1 && k.opacity>=0 && k.opacity<=1);
             require(stops.empty() || stops.front().profile==k.profile);
             stops.push_back(k);
-        } else if(token=="R") {
-            require(!entries.empty() && entries.back().params.count("map_track"));
-            auto& c=entries.back().params.at("map_track");
+        } else if(token=="R" || token=="G") {
+            const auto* field=token=="R"?"map_track":"gradient_track";
+            require(!entries.empty() && entries.back().params.count(field));
+            auto& c=entries.back().params.at(field);
             require(c.keys.empty() && c.bridge=="-" && c.target.empty() && bool(in>>c.target));
         } else {
             std::string name;
@@ -137,6 +147,8 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     out<<std::setprecision(17)<<"RM1";
     for(const auto& e:entries) {
         out<<" E "<<e.id<<" "<<e.plugin<<" "<<e.enabled;
+        for(const auto& g:e.ghosts)
+            out<<" F "<<g.id<<" "<<g.axis<<" "<<g.radius<<" "<<g.gain<<" "<<g.r<<" "<<g.g<<" "<<g.b;
         if(!e.audio.empty()) out<<" A "<<e.audio<<" "<<e.bands;
         if(!e.upstream.empty()) out<<" U "<<e.upstream;
         if(!e.weights.empty()) {
@@ -154,7 +166,7 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
         for(const auto& pair:e.params) {
             const auto& c=pair.second;
             out<<" P "<<pair.first<<" "<<c.base<<" "<<c.bridge<<" "<<c.keys.size();
-            if(!c.target.empty()) out<<" R "<<c.target;
+            if(!c.target.empty()) out<<(pair.first=="map_track"?" R ":" G ")<<c.target;
             for(auto k:c.keys) out<<" "<<k.first-delta<<" "<<k.second;
         }
     }

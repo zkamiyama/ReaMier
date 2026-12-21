@@ -292,7 +292,12 @@ local function fromHSV(h,s,v)
   return a[1]+m,a[2]+m,a[3]+m
 end
 local function rgb(values,index)
-  local prefix=values[index].key:match("^(.*_)r$")
+  if not values[index+2] then return false end
+  local key=values[index].key
+  if key=="red" or key:match("_red$") then
+    return values[index+1].key==key:gsub("red$","green") and values[index+2].key==key:gsub("red$","blue")
+  end
+  local prefix=key:match("^(.*_)r$")
   return prefix and values[index+2] and values[index+1].key==prefix.."g"
     and values[index+2].key==prefix.."b"
 end
@@ -685,7 +690,7 @@ local function loop()
             (e.title=="Audio Display" and "|Bake audio" or ""))
           if pick==5 then
             local snapshot=video.decode(video.encode(stack),definitions)[n]
-            clipboard={kind=e.title,targets={},stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights}
+            clipboard={kind=e.title,targets={},stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
             for j=1,e.params do
               clipboard[j]=fx("GetParam",i,j-1)
               clipboard.targets[j]=i.params[i.def.values[j].key].target
@@ -705,7 +710,7 @@ local function loop()
               elseif pick==4 and n<#stack then stack[n],stack[n+1]=stack[n+1],i
               elseif pick==6 then
                 assert(clipboard and clipboard.kind==e.title and #clipboard==e.params,"Copy from the same effect type and band count")
-                i.stops,i.grid,i.weights=clipboard.stops,clipboard.grid,clipboard.weights
+                i.stops,i.grid,i.weights,i.ghosts=clipboard.stops,clipboard.grid,clipboard.weights,clipboard.ghosts
                 for j,v in ipairs(clipboard) do
                   fx("SetParam",i,j-1,v)
                   local c=i.params[i.def.values[j].key]
@@ -825,6 +830,76 @@ local function loop()
       y=y+2*radius+38
     end
     local widget=ui and ui.editor
+    if e.private and widget=="ghosts" and filter=="" then
+      if y>=76 and row(12,y,w-24,i.ghosts and ("Ghosts ("..#i.ghosts..") / Options") or "Edit lens ghosts") then
+        local options={"Add ghost","Restore defaults"}
+        for n in ipairs(i.ghosts or {}) do options[#options+1]="Ghost "..n end
+        gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+        local pick=i.ghosts and gfx.showmenu(table.concat(options,"|")) or -1
+        if pick==-1 then
+          edit("Customize ghosts",function()
+            i.ghosts={}
+            for n=1,5 do i.ghosts[n]={id=r.genGuid(""),axis=.4*n,radius=.06*n,gain=.18,r=1,g=1,b=1} end
+          end)
+        elseif pick==2 then edit("Restore ghosts",function() i.ghosts=nil end)
+        elseif pick>0 then
+          local n=pick==1 and #i.ghosts+1 or pick-2
+          if n>64 then return end
+          local g=i.ghosts[n]
+          local action=g and gfx.showmenu("Edit|Remove") or 1
+          if action==2 then edit("Remove ghost",function()
+            if #i.ghosts==1 then g.gain=0 else table.remove(i.ghosts,n) end
+          end)
+          elseif action==1 then
+            g=g or {id=r.genGuid(""),axis=1,radius=.1,gain=.2,r=1,g=1,b=1}
+            local ok,s=r.GetUserInputs("Lens ghost",6,"Axis,Radius,Gain,Red,Green,Blue",
+              table.concat({g.axis,g.radius,g.gain,g.r,g.g,g.b},","))
+            if ok then
+              local values={}
+              for word in (s..","):gmatch("(.-),") do
+                local v=tonumber(word)
+                local high=({8,4,8,1,1,1})[#values+1]
+                if not v or not high or v<(#values==0 and -8 or 0) or v>high then
+                  r.ShowMessageBox("Axis -8 to 8, radius 0 to 4, gain 0 to 8, RGB 0 to 1","Lens ghost",0)
+                  return
+                end
+                values[#values+1]=v
+              end
+              if #values==6 then edit("Set ghost",function()
+                g.axis,g.radius,g.gain,g.r,g.g,g.b=table.unpack(values)
+                i.ghosts[n]=g
+              end) end
+            end
+          end
+        end
+        return true
+      end
+      y=y+25
+    end
+    if widget=="matrix" and filter=="" then
+      local linked=false
+      for n=1,9 do if e.private and i.params[e.point.values[n].key].bridge~="-" then linked=true end end
+      if not linked then
+        for j=0,2 do
+          if y>=76 then
+            local width=(w-24)/3
+            for l=0,2 do
+              local index=3*j+l
+              local d=e.point.values[index+1]
+              local value=fx("GetParam",i,index)
+              if row(12+l*width,y,width,d.label.."  "..("%.4g"):format(value),j==l) then
+                local ok,s=r.GetUserInputs(d.label,1,"Coefficient",tostring(value))
+                if ok and tonumber(s) then edit("Edit matrix",function()
+                  fx("SetParam",i,index,clamp(tonumber(s),d.low,d.high))
+                  fx("EndParamEdit",i,index)
+                end) end
+              end
+            end
+          end
+          y=y+25
+        end
+      end
+    end
     if e.private and (widget=="warp" or widget=="colors") and filter=="" then
       local g=i.grid
       local channels=widget=="warp" and 2 or 3
@@ -989,7 +1064,7 @@ local function loop()
             row(46,y,w-46,label.." / Arrange envelope (internal fallback "..("%.5g"):format(value)..")")
           else
           local param=e.point and e.point.values[p+1]
-          local colorGroup=param and rgb(e.point.values,p+1)
+          local colorGroup=param and widget~="matrix" and rgb(e.point.values,p+1)
           local x=curve and 46 or 12
           local handle=curve and e.point.values[p+2] and e.point.viewer and e.point.viewer[param.key]==e.point.values[p+2].key and
             i.params[e.point.values[p+2].key].bridge=="-" and w-x>300
@@ -1102,6 +1177,9 @@ local function loop()
               elseif param and param.kind=="track" then
                 gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
                 local options,ids=mapMenu(r,hi)
+                if name=="Gradient Wipe" then
+                  options[1]=param.key=="map_track" and "0  Transparent" or "0  Destination or input"
+                end
                 local pick=gfx.showmenu(table.concat(options,"|").."|Enter video index...")
                 if pick>#options then ok,v=r.GetUserInputs(label,1,"Video index",tostring(value))
                 else

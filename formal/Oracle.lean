@@ -319,3 +319,5 @@ def main : IO Unit := do
     for s in [false,true] do
       for m in [:5] do
         IO.println s!"guideMode {bit p} {bit s} {m} {guideMode p s m}"
+  for n in [0,1,5,63,64,65] do
+    IO.println s!"ghostCount {n} {bit (ghostCount n)}"

@@ -592,8 +592,8 @@ public:
             } else if((k.operation&15)==3 || k.operation==spatial_dispatch) {
                 Surface transformed(surface.width,surface.height);
                 const auto* map=&surface.pixels;
-                std::optional<Surface> raw;
-                if(int track=detail::map_track(k)) {
+                std::optional<Surface> raw,gradient;
+                auto loadMap=[&](int track,std::optional<Surface>& raw) {
                     const auto* c=detail::map_clip(scene,track,time);
                     if(!c) throw RenderError(RenderErrorCode::invalid_scene,"Missing active map media or solid");
                     if(c->kind==LayerKind::media) raw=clip_image(scene,*c,time);
@@ -604,9 +604,16 @@ public:
                     }
                     if(k.managed && scene.profile(c->owner).space!=profile.space)
                         transfer(*raw,scene,scene.profile(c->owner).space,profile);
+                };
+                if(int track=detail::map_track(k)) {
+                    loadMap(track,raw);
                     map=&raw->pixels;
                 }
-                cpu_dispatch(k,transformed.pixels,surface.pixels,map);
+                if(int index=detail::gradient_track(k)) {
+                    loadMap(index,gradient);
+                    detail::bind_gradient(k);
+                }
+                cpu_dispatch(k,transformed.pixels,surface.pixels,map,gradient?&gradient->pixels:nullptr);
                 surface=std::move(transformed);
             } else cpu_dispatch(k,surface.pixels,surface.pixels);
         },[&](const Effect& effect) {

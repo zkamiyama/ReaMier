@@ -308,3 +308,18 @@ assert(#spectrum==128 and spectrum[8]>.99 and spectrum[19]<.01)
 assert(#editor.analyze(samples,false,32)==32)
 assert(sdk.evaluate("overlay('alpha')",beam,"viewer").overlay==1)
 assert(not sdk.evaluate("overlay('readback')",beam,"viewer"))
+local wipe=editor.pointByPlugin["ReaMier/gradient_wipe_v1.jsfx"]
+local wipeText="RM1 E wipe "..wipe.plugin.." 1 P map_track 1 - 0 R dest P gradient_track 2 - 0 G gradient"
+local wipeDefs={[wipe.plugin]=wipe}
+local decoded=stack.decode(wipeText,wipeDefs)
+assert(stack.decode(stack.encode(decoded),wipeDefs)[1].params.gradient_track.target=="gradient")
+assert(decoded[1].params.map_track.target=="dest")
+assert(editor.rgb(editor.pointByPlugin["ReaMier/fill_v1.jsfx"].values,1))
+assert(editor.rgb(editor.pointByPlugin["ReaMier/color_replace_v1.jsfx"].values,4))
+assert(editor.pointByPlugin["ReaMier/channel_mixer_v1.jsfx"].ui.editor=="matrix")
+local flare=editor.pointByPlugin["ReaMier/lens_flare_v1.jsfx"]
+local flareDefs={[flare.plugin]=flare}
+local ghostText="RM1 E flare "..flare.plugin.." 1 F one -1 0.1 0.5 0 1 0"
+local ghosts=stack.decode(ghostText,flareDefs)
+assert(stack.decode(stack.encode(ghosts),flareDefs)[1].ghosts[1].axis==-1)
+assert(not pcall(stack.decode,ghostText.." F one 2 0.1 0.1 0 1 1",flareDefs))

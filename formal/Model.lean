@@ -958,7 +958,7 @@ def pointArity (id : Nat) : Nat :=
   | 156 => 2
   | 157 => 2
   | 158 => 3
-  | 159 => 6
+  | 159 => 7
   | 160 => 4
   | 161 => 6
   | 162 => 5
@@ -1360,4 +1360,16 @@ theorem guide_export_clean (s : Bool) (m : Nat) : guideMode false s m = 0 := by 
 theorem guide_other_stage (p : Bool) (m : Nat) : guideMode p false m = 0 := by simp [guideMode]
 theorem guide_mode_unknown (p s : Bool) (m : Nat) (h : 3 < m) : guideMode p s m = 0 := by
   simp [guideMode,Nat.not_le.mpr h]
+end ReaMier
+
+namespace ReaMier
+theorem gradient_wipe_inputs : pointArity 159 = 7 := by decide
+end ReaMier
+
+namespace ReaMier
+def ghostCount (n : Nat) : Bool := decide (n ≤ 64)
+theorem ghost_record_limit (n : Nat) (h : ghostCount n = true) :
+    7 + 6*n ≤ 391 := by
+  simp [ghostCount] at h
+  omega
 end ReaMier

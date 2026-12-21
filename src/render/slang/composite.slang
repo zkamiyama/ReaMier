@@ -93,6 +93,16 @@ float4 finishPixel(float4 v, int i, int code, int depth) {
     return v;
 }
 void evaluatePixel(int2 xy, int i, int code) {
+    if(code==7 && p.bounds.w==RM_POINT_GRADIENT_WIPE) {
+        float4 dst=p.inverse_scale.y>0.f ? readB(i) : float4(0.f);
+        float u=rangeFX(grayFX(readMask(i)),p.color.z,p.color.w);
+        if(p.inverse_scale.x>0.f) u=1.f-u;
+        float t=p.color.x,soft=p.color.y;
+        float k=t<=0.f ? 0.f : t>=1.f ? 1.f :
+            soft>0.f ? smoothstep(u-soft,u+soft,t*(1.f+2.f*soft)-soft) : step(u,t);
+        writePixel(i,blend(readA(i),dst,k));
+        return;
+    }
     if(code==7 && p.bounds.w>=RM_POINT_ECHO) { writePixel(i,timePass(xy,i)); return; }
 #ifdef RM_CPU
     if (code == RM_SPATIAL_DISPATCH) {

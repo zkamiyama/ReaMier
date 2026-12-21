@@ -200,11 +200,10 @@ public:
             k.canvas[0]=float(width); k.canvas[1]=float(height);
             spatial_clock(k,at.to_double(),scene.frame_rate.to_double());
             unsigned map=0;
-            if(int index=map_track(k)) {
+            auto loadMap=[&](int index,unsigned map) {
                 const auto* c=map_clip(scene,index,at);
                 if(!c) throw RenderError(RenderErrorCode::invalid_scene,"Missing active map media or solid");
-                map=156;
-                unsigned temp=157;
+                unsigned temp=map+1;
                 if(c->kind==LayerKind::solid) {
                     p=solid_kernel(width,height,c->rgb,k.managed,profile);
                     pass(p.operation,0,0,map);
@@ -212,6 +211,19 @@ public:
                     fit(*frame,c->fit,map);
                     if(k.managed) convert(map,temp,frame->linear_premultiplied.empty()?1:(profile.space==4?4:2),profile,automatic_view);
                 } else clear(map);
+                return map;
+            };
+            if(int index=map_track(k)) map=loadMap(index,156);
+            if(int index=gradient_track(k)) {
+                const auto gradient=loadMap(index,158);
+                bind_gradient(k);
+                p=k;
+                const unsigned saved=mask_slot;
+                mask_slot=gradient;
+                pass(7,texture,map?map:texture,scratch);
+                mask_slot=saved;
+                std::swap(texture,scratch);
+                return;
             }
             p=k;
             if(k.operation==6 || (k.operation&terminal_over)) {

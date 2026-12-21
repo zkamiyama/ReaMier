@@ -1145,10 +1145,11 @@ return {
   { group="Matte and transition", name="Gradient Wipe", plugin="ReaMier/gradient_wipe_v1.jsfx", values={
     { key="completion", label="Completion", low=0, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="feather", label="Feather", low=0, high=1, initial=0.05, discrete=false, kind="float", hold=false, choices={} },
-    { key="map_track", label="Map Track", low=0, high=512, initial=0, discrete=true, kind="track", hold=true, choices={} },
+    { key="map_track", label="Destination Track", low=0, high=512, initial=0, discrete=true, kind="track", hold=true, choices={} },
     { key="black", label="Black", low=0, high=1, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="white", label="White", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
     { key="invert", label="Invert", low=0, high=1, initial=0, discrete=true, kind="toggle", hold=true, choices={} },
+    { key="gradient_track", label="Gradient Track", low=0, high=512, initial=0, discrete=true, kind="track", hold=true, choices={} },
   } },
   { group="Matte and transition", name="Linear Wipe", plugin="ReaMier/linear_wipe_v1.jsfx", values={
     { key="completion", label="Completion", low=0, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },

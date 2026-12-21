@@ -164,7 +164,7 @@
 | 156 | Edge Color Extend | Radius 3 (1 … 8)<br>Threshold 0.6 (0 … 1) |
 | 157 | Feather Matte | Radius 3 (1 … 8)<br>Mix 1 (0 … 1) |
 | 158 | Blend Modes | Map Track 0 (0 … 512)<br>Mode 0 (Multiply / Screen / Overlay / Add / Difference / Darken)<br>Mix 1 (0 … 1) |
-| 159 | Gradient Wipe | Completion 0.5 (0 … 1)<br>Feather 0.05 (0 … 1)<br>Map Track 0 (0 … 512)<br>Black 0 (0 … 1)<br>White 1 (0 … 1)<br>Invert 0 (0 … 1) |
+| 159 | Gradient Wipe | Completion 0.5 (0 … 1)<br>Feather 0.05 (0 … 1)<br>Destination Track 0 (0 … 512)<br>Black 0 (0 … 1)<br>White 1 (0 … 1)<br>Invert 0 (0 … 1)<br>Gradient Track 0 (0 … 512) |
 | 160 | Linear Wipe | Completion 0.5 (0 … 1)<br>Feather 0.05 (0 … 1)<br>Map Track 0 (0 … 512)<br>Angle 30 (-180 … 180) |
 | 161 | Radial Wipe | Completion 0.5 (0 … 1)<br>Feather 0.05 (0 … 1)<br>Map Track 0 (0 … 512)<br>Center X 0.5 (0 … 1)<br>Center Y 0.5 (0 … 1)<br>Angle 0 (-180 … 180) |
 | 162 | Iris | Completion 0.5 (0 … 1)<br>Feather 0.05 (0 … 1)<br>Map Track 0 (0 … 512)<br>Center X 0.5 (0 … 1)<br>Center Y 0.5 (0 … 1) |

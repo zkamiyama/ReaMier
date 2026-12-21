@@ -27,6 +27,9 @@ function M.encode(stack)
   local a,prior={"RM1"},{}
   for _,e in ipairs(stack) do
     a[#a+1]=table.concat({"E",e.id,e.def.plugin,e.enabled and 1 or 0}," ")
+    for _,g in ipairs(e.ghosts or {}) do
+      a[#a+1]=table.concat({"F",g.id,num(g.axis),num(g.radius),num(g.gain),num(g.r),num(g.g),num(g.b)}," ")
+    end
     if e.audio then a[#a+1]="A "..e.audio.." "..e.bands end
     if e.upstream then
       assert(e.def.group=="Time" and (e.upstream=="@input" or prior[e.upstream]),
@@ -52,8 +55,8 @@ function M.encode(stack)
       local c=e.params[p.key]
       a[#a+1]=table.concat({"P",p.key,num(c.base),c.bridge,#c.keys}," ")
       if c.target then
-        assert(p.key=="map_track" and #c.keys==0 and c.bridge=="-" and c.target:match("^%S+$"))
-        a[#a+1]="R "..c.target
+        assert((p.key=="map_track" or p.key=="gradient_track") and #c.keys==0 and c.bridge=="-" and c.target:match("^%S+$"))
+        a[#a+1]=(p.key=="map_track" and "R " or "G ")..c.target
       end
       for _,k in ipairs(c.keys) do a[#a+1]=num(k[1]).." "..num(k[2]) end
     end
@@ -80,6 +83,14 @@ function M.decode(text,defs)
       e.enabled=on=="1"
       seen,points={},{}
       stack[#stack+1]=e
+    elseif token=="F" then
+      assert(e and e.def.name=="Lens Flare")
+      e.ghosts=e.ghosts or {}
+      local g={id=nextWord(),axis=number(),radius=number(),gain=number(),r=number(),g=number(),b=number()}
+      assert(#e.ghosts<64 and not points[g.id] and math.abs(g.axis)<=8 and g.radius>=0 and g.radius<=4 and g.gain>=0 and g.gain<=8)
+      for _,v in ipairs({g.r,g.g,g.b}) do assert(v>=0 and v<=1) end
+      points[g.id]=true
+      e.ghosts[#e.ghosts+1]=g
     elseif token=="A" then
       assert(e and not e.audio and not next(seen))
       M.audio(e,nextWord(),number())
@@ -125,9 +136,10 @@ function M.decode(text,defs)
       end
       points[k.id]=true
       a[#a+1]=k
-    elseif token=="R" then
-      assert(e and seen.map_track)
-      local c=e.params.map_track
+    elseif token=="R" or token=="G" then
+      local field=token=="R" and "map_track" or "gradient_track"
+      assert(e and seen[field])
+      local c=e.params[field]
       assert(not c.target and c.bridge=="-" and #c.keys==0)
       c.target=assert(nextWord())
     else

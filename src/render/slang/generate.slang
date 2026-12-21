@@ -101,8 +101,18 @@ float4 generateFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c,float2 e)
     }
     if(id==RM_POINT_LENS_FLARE) {
         float f=exp(-r*12.f/a.w)+exp(-abs(d.y)*.8f-r*3.f);
+        float2 axis=(a.xy-.5f)*size;
+        if(p.parameter_span.y>7) {
+            float3 light=float3(f);
+            for(int i=7;i<p.parameter_span.y;i+=6) {
+                float3 ghost=control4(i).xyz;
+                float g=length(d+axis*ghost.x)/size.y;
+                light+=control4(i+3).xyz*ghost.z*exp(-abs(g-ghost.y*a.w)*180.f);
+            }
+            src.rgb+=b.xyz*a.z*light;
+            return src;
+        }
         for(int j=1;j<=5;++j) {
-            float2 axis=(a.xy-.5f)*size;
             float g=length(d+axis*(.4f*float(j)))/size.y;
             f+=.18f*exp(-abs(g-.06f*a.w*float(j))*180.f);
         }

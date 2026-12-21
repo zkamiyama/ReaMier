@@ -15,6 +15,7 @@ inline constexpr int catalog_last=int(PointId::lens_reveal);
 constexpr int guide_mode(bool preview,bool selected,int mode) {
     return preview && selected && mode>=1 && mode<=3 ? mode : 0;
 }
+constexpr bool ghost_count(std::size_t n) { return n<=64; }
 constexpr int stop_stride(PointId id) {
     return id==PointId::beam || id==PointId::particles ? 6 : 4;
 }

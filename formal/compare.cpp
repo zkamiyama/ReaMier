@@ -332,6 +332,9 @@ int main() {
         } else if (op=="timeStage") {
             std::cin>>a>>v;
             ok=detail::temporal_effect(PointId(a))==bool(v);
+        } else if (op=="ghostCount") {
+            std::cin>>a>>v;
+            ok=detail::ghost_count(a)==bool(v);
         } else if (op=="guideMode") {
             std::cin>>a>>b>>c>>v;
             ok=detail::guide_mode(a,b,c)==v;
@@ -429,5 +432,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21153;
+    return errors || cases!=21159;
 }

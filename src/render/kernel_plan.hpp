@@ -111,6 +111,21 @@ inline int map_track(const Constants& k) {
     default: return 0;
     }
 }
+inline int gradient_track(const Constants& k) {
+    return k.operation==spatial_dispatch && k.depth_code==int(PointId::gradient_wipe) ? int(k.scalar(6)) : 0;
+}
+// Binding 2 carries the separate gradient. Move the six controls into
+// push constants, just as temporal passes do for three image inputs.
+inline void bind_gradient(Constants& k) {
+    k.operation=7;
+    k.bounds[3]=int(PointId::gradient_wipe);
+    k.color[0]=k.scalar(0);
+    k.color[1]=k.scalar(1);
+    k.color[2]=k.scalar(3);
+    k.color[3]=k.scalar(4);
+    k.inverse_scale[0]=k.scalar(5);
+    k.inverse_scale[1]=k.scalar(2);
+}
 // Maps read raw sources only. A reference cannot recurse into another effect stack.
 inline const Clip* map_clip(const Scene& scene,int track,Time at) {
     if(track<=0 || std::size_t(track)>scene.tracks.size()) return nullptr;
@@ -171,6 +186,19 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
         }
         if(previous>=0 && previous!=1)
             throw RenderError(RenderErrorCode::unsupported_effect,"Missing final stop");
+    }
+    if(spec.id==PointId::lens_flare) {
+        const char* fields[]={"axis","radius","gain","r","g","b"};
+        const double upper[]={8,4,8,1,1,1};
+        for(std::size_t i=0;ghost_count(i+1);++i) {
+            const auto prefix="ghost_"+std::to_string(i)+"_";
+            if(!fx.parameters.count(prefix+"axis")) break;
+            for(int n=0;n<6;++n) {
+                auto key=prefix+fields[n];
+                k.values.push_back(float(parameter(fx,key.c_str(),-9,n==0?-8:0,upper[n])));
+                names.insert(key);
+            }
+        }
     }
     if(spec.id==PointId::echo || spec.id==PointId::accumulation || spec.id==PointId::motion_trail) {
         for(int i=0;i<256;++i) {

@@ -72,6 +72,43 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
 }
 
 static void variable_payload(Renderer& renderer,bool gpu) {
+    {
+        auto scene=point_fixture::source();
+        auto flare=point_fixture::effect("reamier.lens_flare",
+            {{"light_x",.5},{"light_y",.5},{"amount",.25},{"color_r",1},{"color_g",1},{"color_b",1},
+             {"ghost_0_axis",1},{"ghost_0_radius",0},{"ghost_0_gain",0},
+             {"ghost_0_r",0},{"ghost_0_g",1},{"ghost_0_b",0}});
+        scene.tracks.front().effects={flare};
+        auto count=renderer.diagnostics().gpu_frames;
+        auto base=point_fixture::capture(renderer,scene);
+        scene.tracks.front().effects[0].parameters["ghost_0_gain"]=.5;
+        auto tinted=point_fixture::capture(renderer,scene);
+        const int mid=(scene.width*scene.height/2)*4;
+        if((gpu && renderer.diagnostics().gpu_frames!=count+2) ||
+            std::abs(tinted[mid+1]-base[mid+1]-.125f)>.0001f ||
+            base[mid]!=tinted[mid] || base[mid+2]!=tinted[mid+2])
+            throw std::runtime_error("Lens ghost color or amplitude");
+    }
+    for(int mask:{0,0xffffff}) {
+        auto scene=point_fixture::source();
+        auto& src=scene.tracks[0].clips[0];
+        src.opacity=1; src.rgb=0xff0000;
+        for(int j=1;j<=2;++j) {
+            auto track=scene.tracks.front();
+            track.id="aux-"+std::to_string(j);
+            auto& clip=track.clips[0];
+            clip.id=clip.take_id=clip.participant_id=track.id;
+            clip.rgb=j==1?0x00ff00:mask;
+            scene.tracks.push_back(track);
+        }
+        scene.tracks[0].effects={point_fixture::effect("reamier.gradient_wipe",
+            {{"map_track",2},{"gradient_track",3},{"completion",.5},{"feather",0}})};
+        auto count=renderer.diagnostics().gpu_frames;
+        auto result=point_fixture::capture(renderer,scene);
+        if((gpu && renderer.diagnostics().gpu_frames!=count+1) ||
+           result[0]!=(mask?1.f:0.f) || result[1]!=(mask?0.f:1.f) || result[2]!=0.f)
+            throw std::runtime_error("Independent gradient wipe destination and matte");
+    }
     for(auto name:{"reamier.particles","reamier.beam"}) {
         auto scene=point_fixture::source();
         auto expected=point_fixture::capture(renderer,scene);
