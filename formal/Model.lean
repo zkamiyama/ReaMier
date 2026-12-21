@@ -1313,3 +1313,20 @@ theorem grid_width_rejected (w h c : Nat) (bad : w > 64) :
 theorem grid_height_rejected (w h c : Nat) (bad : h < 2) :
     gridWords w h c = 0 := by simp [gridWords,Nat.not_le.mpr bad]
 end ReaMier
+
+namespace ReaMier
+def stopStride (id : Nat) : Nat := if id = 97 ∨ id = 86 then 6 else 4
+theorem stop_payload_bound (id count index : Nat) (h : index < count) :
+    index * stopStride id + stopStride id ≤ count * stopStride id := by
+  rw [← Nat.succ_mul]
+  exact Nat.mul_le_mul_right _ h
+end ReaMier
+
+namespace ReaMier
+def sampleCount (n : Nat) : Nat := if n ≤ 256 then n else 0
+theorem sample_limit (n : Nat) : sampleCount n ≤ 256 := by
+  unfold sampleCount
+  split <;> omega
+theorem sample_reject (n : Nat) (h : n > 256) : sampleCount n = 0 := by
+  simp [sampleCount,Nat.not_le.mpr h]
+end ReaMier

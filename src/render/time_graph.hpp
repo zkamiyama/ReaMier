@@ -58,6 +58,9 @@ void run_time(const Scene& scene,Time now,const TimeInput& node,const Effect& fx
     if(id==PointId::echo) count=int(k.color[3]);
     if(id==PointId::motion_trail || id==PointId::accumulation ||
        id==PointId::time_displacement || id==PointId::rolling_shutter) count=int(k.color[2]);
+    const bool custom=(id==PointId::echo || id==PointId::accumulation || id==PointId::motion_trail)
+                      && int(args.values.size())>spec.count;
+    if(custom) count=int(args.values.size())-spec.count;
     bool motion=id==PointId::adaptive_motion_blur || id==PointId::flow_interpolation ||
                 id==PointId::stabilization || id==PointId::motion_smear || id==PointId::optical_distortion;
     float weight=1,total=1;
@@ -70,9 +73,10 @@ void run_time(const Scene& scene,Time now,const TimeInput& node,const Effect& fx
             k.bounds[2]=0;
         }
         k.bounds[0]=j; k.bounds[1]=count;
-        if(id==PointId::echo) weight*=k.color[2];
+        if(custom) weight=args.scalar(spec.count+j-1);
+        else if(id==PointId::echo) weight*=k.color[2];
         total+=weight;
-        k.amount=weight/total;
+        k.amount=id==PointId::motion_trail ? (custom ? weight : 1.f-float(j)/float(count+1)) : weight/total;
         emit(k,j==count);
     }
 }

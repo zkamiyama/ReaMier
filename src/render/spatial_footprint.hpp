@@ -12,6 +12,9 @@ constexpr bool replay_layer(std::size_t target,std::size_t candidate,bool adjust
 // Compile spatial kernels lazily, once per ID, never per slider value.
 inline constexpr int catalog_first=int(PointId::box_blur);
 inline constexpr int catalog_last=int(PointId::lens_reveal);
+constexpr int stop_stride(PointId id) {
+    return id==PointId::beam || id==PointId::particles ? 6 : 4;
+}
 constexpr bool temporal_effect(PointId id) {
     return id>=PointId::echo && id<=PointId::rolling_shutter;
 }

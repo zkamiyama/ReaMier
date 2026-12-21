@@ -53,3 +53,13 @@ Videoアイテムまたはプリコンポを選択し、Effect Controlsの「+ R
 内部の Mesh Warp と Gradient Mesh は **Edit variable grid** から縦横それぞれ 2〜64 点に変更できます。セルをクリックし、Mesh Warp では X、Y の変位を −1〜1、Gradient Mesh では RGB を 0〜1 で入力します。
 
 Resize grid は現在の格子を双線形補間して、新しい格子に引き継ぎます。可変格子は全フレームで共通です。Restore original grid を押すと可変格子を破棄し、元の 3×3 の値とキーに戻ります。
+
+## 色と大きさを時間や距離で変える
+
+Particles の可変点は誕生から消滅までの寿命、Beam の可変点は始点から終点までの距離を表します。左端が 0、右端が 1 です。各点の RGB に加え、Size で元の幅に対する倍率、Opacity で不透明度を指定できます。どちらも 0〜1 の範囲です。
+
+False Color では Black と Span で定めた輝度範囲に可変点の色を割り当てます。
+
+## 時間サンプルに重みを付ける
+
+Echo、Motion Trail、Accumulation の **Set sample weights** では、直近の過去フレームから順に重みを空白区切りで指定します。各値は 0〜1 で、1〜256 個までです。例えば Step が 2 で `1 0 0.5` とすると、2 フレーム前と 6 フレーム前が寄与し、4 フレーム前の寄与はゼロになります。現在フレームの重みは 1 です。Motion Trail では各値が残像の不透明度に掛かります。Mix は最終結果に適用します。

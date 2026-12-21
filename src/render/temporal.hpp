@@ -43,17 +43,21 @@ void temporal_pixels(Image& now,PointId id,const std::vector<float>& a,Fetch fet
         }
     } else if(id==PointId::echo || id==PointId::motion_trail || id==PointId::accumulation) {
         int count=int(a[id==PointId::echo?3:2]);
+        const int base=id==PointId::echo?4:3;
+        const bool custom=int(a.size())>base;
+        if(custom) count=int(a.size())-base;
         float total=1,weight=1;
         for(int j=1;j<=count;++j) {
-            if(id==PointId::echo) weight*=a[2];
-            if(!weight) break;
+            if(custom) weight=a[base+j-1];
+            else if(id==PointId::echo) weight*=a[2];
+            if(!weight) continue;
             auto old=fetch(-j*step);
             total+=weight;
             for(int i=0;i<w*h;++i) {
                 P q=old->pixels[i];
                 if(id==PointId::motion_trail){
                     auto& v=result[i];
-                    float k=(1-v.w)*(1-float(j)/(count+1));
+                    float k=(1-v.w)*(custom ? weight : 1-float(j)/(count+1));
                     v={v.x+k*q.x,v.y+k*q.y,v.z+k*q.z,v.w+k*q.w};
                 } else result[i]=lerp(result[i],q,weight/total);
             }

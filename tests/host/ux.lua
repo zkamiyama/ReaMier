@@ -238,12 +238,10 @@ local points=editor.makeStops("Curves",function(n)return ({.1,.5,.75})[n+1] end,
 assert(#points==5 and points[5].x==1000000)
 assert(editor.sampleStops(points,125000)==.05)
 assert(editor.sampleStops(points,1000000)==1)
-for _,key in ipairs({"center_x","first_x","second_x","start_x","end_x","light_x","origin_x","top_left_x","bottom_right_x"}) do
-  assert(editor.pointPair(key,key:gsub("_x","_y")))
+for _,def in pairs(editor.pointByPlugin) do
+  assert(not def.layoutError,def.layoutError)
+  assert(not def.viewer.channel_x and not def.viewer.radius_x)
 end
-assert(not editor.pointPair("channel_x","channel_y"))
-assert(not editor.pointPair("radius_x","radius_y"))
-assert(not editor.pointPair("start_x","end_y"))
 for _,rgb in ipairs({{1,0,0},{0,0,0},{1,1,1},{.2,.8,.4},{.8,.25,.4},{.3,.1,3}}) do
   local result={editor.fromHSV(editor.toHSV(table.unpack(rgb)))}
   for i=1,3 do assert(math.abs(rgb[i]-result[i])<1e-8) end
@@ -260,3 +258,26 @@ local resized=gridUI.resize(mesh[1].grid,5,3)
 assert(#resized==30 and resized[29]==1 and resized[30]==-1)
 assert(resized[15]==.25 and resized[16]==-.25)
 assert(not pcall(gridUI.resize,resized,1,2))
+local sdk=assert(loadfile("tools/effect_ui.lua"))()
+local beam=assert(editor.pointByPlugin["ReaMier/beam_v1.jsfx"])
+assert(beam.viewer.start_x=="start_y" and beam.viewer.end_x=="end_y")
+assert(ramp.ui.editor=="map")
+assert(not sdk.evaluate("return os.execute('false')",beam,"ui"))
+assert(not sdk.evaluate("while true do end",beam,"ui"))
+assert(not sdk.evaluate("point('unknown','start_y')",beam,"viewer"))
+assert(not sdk.evaluate("point('start_y','start_y')",beam,"viewer"))
+assert(not sdk.evaluate("group('Bad','unknown')",beam,"ui"))
+assert(sdk.evaluate("point('start_x','start_y')",beam,"viewer").start_x=="start_y")
+local profile="RM1 E effect "..beam.plugin.." 1 L a 0 0 0 0 0 1 L b 1000000 1 1 1 1 0"
+local profiles={[beam.plugin]=beam}
+local savedProfile=stack.decode(profile,profiles)
+assert(savedProfile[1].stops[2].opacity==0)
+assert(stack.decode(stack.encode(savedProfile),profiles)[1].stops[1].size==0)
+assert(not pcall(stack.decode,profile:gsub("1 0$","1 3"),profiles))
+local echo=editor.pointByPlugin["ReaMier/echo_v1.jsfx"]
+local weights="RM1 E fx "..echo.plugin.." 1 W 3 1 0 0.5"
+local echoDefs={[echo.plugin]=echo}
+local w=stack.decode(weights,echoDefs)
+assert(stack.decode(stack.encode(w),echoDefs)[1].weights[3]==.5)
+assert(not pcall(stack.decode,weights:gsub("W 3","W 257"),echoDefs))
+assert(not pcall(stack.decode,weights:gsub("0.5$","-1"),echoDefs))

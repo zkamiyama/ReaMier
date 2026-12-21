@@ -80,15 +80,22 @@ float4 control4(int i) {
 }
 
 // Ordered position + RGB records. The host validates both endpoints.
-float3 stopRGB(int baseIndex,float inputValue) {
-    int lo=0,hi=(p.parameter_span.y-baseIndex)/4-1;
+float3 stopSample(int baseIndex,int stride,float inputValue,out float2 profile) {
+    int lo=0,hi=(p.parameter_span.y-baseIndex)/stride-1;
     float t=saturate(inputValue);
     while(hi-lo>1) {
         int mid=lo+(hi-lo)/2;
-        if(control(baseIndex+mid*4)<=t) lo=mid;
+        if(control(baseIndex+mid*stride)<=t) lo=mid;
         else hi=mid;
     }
-    float4 a=control4(baseIndex+lo*4);
-    float4 b=control4(baseIndex+hi*4);
-    return lerp(a.yzw,b.yzw,(t-a.x)/(b.x-a.x));
+    float4 a=control4(baseIndex+lo*stride);
+    float4 b=control4(baseIndex+hi*stride);
+    float q=(t-a.x)/(b.x-a.x);
+    profile=float2(1.f);
+    if(stride==6) profile=lerp(control4(baseIndex+lo*stride+4).xy,control4(baseIndex+hi*stride+4).xy,q);
+    return lerp(a.yzw,b.yzw,q);
+}
+float3 stopRGB(int baseIndex,float inputValue) {
+    float2 unused;
+    return stopSample(baseIndex,4,inputValue,unused);
 }

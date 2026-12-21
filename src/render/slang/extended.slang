@@ -37,7 +37,7 @@ float4 gradeFX(float4 src,int id,float4 a,float4 b,float4 c) {
         x=float3(dot(x,a.xyz),dot(x,gridColor(1)),dot(x,gridColor(2)));
     } else if(id==RM_POINT_FALSE_COLOR) {
         float t=saturate((y-a.x)/a.y)*4.f;
-        x=lerp(x,saturate(1.5f-abs(t-float3(3,2,1))),a.z);
+        x=lerp(x,p.parameter_span.y>3 ? stopRGB(3,t*.25f) : saturate(1.5f-abs(t-float3(3,2,1))),a.z);
     } else if(id==RM_POINT_LUMA_ROLL_OFF && y>a.x) {
         x*=(a.x+a.y*(1.f-exp(-(y-a.x)/a.y)))/y;
     } else if(id==RM_POINT_GAMUT_COMPRESSION) {

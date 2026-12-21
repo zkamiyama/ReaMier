@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Parse only literal declarations. No Lua chunk or project text is executed.
+local M={}
+local editors={echo="weights",motion_trail="weights",accumulation="weights",particles="profile",beam="profile",false_color="palette",curves="curve",gradient_map="map",gradient_ramp="ramp",radial_ramp="ramp",
+               gradient_mesh="colors",mesh_warp="warp"}
+local function key(def)
+  return assert(def.plugin:match("^ReaMier/([a-z][a-z0-9_]*)_v1%.jsfx$"))
+end
+function M.evaluate(source,def,kind)
+  if #source>16384 then return nil end
+  local fields,out={},{}
+  for n,d in ipairs(def.values) do fields[d.key]=n end
+  if kind=="ui" then out.groups={} end
+  for line in source:gmatch("[^\r\n]+") do
+    if not line:match("^%s*$") and not line:match("^%s*%-%-") then
+      local op,a,b=line:match("^%s*(%a+)%('%s*([%w_ ]+)'%s*,%s*'([%w_]+)'%)%s*$")
+      local editor=line:match("^%s*editor%('(%a+)'%)%s*$")
+      if kind=="viewer" and op=="point" and fields[a] and fields[b]==fields[a]+1 and not out[a] then
+        out[a]=b
+      elseif kind=="ui" and op=="group" and fields[b] and not out.groups[b] then
+        out.groups[b]=a
+      elseif kind=="ui" and editor and editors[key(def)]==editor and not out.editor then
+        out.editor=editor
+      else return nil end
+    end
+  end
+  return out
+end
+function M.attach(directory,def)
+  for _,kind in ipairs({"ui","viewer"}) do
+    local path=directory.."effects/"..key(def).."/"..kind..".lua"
+    local file=io.open(path,"rb")
+    local source=""
+    if file then source=file:read(16385) or "" file:close() end
+    def[kind]=M.evaluate(source,def,kind)
+    if not def[kind] then
+      def.layoutError=path
+      def[kind]=M.evaluate("",def,kind)
+    end
+  end
+end
+return M

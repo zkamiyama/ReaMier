@@ -504,6 +504,8 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         const auto defs=schema(entry.plugin,fx.service,true);
         if(defs.empty() || entry.plugin==REAMIER_PLUGIN_TIME_REMAP)
             throw std::runtime_error("Unknown ReaMier video schema: "+entry.plugin);
+        for(std::size_t n=0;n<entry.weights.size();++n)
+            fx.parameters["weight_"+std::to_string(n)]=entry.weights[n];
         if(!entry.grid.empty()) {
             if((fx.service=="reamier.mesh_warp" ? 2 : fx.service=="reamier.gradient_mesh" ? 3 : 0)!=entry.channels)
                 throw std::runtime_error("Invalid effect grid");
@@ -519,6 +521,10 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             fx.parameters[prefix+"r"]=k.r;
             fx.parameters[prefix+"g"]=k.g;
             fx.parameters[prefix+"b"]=k.b;
+            if(k.profile) {
+                fx.parameters[prefix+"size"]=k.size;
+                fx.parameters[prefix+"opacity"]=k.opacity;
+            }
         }
         for(const auto& pair:entry.params) {
             const auto& name=pair.first;

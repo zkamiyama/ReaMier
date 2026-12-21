@@ -41,3 +41,26 @@ alone is not a color-correctness oracle. Native acceptance should verify
 take and track insertion in an actual REAPER session, disabled effects,
 keyframes, Undo/redo, saved/reopened project, and render output before comparing
 physical GPU performance or estimating parity with the reference apps.
+
+## Panel and Viewer declarations
+
+For a registered service such as `reamier.beam`, the panel reads optional
+`tools/effects/beam/ui.lua` and `tools/effects/beam/viewer.lua` at startup.
+Use one declaration per line with single-quoted literal arguments. Each
+file may contain up to 16 KiB. The reader accepts comments and validates
+field names against the catalog. It never runs the files as Lua programs.
+An invalid file falls back to the standard controls.
+
+- `group('Endpoints','start_x')` adds a heading before the named field.
+- `editor('profile')` selects the registered size, opacity and color editor
+  for Beam or Particles. Other editors require matching kernel support.
+- `point('start_x','start_y')` in viewer.lua binds two adjacent normalized
+  controls to a draggable Viewer handle. Only one handle is active at a time.
+
+The host stores stable point IDs in the private stack. A K record has a
+position in millionths and three RGB components. An L record adds size and
+opacity. For rendering, dense stop indices replace IDs and positions are
+normalized. Each record occupies four or six FP32 words after the fixed
+parameters. The first and last positions must be 0 and 1. M records carry
+columns, rows, channel count and row-major samples. The kernel derives the
+channel count from the service and receives dimensions followed by samples.

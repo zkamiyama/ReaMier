@@ -41,11 +41,13 @@ struct Curve {
     }
 };
 inline bool valid_stop(int previous,int x) { return previous<x && x<=1000000; }
-struct Stop { std::string id; int x; double r,g,b; };
+struct Stop { std::string id; int x; double r,g,b,size=1,opacity=1; bool profile=false; };
 inline int grid_words(int w,int h,int c) {
     return w>=2 && w<=64 && h>=2 && h<=64 && (c==2 || c==3) ? w*h*c : 0;
 }
+constexpr int sample_count(int n) {return n>0 && n<=256 ? n : 0;}
 struct Entry {
+    std::vector<double> weights;
     int columns=0,rows=0,channels=0;
     std::vector<double> grid;
     std::vector<Stop> stops;
@@ -69,6 +71,12 @@ inline std::vector<Entry> parse(const std::string& data) {
             Entry e;
             require(bool(in>>e.id>>e.plugin>>e.enabled) && ids.insert(e.id).second);
             entries.push_back(std::move(e));
+        } else if(token=="W") {
+            int count=0;
+            require(!entries.empty() && entries.back().weights.empty() && bool(in>>count) && sample_count(count));
+            auto& weights=entries.back().weights;
+            weights.resize(count);
+            for(auto& v:weights) require(bool(in>>v) && v>=0 && v<=1);
         } else if(token=="M") {
             require(!entries.empty());
             auto& e=entries.back();
@@ -77,13 +85,16 @@ inline std::vector<Entry> parse(const std::string& data) {
             require(count>0);
             e.grid.resize(count);
             for(auto& v:e.grid) require(bool(in>>v) && v>=(e.channels==2?-1:0) && v<=1);
-        } else if(token=="K") {
+        } else if(token=="K" || token=="L") {
             require(!entries.empty());
             auto& stops=entries.back().stops;
             Stop k{};
             require(bool(in>>k.id>>k.x>>k.r>>k.g>>k.b) && points.insert(k.id).second);
             require(stops.empty() ? k.x==0 : valid_stop(stops.back().x,k.x));
             for(auto v:{k.r,k.g,k.b}) require(v>=0 && v<=1);
+            k.profile=token=="L";
+            if(k.profile) require(bool(in>>k.size>>k.opacity) && k.size>=0 && k.size<=1 && k.opacity>=0 && k.opacity<=1);
+            require(stops.empty() || stops.front().profile==k.profile);
             stops.push_back(k);
         } else if(token=="R") {
             require(!entries.empty() && entries.back().params.count("map_track"));
@@ -113,12 +124,18 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     out<<std::setprecision(17)<<"RM1";
     for(const auto& e:entries) {
         out<<" E "<<e.id<<" "<<e.plugin<<" "<<e.enabled;
+        if(!e.weights.empty()) {
+            out<<" W "<<e.weights.size();
+            for(auto v:e.weights) out<<" "<<v;
+        }
         if(!e.grid.empty()) {
             out<<" M "<<e.columns<<" "<<e.rows<<" "<<e.channels;
             for(auto v:e.grid) out<<" "<<v;
         }
-        for(const auto& k:e.stops)
-            out<<" K "<<k.id<<" "<<k.x<<" "<<k.r<<" "<<k.g<<" "<<k.b;
+        for(const auto& k:e.stops) {
+            out<<(k.profile?" L ":" K ")<<k.id<<" "<<k.x<<" "<<k.r<<" "<<k.g<<" "<<k.b;
+            if(k.profile) out<<" "<<k.size<<" "<<k.opacity;
+        }
         for(const auto& pair:e.params) {
             const auto& c=pair.second;
             out<<" P "<<pair.first<<" "<<c.base<<" "<<c.bridge<<" "<<c.keys.size();

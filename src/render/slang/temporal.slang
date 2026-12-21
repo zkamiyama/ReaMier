@@ -58,7 +58,7 @@ float4 timePass(int2 xy,int i) {
     float4 x=readA(i),y=readB(i),z=readMask(i),outv=z;
     int j=p.bounds.x,count=p.bounds.y;
     if(id==RM_POINT_ECHO || id==RM_POINT_ACCUMULATION) outv=lerp(z,y,p.amount);
-    else if(id==RM_POINT_MOTION_TRAIL) outv=z+y*(1.f-z.a)*(1.f-float(j)/float(count+1));
+    else if(id==RM_POINT_MOTION_TRAIL) outv=z+y*(1.f-z.a)*p.amount;
     else if(id==RM_POINT_FRAME_HOLD) outv=y;
     else if(id==RM_POINT_TEMPORAL_MEDIAN) outv=clamp(z,min(x,y),max(x,y));
     else if(id==RM_POINT_TEMPORAL_DENOISE) {

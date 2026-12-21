@@ -29,9 +29,13 @@ static void temporal_reference(const Pixels& source) {
             out->pixels[y*width+x]=source[y*width+(x+index+width-frame)%width];
         return out;
     };
+    for(bool weighted:{false,true})
     for(const auto& spec:point_effects) if(temporal_effect(spec.id)) {
+        if(weighted && spec.id!=PointId::echo && spec.id!=PointId::motion_trail && spec.id!=PointId::accumulation)
+            continue;
         clip.effects={point_fixture::effect(spec.service)};
         auto& fx=clip.effects[0];
+        if(weighted) fx.parameters={{"weight_0",.3},{"weight_1",0},{"weight_2",1},{"weight_3",.75}};
         auto input=time_input(scene,fx,&clip,&track,"");
         auto oracle=*at(frame);
         temporal_pixels(oracle,spec.id,standalone_point(fx,spec).values,[&](int offset){
@@ -68,6 +72,25 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
 }
 
 static void variable_payload(Renderer& renderer,bool gpu) {
+    for(auto name:{"reamier.particles","reamier.beam"}) {
+        auto scene=point_fixture::source();
+        auto expected=point_fixture::capture(renderer,scene);
+        auto profile=point_fixture::effect(name);
+        for(int n=0;n<2;++n) {
+            auto prefix="stop_"+std::to_string(n)+"_";
+            profile.parameters[prefix+"x"]=n;
+            for(auto field:{"r","g","b","size"}) profile.parameters[prefix+field]=1;
+            profile.parameters[prefix+"opacity"]=0;
+        }
+        scene.tracks.front().effects={profile};
+        auto count=renderer.diagnostics().gpu_frames;
+        const auto result=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=count+1)
+            throw std::runtime_error("Profile fallback");
+        for(std::size_t i=0;i<result.size();++i)
+            if(!std::isfinite(result[i]) || std::abs(result[i]-expected[i])>.0001f)
+                throw std::runtime_error("Zero opacity profile changed input");
+    }
     for(auto channels:{2,3}) {
         auto scene=point_fixture::source();
         const auto before=point_fixture::capture(renderer,scene);
@@ -86,7 +109,7 @@ static void variable_payload(Renderer& renderer,bool gpu) {
                 throw std::runtime_error("Grid interpolation");
         }
     }
-    for(auto name:{"reamier.curves","reamier.gradient_map","reamier.gradient_ramp","reamier.radial_ramp"}) {
+    for(auto name:{"reamier.curves","reamier.gradient_map","reamier.gradient_ramp","reamier.radial_ramp","reamier.false_color"}) {
         auto scene=point_fixture::source();
         auto transfer=point_fixture::effect(name);
         for(int i=0;i<=256;++i) {

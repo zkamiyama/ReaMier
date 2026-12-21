@@ -72,8 +72,15 @@ float4 generateFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c,float2 e)
     }
     if(id==RM_POINT_BEAM) {
         float dist=segmentFX(pos,a.xy*size,a.zw*size);
-        float alpha=glowLine(dist,b.x*.5f);
-        return over(float4(b.yzw*(alpha+c.x*exp(-dist/b.x)),alpha),src);
+        float2 axis=(a.zw-a.xy)*size;
+        float2 profile=float2(1.f);
+        float3 tint=b.yzw;
+        if(p.parameter_span.y>9)
+            tint=stopSample(9,6,dot(pos-a.xy*size,axis)/max(dot(axis,axis),1e-12f),profile);
+        float width=b.x*profile.x;
+        if(width<=0.f) return src;
+        float alpha=glowLine(dist,width*.5f);
+        return over(float4(tint*(alpha+c.x*exp(-dist/width)),alpha)*profile.y,src);
     }
     if(id==RM_POINT_RADIO_WAVES) {
         float t=frac((r/a.z)*a.w-time*b.y-b.z);
@@ -152,21 +159,29 @@ float4 generateFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c,float2 e)
     }
     if(id==RM_POINT_PARTICLES) {
         float value=0.f;
+        float3 tintSum=float3(0.f);
         for(int i=0;i<int(a.z);++i) {
             float2 h=randomFX(int2(i,0),uint(a.w));
             float age=frac(time*b.x/c.w+h.x);
             float2 delta=turn(float2(0.f,-1.f),h.y*tauFX)*b.z*age*c.w;
             delta.y+=b.y*age*age*c.w*c.w*.5f;
             float2 diff=d-delta*size.y;
-            float t=length(diff)/b.w;
-            float f=glowLine(length(diff),b.w);
+            float2 profile=float2(1.f,1.f-age);
+            float3 tint=c.xyz;
+            if(p.parameter_span.y>13) tint=stopSample(13,6,age,profile);
+            float width=b.w*profile.x;
+            if(width<=0.f) continue;
+            float t=length(diff)/width;
+            float f=glowLine(length(diff),width);
             if(e.x==1.f) f=1.f/(1.f+t*t);
-            if(e.x==2.f) f=glowLine(abs(t-1.f)*b.w,1.f);
+            if(e.x==2.f) f=glowLine(abs(t-1.f)*width,1.f);
             if(e.x==3.f) f=exp(-min(abs(diff.x),abs(diff.y))-.25f*t);
-            value+=f*(1.f-age);
+            value+=f*profile.y;
+            tintSum+=tint*(f*profile.y);
         }
+        float3 color=value>0.f && p.parameter_span.y>13 ? tintSum/max(value,1e-20f) : c.xyz;
         if(e.x==1.f) value=smoothstep(.36f,.6f,value);
-        return over(patternFX(c.xyz,saturate(value)),src);
+        return over(patternFX(color,saturate(value)),src);
     }
     if(id==RM_POINT_WEATHER) {
         float2 q=turn((pos-.5f*size)/size.y,b.x*tauFX/360.f)*a.x;

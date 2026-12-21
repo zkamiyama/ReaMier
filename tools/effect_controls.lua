@@ -3,8 +3,9 @@ local r=reaper
 local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
 local gridEditor=assert(loadfile(directory.."grid_editor.lua"))()
 local pointCatalog=assert(loadfile(directory.."point_effects.lua"))()
+local layouts=assert(loadfile(directory.."effect_ui.lua"))()
 local pointByPlugin={}
-for _,e in ipairs(pointCatalog) do pointByPlugin[e.plugin]=e end
+for _,e in ipairs(pointCatalog) do layouts.attach(directory,e) pointByPlugin[e.plugin]=e end
 local video=assert(loadfile(directory.."video_stack.lua"))()
 local definitions={}
 for id,e in pairs(pointByPlugin) do definitions[id]=e end
@@ -129,7 +130,19 @@ local function makeStops(name,get,id)
   local function add(x,r,g,b)
     a[#a+1]={id=id(""),x=math.floor(x*1000000+.5),r=r,g=g,b=b}
   end
-  if name=="Curves" then
+  if name=="Beam" or name=="Particles" then
+    local n=name=="Beam" and 5 or 8
+    for j=0,1 do
+      add(j,get(n),get(n+1),get(n+2))
+      a[#a].size=1
+      a[#a].opacity=name=="Beam" and 1 or 1-j
+    end
+  elseif name=="False Color" then
+    for n=0,8 do
+      local function channel(i) return clamp(1.5-math.abs(n/2-i),0,1) end
+      add(n/8,channel(3),channel(2),channel(1))
+    end
+  elseif name=="Curves" then
     for j,v in ipairs(curvePoints(get(0),get(1),get(2))) do add((j-1)/4,v,v,v) end
   elseif name=="Gradient Map" then
     add(0,get(0),get(1),get(2))
@@ -193,16 +206,29 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
     red=1-(gfx.mouse_y-y)/height
     green,blue=red,red
   end
-  local ok,s=r.GetUserInputs("Stop (0 to 1)",4,"Position,Red,Green,Blue",table.concat({at/1e6,red,green,blue},","))
-  if not ok then return end
-  local pos,cr,cg,cb=s:match("^([^,]+),([^,]+),([^,]+),([^,]+)$")
-  pos,cr,cg,cb=tonumber(pos),tonumber(cr),tonumber(cg),tonumber(cb)
-  for j=1,4 do
-    local v=({pos,cr,cg,cb})[j]
-    if not v or not (v>=0 and v<=1) then
-      r.ShowMessageBox("Enter four numbers from 0 to 1.","Stop",0) return
+  local values={at/1e6,red,green,blue}
+  local labels="Position,Red,Green,Blue"
+  if a[1].size then
+    local function interp(key)
+      if near then return a[index][key] end
+      local l,r=a[index-1],a[index]
+      return l[key]+(r[key]-l[key])*(at-l.x)/(r.x-l.x)
     end
+    values[5],values[6]=interp("size"),interp("opacity")
+    labels=labels..",Size,Opacity"
   end
+  local ok,s=r.GetUserInputs("Stop (0 to 1)",#values,labels,table.concat(values,","))
+  if not ok then return end
+  local fields={}
+  for word in (s..","):gmatch("(.-),") do
+    local v=tonumber(word)
+    if not v or not (v>=0 and v<=1) then
+      r.ShowMessageBox("Enter values from 0 to 1.","Stop",0) return
+    end
+    fields[#fields+1]=v
+  end
+  if #fields~=#values then return end
+  local pos,cr,cg,cb=table.unpack(fields)
   local tick=math.floor(pos*1e6+.5)
   local left,right=a[index-1],a[near and index+1 or index]
   if (left and tick<=left.x) or (right and tick>=right.x) or
@@ -210,7 +236,7 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
     r.ShowMessageBox("Keep endpoints fixed and positions strictly ordered.","Stop",0) return
   end
   edit("Edit stop",function()
-    local k={id=near and a[index].id or r.genGuid(""),x=tick,r=cr,g=cg,b=cb}
+    local k={id=near and a[index].id or r.genGuid(""),x=tick,r=cr,g=cg,b=cb,size=fields[5],opacity=fields[6]}
     if near then a[index]=k else table.insert(a,index,k) end
   end)
 end
@@ -226,12 +252,6 @@ local function mapMenu(host,limit)
     end
   end
   return list,ids
-end
-local handles={center=true,first=true,second=true,start=true,["end"]=true,light=true,origin=true,
-               top_left=true,top_right=true,bottom_left=true,bottom_right=true}
-local function pointPair(x,y)
-  local prefix=x:match("^(.+)_x$")
-  return handles[prefix] and y==prefix.."_y"
 end
 local function toHSV(red,green,blue)
   local v=math.max(red,green,blue)
@@ -256,7 +276,7 @@ local function rgb(values,index)
   return prefix and values[index+2] and values[index+1].key==prefix.."g"
     and values[index+2].key==prefix.."b"
 end
-if ...=="test" then return {pointPair=pointPair,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+if ...=="test" then return {toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue} end
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
@@ -617,7 +637,7 @@ local function loop()
             (e.title=="Audio Display" and "|Bake audio" or ""))
           if pick==5 then
             local snapshot=video.decode(video.encode({i}),definitions)[1]
-            clipboard={kind=e.title,targets={},stops=snapshot.stops,grid=snapshot.grid}
+            clipboard={kind=e.title,targets={},stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights}
             for j=1,e.params do
               clipboard[j]=fx("GetParam",i,j-1)
               clipboard.targets[j]=i.params[i.def.values[j].key].target
@@ -637,7 +657,7 @@ local function loop()
               elseif pick==4 and n<#stack then stack[n],stack[n+1]=stack[n+1],i
               elseif pick==6 then
                 assert(clipboard and clipboard.kind==e.title,"Copy from the same effect type")
-                i.stops,i.grid=clipboard.stops,clipboard.grid
+                i.stops,i.grid,i.weights=clipboard.stops,clipboard.grid,clipboard.weights
                 for j,v in ipairs(clipboard) do
                   fx("SetParam",i,j-1,v)
                   local c=i.params[i.def.values[j].key]
@@ -693,9 +713,11 @@ local function loop()
     y=y+25
     if folded[e.key] and filter=="" then return end
     local name=e.point and e.point.name
-    if e.private and (name=="Mesh Warp" or name=="Gradient Mesh") and filter=="" then
+    local ui=e.point and e.point.ui
+    local widget=ui and ui.editor
+    if e.private and (widget=="warp" or widget=="colors") and filter=="" then
       local g=i.grid
-      local channels=name=="Mesh Warp" and 2 or 3
+      local channels=widget=="warp" and 2 or 3
       local available=true
       for n=1,9*channels do
         if i.params[e.point.values[n].key].bridge~="-" then available=false end
@@ -745,8 +767,32 @@ local function loop()
         end
       end
     end
-    local map=name=="Gradient Map"
-    if filter=="" and w>=160 and (map or name=="Curves" or name=="Gradient Ramp" or name=="Radial Ramp") then
+    if e.private and widget=="weights" and filter=="" then
+      if y>=76 and row(12,y,w-24,i.weights and ("Sample weights ("..#i.weights..") / Options") or "Set sample weights") then
+        gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+        local pick=i.weights and gfx.showmenu("Edit weights|Restore original controls") or 1
+        if pick==2 then edit("Restore sample weights",function() i.weights=nil end)
+        elseif pick==1 then
+          local ok,text=r.GetUserInputs("Sample weights",1,"Weights separated by spaces,extrawidth=360",i.weights and table.concat(i.weights," ") or "1")
+          if ok then
+            local weights={}
+            for word in text:gmatch("%S+") do
+              local v=tonumber(word)
+              if not v or v<0 or v>1 or #weights>=256 then
+                r.ShowMessageBox("Enter 1 to 256 weights in the range 0 to 1.","Weights",0)
+                return true
+              end
+              weights[#weights+1]=v
+            end
+            if #weights>0 then edit("Set sample weights",function() i.weights=weights end) end
+          end
+        end
+      end
+      y=y+25
+    end
+    local map=widget=="map"
+    local extra=e.private and (widget=="profile" or widget=="palette")
+    if filter=="" and w>=160 and (map or widget=="curve" or widget=="ramp" or extra) then
       local height=name=="Curves" and 110 or 32
       local available=true
       if e.private then
@@ -767,7 +813,7 @@ local function loop()
         end
         if y>=76 and y<h and e.private and i.stops then
           customGraph(i.stops,name=="Curves",16,y,w-32,height,click,edit)
-        elseif y>=76 and y<h then
+        elseif not extra and y>=76 and y<h then
           graph(name,16,y,w-32,function(n) return (fx("GetParam",i,n)) end,
             function(n,v)
               edit("Edit "..name,function()
@@ -776,14 +822,21 @@ local function loop()
               end)
             end,click)
         end
-        y=y+height+5
+        if not extra or i.stops then y=y+height+5 end
       end
     end
     for p=0,math.min(fx("GetNumParams",i),e.params)-1 do
       local _,label=fx("GetParamName",i,p,"")
       local inactive=e.private and i.stops and ((name=="Curves" and p<3) or
         (map and p<10) or ((name=="Gradient Ramp" or name=="Radial Ramp") and p>=4 and p<=9))
+      if e.private and i.stops and widget=="profile" and e.point.values[p+1].key:match("^color_") then inactive=true end
+      if e.private and i.weights and p>=2 then inactive=true end
       if e.private and i.grid and p<9*i.grid.channels then inactive=true end
+      local group=ui and ui.groups[e.point.values[p+1].key]
+      if group and not inactive and filter=="" then
+        if y>=76 then row(12,y,w-24,group,true) end
+        y=y+25
+      end
       if not inactive and (e.title.." "..label):lower():find(filter,1,true) then
         if y>=76 and y<h then
           local value,lo,hi=fx("GetParam",i,p)
@@ -828,7 +881,7 @@ local function loop()
           local param=e.point and e.point.values[p+1]
           local colorGroup=param and rgb(e.point.values,p+1)
           local x=curve and 46 or 12
-          local handle=curve and e.point.values[p+2] and pointPair(param.key,e.point.values[p+2].key) and
+          local handle=curve and e.point.values[p+2] and e.point.viewer and e.point.viewer[param.key]==e.point.values[p+2].key and
             i.params[e.point.values[p+2].key].bridge=="-" and w-x>300
           local pressed=row(x,y,w-x-242-(handle and 56 or 0),label)
           if handle then

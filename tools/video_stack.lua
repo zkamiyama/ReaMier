@@ -14,13 +14,19 @@ function M.encode(stack)
   local a={"RM1"}
   for _,e in ipairs(stack) do
     a[#a+1]=table.concat({"E",e.id,e.def.plugin,e.enabled and 1 or 0}," ")
+    if e.weights then
+      a[#a+1]="W "..#e.weights
+      for _,v in ipairs(e.weights) do a[#a+1]=num(v) end
+    end
     if e.grid then
       local g=e.grid
       a[#a+1]=table.concat({"M",g.w,g.h,g.channels}," ")
       for _,value in ipairs(g) do a[#a+1]=num(value) end
     end
     for _,k in ipairs(e.stops or {}) do
-      a[#a+1]=table.concat({"K",k.id,k.x,num(k.r),num(k.g),num(k.b)}," ")
+      local record=table.concat({k.size and "L" or "K",k.id,k.x,num(k.r),num(k.g),num(k.b)}," ")
+      if k.size then record=record.." "..num(k.size).." "..num(k.opacity) end
+      a[#a+1]=record
     end
     for _,p in ipairs(e.def.values) do
       local c=e.params[p.key]
@@ -54,6 +60,16 @@ function M.decode(text,defs)
       e.enabled=on=="1"
       seen,points={},{}
       stack[#stack+1]=e
+    elseif token=="W" then
+      assert(e and not e.weights and (e.def.name=="Motion Trail" or e.def.name=="Echo" or e.def.name=="Accumulation"))
+      local count=assert(math.tointeger(number()))
+      assert(count>=1 and count<=256)
+      e.weights={}
+      for j=1,count do
+        local v=number()
+        assert(v>=0 and v<=1)
+        e.weights[j]=v
+      end
     elseif token=="M" then
       assert(e and not e.grid)
       local g={w=math.tointeger(number()),h=math.tointeger(number()),channels=math.tointeger(number())}
@@ -64,14 +80,22 @@ function M.decode(text,defs)
         assert(g[n]>=(g.channels==2 and -1 or 0) and g[n]<=1)
       end
       e.grid=g
-    elseif token=="K" then
+    elseif token=="K" or token=="L" then
+      if token=="L" then
+        assert(e and (e.def.name=="Particles" or e.def.name=="Beam"))
+      else
       assert(e and (e.def.name=="Curves" or e.def.name=="Gradient Map" or
-             e.def.name=="Gradient Ramp" or e.def.name=="Radial Ramp"))
+             e.def.name=="Gradient Ramp" or e.def.name=="Radial Ramp" or e.def.name=="False Color"))
+      end
       e.stops=e.stops or {}
       local a=e.stops
       local k={id=nextWord(),x=assert(math.tointeger(number())),r=number(),g=number(),b=number()}
       assert(not points[k.id] and k.x<=1000000 and (#a==0 and k.x==0 or #a>0 and k.x>a[#a].x))
       for _,v in ipairs({k.r,k.g,k.b}) do assert(v>=0 and v<=1) end
+      if token=="L" then
+        k.size,k.opacity=number(),number()
+        assert(k.size>=0 and k.size<=1 and k.opacity>=0 and k.opacity<=1)
+      end
       points[k.id]=true
       a[#a+1]=k
     elseif token=="R" then

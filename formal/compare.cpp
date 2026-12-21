@@ -301,6 +301,12 @@ int main() {
         } else if (op=="retire") {
             std::cin>>a>>b>>v;
             ok=detail::stream_start(a,b,27)==unsigned(v);
+        } else if (op=="sampleCount") {
+            std::cin>>a>>v;
+            ok=video::sample_count(a)==v;
+        } else if (op=="stopStride") {
+            std::cin>>a>>v;
+            ok=detail::stop_stride(PointId(a))==v;
         } else if (op=="gridWords") {
             std::cin>>a>>b>>c>>v;
             ok=video::grid_words(a,b,c)==v;
@@ -414,5 +420,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21075;
+    return errors || cases!=21086;
 }

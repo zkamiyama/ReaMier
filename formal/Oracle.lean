@@ -306,3 +306,7 @@ def main : IO Unit := do
     for h in [1,2,64,65] do
       for c in [1,2,3,4] do
         IO.println s!"gridWords {w} {h} {c} {gridWords w h c}"
+  for id in [86,97,103,104,109] do
+    IO.println s!"stopStride {id} {stopStride id}"
+  for n in [0,1,16,17,256,257] do
+    IO.println s!"sampleCount {n} {sampleCount n}"

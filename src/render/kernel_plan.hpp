@@ -150,24 +150,34 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             names.insert(key);
         }
     }
-    if(spec.id==PointId::curves || spec.id==PointId::gradient_map ||
+    if(spec.id==PointId::beam || spec.id==PointId::particles || spec.id==PointId::false_color ||
+       spec.id==PointId::curves || spec.id==PointId::gradient_map ||
        spec.id==PointId::gradient_ramp || spec.id==PointId::radial_ramp) {
         float previous=-1;
         for(std::size_t i=0;;++i) {
             const auto prefix="stop_"+std::to_string(i)+"_";
             if(!fx.parameters.count(prefix+"x")) break;
-            for(auto suffix:{"x","r","g","b"}) {
-                const auto key=prefix+suffix;
+            const char* fields[]={"x","r","g","b","size","opacity"};
+            for(int n=0;n<stop_stride(spec.id);++n) {
+                const auto key=prefix+fields[n];
                 k.values.push_back(float(parameter(fx,key.c_str(),-1,0,1)));
                 names.insert(key);
             }
-            const float x=k.values[k.values.size()-4];
+            const float x=k.values[k.values.size()-stop_stride(spec.id)];
             if(i==0 ? x!=0 : x<=previous)
                 throw RenderError(RenderErrorCode::unsupported_effect,"Invalid stop order");
             previous=x;
         }
         if(previous>=0 && previous!=1)
             throw RenderError(RenderErrorCode::unsupported_effect,"Missing final stop");
+    }
+    if(spec.id==PointId::echo || spec.id==PointId::accumulation || spec.id==PointId::motion_trail) {
+        for(int i=0;i<256;++i) {
+            const auto key="weight_"+std::to_string(i);
+            if(!fx.parameters.count(key)) break;
+            k.values.push_back(float(parameter(fx,key.c_str(),0,0,1)));
+            names.insert(key);
+        }
     }
     if(spec.id==PointId::audio_display) {
         // Dense optional band tail. Unknown or sparse keys still fail validation.
