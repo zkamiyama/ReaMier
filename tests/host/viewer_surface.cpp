@@ -4,12 +4,29 @@
 // Keep the session and frame internals private in production.
 #include "../../src/host/viewer.cpp"
 #include <iostream>
+#include <thread>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 namespace rv {
 bool edit(Settings&,char){return false;}
 void lock(){}
-void smoke(){
+template<class Expected>
+bool presentedPixel(::Display* d, const Window& window,int x,int y,Expected expected){
+    // X11 can expose the previous WSI image briefly after queue presentation.
+    // Wait for the observed image, without relaxing any pixel expectation.
+    for(int retry=0;retry<25;++retry){
+        XSync(d,False);
+        auto* screen=XGetImage(d,window.canvas,x,y,1,1,AllPlanes,ZPixmap);
+        if(screen){
+            const unsigned rgb=XGetPixel(screen,0,0)&0xffffff;
+            XDestroyImage(screen);
+            if(expected(rgb)) return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
+void smoke(const char* video){
     rv::Window window;window.open();window.poll();
     auto project=std::make_shared<host::PreparedProject>();
     auto& scene=project->scene;scene.width=scene.height=16;
@@ -56,10 +73,8 @@ void smoke(){
     s.overlayId="probe";s.overlayMode=1;
     auto diagnostic=engine.draw(project,reamier::Time(0),opts,target,s,{});
     if(!diagnostic.gpu || diagnostic.image || !diagnostic.pixels.empty()) throw std::runtime_error("Overlay forced readback");
-    XSync(d,False);
-    screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
-    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xffffff) throw std::runtime_error("Missing alpha overlay");
-    XDestroyImage(screen);
+    if(!presentedPixel(d,window,window.w/2,window.h/2,[](unsigned pixel){return pixel==0xffffff;}))
+        throw std::runtime_error("Missing alpha overlay");
     s.overlayMode=6;
     auto custom=engine.draw(project,reamier::Time(0),opts,target,s,{});
     if(!custom.gpu || custom.image || !custom.pixels.empty()) throw std::runtime_error("Package guide forced readback");
@@ -138,7 +153,41 @@ colorspaces:
     if(!scene.ocio_config.empty() || !scene.ocio_view.empty())throw std::runtime_error("Viewer changed scene");
     std::remove(path);
 #endif
-    std::cout<<"Vulkan surface, FP32, difference and ROI passed\n";
+    auto movie=std::make_shared<host::PreparedProject>();
+    movie->scene.width=32;movie->scene.height=18;movie->scene.frame_rate=24;
+    MediaAsset asset;
+    asset.id="movie";asset.path=video;asset.content_hash="synthetic-mp4";
+    asset.width=32;asset.height=18;asset.frame_rate=24;
+    asset.logical_extent=TimeRange{0,1};asset.normalized_frame_count=24;
+    movie->scene.media={asset};
+    Clip item;item.id=item.take_id=item.participant_id="mp4-item";
+    item.source_id=asset.id;item.range={0,1};item.kind=LayerKind::media;
+    VideoTrack mediaTrack;mediaTrack.id="mp4-video";mediaTrack.clips={item};
+    movie->scene.tracks={mediaTrack};
+    auto checkColor=[](unsigned rgb,bool red) {
+        return ((rgb>>(red?16:8))&255u)>240u &&
+               ((rgb>>(red?8:16))&255u)<8u && (rgb&255u)<8u;
+    };
+    Engine mp4;
+    for(auto backend:{RenderBackend::cpu,RenderBackend::gpu}) {
+        opts.backend=backend;
+        for(auto t:{reamier::Time(1,4),reamier::Time(3,4)}) {
+            auto frame=mp4.draw(movie,t,opts,target,Settings{},{});
+            if(frame.mediaNotice!=MediaNotice::picture)throw std::runtime_error("Prepared MP4 not ready");
+            unsigned rgb=0;
+            if(backend==RenderBackend::gpu) {
+                if(!frame.gpu || frame.image)throw std::runtime_error("Prepared MP4 did not reach direct Presenter");
+                if(!presentedPixel(d,window,window.w/2,window.h/2,
+                    [&](unsigned pixel){return checkColor(pixel,t==reamier::Time(1,4));}))
+                    throw std::runtime_error("Wrong prepared MP4 Vulkan surface pixel");
+            } else {
+                if(frame.gpu || !frame.image)throw std::runtime_error("Prepared MP4 did not reach CPU Viewer");
+                rgb=frame.pixels.at(size_t(window.h/2)*window.w+window.w/2);
+                if(!checkColor(rgb,t==reamier::Time(1,4)))throw std::runtime_error("Wrong prepared MP4 CPU Viewer pixel");
+            }
+        }
+    }
+    std::cout<<"Vulkan surface, FP32, difference, ROI and prepared H.264 MP4 passed\n";
 }
 }
-int main(){try{rv::smoke();}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+int main(int argc,char** argv){if(argc!=2)return 2;try{rv::smoke(argv[1]);}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

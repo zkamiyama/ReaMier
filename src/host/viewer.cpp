@@ -112,6 +112,7 @@ struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
     bool gpu=false;
+    MediaNotice mediaNotice=MediaNotice::picture;
 };
 struct Engine {
     std::unique_ptr<Renderer> renderer;
@@ -124,6 +125,7 @@ struct Engine {
     Result draw(Snapshot snap,Time time,RendererOptions opts,Target target,Settings s,std::shared_ptr<Image> b){
         Result result;
         if(!snap->error.empty()) throw std::runtime_error(snap->error);
+        result.mediaNotice=snap->viewer_media_notice(time);
         const bool neutral=!s.raw && s.path.empty() && snap->scene.ocio_config.empty() && !s.roi &&
             !s.exposure && s.gamma==1 && s.zoom==1 && !s.overscan && !s.panX && !s.panY &&
             snap->scene.profile(snap->scene.bake_owner).space!=4;
@@ -207,6 +209,7 @@ struct Session {
     bool dirty=true,freeze=false,gpu=false,locked=false;
     int oldX=0,oldY=0,buttons=0,anchorX=0,anchorY=0;
     std::string error,guideRequest,sampleStatus;
+    MediaNotice mediaNotice=MediaNotice::picture;
     Guide guide;
     bool dragging=false;
     int dragIndex=-1;
@@ -262,6 +265,7 @@ struct Session {
             <<(s.raw?"Raw":s.path.empty()?"sRGB":s.display+" / "+s.view+" / "+s.look)
             <<(b?"  B stored":"  V: capture B")<<(s.roi?"  ROI":"");
         if(!error.empty())status<<error;
+        else if(mediaNotice!=MediaNotice::picture)status<<media_message(mediaNotice);
         else if(s.inspect && image){
             View view{w.w,w.h,image->w,image->h,s.zoom,s.panX,s.panY,s.overscan};
             auto [x,y]=view.source(w.mx,w.my);
@@ -426,7 +430,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         try{
             auto r=v.pending.get();
             if(v.submitted==v.generation){
-                v.error.clear();v.image=r.image;v.gpu=r.gpu;
+                v.error.clear();v.image=r.image;v.gpu=r.gpu;v.mediaNotice=r.mediaNotice;
                 if(v.freeze && r.image){v.b=r.image;v.freeze=false;v.settings.mode=1;v.dirty=true;}
                 v.paint(r.pixels);
             }

@@ -2354,12 +2354,26 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             pending_render.reset();
         } else if (action->command == Command::status) {
             const auto snapshot = worker->snapshot(project);
-            std::size_t ready = 0, total = 0;
+            std::size_t ready = 0, preparing = 0, failed = 0, total = 0;
             if (snapshot) {
                 total = snapshot->scene.media.size();
-                for (const auto& asset : snapshot->scene.media) if (asset.state == MediaState::ready) ++ready;
+                for (const auto& asset : snapshot->scene.media) {
+                    if (asset.state == MediaState::ready) ++ready;
+                    else if (asset.state == MediaState::preparing) ++preparing;
+                    else ++failed;
+                }
             }
             std::string message = "Prepared video sources: " + std::to_string(ready) + " / " + std::to_string(total);
+            if (preparing) {
+                const auto activity=preparation->activity(snapshot->watched_sources);
+                message += "\nVideo sources preparing: " + std::to_string(preparing);
+                if (activity.running)
+                    message += "\nPreparing a source now (" + std::to_string(activity.running->count()) + " s elapsed)";
+                if (activity.queued)
+                    message += "\nVideo sources queued: " + std::to_string(activity.queued);
+                message += "\nClose and reopen this status dialog to update the counts.";
+            }
+            if (failed) message += "\nVideo sources unavailable: " + std::to_string(failed);
             char auto_state[16]{};
             if (auto* root=project_root(project)) GetProjExtState(root,"ReaMier","auto_dissolve",auto_state,sizeof(auto_state));
             message += std::strcmp(auto_state,"0")==0 ? "\nAutomatic dissolves: off" : "\nAutomatic dissolves: on";

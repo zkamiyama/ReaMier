@@ -15,7 +15,7 @@
 #endif
 namespace rv {
 namespace {
-constexpr int bar=30;
+constexpr int bar=viewer_toolbar_height;
 const char actions[]="favbwdcriolegs";
 const char* labels[]={"Fit","A","Set B","B","Wipe","Diff","RGB","ROI","Pick","OCIO","Lock","EV","Gamma","Over"};
 void point(Window& s,int x,int y,int mask){

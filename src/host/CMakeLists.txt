@@ -135,8 +135,9 @@ if(REAMIER_BUILD_TESTS AND REAMIER_BUILD_GPU AND CMAKE_SYSTEM_NAME STREQUAL "Lin
       target_link_libraries(reamier_surface_tests PRIVATE OpenColorIO::OpenColorIO)
       target_compile_definitions(reamier_surface_tests PRIVATE REAMIER_VIEWER_OCIO=1)
     endif()
-    add_test(NAME viewer_surface COMMAND "${REAMIER_XVFB}" -a "$<TARGET_FILE:reamier_surface_tests>")
-    set_tests_properties(viewer_surface PROPERTIES TIMEOUT 90 ENVIRONMENT "GALLIUM_DRIVER=llvmpipe")
+    add_test(NAME viewer_surface COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/host/run_viewer_surface.py" "${REAMIER_XVFB}" "$<TARGET_FILE:reamier_surface_tests>")
+    set_tests_properties(viewer_surface PROPERTIES TIMEOUT 120 ENVIRONMENT "GALLIUM_DRIVER=llvmpipe")
   endif()
 endif()
 target_compile_definitions(reaper_reamier PRIVATE REAMIER_DOCK=1)

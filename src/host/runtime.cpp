@@ -77,6 +77,7 @@ void PreparedProject::isolate_unavailable_media() {
             if (!clip.enabled || clip.kind != LayerKind::media) continue;
             const auto& asset = find_media(scene, clip.source_id);
             if (asset.state == MediaState::ready) continue;
+            unavailable_preview_clips.insert(clip.id);
             clip.enabled = false;
             if (asset.state == MediaState::preparing) pending = true;
             else if (export_error.empty()) {
@@ -85,6 +86,23 @@ void PreparedProject::isolate_unavailable_media() {
             }
         }
     }
+}
+
+rv::MediaNotice PreparedProject::viewer_media_notice(Time at) const {
+    bool picture=false, pending_media=false, failed_media=false;
+    for(const auto& track:scene.tracks) {
+        if(!visible_track(scene,track)) continue;
+        for(const auto& clip:track.clips) {
+            if(clip.owner!=scene.viewed_source || !clip.range.contains(at)) continue;
+            if(clip.enabled && clip.kind!=LayerKind::controller && clip.kind!=LayerKind::adjustment)
+                picture=true;
+            if(!unavailable_preview_clips.count(clip.id)) continue;
+            const auto state=find_media(scene,clip.source_id).state;
+            pending_media |= state==MediaState::preparing;
+            failed_media |= state!=MediaState::ready && state!=MediaState::preparing;
+        }
+    }
+    return rv::media_notice(!scene.tracks.empty(),picture,pending_media,failed_media);
 }
 
 void RenderWorker::invalidate_preview(){

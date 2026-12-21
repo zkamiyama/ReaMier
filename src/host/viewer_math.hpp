@@ -8,6 +8,24 @@
 #include <optional>
 namespace rv {
 using Pixel=std::array<float,4>;
+enum class MediaNotice { picture, no_video_tracks, no_video_item, preparing, failed };
+constexpr auto media_notice(bool tracks,bool picture,bool pending,bool failed) {
+    return !tracks?MediaNotice::no_video_tracks:failed?MediaNotice::failed:
+           pending?MediaNotice::preparing:picture?MediaNotice::picture:MediaNotice::no_video_item;
+}
+inline constexpr int viewer_toolbar_height=30;
+constexpr bool dock_canvas_usable(int width,int client_height) {
+    return width>0 && client_height>2*viewer_toolbar_height;
+}
+constexpr const char* media_message(MediaNotice notice) {
+    switch(notice) {
+    case MediaNotice::no_video_tracks: return "No Video tracks. Create a ReaMier Video track and place the MP4 on it.";
+    case MediaNotice::no_video_item: return "No visible Video item at this time. Sound tracks use REAPER's Video Window.";
+    case MediaNotice::preparing: return "Preparing Video media. The Viewer updates when preparation finishes.";
+    case MediaNotice::failed: return "Video media unavailable. Run ReaMier: Show video preparation status.";
+    default:return "";
+    }
+}
 constexpr bool inside(int a,int b,int x){return a<=x && x<b;}
 constexpr int side(int mode,int x,int cut){
     return mode==3?2:(mode==1 || (mode==2 && x>=cut)?1:0);
