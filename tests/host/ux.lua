@@ -68,6 +68,51 @@ local function frame()
   reaper.TakeFX_GetParam=function() return 0,-1,1 end
   reaper.TakeFX_GetEnvelope=function(_,_,_,create) assert(not create) end
   fn()
+  local data="RM1 E abc ReaMier/opacity_v1.jsfx 1"
+  local before,after,draw,proxy
+  reaper.GetSetMediaItemTakeInfo_String=function(_,k,v,write)
+    assert(k=="P_EXT:ReaMier.videoStack")
+    if write then data=v end
+    return true,data
+  end
+  reaper.EnumProjects=function() return 0 end
+  reaper.UpdateItemInProject=noop
+  reaper.UpdateArrange=noop
+  reaper.MarkProjectDirty=noop
+  reaper.Undo_BeginBlock2=function() before=data end
+  reaper.Undo_EndBlock2=function() after=data end
+  reaper.defer=function(f) draw=f end
+  reaper.ShowMessageBox=function(m,_,flags) if flags==4 then return 6 end error(m) end
+  reaper.TakeFX_GetCount=function() return proxy and 1 or 0 end
+  reaper.TakeFX_AddByName=function(_,name) proxy=name return 0 end
+  reaper.TakeFX_GetNamedConfigParm=function() return true,proxy end
+  reaper.TakeFX_GetFXName=function() return true,"JS: ReaMier Video Control" end
+  reaper.TakeFX_SetNamedConfigParm=noop
+  reaper.TakeFX_SetParam=function() return true end
+  reaper.TakeFX_EndParamEdit=noop
+  reaper.TakeFX_GetEnvelope=function() return {} end
+  reaper.TakeFX_Delete=function() proxy=nil return true end
+  reaper.DeleteEnvelopePointRange=noop
+  reaper.InsertEnvelopePoint=function(_,t,v) assert(t==0 and v==1) return true end
+  reaper.Envelope_SortPoints=noop
+  fn()
+  local function click(x)
+    gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=x,255,1
+    draw()
+    gfx.mouse_cap=0
+    draw()
+  end
+  click(440)
+  assert(after and after:find("P value 1 %- 1 0 1") and not proxy)
+  data=before
+  draw()
+  data=after
+  draw()
+  local saved=data
+  click(10)
+  assert(proxy and data:find("guid"))
+  click(10)
+  assert(not proxy and data==saved)
 end
 frame()
 assert(p.previewType("素材.JPEG")=="image")

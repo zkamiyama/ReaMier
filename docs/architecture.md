@@ -2,12 +2,12 @@
 
 ## 二つのBridge
 
-Parameter Bridgeは映像エフェクトのパラメータをREAPERのFXとEnvelopeとして編集するための部分です。エフェクト一つにつき固定スキーマのJSFXを一つ作ります。Video Bridgeは合成した映像をREAPERの標準映像処理へ渡すMaster上のCLAPです。
+Effect Controls は映像エフェクトの順序、値、キーをトラックまたはテイクの `P_EXT:ReaMier.videoStack` に保存します。Parameter Bridge は公開したパラメータごとに単一スライダーの JSFX を作成します。標準 Envelope が有効な間は外部の値を優先し、無効な場合は内部のキーまたは固定値を使います。旧版の JSFX は元の順序で内部スタックより先に評価します。Video Bridgeは合成した映像をREAPERの標準映像処理へ渡すMaster上のCLAPです。
 
 | 部品 | 役割 | 実装 |
 | --- | --- | --- |
 | REAPER拡張 | native編集状態を読み、Video素材と編集の対応を管理 | `src/host` |
-| Parameter Bridge | 値、Envelope、FXの並び順をnative状態として保持 | `tools/jsfx` |
+| Parameter Bridge | 公開した項目と旧版の Envelope を連携 | `tools/jsfx` |
 | 編集モデル | 有理数の時刻、素材対応、レイヤー、遷移 | `include/reamier/model.hpp`、`src/core` |
 | Renderer | MLTでデコードし、共通のSlangコードでCPUまたはVulkan向けに合成 | `src/render` |
 | Video Bridge | native Sound背景と合成し、REAPERの映像コールバックへ返却 | `src/bridge` |

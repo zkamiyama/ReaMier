@@ -178,7 +178,7 @@ local function test()
   reaper.Undo_DoRedo2(0)
   check(video_stack()==stored,"Redo private stack")
   reaper.Undo_DoUndo2(0)
-
+  item=find_item(id)
   reaper.SelectAllMediaItems(0,false)
   local take = reaper.GetActiveTake(item)
   local fx = reaper.TakeFX_AddByName(take, "JS: ReaMier Opacity", -1)
