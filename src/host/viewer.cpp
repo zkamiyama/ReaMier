@@ -337,19 +337,19 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         coords.emplace_back(gx,gy);
     }
     View view{w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
-    auto project=[&] {
+    auto projectHandles=[&] {
         Guide result;
         for(auto [x,y]:coords) result.points.push_back(view.screen(x,y));
         return result;
     };
     if(!(v.buttons&1) && (w.buttons&1)) {
-        v.dragIndex=project().hit(w.mx,w.my);
+        v.dragIndex=projectHandles().hit(w.mx,w.my);
         v.dragging=v.dragIndex>=0;
     }
     v.input(snap->scene.width,snap->scene.height);
     view={w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
     if(settingsRef.roi || settingsRef.mode!=0) coords.clear();
-    Guide next=project();
+    Guide next=projectHandles();
     if(!guide_slot(coords.size(),v.dragIndex)) v.dragging=false;
     if(v.dragging) {
         next.points[v.dragIndex]={w.mx,w.my};
