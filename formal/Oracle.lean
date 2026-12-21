@@ -357,3 +357,7 @@ def main : IO Unit := do
       IO.println s!"packagePoint {id} {n} {bit (packagePoint id n)}"
   for name in ["Audio", "Video", "Compositing", "video", "unknown"] do
     IO.println s!"workspaceMenu {name} {menuWorkspace name}"
+  for o in [false,true] do
+    for v in [false,true] do
+      for c in [false,true] do
+        IO.println s!"updaterLaunch {bit o} {bit v} {bit c} {bit (updaterLaunchAllowed o v c)}"

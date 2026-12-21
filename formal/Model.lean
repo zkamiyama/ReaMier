@@ -1477,3 +1477,12 @@ theorem numeric_invalid (s f c : Bool) : numericCommit s f false c = false := by
 theorem numeric_noop (s f v : Bool) : numericCommit s f v false = false := by simp [numericCommit]
 theorem numeric_ready : numericCommit true true true true = true := by rfl
 end ReaMier
+
+namespace ReaMier
+def updaterLaunchAllowed (official verified confirmed : Bool) :=
+  official && verified && confirmed
+
+theorem updater_only_official (v c : Bool) : updaterLaunchAllowed false v c = false := by rfl
+theorem updater_verified (o c : Bool) : updaterLaunchAllowed o false c = false := by simp [updaterLaunchAllowed]
+theorem updater_confirmed (o v : Bool) : updaterLaunchAllowed o v false = false := by simp [updaterLaunchAllowed]
+end ReaMier

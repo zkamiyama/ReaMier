@@ -16,6 +16,9 @@
 #include "take_fx_state.hpp"
 #include "project_audit.hpp"
 #include "windows_runtime.hpp"
+#ifdef _WIN32
+#include "release_updater_win.hpp"
+#endif
 #include "ffmpeg_tools.hpp"
 #include "native_media_probe.hpp"
 #include <nlohmann/json.hpp>
@@ -1556,9 +1559,23 @@ void open_source(ReaProject* caller,const std::string& source,const std::string&
 #include "workspace.inc"
 #include "project_commands.inc"
 
+void update_notice(const std::string& text) {
+    ShowMessageBox(text.c_str(),"ReaMier updates",0);
+}
+#ifdef _WIN32
+reamier::update::Updater& release_updater() {
+    static reamier::update::Updater updater;
+    return updater;
+}
+#endif
 void timer() {
     if (in_update || !worker || !preparation) return;
     in_update = true;
+#ifdef _WIN32
+    release_updater().poll([](const std::string& text) {
+        return ShowMessageBox(text.c_str(),"ReaMier updates",4)==6;
+    },update_notice);
+#endif
     const auto generation = preparation->generation();
     std::set<ReaProject*> live;
     for (int index = 0;; ++index) {
@@ -1928,9 +1945,10 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend, check_updates };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
+    {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
     {"REAMIER_SHOW_VIEWER","ReaMier: Show workspace Viewer",Command::show_viewer},
     {"REAMIER_DOCK_VIEWER","ReaMier: Dock or float Viewer",Command::dock_viewer},
     {"REAMIER_VIEWER","ReaMier: Toggle native Viewer",Command::viewer},
@@ -2055,6 +2073,7 @@ void on_custom_menu(const char* name,void* native,int phase) {
     });
     add(root,Command::mark_video,"Mark selected tracks as Video (parks audio)");
     add(root,Command::status,"Video preparation status");
+    add(root,Command::check_updates,"Check for Updates...");
     if(!own)
         InsertMenu(menu,GetMenuItemCount(menu),MF_BYPOSITION|MF_POPUP,reinterpret_cast<UINT_PTR>(root),"ReaMier");
 }
@@ -2064,6 +2083,15 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
     const auto cmd=action->command;
+    if(cmd==Command::check_updates) {
+#ifdef _WIN32
+        release_updater().check(REAMIER_VERSION,GetResourcePath(),update_notice);
+#else
+        update_notice("In-app installer updates are available on Windows only.\n"
+                      "Official releases: https://github.com/zkamiyama/ReaMier/releases");
+#endif
+        return true;
+    }
     if(cmd==Command::viewer || cmd==Command::show_viewer || cmd==Command::dock_viewer) {
         try {
             if(cmd==Command::viewer) rv::toggle();
@@ -2699,6 +2727,9 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         }
         if (reaper_host) {
             reaper_host->Register("-timer", reinterpret_cast<void*>(timer));
+#ifdef _WIN32
+            release_updater().stop();
+#endif
             reaper_host->Register("-projectconfig", &document_events);
             reaper_host->Register("-hookcustommenu", reinterpret_cast<void*>(on_custom_menu));
             reaper_host->Register("-hookcommand2", reinterpret_cast<void*>(on_keyboard_action));

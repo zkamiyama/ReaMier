@@ -15,6 +15,8 @@ python3 ../tests/parameter_schema.py
 "$tmp/stack"
 "${CXX:-c++}" -std=c++17 -I../include ../tests/working.cpp ../src/core/model.cpp -o "$tmp/working"
 "$tmp/working"
+"${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/release_policy.cpp -o "$tmp/update-policy"
+"$tmp/update-policy"
 lean -DwarningAsError=true -o "$tmp/Model.olean" Model.lean
 python3 audit.py "$tmp"
 lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases"
