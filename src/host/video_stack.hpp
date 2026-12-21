@@ -58,7 +58,8 @@ struct Entry {
     bool enabled{};
     std::map<std::string,Curve> params;
 };
-// RM1 E id schema enabled [P parameter base bridge keyCount (time value)*]*
+// E starts a private effect. P carries numeric keys, R and U select inputs.
+// K/L carry ordered transfer points, M a mesh, W temporal weights and A audio metadata.
 inline std::vector<Entry> parse(const std::string& data) {
     std::vector<Entry> entries;
     if(data.empty()) return entries;

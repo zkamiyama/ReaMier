@@ -203,6 +203,9 @@ struct Scene {
     // Only callers with immutable, versioned inputs may opt into replay reuse.
     std::shared_ptr<const void> snapshot{};
     bool preview_history=false;
+    // Transient display requests. Never part of serialized effect state.
+    std::string preview_overlay_id{};
+    int preview_overlay_mode=0;
     bool speculative=false;
     std::uint64_t available_bytes=UINT64_MAX; // headroom after reserving host memory
     std::function<bool()> cancelled{};

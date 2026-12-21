@@ -37,6 +37,15 @@ void smoke(){
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0x00ffff) throw std::runtime_error("Missing GPU guide");
     XDestroyImage(screen);
     target.guide={};
+    scene.tracks[0].effects={Effect{"probe","reamier.invert",true,{}, {}}};
+    s.overlayId="probe";s.overlayMode=1;
+    auto diagnostic=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    if(!diagnostic.gpu || diagnostic.image || !diagnostic.pixels.empty()) throw std::runtime_error("Overlay forced readback");
+    XSync(d,False);
+    screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
+    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xffffff) throw std::runtime_error("Missing alpha overlay");
+    XDestroyImage(screen);
+    scene.tracks[0].effects.clear();s.overlayId.clear();s.overlayMode=0;
     s.inspect=true;
     auto a=engine.draw(project,reamier::Time(0),opts,target,s,{});
     if(!a.image || a.image->at(1,1)[0]!=1.f) throw std::runtime_error("Working pixel missing");

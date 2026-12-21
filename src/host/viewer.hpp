@@ -4,6 +4,8 @@
 #include "viewer_math.hpp"
 namespace rv {
 struct Settings {
+    std::string overlayId;
+    int overlayMode=0;
     std::string path,display,view,look;
     float exposure=0,gamma=1;
     int channel=0,mode=0;
@@ -38,7 +40,7 @@ bool active();
 void shutdown();
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,
-          std::string request={},std::string* response=nullptr,bool playing=false);
+          std::string request={},std::string* response=nullptr,bool playing=false,std::string overlay={});
 }
 namespace rv {
 bool edit(Settings&,char);

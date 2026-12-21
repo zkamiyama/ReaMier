@@ -32,7 +32,7 @@ add_custom_command(OUTPUT ${outputs}
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_kernels.py"
           "${REAMIER_SLANGC}" "${kernels}/composite.slang" "${generated}"
   DEPENDS tools/compile_kernels.py "${REAMIER_SLANGC}" "${kernels}/composite.slang"
-          "${kernels}/pixel.slang" "${kernels}/storage.slang"
+          "${kernels}/pixel.slang" "${kernels}/storage.slang" "${kernels}/overlay.slang"
           "${kernels}/point_effects.slang" "${kernels}/point_ids.slang" "${kernels}/spatial_effects.slang"
           "${kernels}/procedural.slang" "${kernels}/warp.slang" "${kernels}/generate.slang" "${kernels}/extended.slang" "${kernels}/temporal.slang"
   BYPRODUCTS "${generated}/device.slang-module" "${generated}/host.slang-module"

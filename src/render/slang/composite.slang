@@ -20,6 +20,7 @@ struct Constants {
 };
 [[vk::push_constant]] ConstantBuffer<Constants> p;
 #include "storage.slang"
+#include "overlay.slang"
 #include "spatial_effects.slang"
 #include "temporal.slang"
 
@@ -71,7 +72,7 @@ float4 sourcePixel(int2 xy, int i, int op) {
     if (op == 4) return blend(a,readB(i),p.amount);
     if (op == 7) return blend(a,readB(i),p.amount*readMask(i).a);
     if (op == 6) return over(a,readB(i));
-    if (op == 5 || op == 13) return float4(outputBytes(a,op))/255.f;
+    if (op == 5 || op == 13) return previewOverlay(float4(outputBytes(a,op))/255.f,xy,i);
     return a;
 }
 #ifndef RM_CPU

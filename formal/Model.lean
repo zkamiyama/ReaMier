@@ -1352,3 +1352,12 @@ theorem audio_bins_fit (n : Nat) (h : audioBands n = true) : n ≤ 128 := by
   omega
 theorem audio_legacy : audioBands 8 = true := by decide
 end ReaMier
+
+namespace ReaMier
+def guideMode (preview selected : Bool) (mode : Nat) :=
+  if preview && selected && decide (mode ≤ 3) then mode else 0
+theorem guide_export_clean (s : Bool) (m : Nat) : guideMode false s m = 0 := by simp [guideMode]
+theorem guide_other_stage (p : Bool) (m : Nat) : guideMode p false m = 0 := by simp [guideMode]
+theorem guide_mode_unknown (p s : Bool) (m : Nat) (h : 3 < m) : guideMode p s m = 0 := by
+  simp [guideMode,Nat.not_le.mpr h]
+end ReaMier

@@ -65,3 +65,10 @@ normalized. Each record occupies four or six FP32 words after the fixed
 parameters. The first and last positions must be 0 and 1. M records carry
 columns, rows, channel count and row-major samples. The kernel derives the
 channel count from the service and receives dimensions followed by samples.
+
+A viewer declaration can request one of `overlay('alpha')`, `overlay('edges')`
+or `overlay('clipping')`. On a direct Vulkan preview, the compositor copies
+the selected catalog stage to transient device buffer 177. The final display
+pass reads it as input B. Capture and export requests never enable the
+diagnostic. The UI receives no pixel data. Keep overlays out of the
+parameter stream and out of cached image data.

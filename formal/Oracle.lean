@@ -315,3 +315,7 @@ def main : IO Unit := do
       IO.println s!"upstreamCut {c} {s} {(upstreamCut c s).getD 999}"
   for n in [0,1,7,8,9,16,32,64,127,128,129] do
     IO.println s!"audioBands {n} {bit (audioBands n)}"
+  for p in [false,true] do
+    for s in [false,true] do
+      for m in [:5] do
+        IO.println s!"guideMode {bit p} {bit s} {m} {guideMode p s m}"

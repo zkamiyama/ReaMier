@@ -61,6 +61,8 @@ public:
     int width=0,height=0;
     int depth=4;
     int halo=0,needed=0,outputRow=0,outputRows=0;
+    int requestedGuide=0,visibleGuide=0;
+    Time guideTime{};
     // A full-width tile needs bounds only along y. The maximum of an
     // affine displacement on a rectangle occurs at a corner. Sum across
     // passes conservatively, including chained transforms and masks.
@@ -220,6 +222,14 @@ public:
                     blur_pass_depth(SpatialAxis(k.bounds[2]),depth) : 0;
                 pass(k.operation,texture,map,scratch,1,format);
                 std::swap(texture,scratch);
+                if(requestedGuide && at==guideTime && k.stage_id==scene.preview_overlay_id &&
+                   k.bounds[2]!=int(SpatialAxis::horizontal) &&
+                   can_reserve(vk.used(),std::uint64_t(width)*height*16,vk.limit/2)) {
+                    auto saved=p;
+                    pass(1,texture,0,177,1,4);
+                    visibleGuide=requestedGuide;
+                    p=std::move(saved);
+                }
             }
         },[&](const Effect& effect) {
             const auto* spec=point_effect(effect.service);
@@ -538,7 +548,7 @@ public:
                     }
                     std::memcpy(result.rgba.data(),vk.data(204),cost);
                 } else renderStrip(scene,time,decode,callback,sink,result);
-                if(!nodes.empty() || !timeCache.empty() || !vectors.empty()) vk.releaseNodes();
+                if(!nodes.empty() || !timeCache.empty() || !vectors.empty() || visibleGuide) vk.releaseNodes();
                 if(needed>halo){
                     halo=needed;
                     continue;
@@ -563,6 +573,9 @@ public:
         p.managed=!scene.working.empty();
         int visits = 0;
         graphs.begin_frame(scene);
+        requestedGuide=guide_mode(bool(sink) && !work.capture,!scene.preview_overlay_id.empty(),scene.preview_overlay_mode);
+        visibleGuide=0;
+        guideTime=time;
         group(scene,time,decode,scene.bake_owner,"",0,visits);
         unsigned output = textures[0], scratch = textures[4];
         if(work.capture) {
@@ -586,7 +599,9 @@ public:
         }
         // Explicit half-up byte quantization and canonical transparent pixels.
         p.in_space=space;
-        pass(fused?13:5,output,0,defer?204:201,1,sink?4:1);
+        p.parameter_span[2]=visibleGuide;
+        pass(fused?13:5,output,visibleGuide?177:0,defer?204:201,1,sink?4:1);
+        p.parameter_span[2]=0;
         if(defer){ vk.submitBatch(); return; }
         vk.flush();
 

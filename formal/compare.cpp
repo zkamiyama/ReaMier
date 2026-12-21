@@ -332,6 +332,9 @@ int main() {
         } else if (op=="timeStage") {
             std::cin>>a>>v;
             ok=detail::temporal_effect(PointId(a))==bool(v);
+        } else if (op=="guideMode") {
+            std::cin>>a>>b>>c>>v;
+            ok=detail::guide_mode(a,b,c)==v;
         } else if (op=="audioBands") {
             std::cin>>a>>v;
             ok=video::audio_bands(a)==bool(v);
@@ -426,5 +429,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21133;
+    return errors || cases!=21153;
 }

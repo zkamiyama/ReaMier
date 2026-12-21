@@ -122,6 +122,7 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
     Constants k{};
     k.operation=point_operation(int(spec.id),spec.count);
     k.depth_code=int(spec.id);
+    k.stage_id=fx.id;
     if(!k.operation) throw RenderError(RenderErrorCode::unsupported_effect,"Invalid point effect manifest");
     std::set<std::string> names;
     bool neutral=spec.neutral;

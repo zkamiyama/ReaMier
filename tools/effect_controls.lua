@@ -301,7 +301,10 @@ if ...=="test" then return {toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,samp
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
 local section="ReaMier.Controls"
-local guide
+local guide,overlay
+local function clearOverlay()
+  if overlay then r.SetExtState(section,"overlay","",false) overlay=nil end
+end
 local function clearGuide()
   if guide then
     r.SetExtState(section,"guide","",false)
@@ -333,7 +336,7 @@ local lastMode=r.GetExtState("ReaMier.UI","mode")
   gfx.init("ReaMier Effect Controls",490,520,defaultDock(lastMode))
 gfx.setfont(1,"Arial",15)
 r.SetExtState("ReaMier.UI","controls","1",false)
-  r.atexit(function() clearGuide() r.SetExtState("ReaMier.UI","controls","",false) r.SetExtState(section,"dock."..lastMode,tostring(gfx.dock(-1)),true) gfx.quit() end)
+  r.atexit(function() clearOverlay() clearGuide() r.SetExtState("ReaMier.UI","controls","",false) r.SetExtState(section,"dock."..lastMode,tostring(gfx.dock(-1)),true) gfx.quit() end)
 local function action(name)
   local cmd=r.NamedCommandLookup("_REAMIER_"..name)
   if cmd>0 then r.Main_OnCommand(cmd,0) end
@@ -375,6 +378,7 @@ local function loop()
   local take=item and r.GetActiveTake(item)
   local target=take or track
   if not track or (item and not take) or select(2,r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.kind","",false))~="video" then
+    clearOverlay()
     clearGuide()
     row(0,28,w,"Select a Video item or track")
     gfx.update() r.defer(loop) return
@@ -393,6 +397,13 @@ local function loop()
   local function read() return select(2,ext(target,field,"",false)) or "" end
   local original=read()
   local stack=video.decode(original,definitions)
+  if overlay then
+    local exists=false
+    for _,entry in ipairs(stack) do
+      if entry.id==overlay.id and entry.enabled then exists=true end
+    end
+    if not exists or overlay.target~=target or overlay.project~=r.EnumProjects(-1,"") then clearOverlay() end
+  end
   local trackIds
   local function resolve(c)
     if not trackIds then trackIds=select(2,mapMenu(r,512)) end
@@ -765,6 +776,21 @@ local function loop()
             i.upstream=pick==2 and "@input" or pick>2 and stack[pick-2].id or nil
           end)
           return true
+        end
+      end
+      y=y+25
+    end
+    local mode=e.private and e.point.viewer and e.point.viewer.overlay
+    if mode and filter=="" and enabled then
+      local selected=overlay and overlay.id==i.id
+      local label=({"Alpha","Clipping","Alpha edges"})[mode]
+      if y>=76 and row(12,y,w-24,(selected and "Hide " or "Show ")..label.." / Vulkan Viewer",selected) then
+        clearOverlay()
+        if not selected then
+          local id=take and select(2,ext(target,"GUID","",false)) or r.GetTrackGUID(track)
+          assert(id and id~="","Missing effect owner")
+          overlay={target=target,project=r.EnumProjects(-1,""),id=i.id}
+          r.SetExtState(section,"overlay",mode.." "..id.."|"..i.id,false)
         end
       end
       y=y+25

@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Parse only literal declarations. No Lua chunk or project text is executed.
 local M={}
+local overlays={alpha=1,clipping=2,edges=3}
 local editors={echo="weights",motion_trail="weights",accumulation="weights",particles="profile",beam="profile",false_color="palette",curves="curve",gradient_map="map",gradient_ramp="ramp",radial_ramp="ramp",
                gradient_mesh="colors",mesh_warp="warp"}
 local function key(def)
@@ -15,7 +16,10 @@ function M.evaluate(source,def,kind)
     if not line:match("^%s*$") and not line:match("^%s*%-%-") then
       local op,a,b=line:match("^%s*(%a+)%('%s*([%w_ ]+)'%s*,%s*'([%w_]+)'%)%s*$")
       local editor=line:match("^%s*editor%('(%a+)'%)%s*$")
-      if kind=="viewer" and op=="point" and fields[a] and fields[b]==fields[a]+1 and not out[a] then
+      local mode=line:match("^%s*overlay%('(%a+)'%)%s*$")
+      if kind=="viewer" and overlays[mode] and not out.overlay then
+        out.overlay=overlays[mode]
+      elseif kind=="viewer" and op=="point" and fields[a] and fields[b]==fields[a]+1 and not out[a] then
         out[a]=b
       elseif kind=="ui" and op=="wheel" and fields[b] and #out.wheels<3 then
         local n=fields[b]

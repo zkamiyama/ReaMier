@@ -111,6 +111,8 @@ struct Engine {
             for(auto& c:track.clips) if(c.owner.empty() && c.range.contains(time)) apply(c.effects);
         }
         if(surface){
+            scene.preview_overlay_id=s.overlayId;
+            scene.preview_overlay_mode=s.overlayMode;
             renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
             if(result.gpu){cache.reset();previous.reset();return result;}
         }
@@ -242,7 +244,7 @@ void show(bool flip){
     session->flip=flip;
     session->dirty=true;
 }
-void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing){
+void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing,std::string overlay){
     if(!session)return;
     auto& v=*session;auto& w=v.window;
     w.poll();
@@ -275,11 +277,23 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }
     bool moved=w.mx!=v.oldX || w.my!=v.oldY;
     auto& settingsRef=v.settings;
+    std::string stage;
+    int mode=0;
+    std::istringstream overlayRequest(overlay);
+    if(locked || !(overlayRequest>>mode>>stage) || mode<1 || mode>3) {
+        mode=0;
+        stage.clear();
+    }
+    if(settingsRef.overlayId!=stage || settingsRef.overlayMode!=mode) {
+        settingsRef.overlayId=stage;
+        settingsRef.overlayMode=mode;
+        v.dirty=true;
+    }
     if(!guide_edit(!request.empty(),locked,playing,settingsRef.roi || settingsRef.mode!=0))
         request.clear();
-    if(v.guideRequest!=request || w.keys.find(char(27))!=std::string::npos) {
+    if(v.guideRequest!=request) {
         v.guideRequest=request;
-        if(w.keys.find(char(27))==std::string::npos) v.dragging=false;
+        v.dragging=false;
     }
     std::string token;
     double gx=0,gy=0;
@@ -287,6 +301,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     message.imbue(std::locale::classic());
     const bool activeGuide=bool(message>>token>>gx>>gy) && std::abs(gx)<=16 && std::abs(gy)<=16;
     View view{w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
+    if(!activeGuide) gx=gy=0;
     auto pt=view.screen(gx,gy);
     if(activeGuide && !(v.buttons&1) && (w.buttons&1) && std::abs(w.mx-pt.first)<=7 && std::abs(w.my-pt.second)<=7)
         v.dragging=true;
