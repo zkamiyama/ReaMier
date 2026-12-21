@@ -276,3 +276,8 @@ def main : IO Unit := do
       IO.println s!"earlier {frame} {distance} {earlierFrame frame distance}"
   for argc in [26,27,28,29] do
     IO.println s!"pointProgram 146 {argc} {pointOperation 146 argc}"
+  for id in [:185] do
+    IO.println s!"timeStage {id} {bit (timeStage id)}"
+  for stages in [0,1,4,257] do
+    for edge in [0,1,3,4,256,257] do
+      IO.println s!"timePrefix {stages} {edge} {(timePrefix stages edge).getD 999}"

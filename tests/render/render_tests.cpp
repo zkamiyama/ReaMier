@@ -161,6 +161,21 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
     scene.tracks[0].clips = {sequence};
     solid(renderer.render_frame(scene, 0), {255, 0, 0, 255}, "first source frame");
     {
+        auto temporal=scene;
+        auto& fx=temporal.tracks[0].clips[0].effects;
+        fx={effect("difference","reamier.frame_difference",{})};
+        solid(renderer.render_frame(temporal,2),{0,255,255,255},"temporal direct seek");
+        solid(renderer.render_frame(temporal,0),{0,0,0,255},"temporal first frame");
+        solid(renderer.render_frame(temporal,1),{255,255,0,255},"temporal reverse seek");
+        fx={effect("hold","reamier.frame_hold",{{"frame",1}}),
+            effect("difference","reamier.frame_difference",{})};
+        solid(renderer.render_frame(temporal,2),{0,0,0,255},"time effect replays upstream hold");
+        fx.pop_back();
+        solid(renderer.render_frame(temporal,0),{0,255,0,255},"hold can read future");
+        fx={effect("average","reamier.accumulation",{{"samples",2}})};
+        solid(renderer.render_frame(temporal,2),{85,85,85,255},"three-frame average",1);
+    }
+    {
         auto history=scene;
         history.tracks[0].clips[0].effects={effect("trail","reamier.feedback",{{"decay",.5}})};
         solid(renderer.render_frame(history,2),{64,64,128,255},"feedback direct seek",1);

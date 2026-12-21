@@ -484,8 +484,9 @@ public:
         const auto values=detail::standalone_point(fx,spec).values;
         const auto stages=evaluated(scene,input->effects,time);
         auto edge=std::find_if(stages.begin(),stages.end(),[&](const auto& e){return e.id==fx.id;});
-        if(edge==stages.end()) throw RenderError(RenderErrorCode::invalid_scene,"Missing time effect");
-        const auto prefix=std::size_t(edge-stages.begin());
+        auto checked=detail::time_prefix(stages.size(),std::size_t(edge-stages.begin()));
+        if(!checked) throw RenderError(RenderErrorCode::invalid_scene,"Missing time effect");
+        const auto prefix=*checked;
         const auto n=((time-input->range.start)*scene.frame_rate).floor();
         const detail::Region full{0,0,scene.width,scene.height};
         detail::temporal_pixels(now,spec.id,values,[&](int offset) {

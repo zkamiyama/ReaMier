@@ -125,6 +125,18 @@ int main(int argc,char** argv) {
         float a=i%9==0 ? 0.f : (i%11==0 ? .8f : .5f);
         image.push_back({a*(i%17)/13.f,a*(i%11)/10.f,a*(i%7)/8.f,a});
     }
+    // Independent samples in a linear working space.
+    auto sample=[](const char* name,Pixel rgba,std::map<std::string,double> args={}) {
+        auto fx=point_fixture::effect(name,args);
+        auto k=standalone_point(fx,*point_effect(name));
+        return draw(k,Pixels(width*height,rgba),height)[0];
+    };
+    const Pixel quarter{.125f,.125f,.125f,.5f};
+    if(!same(sample("reamier.curves",quarter),Pixel{.075f,.075f,.075f,.5f}) ||
+       !same(sample("reamier.chroma_key",{0,.5f,0,.5f}),Pixel{0,0,0,0}) ||
+       !same(sample("reamier.luma_to_alpha",quarter),Pixel{.03125f,.03125f,.03125f,.125f}) ||
+       !same(sample("reamier.alpha_convert",quarter,{{"premultiply",0}}),Pixel{.25f,.25f,.25f,.5f}))
+        throw std::runtime_error("Independent color and matte samples");
     int count=0;
     for(const auto& spec:point_effects) {
         if(int(spec.id)<20 || int(spec.id)>168) continue;
@@ -142,6 +154,10 @@ int main(int argc,char** argv) {
                 if(!same(full[i],strips[i]) || (!spec.spatial && full[i].w!=image[i].w))
                     throw std::runtime_error(fx.service+" strip, finite or alpha mismatch");
                 changed |= !same(full[i],image[i]);
+            }
+            if(spec.id>=PointId::gradient_wipe && spec.id<=PointId::lens_reveal) {
+                if(mode==1 && !same(full[1],image[1])) throw std::runtime_error(fx.service+" start");
+                if(mode==2 && !same(full[1],image[1])) throw std::runtime_error(fx.service+" end");
             }
             if(!mode && !changed) throw std::runtime_error(fx.service+" inactive");
             if(!mode && spec.id==PointId::fill && !same(full[1],Pixel{.5f,0,0,.5f}))

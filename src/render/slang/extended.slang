@@ -93,6 +93,7 @@ float4 filterFX(int2 xy,float4 src,int id,float4 a,float4 b) {
     if(id==RM_POINT_PIXEL_SORT) {
         int start=xy.x/r*r,n=min(r,int(p.canvas.x)-start);
         float4 items[32];
+        for(int k=0;k<32;++k) items[k]=0.f;
         for(int i=0;i<n;++i) {
             float4 v=spatialLoad(int2(start+i,xy.y),true);
             int j=i;

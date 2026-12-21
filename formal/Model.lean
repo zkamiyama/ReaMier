@@ -1225,3 +1225,25 @@ theorem earlier_boundary (current distance : Nat) (h : current < distance) :
   unfold earlierFrame
   omega
 end ReaMier
+
+namespace ReaMier
+def timeStage (id : Nat) : Bool := decide (169 ≤ id ∧ id ≤ 183)
+theorem temporal_no_spatial_pipeline (id : Nat) (h : timeStage id = true) :
+    catalogKey spatialDispatch id = 0 := by
+  simp [timeStage] at h
+  have outside : ¬ id ≤ 168 := by omega
+  simp [catalogKey, outside]
+
+def timePrefix (stages edge : Nat) : Option Nat :=
+  if edge < stages then some edge else none
+theorem temporal_strict_prefix (stages edge prefix : Nat)
+    (h : timePrefix stages edge = some prefix) : prefix < stages := by
+  unfold timePrefix at h
+  split at h
+  · simp at h
+    omega
+  · contradiction
+theorem temporal_missing (stages edge : Nat) (h : stages ≤ edge) :
+    timePrefix stages edge = none := by
+  simp [timePrefix, Nat.not_lt.mpr h]
+end ReaMier

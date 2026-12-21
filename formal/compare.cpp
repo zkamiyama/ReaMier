@@ -301,6 +301,12 @@ int main() {
         } else if (op=="retire") {
             std::cin>>a>>b>>v;
             ok=detail::stream_start(a,b,27)==unsigned(v);
+        } else if (op=="timeStage") {
+            std::cin>>a>>v;
+            ok=detail::temporal_effect(PointId(a))==bool(v);
+        } else if (op=="timePrefix") {
+            std::cin>>a>>b>>v;
+            ok=detail::time_prefix(a,b).value_or(999)==std::size_t(v);
         } else if (op=="earlier") {
             std::cin>>a>>b>>v;
             ok=detail::earlier_frame(a,b)==v;
@@ -386,5 +392,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=20685;
+    return errors || cases!=20894;
 }
