@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <utility>
+#include <vector>
 namespace rv {
 using Pixel=std::array<float,4>;
 constexpr bool inside(int a,int b,int x){return a<=x && x<b;}
@@ -28,12 +29,25 @@ inline float grade(float x,float gamma){
 constexpr bool guide_edit(bool active,bool locked,bool playing,bool roi) {
     return active && !locked && !playing && !roi;
 }
+constexpr bool guide_slot(std::size_t n,std::size_t i) { return i<n && n<=64; }
 struct Guide {
-    bool visible=false;
-    int x=0,y=0;
+    std::vector<std::pair<int,int>> points;
+    int hit(int x,int y) const {
+        int best=-1,dist=99;
+        for(std::size_t i=0;guide_slot(points.size(),i);++i) {
+            const auto [px,py]=points[i];
+            const int dx=x-px,dy=y-py;
+            if(std::abs(dx)>7 || std::abs(dy)>7) continue;
+            const int d=dx*dx+dy*dy;
+            if(d<dist) { best=int(i); dist=d; }
+        }
+        return best;
+    }
     template<class F> void paint(int w,int h,F rect) const {
-        if(!visible || !inside(0,w,x) || !inside(0,h,y)) return;
-        rect(std::max(0,x-5),std::max(0,y-5),std::min(w,x+6),std::min(h,y+6));
+        for(auto [x,y]:points) {
+            if(!inside(0,w,x) || !inside(0,h,y)) continue;
+            rect(std::max(0,x-5),std::max(0,y-5),std::min(w,x+6),std::min(h,y+6));
+        }
     }
 };
 struct View {

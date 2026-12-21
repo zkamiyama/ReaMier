@@ -174,6 +174,11 @@ local function makeStops(name,get,id)
   end
   return a
 end
+local function fraction(p,t)
+  if not p.outgoing then return t end
+  local r=1-t
+  return t*(3*r*(r*p.outgoing+t*p.incoming)/1e6+t*t)
+end
 local function sampleStops(a,x)
   local lo,hi=1,#a
   while hi-lo>1 do
@@ -181,7 +186,7 @@ local function sampleStops(a,x)
     if a[mid].x<=x then lo=mid else hi=mid end
   end
   local p,q=a[lo],a[hi]
-  local t=(x-p.x)/(q.x-p.x)
+  local t=fraction(p,(x-p.x)/(q.x-p.x))
   return p.r+(q.r-p.r)*t,p.g+(q.g-p.g)*t,p.b+(q.b-p.b)*t,hi
 end
 local function customGraph(a,curve,x,y,width,height,click,edit)
@@ -192,7 +197,15 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
       gfx.set(j==1 and 1 or .3,j==2 and 1 or .3,j==3 and 1 or .3,1)
       for n=2,#a do
         local p,q=a[n-1],a[n]
-        gfx.line(x+p.x*width/1e6,y+(1-p[key])*height,x+q.x*width/1e6,y+(1-q[key])*height)
+        local steps=p.outgoing and 32 or 1
+        local xx,yy=x+p.x*width/1e6,y+(1-p[key])*height
+        for m=1,steps do
+          local t=m/steps
+          local nx=x+(p.x+(q.x-p.x)*t)*width/1e6
+          local ny=y+(1-p[key]-(q[key]-p[key])*fraction(p,t))*height
+          gfx.line(xx,yy,nx,ny)
+          xx,yy=nx,ny
+        end
       end
     end
   else
@@ -217,7 +230,26 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
   local red,green,blue,index=sampleStops(a,at)
   if near then
     gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-    local pick=gfx.showmenu("Edit stop"..(near>1 and near<#a and "|Remove stop" or ""))
+    local pick=gfx.showmenu("Edit stop|"..(near>1 and near<#a and "Remove stop" or "#Remove stop")..
+      (near<#a and "|Linear|Smooth|Bezier handles..." or ""))
+    if pick>=3 then
+      local k=a[near]
+      local u,v
+      if pick==4 then u,v=0,1000000
+      elseif pick==5 then
+        local ok,raw=r.GetUserInputs("Bezier to next stop",2,"Outgoing,Incoming",
+          (k.outgoing or 333333)/1e6 ..","..(k.incoming or 666667)/1e6)
+        if not ok then return end
+        local a0,b0=raw:match("^([^,]+),([^,]+)$")
+        u,v=tonumber(a0),tonumber(b0)
+        if not (u and v and 0<=u and u<=v and v<=1) then
+          r.ShowMessageBox("Use 0 <= Outgoing <= Incoming <= 1.","Bezier",0) return
+        end
+        u,v=math.floor(u*1e6+.5),math.floor(v*1e6+.5)
+      end
+      edit("Change stop interpolation",function() k.outgoing,k.incoming=u,v end)
+      return
+    end
     if pick==2 then edit("Remove stop",function() table.remove(a,near) end) return end
     if pick~=1 then return end
     local k=a[near]
@@ -232,7 +264,7 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
     local function interp(key)
       if near then return a[index][key] end
       local l,r=a[index-1],a[index]
-      return l[key]+(r[key]-l[key])*(at-l.x)/(r.x-l.x)
+      return l[key]+(r[key]-l[key])*fraction(l,(at-l.x)/(r.x-l.x))
     end
     values[5],values[6]=interp("size"),interp("opacity")
     labels=labels..",Size,Opacity"
@@ -257,7 +289,10 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
   end
   edit("Edit stop",function()
     local k={id=near and a[index].id or r.genGuid(""),x=tick,r=cr,g=cg,b=cb,size=fields[5],opacity=fields[6]}
-    if near then a[index]=k else table.insert(a,index,k) end
+    if near then
+      k.outgoing,k.incoming=a[index].outgoing,a[index].incoming
+      a[index]=k
+    else table.insert(a,index,k) end
   end)
 end
 local function mapMenu(host,limit)
@@ -502,6 +537,14 @@ local function loop()
       if #c.keys==0 then c.base=v else video.put(c,pos,v) end
     elseif op~="EndParamEdit" then error("Unknown effect operation "..op) end
   end
+  local function sendGuide(entry)
+    local fields={guide.token}
+    for _,p in ipairs(guide.indices) do
+      fields[#fields+1]=fx("GetParam",entry,p)
+      fields[#fields+1]=fx("GetParam",entry,p+1)
+    end
+    r.SetExtState(section,"guide",table.concat(fields," "),false)
+  end
   if guide then
     if target~=guide.target or original~=guide.original or pos~=guide.pos or
        r.EnumProjects(-1,"")~=guide.project then
@@ -510,11 +553,11 @@ local function loop()
       local msg=r.GetExtState(section,"commit")
       if msg~="" then
         r.SetExtState(section,"commit","",false)
-        local token,a,b=msg:match("^(%S+) (%S+) (%S+)$")
-        if token==guide.token and tonumber(a) and tonumber(b) then
+        local token,a,b,slot=msg:match("^(%S+) (%S+) (%S+) ?(%d*)$")
+        local p=guide.indices[slot=="" and 1 or tonumber(slot)]
+        if p and token==guide.token and tonumber(a) and tonumber(b) then
           for _,entry in ipairs(stack) do
             if entry.id==guide.id then
-              local p=guide.index
               local dx,dy=entry.def.values[p+1],entry.def.values[p+2]
               change("Move control point",function()
                 fx("SetParam",entry,p,clamp(tonumber(a),dx.low,dx.high))
@@ -522,7 +565,7 @@ local function loop()
               end)
               guide.original=original
               guide.token=r.genGuid("")
-              r.SetExtState(section,"guide",table.concat({guide.token,fx("GetParam",entry,p),(fx("GetParam",entry,p+1))}," "),false)
+              sendGuide(entry)
               break
             end
           end
@@ -794,18 +837,20 @@ local function loop()
     end
     local mode=e.private and e.point.viewer and e.point.viewer.overlay
     if mode and filter=="" and enabled then
-      local selected=overlay and overlay.id==i.id
-      local label=({"Alpha","Clipping","Alpha edges"})[mode]
-      if y>=76 and row(12,y,w-24,(selected and "Hide " or "Show ")..label.." / Vulkan Viewer",selected) then
-        clearOverlay()
-        if not selected then
-          local id=take and select(2,ext(target,"GUID","",false)) or r.GetTrackGUID(track)
-          assert(id and id~="","Missing effect owner")
-          overlay={target=target,project=r.EnumProjects(-1,""),id=i.id}
-          r.SetExtState(section,"overlay",mode.." "..id.."|"..i.id,false)
+      for _,mode in ipairs(mode==2 and {2,4} or {mode}) do
+        local selected=overlay and overlay.id==i.id and overlay.mode==mode
+        local label=({"Alpha","Clipping","Alpha edges","Peak RGB histogram (sampled)"})[mode]
+        if y>=76 and row(12,y,w-24,(selected and "Hide " or "Show ")..label.." / Vulkan Viewer",selected) then
+          clearOverlay()
+          if not selected then
+            local id=take and select(2,ext(target,"GUID","",false)) or r.GetTrackGUID(track)
+            assert(id and id~="","Missing effect owner")
+            overlay={target=target,project=r.EnumProjects(-1,""),id=i.id,mode=mode}
+            r.SetExtState(section,"overlay",mode.." "..id.."|"..i.id,false)
+          end
         end
+        y=y+25
       end
-      y=y+25
     end
     local ui=e.point and e.point.ui
     if ui and #ui.wheels>0 and filter=="" and w>=270 then
@@ -1092,7 +1137,15 @@ local function loop()
               clearGuide()
               if not showing then
                 guide={target=target,project=r.EnumProjects(-1,""),id=i.id,index=p,token=r.genGuid(""),original=original,pos=pos}
-                r.SetExtState(section,"guide",table.concat({guide.token,value,(fx("GetParam",i,p+1))}," "),false)
+                guide.indices={p}
+                for j,d in ipairs(e.point.values) do
+                  local other=e.point.values[j+1]
+                  if j-1~=p and other and e.point.viewer[d.key]==other.key and
+                     i.params[d.key].bridge=="-" and i.params[other.key].bridge=="-" and #guide.indices<64 then
+                    table.insert(guide.indices,j-1)
+                  end
+                end
+                sendGuide(i)
               end
             end
           end

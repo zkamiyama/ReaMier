@@ -174,11 +174,19 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             const auto prefix="stop_"+std::to_string(i)+"_";
             if(!fx.parameters.count(prefix+"x")) break;
             const char* fields[]={"x","r","g","b","size","opacity"};
-            for(int n=0;n<stop_stride(spec.id);++n) {
+            for(int n=0;n<stop_stride(spec.id)-2;++n) {
                 const auto key=prefix+fields[n];
                 k.values.push_back(float(parameter(fx,key.c_str(),-1,0,1)));
                 names.insert(key);
             }
+            const auto out=prefix+"outgoing",in=prefix+"incoming";
+            const double u=parameter(fx,out.c_str(),1./3,0,1);
+            const double v=parameter(fx,in.c_str(),2./3,0,1);
+            if(u>v) throw RenderError(RenderErrorCode::unsupported_effect,"Invalid Bezier handles");
+            names.insert(out);
+            names.insert(in);
+            k.values.push_back(float(u));
+            k.values.push_back(float(v));
             const float x=k.values[k.values.size()-stop_stride(spec.id)];
             if(i==0 ? x!=0 : x<=previous)
                 throw RenderError(RenderErrorCode::unsupported_effect,"Invalid stop order");

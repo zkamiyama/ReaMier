@@ -29,12 +29,15 @@ void smoke(){
     auto screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xff0000) throw std::runtime_error("Wrong Vulkan pixel");
     XDestroyImage(screen);
-    target.guide={true,window.w/2,window.h/2};
+    target.guide.points={{window.w/2,window.h/2},{window.w/4,window.h/4}};
     auto guide=engine.draw(project,reamier::Time(0),opts,target,s,{});
     if(!guide.gpu || guide.image || !guide.pixels.empty()) throw std::runtime_error("Guide forced readback");
     XSync(d,False);
     screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0x00ffff) throw std::runtime_error("Missing GPU guide");
+    XDestroyImage(screen);
+    screen=XGetImage(d,window.canvas,window.w/4,window.h/4,1,1,AllPlanes,ZPixmap);
+    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0x00ffff) throw std::runtime_error("Missing second GPU guide");
     XDestroyImage(screen);
     target.guide={};
     scene.tracks[0].effects={Effect{"probe","reamier.invert",true,{}, {}}};
@@ -45,6 +48,18 @@ void smoke(){
     screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xffffff) throw std::runtime_error("Missing alpha overlay");
     XDestroyImage(screen);
+    s.overlayMode=4;
+    auto hist=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    if(!hist.gpu || hist.image || !hist.pixels.empty()) throw std::runtime_error("Histogram forced readback");
+    XSync(d,False);
+    // Inverted solid red is cyan. Peak RGB is one, so only the last bin is lit.
+    const int span=std::min(window.w,window.h);
+    for(int bin:{8,15}) {
+        screen=XGetImage(d,window.canvas,(window.w-span)/2+(2*bin+1)*span/32,window.h/2,1,1,AllPlanes,ZPixmap);
+        if(!screen || ((XGetPixel(screen,0,0)&0xffffff)==0x00ffff)!=(bin==15))
+            throw std::runtime_error("Histogram peak bin");
+        XDestroyImage(screen);
+    }
     scene.tracks[0].effects.clear();s.overlayId.clear();s.overlayMode=0;
     s.inspect=true;
     auto a=engine.draw(project,reamier::Time(0),opts,target,s,{});

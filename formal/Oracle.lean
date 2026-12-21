@@ -317,7 +317,7 @@ def main : IO Unit := do
     IO.println s!"audioBands {n} {bit (audioBands n)}"
   for p in [false,true] do
     for s in [false,true] do
-      for m in [:5] do
+      for m in [:6] do
         IO.println s!"guideMode {bit p} {bit s} {m} {guideMode p s m}"
   for n in [0,1,5,63,64,65] do
     IO.println s!"ghostCount {n} {bit (ghostCount n)}"
@@ -325,3 +325,9 @@ def main : IO Unit := do
     for d in [false,true] do
       for f in [false,true] do
         IO.println s!"shapeBlend {bit i} {bit d} {bit f} {bit (interpolateShape i d f)}"
+  for a in [0,500000,1000000,1000001] do
+    for b in [0,500000,1000000,1000001] do
+      IO.println s!"handles {a} {b} {bit (validHandles a b)}"
+  for n in [0,1,2,64,65] do
+    for i in [0,1,63,64] do
+      IO.println s!"guideSlot {n} {i} {bit (guideSlot n i)}"

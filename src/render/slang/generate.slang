@@ -76,7 +76,7 @@ float4 generateFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c,float2 e)
         float2 profile=float2(1.f);
         float3 tint=b.yzw;
         if(p.parameter_span.y>9)
-            tint=stopSample(9,6,dot(pos-a.xy*size,axis)/max(dot(axis,axis),1e-12f),profile);
+            tint=stopSample(9,8,dot(pos-a.xy*size,axis)/max(dot(axis,axis),1e-12f),profile);
         float width=b.x*profile.x;
         if(width<=0.f) return src;
         float alpha=glowLine(dist,width*.5f);
@@ -178,7 +178,7 @@ float4 generateFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c,float2 e)
             float2 diff=d-delta*size.y;
             float2 profile=float2(1.f,1.f-age);
             float3 tint=c.xyz;
-            if(p.parameter_span.y>13) tint=stopSample(13,6,age,profile);
+            if(p.parameter_span.y>13) tint=stopSample(13,8,age,profile);
             float width=b.w*profile.x;
             if(width<=0.f) continue;
             float t=length(diff)/width;

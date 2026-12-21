@@ -281,6 +281,13 @@ int main(int argc,char** argv) {
     for(auto effect:{"reamier.curves","reamier.gradient_map"})
         if(!same(sample(effect,quarter,stops),Pixel{.5f,0,.25f,.5f}))
             throw std::runtime_error("Variable RGB stops");
+    auto smooth=stops;
+    smooth["stop_0_outgoing"]=0;
+    smooth["stop_0_incoming"]=1;
+    smooth["stop_1_x"]=.5;
+    const Pixel eighth{.0625f,.0625f,.0625f,.5f};
+    if(!same(sample("reamier.curves",eighth,smooth),Pixel{.078125f,0,.0390625f,.5f}))
+        throw std::runtime_error("Cubic stop interpolation");
     if(!same(sample("reamier.curves",quarter),Pixel{.075f,.075f,.075f,.5f}) ||
        !same(sample("reamier.chroma_key",{0,.5f,0,.5f}),Pixel{0,0,0,0}) ||
        !same(sample("reamier.luma_to_alpha",quarter),Pixel{.03125f,.03125f,.03125f,.125f}) ||

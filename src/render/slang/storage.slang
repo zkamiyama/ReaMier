@@ -91,11 +91,17 @@ float3 stopSample(int baseIndex,int stride,float inputValue,out float2 profile) 
     float4 a=control4(baseIndex+lo*stride);
     float4 b=control4(baseIndex+hi*stride);
     float q=(t-a.x)/(b.x-a.x);
+    int handleOffset=baseIndex+(lo+1)*stride-2;
+    float u=control(handleOffset),v=control(handleOffset+1);
+    if(u!=1.f/3.f || v!=2.f/3.f) {
+        float r=1.f-q;
+        q=q*(3.f*r*(r*u+q*v)+q*q);
+    }
     profile=float2(1.f);
-    if(stride==6) profile=lerp(control4(baseIndex+lo*stride+4).xy,control4(baseIndex+hi*stride+4).xy,q);
+    if(stride==8) profile=lerp(control4(baseIndex+lo*stride+4).xy,control4(baseIndex+hi*stride+4).xy,q);
     return lerp(a.yzw,b.yzw,q);
 }
 float3 stopRGB(int baseIndex,float inputValue) {
     float2 unused;
-    return stopSample(baseIndex,4,inputValue,unused);
+    return stopSample(baseIndex,6,inputValue,unused);
 }

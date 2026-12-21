@@ -24,6 +24,12 @@ int main(){
     auto screen=view.screen(uv.first,uv.second);
     expect(screen.first==100 && screen.second==50);
     expect(!rv::guide_edit(true,true,false,false));
+    rv::Guide handles;
+    handles.points={{10,10},{18,10},{18,10}};
+    expect(handles.hit(17,10)==1 && handles.hit(10,10)==0 && handles.hit(40,10)==-1);
+    int painted=0;
+    handles.paint(16,16,[&](int,int,int,int){++painted;});
+    expect(painted==1);
     // At half scale, output pixel center 100.5 maps one source pixel right of center.
     expect(view.source(100,50).first==51 && view.source(50,0).first<0);
 }

@@ -169,6 +169,7 @@ struct Session {
     std::string error,guideRequest;
     Guide guide;
     bool dragging=false;
+    int dragIndex=-1;
     unsigned generation=0,submitted=0;
     void input(int iw,int ih){
         auto& s=settings;auto& w=window;
@@ -280,7 +281,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     std::string stage;
     int mode=0;
     std::istringstream overlayRequest(overlay);
-    if(locked || !(overlayRequest>>mode>>stage) || mode<1 || mode>3) {
+    if(locked || !(overlayRequest>>mode>>stage) || mode<1 || mode>4) {
         mode=0;
         stage.clear();
     }
@@ -299,32 +300,45 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     double gx=0,gy=0;
     std::istringstream message(request);
     message.imbue(std::locale::classic());
-    const bool activeGuide=bool(message>>token>>gx>>gy) && std::abs(gx)<=16 && std::abs(gy)<=16;
+    std::vector<std::pair<double,double>> coords;
+    message>>token;
+    while(message>>std::ws && !message.eof()) {
+        if(!(message>>gx>>gy) || !(std::abs(gx)<=16 && std::abs(gy)<=16) || coords.size()>=64) {
+            coords.clear();
+            break;
+        }
+        coords.emplace_back(gx,gy);
+    }
     View view{w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
-    if(!activeGuide) gx=gy=0;
-    auto pt=view.screen(gx,gy);
-    if(activeGuide && !(v.buttons&1) && (w.buttons&1) && std::abs(w.mx-pt.first)<=7 && std::abs(w.my-pt.second)<=7)
-        v.dragging=true;
+    auto project=[&] {
+        Guide result;
+        for(auto [x,y]:coords) result.points.push_back(view.screen(x,y));
+        return result;
+    };
+    if(!(v.buttons&1) && (w.buttons&1)) {
+        v.dragIndex=project().hit(w.mx,w.my);
+        v.dragging=v.dragIndex>=0;
+    }
     v.input(snap->scene.width,snap->scene.height);
     view={w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
-    pt=view.screen(gx,gy);
-    if(!activeGuide || settingsRef.roi || settingsRef.mode!=0) v.dragging=false;
+    if(settingsRef.roi || settingsRef.mode!=0) coords.clear();
+    Guide next=project();
+    if(!guide_slot(coords.size(),v.dragIndex)) v.dragging=false;
     if(v.dragging) {
-        pt={w.mx,w.my};
+        next.points[v.dragIndex]={w.mx,w.my};
         if(!(w.buttons&1)) {
             v.dragging=false;
             if(response && inside(0,w.w,w.mx) && inside(0,w.h,w.my)) {
                 auto uv=view.normalized(w.mx,w.my);
                 std::ostringstream out;
                 out.imbue(std::locale::classic());
-                out<<token<<" "<<std::setprecision(17)<<uv.first<<" "<<uv.second;
+                out<<token<<" "<<std::setprecision(17)<<uv.first<<" "<<uv.second<<" "<<v.dragIndex+1;
                 *response=out.str();
             }
         }
     }
-    Guide next{activeGuide && !settingsRef.roi && !settingsRef.mode,pt.first,pt.second};
-    if(next.visible!=v.guide.visible || (next.visible && (next.x!=v.guide.x || next.y!=v.guide.y))) v.dirty=true;
-    v.guide=next;
+    if(next.points!=v.guide.points) v.dirty=true;
+    v.guide=std::move(next);
     if(v.dirty){++v.generation;v.dirty=false;v.shown.reset();}
     if(v.pending.valid()){
         if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;

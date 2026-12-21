@@ -310,6 +310,9 @@ int main() {
         } else if (op=="gridWords") {
             std::cin>>a>>b>>c>>v;
             ok=video::grid_words(a,b,c)==v;
+        } else if (op=="guideSlot") {
+            std::cin>>a>>b>>v;
+            ok=rv::guide_slot(a,b)==bool(v);
         } else if (op=="guideEdit") {
             std::cin>>a>>b>>c>>d>>v;
             ok=rv::guide_edit(a,b,c,d)==bool(v);
@@ -332,6 +335,9 @@ int main() {
         } else if (op=="timeStage") {
             std::cin>>a>>v;
             ok=detail::temporal_effect(PointId(a))==bool(v);
+        } else if (op=="handles") {
+            std::cin>>a>>b>>v;
+            ok=video::valid_handles(a,b)==bool(v);
         } else if (op=="shapeBlend") {
             std::cin>>a>>b>>c>>v;
             StructuredFrame left,right;
@@ -439,5 +445,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21167;
+    return errors || cases!=21207;
 }

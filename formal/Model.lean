@@ -1315,7 +1315,7 @@ theorem grid_height_rejected (w h c : Nat) (bad : h < 2) :
 end ReaMier
 
 namespace ReaMier
-def stopStride (id : Nat) : Nat := if id = 97 ∨ id = 86 then 6 else 4
+def stopStride (id : Nat) : Nat := if id = 97 ∨ id = 86 then 8 else 6
 theorem stop_payload_bound (id count index : Nat) (h : index < count) :
     index * stopStride id + stopStride id ≤ count * stopStride id := by
   rw [← Nat.succ_mul]
@@ -1355,10 +1355,10 @@ end ReaMier
 
 namespace ReaMier
 def guideMode (preview selected : Bool) (mode : Nat) :=
-  if preview && selected && decide (mode ≤ 3) then mode else 0
+  if preview && selected && decide (mode ≤ 4) then mode else 0
 theorem guide_export_clean (s : Bool) (m : Nat) : guideMode false s m = 0 := by simp [guideMode]
 theorem guide_other_stage (p : Bool) (m : Nat) : guideMode p false m = 0 := by simp [guideMode]
-theorem guide_mode_unknown (p s : Bool) (m : Nat) (h : 3 < m) : guideMode p s m = 0 := by
+theorem guide_mode_unknown (p s : Bool) (m : Nat) (h : 4 < m) : guideMode p s m = 0 := by
   simp [guideMode,Nat.not_le.mpr h]
 end ReaMier
 
@@ -1379,4 +1379,20 @@ def interpolateShape (ids dimensions fields : Bool) := ids && dimensions && fiel
 theorem shape_hold_ids (d f : Bool) : interpolateShape false d f = false := by rfl
 theorem shape_hold_dimension (i f : Bool) : interpolateShape i false f = false := by simp [interpolateShape]
 theorem shape_matching : interpolateShape true true true = true := by rfl
+end ReaMier
+
+namespace ReaMier
+def validHandles (a b : Nat) := decide (a ≤ b ∧ b ≤ 1000000)
+theorem handles_bounded (a b : Nat) (h : validHandles a b = true) :
+    a ≤ 1000000 ∧ b ≤ 1000000 := by
+  simp [validHandles] at h
+  omega
+end ReaMier
+
+namespace ReaMier
+def guideSlot (n i : Nat) := decide (i < n ∧ n ≤ 64)
+theorem guide_slot_bound (n i : Nat) (h : guideSlot n i = true) : i < 64 := by
+  simp [guideSlot] at h
+  omega
+theorem guide_slot_invalid (n : Nat) : guideSlot n n = false := by simp [guideSlot]
 end ReaMier

@@ -10,8 +10,9 @@ int main() {
     assert(video::slot({"new","chosen"},"chosen")==2);
     assert(!video::slot({"new"},"chosen"));
     assert(!video::slot({"chosen","chosen"},"chosen"));
-    auto ramp=video::parse("RM1 E a b 1 K u 0 0 0 0 K v 1000000 1 1 1");
+    auto ramp=video::parse("RM1 E a b 1 K u 0 0 0 0 Q 0 1000000 K v 1000000 1 1 1");
     assert(video::parse(video::shifted(ramp,2))[0].stops[1].id=="v");
+    assert(video::parse(video::shifted(ramp,2))[0].stops[0].incoming==1000000);
     auto mesh=video::parse("RM1 E a b 1 M 2 2 2 0 0 0 0 0 0 1 -1");
     assert(video::parse(video::shifted(mesh,2))[0].grid.at(7)==-1);
     assert(video::grid_words(64,64,3)==12288 && !video::grid_words(65,2,2));

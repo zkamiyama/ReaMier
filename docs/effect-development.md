@@ -56,18 +56,27 @@ An invalid file falls back to the standard controls.
 - `editor('profile')` selects the registered size, opacity and color editor
   for Beam or Particles. Other editors require matching kernel support.
 - `point('start_x','start_y')` in viewer.lua binds two adjacent normalized
-  controls to a draggable Viewer handle. Only one handle is active at a time.
+  controls to a draggable Viewer handle. Up to 64 points can be displayed together.
+  A drag edits one point. The selected row wins ties.
 
 The host stores stable point IDs in the private stack. A K record has a
 position in millionths and three RGB components. An L record adds size and
 opacity. For rendering, dense stop indices replace IDs and positions are
-normalized. Each record occupies four or six FP32 words after the fixed
+normalized. An optional Q record stores two ordered cubic control heights
+in millionths. Linear segments use one third and two thirds. The two heights
+follow RGB or profile data in the device stream. Each record occupies six
+or eight FP32 words after the fixed
 parameters. The first and last positions must be 0 and 1. M records carry
 columns, rows, channel count and row-major samples. The kernel derives the
 channel count from the service and receives dimensions followed by samples.
 
-A viewer declaration can request one of `overlay('alpha')`, `overlay('edges')`
-or `overlay('clipping')`. On a direct Vulkan preview, the compositor copies
+T records store local seconds and one shape payload with spaces encoded
+as tildes. Only F, K/L with optional Q, M and W are accepted inside a key.
+Nested timelines are invalid. Interpolate values only if ordered IDs,
+dimensions and field sets agree. Otherwise hold until the next key.
+
+A viewer declaration can request one of `overlay('alpha')`, `overlay('edges')`,
+`overlay('histogram')` or `overlay('clipping')`. On a direct Vulkan preview, the compositor copies
 the selected catalog stage to transient device buffer 177. The final display
 pass reads it as input B. Capture and export requests never enable the
 diagnostic. The UI receives no pixel data. Keep overlays out of the

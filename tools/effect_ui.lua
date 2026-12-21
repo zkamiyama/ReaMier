@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Parse only literal declarations. No Lua chunk or project text is executed.
 local M={}
-local overlays={alpha=1,clipping=2,edges=3}
+local overlays={alpha=1,clipping=2,edges=3,histogram=4}
 local editors={channel_mixer="matrix",lens_flare="ghosts",echo="weights",motion_trail="weights",accumulation="weights",particles="profile",beam="profile",false_color="palette",curves="curve",gradient_map="map",gradient_ramp="ramp",radial_ramp="ramp",
                gradient_mesh="colors",mesh_warp="warp"}
 local function key(def)

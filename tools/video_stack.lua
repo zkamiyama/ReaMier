@@ -40,6 +40,7 @@ local function shape(e)
   for _,k in ipairs(e.stops or {}) do
     local record=table.concat({k.size and "L" or "K",k.id,k.x,num(k.r),num(k.g),num(k.b)}," ")
     if k.size then record=record.." "..num(k.size).." "..num(k.opacity) end
+    if k.outgoing then record=record.." Q "..k.outgoing.." "..k.incoming end
     a[#a+1]=record
   end
   return table.concat(a," ")
@@ -67,7 +68,7 @@ local function blend(a,b,f)
     if type(v)=="table" then blend(v,b[k],f)
     elseif type(v)=="number" then
       a[k]=v+(b[k]-v)*f
-      if k=="x" then a[k]=math.floor(a[k]+.5) end
+      if k=="x" or k=="outgoing" or k=="incoming" then a[k]=math.floor(a[k]+.5) end
     end
   end
 end
@@ -161,7 +162,7 @@ function M.decode(text,defs,pos,nested)
   local e,seen,points
   for token in nextWord do
     if nested and e then
-      assert(token=="F" or token=="K" or token=="L" or token=="W" or token=="M")
+      assert(token=="Q" or token=="F" or token=="K" or token=="L" or token=="W" or token=="M")
     end
     if token=="E" then
       local id,plugin,on=nextWord(),nextWord(),nextWord()
@@ -232,6 +233,11 @@ function M.decode(text,defs,pos,nested)
       end
       points[k.id]=true
       a[#a+1]=k
+    elseif token=="Q" then
+      local k=assert(e.stops[#e.stops])
+      assert(not k.outgoing)
+      k.outgoing,k.incoming=assert(math.tointeger(number())),assert(math.tointeger(number()))
+      assert(k.outgoing>=0 and k.outgoing<=k.incoming and k.incoming<=1000000)
     elseif token=="R" or token=="G" then
       local field=token=="R" and "map_track" or "gradient_track"
       assert(e and seen[field])

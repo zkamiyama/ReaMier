@@ -103,7 +103,7 @@ struct Swap {
         VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         check(vkCreateSemaphore(d,&sem,nullptr,&ready));
     }
-    void draw(VkBuffer pixels,Guide guide){
+    void draw(VkBuffer pixels,const Guide& guide){
         uint32_t index=0;
         check(vkAcquireNextImageKHR(d,chain,100000000,ready,VK_NULL_HANDLE,&index));
         auto dst=images.at(index);
@@ -137,11 +137,13 @@ struct Swap {
         vkCmdBlitImage(cmd,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst,write,1,&blit,VK_FILTER_NEAREST);
         // Reuse the transient presentation image after the frame blit.
         // The renderer buffer and working-space image remain untouched.
-        guide.paint(t.w,t.h,[&](int left,int top,int right,int bottom){
+        if(!guide.points.empty()) {
             barrier(src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,write,VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
             VkClearColorValue cyan{{0.f,1.f,1.f,1.f}};
             vkCmdClearColorImage(cmd,src,write,&cyan,1,&range);
             barrier(src,write,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+        }
+        guide.paint(t.w,t.h,[&](int left,int top,int right,int bottom){
             barrier(dst,write,write,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
             blit.srcOffsets[1]={1,1,1};
             blit.dstOffsets[0]={left,top,0};

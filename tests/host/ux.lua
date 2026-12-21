@@ -133,6 +133,22 @@ local function frame()
   ext.commit="stale 0.5 0.5"
   draw()
   assert(data==after and data:find("center_x 0.25"))
+  data="RM1 E line ReaMier/beam_v1.jsfx 1"
+  button=nil
+  draw()
+  assert(button)
+  gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=button[1],button[2],1
+  draw()
+  gfx.mouse_cap=0
+  draw()
+  assert(ext.guide:match("^token %S+ %S+ %S+ %S+$"))
+  ext.commit="token 0.125 0.875 3"
+  local original=data
+  draw()
+  assert(data==original)
+  ext.commit="token 0.125 0.875 2"
+  draw()
+  assert(data:find("start_x 0.125") and data:find("start_y 0.875"))
 end
 frame()
 assert(p.previewType("素材.JPEG")=="image")
@@ -345,3 +361,8 @@ held.stops=nil
 stack.updateShape(held,.75)
 assert(not held.frames)
 assert(not pcall(stack.decode,"RM1 E x "..ramp.plugin.." 1 T 0 T~0~K",defs))
+local bez={{x=0,r=0,g=0,b=0,id="a",outgoing=0,incoming=1000000},{x=1000000,r=1,g=1,b=1,id="b"}}
+assert(editor.sampleStops(bez,250000)==.15625)
+held.stops=bez
+assert(stack.decode(stack.encode({held}),defs)[1].stops[1].incoming==1000000)
+assert(sdk.evaluate("overlay('histogram')",beam,"viewer").overlay==4)
