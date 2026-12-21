@@ -371,3 +371,5 @@ def main : IO Unit := do
     for slot in [0,1,63,64] do
       for n in [0,1,64] do
         IO.println s!"packageInput {bit s} {slot} {n} {(packageInput s slot n).getD 999}"
+  for old in [1,2,3] do
+    IO.println s!"splitControl {old} {splitControl old [(1,2),(2,4)]}"

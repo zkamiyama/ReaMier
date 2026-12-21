@@ -2,7 +2,6 @@
 float4 effect_shape_fill(int2 xy,float4 src) {
     float4 a=control4(0);
     float4 b=control4(4);
-    float4 c=control4(8);
     float2 pos=float2(xy)+.5f,uv=pos/dimensions();
     {
         float2 q=2.f*(uv-a.xy)/a.zw;

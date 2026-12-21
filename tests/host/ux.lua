@@ -60,14 +60,27 @@ local function frame()
   reaper.GetMediaItemTakeInfo_Value=function() return 1 end
   reaper.GetCursorPosition=function() return 3 end
   reaper.TakeFX_GetCount=function() return 1 end
-  reaper.TakeFX_GetFXName=function() return true,"JS: ReaMier Transform" end
+  local remapId,reads="guid",0
+  reaper.GetSetMediaItemTakeInfo_String=function(_,k)
+    return true,k=="P_EXT:ReaMier.timeRemap" and remapId or ""
+  end
+  reaper.TakeFX_GetFXName=function() return true,"User renamed this control" end
+  reaper.TakeFX_GetNamedConfigParm=function() return true,"ReaMier/video_control_v1.jsfx" end
   reaper.TakeFX_GetFXGUID=function() return "guid" end
   reaper.TakeFX_GetEnabled=function() return true end
   reaper.TakeFX_GetNumParams=function() return 5 end
   reaper.TakeFX_GetParamName=function() return true,"Parameter" end
-  reaper.TakeFX_GetParam=function() return 0,-1,1 end
-  reaper.TakeFX_GetEnvelope=function(_,_,_,create) assert(not create) end
+  reaper.TakeFX_GetParam=function(_,_,slot)
+    assert(slot==1,"Time Remap must read seconds")
+    reads=reads+1
+    return 0,0,86400
+  end
+  reaper.TakeFX_GetEnvelope=function(_,_,slot,create) assert(slot==1 and not create) end
   fn()
+  assert(reads==1)
+  remapId="another-guid"
+  fn()
+  assert(reads==1,"published values cannot become Time Remap")
   local data="RM1 E abc reamier.opacity 1"
   local before,after,draw,proxy
   reaper.GetSetMediaItemTakeInfo_String=function(_,k,v,write)

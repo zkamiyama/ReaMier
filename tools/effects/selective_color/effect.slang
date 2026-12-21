@@ -6,8 +6,6 @@ float4 effect_selective_color(int2 xy,float4 src) {
     int space=p.in_space;
     float3 v=straightFX(src);
     float3 x=float3(decodeChannel(v.r,space),decodeChannel(v.g,space),decodeChannel(v.b,space));
-    float3 w=lumaWeights(space);
-    float y=dot(w,x);
     {
         x+=b.xyz*(1.f-smoothstep(0.f,a.w,length(x-a.xyz)));
     }

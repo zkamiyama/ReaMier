@@ -2,7 +2,6 @@
 float4 effect_zoom_blur(int2 xy,float4 src) {
     float4 a=control4(0);
     float4 b=control4(4);
-    int r=int(a.x);
     float2 pos=float2(xy)+.5f,uv=pos/dimensions();
     {
         float4 sum=0.f;

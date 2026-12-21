@@ -1253,10 +1253,12 @@ local function loop()
       end
       y=y+25
     end
+    local graphKind=({curve="Curves",map="Gradient Map",palette="False Color",
+                     profile=e.point and #e.point.values==9 and "Beam" or "Particles"})[widget] or "Ramp"
     local map=widget=="map"
     local extra=e.private and (widget=="profile" or widget=="palette")
     if filter=="" and w>=160 and (map or widget=="curve" or widget=="ramp" or extra) then
-      local height=name=="Curves" and 110 or 32
+      local height=widget=="curve" and 110 or 32
       local available=true
       if e.private then
         for _,d in ipairs(e.point.values) do
@@ -1268,16 +1270,16 @@ local function loop()
           if y>=76 and row(12,y,w-24,i.stops and "Restore original controls" or "Edit variable stops from current values") then
             edit("Change curve controls",function()
               if i.stops then i.stops=nil
-              else i.stops=makeStops(name,function(n) return (fx("GetParam",i,n)) end,r.genGuid) end
+              else i.stops=makeStops(graphKind,function(n) return (fx("GetParam",i,n)) end,r.genGuid) end
             end)
             return true
           end
           y=y+25
         end
         if y>=76 and y<h and e.private and i.stops then
-          customGraph(i.stops,name=="Curves",16,y,w-32,height,click,edit)
+          customGraph(i.stops,widget=="curve",16,y,w-32,height,click,edit)
         elseif not extra and y>=76 and y<h then
-          graph(name,16,y,w-32,function(n) return (fx("GetParam",i,n)) end,
+          graph(graphKind,16,y,w-32,function(n) return (fx("GetParam",i,n)) end,
             function(n,v)
               edit("Edit "..name,function()
                 fx("SetParam",i,n,v)
@@ -1290,8 +1292,8 @@ local function loop()
     end
     for p=0,math.min(fx("GetNumParams",i),e.params)-1 do
       local _,label=fx("GetParamName",i,p,"")
-      local inactive=e.private and i.stops and ((name=="Curves" and p<3) or
-        (map and p<10) or ((name=="Gradient Ramp" or name=="Radial Ramp") and p>=4 and p<=9))
+      local inactive=e.private and i.stops and ((widget=="curve" and p<3) or
+        (map and p<10) or (widget=="ramp" and p>=4 and p<=9))
       if e.private and i.stops and widget=="profile" and e.point.values[p+1].key:match("^color_") then inactive=true end
       if e.private and i.caption and p<2 then inactive=true end
       if e.private and i.path and p==4 then inactive=true end
@@ -1473,7 +1475,7 @@ local function loop()
               elseif param and param.kind=="track" then
                 gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
                 local options,ids=mapMenu(r,hi)
-                if name=="Gradient Wipe" then
+                if e.point and e.point.gradient then
                   options[1]=param.key=="map_track" and "0  Transparent" or "0  Destination or input"
                 end
                 local pick=gfx.showmenu(table.concat(options,"|").."|Enter video index...")

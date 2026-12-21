@@ -1142,7 +1142,7 @@ return {
     { key="mode", label="Mode", low=0, high=5, initial=0, discrete=true, kind="enum", hold=true, choices={"Multiply","Screen","Overlay","Add","Difference","Darken"} },
     { key="mix", label="Mix", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Matte and transition", name="Gradient Wipe", plugin="reamier.gradient_wipe", values={
+  { gradient=true, group="Matte and transition", name="Gradient Wipe", plugin="reamier.gradient_wipe", values={
     { key="completion", label="Completion", low=0, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="feather", label="Feather", low=0, high=1, initial=0.05, discrete=false, kind="float", hold=false, choices={} },
     { key="map_track", label="Destination Track", low=0, high=512, initial=0, discrete=true, kind="track", hold=true, choices={} },

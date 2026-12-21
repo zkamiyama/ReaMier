@@ -115,7 +115,7 @@ def package_metadata(source, key, *, catalog=False):
             or (spatial and not ((type(halo) is int and 0 <= halo <= 4096) or (isinstance(halo,str) and halo in HALO)))
             or (not spatial and "halo" in entry)
             or not (entry["id"] >= 1024 or (catalog and entry["id"]<=183))
-            or not LABEL.fullmatch(entry.get("group", "Color"))):
+            or entry.get("group","Color") not in ("Color","Blur and detail","Transform","Generate","Stylize","Matte and transition","Time")):
         raise ValueError(f"Invalid package {key}")
     return entry
 
@@ -229,6 +229,8 @@ def outputs(records):
                  "Generate" if 35 <= ident <= 38 or ident >= 82 else "Stylize")
         group = e.get("group", group)
         editor = f'editor={quote(e["editor"])}, ' if "editor" in e else ""
+        if "gradient" in e:
+            editor += "gradient=true, "
         lua += [f'  {{ {editor}group={quote(group)}, name={quote(name)}, plugin={quote(plugin)}, values={{']
         for idx, (pkey, label, initial, low, high, step, *choices) in enumerate(params, 1):
             discrete = str(step == 1).lower()

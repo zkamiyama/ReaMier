@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 float4 effect_gradient_map(int2 xy,float4 src) {
     float4 a=control4(0);
-    float4 b=control4(4);
     float4 c=control4(8);
     if(src.a<=0.f) return src;
     int space=p.in_space;

@@ -1494,3 +1494,11 @@ theorem package_input_in_bounds (s : Bool) (slot count n : Nat)
   · simp_all
   · contradiction
 end ReaMier
+
+namespace ReaMier
+def splitControl (old : Nat) (copies : List (Nat × Nat)) : Nat :=
+  (copies.lookup old).getD old
+theorem split_control_unmodified (old : Nat) : splitControl old [] = old := by rfl
+theorem split_control_rebound (old fresh : Nat) :
+    splitControl old [(old,fresh)] = fresh := by simp [splitControl, List.lookup]
+end ReaMier

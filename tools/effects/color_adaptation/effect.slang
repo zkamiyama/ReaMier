@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 float4 effect_color_adaptation(int2 xy,float4 src) {
     float4 a=control4(0);
-    float4 b=control4(4);
     if(src.a<=0.f) return src;
     int space=p.in_space;
     float3 v=straightFX(src);
     float3 x=float3(decodeChannel(v.r,space),decodeChannel(v.g,space),decodeChannel(v.b,space));
-    float3 w=lumaWeights(space);
-    float y=dot(w,x);
     {
         // Bradford adaptation in XYZ, using the current RGB primaries.
         float3x3 toXYZ=float3x3(.4124564f,.3575761f,.1804375f,.2126729f,.7151522f,.072175f,.0193339f,.119192f,.9503041f);

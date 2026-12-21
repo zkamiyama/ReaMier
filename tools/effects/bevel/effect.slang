@@ -2,7 +2,6 @@
 float4 effect_bevel(int2 xy,float4 src) {
     float4 a=control4(0);
     float2 size=dimensions(),pos=float2(xy)+.5f,uv=pos/size;
-    float time=secondsFX();
     {
         float2 d=dirFX(a.y)*a.x;
         float n=spatialBilinear(float2(xy)+d,false).a-spatialBilinear(float2(xy)-d,false).a;

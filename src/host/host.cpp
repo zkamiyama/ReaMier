@@ -1065,14 +1065,30 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
             for (auto& d : track.dissolves)
                 d.enabled = transition_enabled(d.automatic,d.enabled,allow_auto);
             if (convert) {
-                repair_split_take_fx(reconciled.new_split_children, native_items);
+                SplitControls copiedControls;
+                repair_split_take_fx(reconciled.new_split_children,native_items,&copiedControls);
                 for(const auto& split:reconciled.new_split_children) {
                     auto* parent=GetActiveTake(native_items.at(split.parent_item_id));
                     auto* child=GetActiveTake(native_items.at(split.child_item_id));
+                    const auto& copies=copiedControls[split.child_take_id];
+                    const auto parentRemap=take_text(parent,remap_key);
+                    const auto childRemap=take_text(child,remap_key);
+                    if(!parentRemap.empty() && (childRemap.empty() || childRemap==parentRemap)) {
+                        const auto mapped=video::split_control(parentRemap,copies);
+                        if(mapped!=childRemap) {
+                            set_take_text(child,remap_key,mapped);
+                            if(take_text(child,remap_key)!=mapped) throw std::runtime_error("Cannot rebind Time Remap");
+                        }
+                    }
                     const auto original=take_text(parent,stack_key);
                     const auto copied=take_text(child,stack_key);
                     if(original.empty() || (!copied.empty() && copied!=original)) continue;
-                    const auto rebased=video::shifted(video::parse(original),split.envelope_time_delta.to_double());
+                    auto entries=video::parse(original);
+                    for(auto& entry:entries) for(auto& param:entry.params) {
+                        auto& bridge=param.second.bridge;
+                        bridge=video::split_control(bridge,copies);
+                    }
+                    const auto rebased=video::shifted(entries,split.envelope_time_delta.to_double());
                     set_take_text(child,stack_key,rebased);
                     if(take_text(child,stack_key)!=rebased) throw std::runtime_error("Cannot rebase video keys");
                 }

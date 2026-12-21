@@ -153,7 +153,11 @@ struct Scenario {
 
 void full_curve_restore_and_intentional_deletion() {
     Scenario scenario;
-    check(repair_split_take_fx(scenario.proof(), scenario.items()), "proved split was not repaired");
+    SplitControls copied;
+    check(repair_split_take_fx(scenario.proof(), scenario.items(),&copied), "proved split was not repaired");
+    auto key=[](const MockEffect& fx){return "{fx-"+std::to_string(fx.guid.Data1)+"}";};
+    check(copied.at("take-child").at(key(scenario.parent.take.fx.at(0)))==key(scenario.child.take.fx.at(0)),
+          "copied control was not mapped to the child GUID");
     check(scenario.child.take.fx.size() == 1 && scenario.child.take.fx[0].static_value == .37,
           "static native effect settings were lost");
     const auto& envelope = scenario.child.take.fx[0].envelopes[0];
