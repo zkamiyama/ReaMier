@@ -1418,3 +1418,18 @@ theorem sibling_no_reverse (same : Bool) (a b : Nat) (h : siblingStage same a b 
   simp [siblingStage,Nat.not_lt.mpr (Nat.le_of_lt h.2)]
 theorem sibling_isolation (a b : Nat) : siblingStage false a b = false := by rfl
 end ReaMier
+
+namespace ReaMier
+def handleAxis (position scale shift : Int) := scale * position + shift
+theorem handle_axis_delta (x k t : Int) : handleAxis x k t - t = k*x := by
+  simp [handleAxis]
+theorem handle_axis_identity (x : Int) : handleAxis x 1 0 = x := by simp [handleAxis]
+end ReaMier
+
+namespace ReaMier
+def pathCount (n : Nat) := decide (3 ≤ n ∧ n ≤ 64)
+theorem path_handle_budget (n : Nat) (h : pathCount n = true) : n ≤ 64 ∧ n * 16 ≤ 1024 := by
+  simp [pathCount] at h
+  omega
+theorem path_no_pair : pathCount 2 = false := by rfl
+end ReaMier

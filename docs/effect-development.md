@@ -49,7 +49,28 @@ For a registered service such as `reamier.beam`, the panel reads optional
 Use one declaration per line with single-quoted literal arguments. Each
 file may contain up to 16 KiB. The reader accepts comments and validates
 field names against the catalog. It never runs the files as Lua programs.
-An invalid file falls back to the standard controls.
+An invalid file falls back to the bundled version, then to the standard controls.
+
+To customize a registered effect without a rebuild, put a UTF-8 declaration
+in `ReaMier/effects/<key>/ui.lua` or `viewer.lua` under the REAPER resource
+directory. Press **Reload UI** to re-read both sets of declarations. Each
+override replaces its whole file independently. The panel lists invalid
+paths after reload. Remove an override and reload to restore the bundled UI.
+
+For example, this complete Beam panel adds a two-axis control for the
+start position while retaining the profile editor.
+
+```lua
+group('始点','start_x')
+pad('start_x','start_y')
+group('Appearance','width_px')
+editor('profile')
+```
+
+A pad binds two distinct continuous parameters in the same effect.
+Horizontal and vertical positions span the declared numeric limits.
+A panel may include four pads. Clicking writes both values as one edit.
+These declarations cannot register a new rendering kernel.
 
 - `group('Endpoints','start_x')` adds a heading before the named field.
 - `wheel('Gain','gain_r')` binds an adjacent RGB triplet to a color wheel.
@@ -71,7 +92,7 @@ columns, rows, channel count and row-major samples. The kernel derives the
 channel count from the service and receives dimensions followed by samples.
 
 T records store local seconds and one shape payload with spaces encoded
-as tildes. Only F, K/L with optional Q, M and W are accepted inside a key.
+as tildes. Only D (vertex ID, XY, relative incoming and outgoing XY), F, K/L with optional Q, M and W are accepted inside a key.
 Nested timelines are invalid. Interpolate values only if ordered IDs,
 dimensions and field sets agree. Otherwise hold until the next key.
 

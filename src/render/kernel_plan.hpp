@@ -195,6 +195,32 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
         if(previous>=0 && previous!=1)
             throw RenderError(RenderErrorCode::unsupported_effect,"Missing final stop");
     }
+    if(spec.id==PointId::shape_fill || spec.id==PointId::shape_stroke) {
+        std::vector<std::array<double,6>> path;
+        while(path.size()<64 && fx.parameters.count("vertex_"+std::to_string(6*path.size()))) {
+            std::array<double,6> v{};
+            for(int j=0;j<6;++j) {
+                auto key="vertex_"+std::to_string(6*path.size()+j);
+                v[j]=parameter(fx,key.c_str(),-17,-16,16);
+                names.insert(key);
+            }
+            path.push_back(v);
+        }
+        if(!path.empty() && !path_count(path.size()))
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid closed path");
+        // Flatten once per parameter evaluation, outside the per-pixel loop.
+        for(std::size_t n=0;n<path.size();++n) {
+            const auto& a=path[n];
+            const auto& b=path[(n+1)%path.size()];
+            int steps=(a[4] || a[5] || b[2] || b[3])?16:1;
+            for(int j=0;j<steps;++j) {
+                double t=double(j)/steps,u=1-t;
+                for(int c=0;c<2;++c)
+                    k.values.push_back(float(u*u*u*a[c]+3*u*u*t*(a[c]+a[c+4])+
+                                             3*u*t*t*(b[c]+b[c+2])+t*t*t*b[c]));
+            }
+        }
+    }
     if(spec.id==PointId::lens_flare) {
         const char* fields[]={"axis","radius","gain","r","g","b"};
         const double upper[]={8,4,8,1,1,1};

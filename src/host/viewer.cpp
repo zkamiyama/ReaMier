@@ -11,6 +11,46 @@ namespace rv {
 using namespace reamier;
 namespace {
 using Snapshot=std::shared_ptr<const host::PreparedProject>;
+// Map final canvas coordinates back to the selected effect input.
+std::optional<Affine> guideMatrix(const host::PreparedProject& project,Time time,const std::string& id) {
+    const auto& scene=project.scene;
+    ParameterEvaluator automation=[&](const std::string& fx,const std::string& key,Time t)->std::optional<double> {
+        for(const auto& value:project.automation)
+            if(value.effect_id==fx && value.parameter_id==key) return value.sample(t.to_double()*scene.frame_rate.to_double());
+        return {};
+    };
+    Affine result=identity_affine;
+    auto scan=[&](const std::vector<Effect>& effects,bool active) {
+        for(const auto& fx:effects) {
+            if(!fx.enabled) continue;
+            if(fx.id==id) active=true;
+            else if(active && fx.service=="reamier.transform")
+                result=compose(result,transform_matrix(evaluate_effect(fx,time,automation)));
+        }
+        return active;
+    };
+    for(const auto& track:scene.tracks) {
+        if(!track.enabled) continue;
+        bool found=false;
+        for(const auto& clip:track.clips) {
+            if(!clip.enabled || !clip.range.contains(time) || !scan(clip.effects,false)) continue;
+            if(clip.kind!=LayerKind::adjustment) result=compose(result,parent_matrix(scene,clip,time,automation));
+            found=true;
+            break;
+        }
+        if(!scan(track.effects,found)) continue;
+        auto parent=track.folder;
+        for(int depth=0;!parent.empty();++depth) {
+            if(depth>=48) return {};
+            auto it=std::find_if(scene.tracks.begin(),scene.tracks.end(),[&](const auto& t){return t.id==parent;});
+            if(it==scene.tracks.end() || !it->enabled) return {};
+            scan(it->effects,true);
+            parent=it->folder;
+        }
+        return result;
+    }
+    return {};
+}
 struct Image {
     int w=0,h=0,space=0;
     std::vector<float> data;
@@ -323,23 +363,36 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.guideRequest=request;
         v.dragging=false;
     }
-    std::string token;
+    std::string token,stageId;
     double gx=0,gy=0;
     std::istringstream message(request);
     message.imbue(std::locale::classic());
     std::vector<std::pair<double,double>> coords;
-    message>>token;
+    message>>token>>stageId;
     while(message>>std::ws && !message.eof()) {
-        if(!(message>>gx>>gy) || !(std::abs(gx)<=16 && std::abs(gy)<=16) || coords.size()>=64) {
+        if(!(message>>gx>>gy) || !(std::abs(gx)<=17 && std::abs(gy)<=17) || coords.size()>=64) {
             coords.clear();
             break;
         }
         coords.emplace_back(gx,gy);
     }
     View view{w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
+    Affine toLocal=identity_affine,toCanvas=identity_affine;
+    if(!coords.empty()) {
+        try {
+            const auto rate=snap->scene.frame_rate;
+            const auto at=frame_time(std::llround(seconds*rate.to_double()),rate);
+            auto matrix=guideMatrix(*snap,at,stageId);
+            if(!matrix) coords.clear();
+            else { toLocal=*matrix; toCanvas=inverse(toLocal); }
+        } catch(const std::invalid_argument&) { coords.clear(); }
+    }
     auto projectHandles=[&] {
         Guide result;
-        for(auto [x,y]:coords) result.points.push_back(view.screen(x,y));
+        for(auto [x,y]:coords) {
+            auto uv=map_handle(toCanvas,x,y,view.iw,view.ih);
+            result.points.push_back(view.screen(uv.first,uv.second));
+        }
         return result;
     };
     if(!(v.buttons&1) && (w.buttons&1)) {
@@ -356,7 +409,8 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         if(!(w.buttons&1)) {
             v.dragging=false;
             if(response && inside(0,w.w,w.mx) && inside(0,w.h,w.my)) {
-                auto uv=view.normalized(w.mx,w.my);
+                auto canvasPoint=view.normalized(w.mx,w.my);
+                auto uv=map_handle(toLocal,canvasPoint.first,canvasPoint.second,view.iw,view.ih);
                 std::ostringstream out;
                 out.imbue(std::locale::classic());
                 out<<token<<" "<<std::setprecision(17)<<uv.first<<" "<<uv.second<<" "<<v.dragIndex+1;

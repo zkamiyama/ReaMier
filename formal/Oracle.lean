@@ -343,3 +343,9 @@ def main : IO Unit := do
     for i in [:4] do
       for j in [:4] do
         IO.println s!"siblingStage {bit f} {i} {j} {bit (siblingStage f i j)}"
+  for x in [0,1,7] do
+    for k in [1,2,5] do
+      for t in [0,3] do
+        IO.println s!"handleAxis {x} {k} {t} {handleAxis x k t}"
+  for n in [0,1,2,3,4,63,64,65] do
+    IO.println s!"pathCount {n} {bit (pathCount n)}"

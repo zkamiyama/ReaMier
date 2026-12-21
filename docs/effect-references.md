@@ -10,7 +10,7 @@
 | 103–116 | Curves、CDL、Gradient Map、色順応など | Curves の初期モードは入力の 25%、50%、75% の出力値を直線で結びます。逆転する点は後の点の値に制限します。可変点モードでは各点の RGB を個別に設定できます。Alpha Convert は RGB にアルファを掛けるか、アルファで割ります。ゼロのときは入力を保持します。 |
 | 117–132 | ブラー、輪郭、油彩、Kuwahara など | Matte Open Close は収縮と膨張の順を切り替えます。Pixel Sort は横方向のブロック内で輝度順に並べます。 |
 | 133–139 | Crop、Mesh Warp、Vector Warp など | Mesh Warp は初期値 3×3 の格子で出力から入力への変位を指定します。Vector Warp は符号付き RG を使います。Edges の順は Clamp、Transparent、Wrap、Mirror です。 |
-| 140–150 | パターン、図形、光線 | Blue Noise は乱数から近傍平均を引く近似です。Gradient Mesh は初期値 3×3 の色を補間します。図形は正多角形です。 |
+| 140–150 | パターン、図形、光線 | Blue Noise は乱数から近傍平均を引く近似です。Gradient Mesh は初期値 3×3 の色を補間します。Shape Fill と Shape Stroke では正多角形と編集可能な閉じたベジェパスを使えます。 |
 | 151–158 | キー、マット、合成 | Black と White を入れ替えると階調が反転します。同値ならしきい値で二分します。Blend Modes は乗算、スクリーン、オーバーレイ、加算、差の絶対値、比較暗を選べます。 |
 | 159–168 | ワイプ、スライド、ディップなど | Completion を 0 から 1 へ動かすと入力から切り替え先へ移ります。Push の Vertical で縦に移動します。 |
 | 169–183 | 時間参照 | テイク、トラック、フォルダー、調整レイヤーで使えます。CPU と Vulkan は共通の Slang 処理を使います。 |

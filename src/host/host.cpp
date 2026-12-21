@@ -520,6 +520,11 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             StructuredFrame frame;
             frame.columns=data.columns;
             frame.rows=data.rows;
+            for(std::size_t n=0;n<data.path.size();++n) {
+                const auto& v=data.path[n];
+                frame.ids.push_back(v.id);
+                for(int j=0;j<6;++j) frame.values["vertex_"+std::to_string(6*n+j)]=v.components[j];
+            }
             for(std::size_t n=0;n<data.ghosts.size();++n) {
                 const auto& g=data.ghosts[n];
                 frame.ids.push_back(g.id);

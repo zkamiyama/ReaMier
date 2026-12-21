@@ -6,6 +6,7 @@
 #include <optional>
 
 namespace reamier::detail {
+constexpr bool path_count(std::size_t n) {return n>=3 && n<=64;}
 constexpr bool sibling_stage(bool sameFolder,std::size_t consumer,std::size_t source) {
     return sameFolder && consumer<source;
 }

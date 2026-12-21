@@ -246,7 +246,17 @@ static Affine offset_at(const Clip& clip, Time time) {
     return value;
 }
 
-Affine parent_matrix(const Scene& scene, const Clip& clip, Time time) {
+Affine transform_matrix(const Effect& e) {
+    const auto angle = parameter(e,"rotation_degrees",0,-3600,3600)*3.14159265358979323846/180;
+    const auto x = parameter(e,"translate_x",0,-16384,16384);
+    const auto y = parameter(e,"translate_y",0,-16384,16384);
+    const auto sx = parameter(e,"scale_x",1,.01,16);
+    const auto sy = parameter(e,"scale_y",1,.01,16);
+    const auto c = std::cos(angle), s = std::sin(angle);
+    return {c/sx,s/sx,(-c*x-s*y)/sx,-s/sy,c/sy,(s*x-c*y)/sy};
+}
+
+Affine parent_matrix(const Scene& scene, const Clip& clip, Time time,const ParameterEvaluator& evaluator) {
     auto result = offset_at(clip,time);
     auto id = clip.parent;
     for (int depth=0; !id.empty(); ++depth) {
@@ -259,14 +269,8 @@ Affine parent_matrix(const Scene& scene, const Clip& clip, Time time) {
         const auto sample = std::clamp(time,parent->range.start,parent->range.end);
         for (const auto& fx : parent->effects) {
             if (!fx.enabled || fx.service != "reamier.transform") continue;
-            const auto e = evaluate_effect(fx,sample,scene.animation);
-            const auto angle = parameter(e,"rotation_degrees",0,-3600,3600)*3.14159265358979323846/180;
-            const auto x = parameter(e,"translate_x",0,-16384,16384);
-            const auto y = parameter(e,"translate_y",0,-16384,16384);
-            const auto sx = parameter(e,"scale_x",1,.01,16);
-            const auto sy = parameter(e,"scale_y",1,.01,16);
-            const auto c = std::cos(angle), s = std::sin(angle);
-            result = compose(result,{c/sx,s/sx,(-c*x-s*y)/sx,-s/sy,c/sy,(s*x-c*y)/sy});
+            const auto e = evaluate_effect(fx,sample,evaluator?evaluator:scene.animation);
+            result=compose(result,transform_matrix(e));
         }
         result = compose(result,offset_at(*parent,sample));
         id = parent->parent;

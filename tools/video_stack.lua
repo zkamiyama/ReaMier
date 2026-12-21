@@ -23,8 +23,27 @@ local function num(v)
   assert(v and math.abs(v)<math.huge,"Invalid video curve number")
   return ("%.17g"):format(v)
 end
+function M.splitSegment(path,index,id)
+  assert(#path<64)
+  local a,b=path[index],path[index%#path+1]
+  local mid={id=id}
+  for c=1,2 do
+    local p,q=a[c],b[c]
+    local u,v=p+a[c+4],q+b[c+2]
+    local left,right=(p+2*u+v)/4,(u+2*v+q)/4
+    mid[c]=(left+right)/2
+    mid[c+2],mid[c+4]=left-mid[c],right-mid[c]
+  end
+  for _,value in ipairs(mid) do assert(math.abs(value)<=16,"Path exceeds coordinate range") end
+  for c=1,2 do a[c+4],b[c+2]=a[c+4]/2,b[c+2]/2 end
+  table.insert(path,index+1,mid)
+end
 local function shape(e)
   local a={}
+  for _,v in ipairs(e.path or {}) do
+    a[#a+1]="D "..v.id
+    for j=1,6 do a[#a+1]=num(v[j]) end
+  end
   for _,g in ipairs(e.ghosts or {}) do
     a[#a+1]=table.concat({"F",g.id,num(g.axis),num(g.radius),num(g.gain),num(g.r),num(g.g),num(g.b)}," ")
   end
@@ -53,7 +72,7 @@ local function copy(value)
   return result
 end
 local function snapshot(e)
-  return copy({grid=e.grid,weights=e.weights,ghosts=e.ghosts,stops=e.stops})
+  return copy({path=e.path,grid=e.grid,weights=e.weights,ghosts=e.ghosts,stops=e.stops})
 end
 local function compatible(a,b)
   if type(a)~=type(b) then return false end
@@ -86,7 +105,7 @@ local function sample(e,t)
     left=right
   end
   data=data or copy(left[2])
-  e.grid,e.weights,e.ghosts,e.stops=data.grid,data.weights,data.ghosts,data.stops
+  e.path,e.grid,e.weights,e.ghosts,e.stops=data.path,data.grid,data.weights,data.ghosts,data.stops
   e._shape=shape(e)
 end
 function M.shapeKey(e,t)
@@ -165,7 +184,7 @@ function M.decode(text,defs,pos,nested)
   local e,seen,points
   for token in nextWord do
     if nested and e then
-      assert(token=="Q" or token=="F" or token=="K" or token=="L" or token=="W" or token=="M")
+      assert(token=="D" or token=="Q" or token=="F" or token=="K" or token=="L" or token=="W" or token=="M")
     end
     if token=="E" then
       local id,plugin,on=nextWord(),nextWord(),nextWord()
@@ -183,6 +202,14 @@ function M.decode(text,defs,pos,nested)
       e.frames=e.frames or {}
       assert(#e.frames==0 or t>e.frames[#e.frames][1])
       table.insert(e.frames,{t,snapshot(frame)})
+    elseif token=="D" then
+      assert(e and (e.def.name=="Shape Fill" or e.def.name=="Shape Stroke"))
+      e.path=e.path or {}
+      local v={id=assert(nextWord())}
+      assert(not points[v.id] and #e.path<64)
+      points[v.id]=true
+      for j=1,6 do v[j]=number() assert(math.abs(v[j])<=16) end
+      table.insert(e.path,v)
     elseif token=="F" then
       assert(e and e.def.name=="Lens Flare")
       e.ghosts=e.ghosts or {}
@@ -269,6 +296,7 @@ function M.decode(text,defs,pos,nested)
       assert(shape(entry)=="")
       sample(entry,pos or 0)
     end
+    assert(not entry.path or #entry.path>=3)
     assert(not entry.stops or entry.stops[#entry.stops].x==1000000)
   end
   return stack

@@ -310,6 +310,12 @@ int main() {
         } else if (op=="gridWords") {
             std::cin>>a>>b>>c>>v;
             ok=video::grid_words(a,b,c)==v;
+        } else if (op=="handleAxis") {
+            std::cin>>a>>b>>c>>v;
+            ok=rv::handle_axis(a,b,c)==v;
+        } else if (op=="pathCount") {
+            std::cin>>a>>v;
+            ok=detail::path_count(a)==bool(v);
         } else if (op=="guideSlot") {
             std::cin>>a>>b>>v;
             ok=rv::guide_slot(a,b)==bool(v);
@@ -454,5 +460,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21269;
+    return errors || cases!=21295;
 }

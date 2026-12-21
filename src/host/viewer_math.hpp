@@ -42,6 +42,11 @@ inline std::optional<std::array<float,3>> sample_rgb(Pixel p) {
 constexpr bool guide_edit(bool active,bool locked,bool playing,bool roi) {
     return active && !locked && !playing && !roi;
 }
+constexpr double handle_axis(double value,double scale,double shift) { return value*scale+shift; }
+inline std::pair<double,double> map_handle(const std::array<double,6>& m,double x,double y,int w,int h) {
+    const double u=(x-.5)*w,v=(y-.5)*h;
+    return {.5+handle_axis(u,m[0],v*m[1]+m[2])/w,.5+handle_axis(v,m[4],u*m[3]+m[5])/h};
+}
 constexpr bool guide_slot(std::size_t n,std::size_t i) { return i<n && n<=64; }
 struct Guide {
     std::vector<std::pair<int,int>> points;

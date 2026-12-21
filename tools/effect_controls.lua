@@ -6,7 +6,17 @@ local gridEditor=assert(loadfile(directory.."grid_editor.lua"))()
 local pointCatalog=assert(loadfile(directory.."point_effects.lua"))()
 local layouts=assert(loadfile(directory.."effect_ui.lua"))()
 local pointByPlugin={}
-for _,e in ipairs(pointCatalog) do layouts.attach(directory,e) pointByPlugin[e.plugin]=e end
+local function loadPanels()
+  local profile=r.GetResourcePath and (r.GetResourcePath().."/ReaMier/") or nil
+  local errors={}
+  for _,e in ipairs(pointCatalog) do
+    layouts.attach(directory,e,profile)
+    pointByPlugin[e.plugin]=e
+    if e.layoutError then errors[#errors+1]=e.layoutError end
+  end
+  return errors
+end
+loadPanels()
 local video=assert(loadfile(directory.."video_stack.lua"))()
 local definitions={}
 for id,e in pairs(pointByPlugin) do definitions[id]=e end
@@ -452,7 +462,13 @@ local function loop()
   gfx.set(.095,.106,.135,1) gfx.rect(0,0,w,h)
   if row(0,0,58,"Dock") then local d=gfx.dock(-1) gfx.dock(d~1) end
   if row(58,0,80,"FX Chain") then action("FX_CHAIN") end
-  if row(138,0,w-138,filter=="" and "Find parameter..." or filter) then
+  if row(w-76,0,76,"Reload UI") then
+    clearGuide()
+    clearOverlay()
+    local errors=loadPanels()
+    if #errors>0 then r.ShowMessageBox(table.concat(errors,"\n"),"Invalid layouts",0) end
+  end
+  if row(138,0,w-214,filter=="" and "Find parameter..." or filter) then
     local ok,s=r.GetUserInputs("Filter",1,"Search",filter)
     if ok then filter=s:lower() scroll=0 end
   end
@@ -581,10 +597,14 @@ local function loop()
     elseif op~="EndParamEdit" then error("Unknown effect operation "..op) end
   end
   local function sendGuide(entry)
-    local fields={guide.token}
+    local owner=take and select(2,ext(target,"GUID","",false)) or r.GetTrackGUID(track)
+    local fields={guide.token,owner.."|"..entry.id}
     for _,p in ipairs(guide.indices) do
-      fields[#fields+1]=fx("GetParam",entry,p)
-      fields[#fields+1]=fx("GetParam",entry,p+1)
+      for c=0,1 do
+        if guide.path then
+          fields[#fields+1]=fx("GetParam",entry,c)+entry.path[p][c+1]*fx("GetParam",entry,c+2)*.5
+        else fields[#fields+1]=fx("GetParam",entry,p+c) end
+      end
     end
     r.SetExtState(section,"guide",table.concat(fields," "),false)
   end
@@ -601,10 +621,17 @@ local function loop()
         if p and token==guide.token and tonumber(a) and tonumber(b) then
           for _,entry in ipairs(stack) do
             if entry.id==guide.id then
-              local dx,dy=entry.def.values[p+1],entry.def.values[p+2]
               change("Move control point",function()
-                fx("SetParam",entry,p,clamp(tonumber(a),dx.low,dx.high))
-                fx("SetParam",entry,p+1,clamp(tonumber(b),dy.low,dy.high))
+                for c,value in ipairs({tonumber(a),tonumber(b)}) do
+                  if guide.path then
+                    local center=fx("GetParam",entry,c-1)
+                    local size=fx("GetParam",entry,c+1)
+                    entry.path[p][c]=clamp(2*(value-center)/size,-16,16)
+                  else
+                    local d=entry.def.values[p+c]
+                    fx("SetParam",entry,p+c-1,clamp(value,d.low,d.high))
+                  end
+                end
               end)
               guide.original=original
               guide.token=r.genGuid("")
@@ -777,7 +804,7 @@ local function loop()
             (e.title=="Audio Display" and "|Bake audio" or ""))
           if pick==5 then
             local snapshot=video.decode(video.encode(stack),definitions,pos)[n]
-            clipboard={kind=e.title,targets={},stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
+            clipboard={kind=e.title,targets={},path=snapshot.path,stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
             for j=1,e.params do
               clipboard[j]=fx("GetParam",i,j-1)
               clipboard.targets[j]=i.params[i.def.values[j].key].target
@@ -797,6 +824,7 @@ local function loop()
               elseif pick==4 and n<#stack then stack[n],stack[n+1]=stack[n+1],i
               elseif pick==6 then
                 assert(clipboard and clipboard.kind==e.title and #clipboard==e.params,"Copy from the same effect type and band count")
+                i.path=clipboard.path
                 i.stops,i.grid,i.weights,i.ghosts=clipboard.stops,clipboard.grid,clipboard.weights,clipboard.ghosts
                 for j,v in ipairs(clipboard) do
                   fx("SetParam",i,j-1,v)
@@ -852,7 +880,7 @@ local function loop()
     end
     y=y+25
     if folded[e.key] and filter=="" then return end
-    if e.private and filter=="" and (i.grid or i.stops or i.weights or i.ghosts) then
+    if e.private and filter=="" and (i.path or i.grid or i.stops or i.weights or i.ghosts) then
       if y>=76 and row(12,y,w-24,video.shapeKey(i,pos) and "- Shape key" or "+ Shape key") then
         edit("Toggle shape key",function() video.toggleShape(i,pos) end)
       end
@@ -904,6 +932,34 @@ local function loop()
       end
     end
     local ui=e.point and e.point.ui
+    if ui and ui.pads and filter=="" and w>=170 then
+      for _,pad in ipairs(ui.pads) do
+        local a,b=e.point.values[pad.x],e.point.values[pad.y]
+        local pw,ph=w-24,112
+        local editable=not e.private or (i.params[a.key].bridge=="-" and i.params[b.key].bridge=="-")
+        if y>=76 and y<h and editable then
+          row(12,y,pw,a.label.." / "..b.label)
+          local top=y+25
+          gfx.set(.09,.11,.14,1)
+          gfx.rect(12,top,pw,ph)
+          local u=(fx("GetParam",i,pad.x-1)-a.low)/(a.high-a.low)
+          local v=(fx("GetParam",i,pad.y-1)-b.low)/(b.high-b.low)
+          gfx.set(.2,.8,.95,1)
+          gfx.line(12,top+v*ph,12+pw,top+v*ph)
+          gfx.line(12+u*pw,top,12+u*pw,top+ph)
+          gfx.circle(12+u*pw,top+v*ph,4,true)
+          if click and gfx.mouse_x>=12 and gfx.mouse_x<12+pw and gfx.mouse_y>=top and gfx.mouse_y<top+ph then
+            edit("Edit parameter pair",function()
+              fx("SetParam",i,pad.x-1,a.low+(gfx.mouse_x-12)*(a.high-a.low)/(pw-1))
+              fx("SetParam",i,pad.y-1,b.low+(gfx.mouse_y-top)*(b.high-b.low)/(ph-1))
+              fx("EndParamEdit",i,pad.x-1)
+              fx("EndParamEdit",i,pad.y-1)
+            end)
+          end
+        end
+        if editable then y=y+ph+30 end
+      end
+    end
     if ui and #ui.wheels>0 and filter=="" and w>=270 then
       local cell=(w-24)/#ui.wheels
       local radius=math.min(53,math.floor(cell*.4))
@@ -933,6 +989,63 @@ local function loop()
       y=y+2*radius+38
     end
     local widget=ui and ui.editor
+    if e.private and widget=="path" and filter=="" then
+      local active=guide and guide.path and guide.id==i.id
+      if y>=76 and row(12,y,w-24,i.path and ("Path ("..#i.path..") / Options") or "Edit custom path") then
+        if not i.path then
+          edit("Create closed path",function()
+            local n=math.floor(fx("GetParam",i,4)+.5)
+            i.path={}
+            for j=1,n do
+              local angle=math.pi*(2*j-1)/n
+              i.path[j]={id=r.genGuid(""),math.cos(angle),math.sin(angle),0,0,0,0}
+            end
+          end)
+        else
+          local items={active and "Hide vertices" or "View vertices","Restore polygon"}
+          for n in ipairs(i.path) do items[#items+1]="Vertex "..n end
+          gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+          local pick=gfx.showmenu(table.concat(items,"|"))
+          if pick==1 then
+            clearGuide()
+            if not active then
+              for j=1,4 do
+                if i.params[i.def.values[j].key].bridge~="-" then
+                  r.ShowMessageBox("Unpublish center and dimensions before editing vertices.","Path",0)
+                  return true
+                end
+              end
+              guide={target=target,project=r.EnumProjects(-1,""),id=i.id,path=true,indices={},token=r.genGuid(""),original=original,pos=pos}
+              for j in ipairs(i.path) do guide.indices[j]=j end
+              sendGuide(i)
+            end
+          elseif pick==2 then edit("Restore polygon",function() i.path=nil end)
+          elseif pick>2 then
+            local n=pick-2
+            local v=i.path[n]
+            local action=gfx.showmenu("Edit point and handles|"..(#i.path==64 and "#" or "").."Split next segment|"..
+              (#i.path<=3 and "#" or "").."Remove vertex")
+            if action==2 then edit("Split path segment",function() video.splitSegment(i.path,n,r.genGuid("")) end)
+            elseif action==3 and #i.path>3 then edit("Remove path vertex",function() table.remove(i.path,n) end)
+            elseif action==1 then
+              local ok,raw=r.GetUserInputs("Vertex "..n,6,"X,Y,In dx,In dy,Out dx,Out dy",table.concat(v,","))
+              if ok then
+                local nextPoint={id=v.id}
+                for text in (raw..","):gmatch("(.-),") do
+                  local value=tonumber(text)
+                  if not value or not (math.abs(value)<=16) then
+                    r.ShowMessageBox("Use values between -16 and 16.","Path",0) return true
+                  end
+                  table.insert(nextPoint,value)
+                end
+                if #nextPoint==6 then edit("Edit vertex",function() i.path[n]=nextPoint end) end
+              end
+            end
+          end
+        end
+      end
+      y=y+25
+    end
     if e.private and widget=="ghosts" and filter=="" then
       if y>=76 and row(12,y,w-24,i.ghosts and ("Ghosts ("..#i.ghosts..") / Options") or "Edit lens ghosts") then
         local options={"Add ghost","Restore defaults"}
@@ -1118,6 +1231,7 @@ local function loop()
       local inactive=e.private and i.stops and ((name=="Curves" and p<3) or
         (map and p<10) or ((name=="Gradient Ramp" or name=="Radial Ramp") and p>=4 and p<=9))
       if e.private and i.stops and widget=="profile" and e.point.values[p+1].key:match("^color_") then inactive=true end
+      if e.private and i.path and p==4 then inactive=true end
       if e.private and i.weights and p>=2 then inactive=true end
       if e.private and i.grid and p<9*i.grid.channels then inactive=true end
       local group=ui and ui.groups[e.point.values[p+1].key]

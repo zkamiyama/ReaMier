@@ -26,6 +26,8 @@ int main(){
     auto screen=view.screen(uv.first,uv.second);
     expect(screen.first==100 && screen.second==50);
     expect(!rv::guide_edit(true,true,false,false));
+    auto mapped=rv::map_handle({0,-1,10,1,0,-10},.75,.5,200,100);
+    expect(std::abs(mapped.first-.55)<1e-8 && std::abs(mapped.second-.9)<1e-8);
     rv::Guide handles;
     handles.points={{10,10},{18,10},{18,10}};
     expect(handles.hit(17,10)==1 && handles.hit(10,10)==0 && handles.hit(40,10)==-1);

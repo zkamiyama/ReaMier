@@ -71,6 +71,7 @@ local function frame()
   local data="RM1 E abc ReaMier/opacity_v1.jsfx 1"
   local before,after,draw,proxy
   reaper.GetSetMediaItemTakeInfo_String=function(_,k,v,write)
+    if k=="GUID" then return true,"take" end
     assert(k=="P_EXT:ReaMier.videoStack")
     if write then data=v end
     return true,data
@@ -141,7 +142,7 @@ local function frame()
   draw()
   gfx.mouse_cap=0
   draw()
-  assert(ext.guide:match("^token %S+ %S+ %S+ %S+$"))
+  assert(ext.guide:match("^token take|line %S+ %S+ %S+ %S+$"))
   ext.commit="token 0.125 0.875 3"
   local original=data
   draw()
@@ -384,3 +385,23 @@ local mock={
 }
 local names,refs=editor.siblingStages(mock,1,{[beam.plugin]=beam,[echo.plugin]=echo})
 assert(#names==2 and refs[1]=="@node:owner2|one" and refs[2]=="@node:owner2|two")
+local shape=editor.pointByPlugin["ReaMier/shape_fill_v1.jsfx"]
+local poly=stack.new(shape,"poly")
+poly.path={{id="a",0,0,0,0,0,1},{id="b",1,0,0,1,0,0},{id="c",1,1,0,0,0,0}}
+stack.toggleShape(poly,0)
+stack.splitSegment(poly.path,1,"mid")
+assert(#poly.path==4 and poly.path[2][1]==.5 and poly.path[2][2]==.75)
+stack.updateShape(poly,2)
+local function readPath(t) return stack.decode(stack.encode({poly}),{[shape.plugin]=shape},t)[1].path end
+assert(#readPath(1)==3 and readPath(2)[2].id=="mid")
+local pairsUI=sdk.evaluate("group('端点','start_x')\npad('start_x','start_y')",beam,"ui")
+assert(pairsUI and pairsUI.groups.start_x=="端点" and pairsUI.pads[1].x==1)
+assert(not sdk.evaluate("pad('start_x','start_x')",beam,"ui"))
+assert(not sdk.evaluate("pad('start_x','missing')",beam,"ui"))
+local custom={plugin=beam.plugin,values=beam.values}
+sdk.attach("tools/",custom,"profiles/",function(path)
+  if path=="profiles/effects/beam/ui.lua" then return "group('Test','start_x')" end
+  if path=="profiles/effects/beam/viewer.lua" then return "invalid()" end
+  if path=="tools/effects/beam/viewer.lua" then return "point('start_x','start_y')" end
+end)
+assert(custom.layoutError and custom.viewer.start_x=="start_y" and custom.ui.groups.start_x=="Test")

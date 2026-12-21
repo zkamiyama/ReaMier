@@ -16,6 +16,18 @@ void smoke(){
     Clip c;c.id=c.take_id=c.participant_id="one";c.source_id="generated";
     c.range={reamier::Time(0),reamier::Time(1)};c.kind=LayerKind::solid;c.rgb=0xff0000;
     VideoTrack tr;tr.id="video";tr.clips.push_back(c);scene.tracks.push_back(tr);
+    {
+        auto& clip=scene.tracks.front().clips.front();
+        clip.effects={Effect{"anchor","reamier.vignette",true,{},{}},
+                      Effect{"move","reamier.transform",true,{{"translate_x",2}}, {}}};
+        scene.tracks.front().effects={Effect{"resize","reamier.transform",true,{{"scale_x",2}}, {}}};
+        auto matrix=guideMatrix(*project,reamier::Time(0),"anchor");
+        if(!matrix || map_handle(*matrix,.75,.5,16,16).first!=.5 ||
+           guideMatrix(*project,reamier::Time(0),"absent"))
+            throw std::runtime_error("Viewer transform chain");
+        clip.effects.clear();
+        scene.tracks.front().effects.clear();
+    }
     Target target{window.platform,window.canvas,window.w,window.h};
     RendererOptions opts;opts.backend=RenderBackend::gpu;opts.allow_software_vulkan=opts.software_only=true;
     Settings s;

@@ -244,6 +244,25 @@ float4 textureFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c) {
         float angle=phaseFX(q);
         float dist=length(q)*cos(angle-arc*floor(.5f+angle/arc))-cos(.5f*arc);
         float px=min(a.z*dimensions().x,a.w*dimensions().y)*.5f;
+        int firstWord=id==RM_POINT_SHAPE_FILL?8:9;
+        if(p.parameter_span.y>firstWord) {
+            float2 scale=.5f*a.zw*dimensions();
+            float2 prev=(control4(p.parameter_span.y-2).xy-q)*scale;
+            float nearest=1e30f;
+            bool filled=false;
+            [loop] for(int n=firstWord;n<p.parameter_span.y;n+=2) {
+                float2 nextPoint=(control4(n).xy-q)*scale;
+                float2 edge=nextPoint-prev;
+                float2 delta=prev-edge*saturate(dot(prev,edge)/max(dot(edge,edge),1e-12f));
+                nearest=min(nearest,dot(delta,delta));
+                if((prev.y>0.f)!=(nextPoint.y>0.f)) {
+                    if(prev.x-edge.x*prev.y/edge.y>0.f) filled=!filled;
+                }
+                prev=nextPoint;
+            }
+            px=1.f;
+            dist=(filled?-1.f:1.f)*sqrt(nearest);
+        }
         float coverage=id==RM_POINT_SHAPE_FILL ? saturate(.5f-dist*px) : saturate(.5f+c.x*.5f-abs(dist)*px);
         return over(patternFX(b.yzw,coverage),src);
     }

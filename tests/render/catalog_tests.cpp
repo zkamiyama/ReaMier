@@ -85,6 +85,24 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
 }
 
 static void variable_payload(Renderer& renderer,bool gpu) {
+    for(auto name:{"reamier.shape_fill","reamier.shape_stroke"}) {
+        auto scene=point_fixture::source();
+        auto polygon=point_fixture::effect(name);
+        for(int j=0;j<4;++j) {
+            double v[]={j==0||j==3?-1.:1.,j<2?-1.:1.,0,0,0,j==0?-.25:0};
+            for(int c=0;c<6;++c) polygon.parameters["vertex_"+std::to_string(6*j+c)]=v[c];
+        }
+        auto original=point_fixture::capture(renderer,scene);
+        scene.tracks[0].effects={polygon};
+        auto count=renderer.diagnostics().gpu_frames;
+        auto result=point_fixture::capture(renderer,scene);
+        auto center=(scene.width*scene.height/2)*4;
+        bool fill=polygon.service=="reamier.shape_fill";
+        if((gpu && renderer.diagnostics().gpu_frames!=count+1) ||
+           std::abs(result[center+3]-(fill?1.f:.5f))>.0001f ||
+           std::abs(result[3]-original[3])>.0001f || result[center+8*scene.width+3]<=.5f)
+            throw std::runtime_error("Closed shape coverage");
+    }
     {
         auto scene=point_fixture::source();
         auto flare=point_fixture::effect("reamier.lens_flare",

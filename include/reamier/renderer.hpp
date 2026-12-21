@@ -24,7 +24,8 @@ using PreviewSink=std::function<void(VulkanPreview texture,int width,int height)
 Affine compose(const Affine&, const Affine&);
 Affine inverse(const Affine&);
 double parent_key_time(const Clip&, Time);
-Affine parent_matrix(const Scene&, const Clip&, Time);
+Affine transform_matrix(const Effect&);
+Affine parent_matrix(const Scene&, const Clip&, Time,const ParameterEvaluator& evaluator={});
 std::vector<Effect> evaluated(const Scene&, const std::vector<Effect>&, Time);
 std::vector<Effect> inherited(const Scene&, const Clip&, Time);
 

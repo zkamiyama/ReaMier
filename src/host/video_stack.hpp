@@ -54,7 +54,9 @@ inline int grid_words(int w,int h,int c) {
 constexpr int sample_count(int n) {return n>0 && n<=256 ? n : 0;}
 constexpr bool audio_bands(int n) {return n==8 || n==16 || n==32 || n==64 || n==128;}
 struct Ghost {std::string id; double axis,radius,gain,r,g,b;};
+struct Vertex { std::string id; double components[6]{}; };
 struct Entry {
+    std::vector<Vertex> path;
     std::map<double,Entry> frames;
     std::vector<Ghost> ghosts;
     std::string audio;
@@ -80,7 +82,7 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     require(bool(in>>token) && token=="RM1");
     while(in>>token) {
         if(nested && !entries.empty())
-            require(token=="Q" || token=="F" || token=="K" || token=="L" || token=="M" || token=="W");
+            require(token=="D" || token=="Q" || token=="F" || token=="K" || token=="L" || token=="M" || token=="W");
         if(token=="E") {
             points.clear();
             Entry e;
@@ -95,6 +97,12 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             std::replace(payload.begin(),payload.end(),'~',' ');
             auto parsed=parse("RM1 E frame fx 1 "+payload,true);
             frames.emplace(t,std::move(parsed.front()));
+        } else if(token=="D") {
+            require(!entries.empty() && entries.back().path.size()<64);
+            Vertex v;
+            require(bool(in>>v.id) && points.insert(v.id).second);
+            for(auto& x:v.components) require(bool(in>>x) && std::abs(x)<=16);
+            entries.back().path.push_back(v);
         } else if(token=="F") {
             require(!entries.empty() && entries.back().ghosts.size()<64);
             Ghost g{};
@@ -162,12 +170,17 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     }
     for(const auto& e:entries) {
         require(e.stops.empty() || e.stops.back().x==1000000);
-        const int shapes=int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
+        require(e.path.empty() || e.path.size()>=3);
+        const int shapes=int(!e.path.empty())+int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
         require(nested?shapes==1:shapes+int(!e.frames.empty())<=1);
     }
     return entries;
 }
 inline void write_shape(std::ostream& out,const Entry& e) {
+    for(const auto& v:e.path) {
+        out<<" D "<<v.id;
+        for(double x:v.components) out<<" "<<x;
+    }
     for(const auto& g:e.ghosts)
         out<<" F "<<g.id<<" "<<g.axis<<" "<<g.radius<<" "<<g.gain<<" "<<g.r<<" "<<g.g<<" "<<g.b;
     if(!e.weights.empty()) {
