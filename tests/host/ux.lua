@@ -212,3 +212,9 @@ custom.stops={{id="a",x=0,r=0,g=0,b=0},{id="b",x=1000000,r=1,g=1,b=1}}
 local payload=stack.encode({custom})
 assert(stack.decode(payload,{[ramp.plugin]=ramp})[1].stops[2].id=="b")
 assert(not pcall(stack.decode,payload.." K c 1000000 1 0 0",{[ramp.plugin]=ramp}))
+local serial=0
+local points=editor.makeStops("Curves",function(n)return ({.1,.5,.75})[n+1] end,
+  function() serial=serial+1 return tostring(serial) end)
+assert(#points==5 and points[5].x==1000000)
+assert(editor.sampleStops(points,125000)==.05)
+assert(editor.sampleStops(points,1000000)==1)

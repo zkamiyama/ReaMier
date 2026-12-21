@@ -123,6 +123,96 @@ local function graph(name,x,y,width,get,set,click)
     end
   end
 end
+local function makeStops(name,get,id)
+  local a={}
+  local function add(x,r,g,b)
+    a[#a+1]={id=id(""),x=math.floor(x*1000000+.5),r=r,g=g,b=b}
+  end
+  if name=="Curves" then
+    for j,v in ipairs(curvePoints(get(0),get(1),get(2))) do add((j-1)/4,v,v,v) end
+  elseif name=="Gradient Map" then
+    add(0,get(0),get(1),get(2))
+    add(get(9),get(3),get(4),get(5))
+    add(1,get(6),get(7),get(8))
+  else
+    add(0,get(4),get(5),get(6))
+    add(1,get(7),get(8),get(9))
+  end
+  return a
+end
+local function sampleStops(a,x)
+  local lo,hi=1,#a
+  while hi-lo>1 do
+    local mid=(lo+hi)//2
+    if a[mid].x<=x then lo=mid else hi=mid end
+  end
+  local p,q=a[lo],a[hi]
+  local t=(x-p.x)/(q.x-p.x)
+  return p.r+(q.r-p.r)*t,p.g+(q.g-p.g)*t,p.b+(q.b-p.b)*t,hi
+end
+local function customGraph(a,curve,x,y,width,height,click,edit)
+  gfx.set(.09,.1,.13,1)
+  gfx.rect(x,y,width,height)
+  if curve then
+    for j,key in ipairs({"r","g","b"}) do
+      gfx.set(j==1 and 1 or .3,j==2 and 1 or .3,j==3 and 1 or .3,1)
+      for n=2,#a do
+        local p,q=a[n-1],a[n]
+        gfx.line(x+p.x*width/1e6,y+(1-p[key])*height,x+q.x*width/1e6,y+(1-q[key])*height)
+      end
+    end
+  else
+    for k=0,width-1 do
+      local red,green,blue=sampleStops(a,k*1e6/(width-1))
+      gfx.set(red,green,blue,1)
+      gfx.rect(x+k,y,1,height)
+    end
+  end
+  local at=math.floor((gfx.mouse_x-x)*1e6/width+.5)
+  local near,dist=nil,7
+  for j,k in ipairs(a) do
+    local xx=x+k.x*width/1e6
+    gfx.set(0,0,0,1)
+    gfx.circle(xx,y+height-5,5,true)
+    gfx.set(1,1,1,1)
+    gfx.circle(xx,y+height-5,3,true)
+    local d=math.abs(gfx.mouse_x-xx)
+    if d<dist then near,dist=j,d end
+  end
+  if not click or at<0 or at>1e6 or gfx.mouse_y<y or gfx.mouse_y>=y+height then return end
+  local red,green,blue,index=sampleStops(a,at)
+  if near then
+    gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+    local pick=gfx.showmenu("Edit stop"..(near>1 and near<#a and "|Remove stop" or ""))
+    if pick==2 then edit("Remove stop",function() table.remove(a,near) end) return end
+    if pick~=1 then return end
+    local k=a[near]
+    at,red,green,blue,index=k.x,k.r,k.g,k.b,near
+  elseif curve then
+    red=1-(gfx.mouse_y-y)/height
+    green,blue=red,red
+  end
+  local ok,s=r.GetUserInputs("Stop (0 to 1)",4,"Position,Red,Green,Blue",table.concat({at/1e6,red,green,blue},","))
+  if not ok then return end
+  local pos,cr,cg,cb=s:match("^([^,]+),([^,]+),([^,]+),([^,]+)$")
+  pos,cr,cg,cb=tonumber(pos),tonumber(cr),tonumber(cg),tonumber(cb)
+  for j=1,4 do
+    local v=({pos,cr,cg,cb})[j]
+    if not v or not (v>=0 and v<=1) then
+      r.ShowMessageBox("Enter four numbers from 0 to 1.","Stop",0) return
+    end
+  end
+  local tick=math.floor(pos*1e6+.5)
+  local left,right=a[index-1],a[near and index+1 or index]
+  if (left and tick<=left.x) or (right and tick>=right.x) or
+     (not left and tick~=0) or (not right and tick~=1) then
+    r.ShowMessageBox("Keep endpoints fixed and positions strictly ordered.","Stop",0) return
+  end
+  edit("Edit stop",function()
+    local k={id=near and a[index].id or r.genGuid(""),x=tick,r=cr,g=cg,b=cb}
+    if near then a[index]=k else table.insert(a,index,k) end
+  end)
+end
 local function mapMenu(host,limit)
   local list,ids={"0  Effect input"},{}
   for i=0,host.CountTracks(0)-1 do
@@ -141,7 +231,7 @@ local function rgb(values,index)
   return prefix and values[index+2] and values[index+1].key==prefix.."g"
     and values[index+2].key==prefix.."b"
 end
-if ...=="test" then return {mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+if ...=="test" then return {makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue} end
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
@@ -464,7 +554,7 @@ local function loop()
           local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
             (e.title=="Audio Display" and "|Bake audio" or ""))
           if pick==5 then
-            clipboard={kind=e.title,targets={}}
+            clipboard={kind=e.title,targets={},stops=video.decode(video.encode({i}),definitions)[1].stops}
             for j=1,e.params do
               clipboard[j]=fx("GetParam",i,j-1)
               clipboard.targets[j]=i.params[i.def.values[j].key].target
@@ -484,6 +574,7 @@ local function loop()
               elseif pick==4 and n<#stack then stack[n],stack[n+1]=stack[n+1],i
               elseif pick==6 then
                 assert(clipboard and clipboard.kind==e.title,"Copy from the same effect type")
+                i.stops=clipboard.stops
                 for j,v in ipairs(clipboard) do
                   fx("SetParam",i,j-1,v)
                   local c=i.params[i.def.values[j].key]
@@ -548,8 +639,20 @@ local function loop()
           if i.params[d.key].bridge~="-" then available=false end
         end
       end
-      if available then
-        if y>=76 and y<h then
+      if available or (e.private and i.stops) then
+        if e.private then
+          if y>=76 and row(12,y,w-24,i.stops and "Restore original controls" or "Edit variable stops from current values") then
+            edit("Change curve controls",function()
+              if i.stops then i.stops=nil
+              else i.stops=makeStops(name,function(n) return (fx("GetParam",i,n)) end,r.genGuid) end
+            end)
+            return true
+          end
+          y=y+25
+        end
+        if y>=76 and y<h and e.private and i.stops then
+          customGraph(i.stops,name=="Curves",16,y,w-32,height,click,edit)
+        elseif y>=76 and y<h then
           graph(name,16,y,w-32,function(n) return (fx("GetParam",i,n)) end,
             function(n,v)
               edit("Edit "..name,function()
@@ -563,7 +666,9 @@ local function loop()
     end
     for p=0,math.min(fx("GetNumParams",i),e.params)-1 do
       local _,label=fx("GetParamName",i,p,"")
-      if (e.title.." "..label):lower():find(filter,1,true) then
+      local inactive=e.private and i.stops and ((name=="Curves" and p<3) or
+        (map and p<10) or ((name=="Gradient Ramp" or name=="Radial Ramp") and p>=4 and p<=9))
+      if not inactive and (e.title.." "..label):lower():find(filter,1,true) then
         if y>=76 and y<h then
           local value,lo,hi=fx("GetParam",i,p)
           local d=e.point and e.point.values[p+1]

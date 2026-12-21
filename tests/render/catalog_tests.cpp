@@ -68,6 +68,27 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
 }
 
 static void variable_payload(Renderer& renderer,bool gpu) {
+    for(auto name:{"reamier.curves","reamier.gradient_map","reamier.gradient_ramp","reamier.radial_ramp"}) {
+        auto scene=point_fixture::source();
+        auto transfer=point_fixture::effect(name);
+        for(int i=0;i<=256;++i) {
+            const auto prefix="stop_"+std::to_string(i)+"_";
+            transfer.parameters[prefix+"x"]=i/256.;
+            transfer.parameters[prefix+"r"]=1;
+            transfer.parameters[prefix+"g"]=0;
+            transfer.parameters[prefix+"b"]=.5;
+        }
+        scene.tracks.front().effects={transfer};
+        const auto count=renderer.diagnostics().gpu_frames;
+        const auto result=point_fixture::capture(renderer,scene);
+        if(std::abs(result[0]-.5f)>.0001f || std::abs(result[1])>.0001f ||
+           std::abs(result[2]-.25f)>.0001f || (gpu && renderer.diagnostics().gpu_frames!=count+1))
+            throw std::runtime_error(std::string(name)+" wide stop payload mismatch");
+        transfer.parameters["stop_1_x"]=0;
+        try { standalone_point(transfer,*point_effect(name)); }
+        catch(const RenderError&) { continue; }
+        throw std::runtime_error("Duplicate positions accepted");
+    }
     auto s=point_fixture::source();
     s.width=129; s.height=17;
     auto fx=point_fixture::effect("reamier.audio_display",{{"mode",1},{"amount",1}});
