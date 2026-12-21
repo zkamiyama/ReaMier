@@ -91,10 +91,10 @@ def outputs(records):
         for idx, (pkey, label, initial, low, high, step, *choices) in enumerate(params, 1):
             discrete = str(step == 1).lower()
             cpp += [f"        {{\"{pkey}\", {initial}, {low}, {high}, {discrete}}},"]
+            lua += ["    { key=" + quote(pkey) + ", label=" + quote(label) + ", low=" + str(low) + ", high=" + str(high) + ", initial=" + str(initial) + ", discrete=" + discrete + ", choices={" +
+                    ",".join(quote(c) for c in (choices[0] if choices else [])) + "} },"]
             if idx > exposed:
                 continue
-            lua += ["    { key=" + quote(pkey) + ", initial=" + str(initial) + ", discrete=" + discrete + ", choices={" +
-                    ",".join(quote(c) for c in (choices[0] if choices else [])) + "} },"]
             enum = "{" + ",".join(choices[0]) + "}" if choices else ""
             marker += [f"slider{idx}:{initial}<{low},{high},{step}{enum}>{label}"]
         lua += ["  } },"]

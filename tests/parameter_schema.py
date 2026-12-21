@@ -13,4 +13,4 @@ files = {path.name: content for path, content in outputs(validate(records))}
 header = files["point_registry.hpp"]
 assert "257, 64, point_fields+0" in header and '"value_256"' in header
 assert "slider64:" in files["wide_v1.jsfx"] and "slider65:" not in files["wide_v1.jsfx"]
-assert '"value_63"' in files["point_effects.lua"] and '"value_64"' not in files["point_effects.lua"]
+assert '"value_63"' in files["point_effects.lua"] and '"value_256"' in files["point_effects.lua"]

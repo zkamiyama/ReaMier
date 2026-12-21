@@ -159,9 +159,9 @@ the fence path retires the previous submission.
 Catalog values follow manifest order. Gaussian taps follow the three blur
 controls. Affine passes start with eight transform coefficients followed by
 any fused scalar gains. Audio Display accepts additional contiguous
-`band_8`, `band_9`, ... values through the renderer API. The JSFX and Lua
-adapters expose only the slider prefix (up to 64); the renderer reads the
-entire schema and uses defaults for omitted fields.
+`band_8`, `band_9`, ... values through the renderer API. Effect Controls reads the full
+schema. The legacy JSFX adapter exposes its original prefix (up to 64).
+Each explicitly published parameter gets a separate normalized envelope.
 
 For a spatial effect set spatial=true, implement its original kernel in
 spatial_effects.slang, and add its maximum vertical support to
