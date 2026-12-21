@@ -78,3 +78,17 @@ float control(int i) {
 float4 control4(int i) {
     return float4(control(i),control(i+1),control(i+2),control(i+3));
 }
+
+// Ordered position + RGB records. The host validates both endpoints.
+float3 stopRGB(int baseIndex,float inputValue) {
+    int lo=0,hi=(p.parameter_span.y-baseIndex)/4-1;
+    float t=saturate(inputValue);
+    while(hi-lo>1) {
+        int mid=lo+(hi-lo)/2;
+        if(control(baseIndex+mid*4)<=t) lo=mid;
+        else hi=mid;
+    }
+    float4 a=control4(baseIndex+lo*4);
+    float4 b=control4(baseIndex+hi*4);
+    return lerp(a.yzw,b.yzw,(t-a.x)/(b.x-a.x));
+}

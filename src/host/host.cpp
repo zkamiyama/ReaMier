@@ -504,6 +504,14 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         const auto defs=schema(entry.plugin,fx.service,true);
         if(defs.empty() || entry.plugin==REAMIER_PLUGIN_TIME_REMAP)
             throw std::runtime_error("Unknown ReaMier video schema: "+entry.plugin);
+        for(std::size_t n=0;n<entry.stops.size();++n) {
+            const auto& k=entry.stops[n];
+            const auto prefix="stop_"+std::to_string(n)+"_";
+            fx.parameters[prefix+"x"]=k.x/1000000.;
+            fx.parameters[prefix+"r"]=k.r;
+            fx.parameters[prefix+"g"]=k.g;
+            fx.parameters[prefix+"b"]=k.b;
+        }
         for(const auto& pair:entry.params) {
             const auto& name=pair.first;
             const auto& c=pair.second;

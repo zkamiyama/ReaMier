@@ -40,7 +40,10 @@ struct Curve {
         return left->second+(right->second-left->second)*((t-left->first)/(right->first-left->first));
     }
 };
+inline bool valid_stop(int previous,int x) { return previous<x && x<=1000000; }
+struct Stop { std::string id; int x; double r,g,b; };
 struct Entry {
+    std::vector<Stop> stops;
     std::string id,plugin;
     bool enabled{};
     std::map<std::string,Curve> params;
@@ -53,13 +56,22 @@ inline std::vector<Entry> parse(const std::string& data) {
     in.imbue(std::locale::classic());
     auto require=[](bool ok){if(!ok) throw std::runtime_error("Invalid ReaMier video effect stack");};
     std::string token;
-    std::set<std::string> ids,bridges;
+    std::set<std::string> ids,bridges,points;
     require(bool(in>>token) && token=="RM1");
     while(in>>token) {
         if(token=="E") {
+            points.clear();
             Entry e;
             require(bool(in>>e.id>>e.plugin>>e.enabled) && ids.insert(e.id).second);
             entries.push_back(std::move(e));
+        } else if(token=="K") {
+            require(!entries.empty());
+            auto& stops=entries.back().stops;
+            Stop k{};
+            require(bool(in>>k.id>>k.x>>k.r>>k.g>>k.b) && points.insert(k.id).second);
+            require(stops.empty() ? k.x==0 : valid_stop(stops.back().x,k.x));
+            for(auto v:{k.r,k.g,k.b}) require(v>=0 && v<=1);
+            stops.push_back(k);
         } else if(token=="R") {
             require(!entries.empty() && entries.back().params.count("map_track"));
             auto& c=entries.back().params.at("map_track");
@@ -79,6 +91,7 @@ inline std::vector<Entry> parse(const std::string& data) {
             require(entries.back().params.emplace(name,std::move(c)).second);
         }
     }
+    for(const auto& e:entries) require(e.stops.empty() || e.stops.back().x==1000000);
     return entries;
 }
 inline std::string shifted(const std::vector<Entry>& entries,double delta) {
@@ -87,6 +100,8 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     out<<std::setprecision(17)<<"RM1";
     for(const auto& e:entries) {
         out<<" E "<<e.id<<" "<<e.plugin<<" "<<e.enabled;
+        for(const auto& k:e.stops)
+            out<<" K "<<k.id<<" "<<k.x<<" "<<k.r<<" "<<k.g<<" "<<k.b;
         for(const auto& pair:e.params) {
             const auto& c=pair.second;
             out<<" P "<<pair.first<<" "<<c.base<<" "<<c.bridge<<" "<<c.keys.size();

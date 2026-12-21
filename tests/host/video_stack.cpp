@@ -10,6 +10,8 @@ int main() {
     assert(video::slot({"new","chosen"},"chosen")==2);
     assert(!video::slot({"new"},"chosen"));
     assert(!video::slot({"chosen","chosen"},"chosen"));
+    auto ramp=video::parse("RM1 E a b 1 K u 0 0 0 0 K v 1000000 1 1 1");
+    assert(video::parse(video::shifted(ramp,2))[0].stops[1].id=="v");
     auto right=video::parse(video::shifted(s,1));
     assert(right.at(0).params.at("gain").eval(0)==2);
     for(auto bad:{"RM2","RM1 E a b 1 E a c 0","RM1 E a b 1 P v 1 - 2 1 0 1 1",

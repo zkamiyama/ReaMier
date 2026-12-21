@@ -14,6 +14,9 @@ function M.encode(stack)
   local a={"RM1"}
   for _,e in ipairs(stack) do
     a[#a+1]=table.concat({"E",e.id,e.def.plugin,e.enabled and 1 or 0}," ")
+    for _,k in ipairs(e.stops or {}) do
+      a[#a+1]=table.concat({"K",k.id,k.x,num(k.r),num(k.g),num(k.b)}," ")
+    end
     for _,p in ipairs(e.def.values) do
       local c=e.params[p.key]
       a[#a+1]=table.concat({"P",p.key,num(c.base),c.bridge,#c.keys}," ")
@@ -36,7 +39,7 @@ function M.decode(text,defs)
   end
   assert(nextWord()=="RM1","Unsupported video stack version")
   local stack,ids,links={},{},{}
-  local e,seen
+  local e,seen,points
   for token in nextWord do
     if token=="E" then
       local id,plugin,on=nextWord(),nextWord(),nextWord()
@@ -44,8 +47,18 @@ function M.decode(text,defs)
       ids[id]=true
       e=M.new(assert(defs[plugin],"Unknown video effect"),id)
       e.enabled=on=="1"
-      seen={}
+      seen,points={},{}
       stack[#stack+1]=e
+    elseif token=="K" then
+      assert(e and (e.def.name=="Curves" or e.def.name=="Gradient Map" or
+             e.def.name=="Gradient Ramp" or e.def.name=="Radial Ramp"))
+      e.stops=e.stops or {}
+      local a=e.stops
+      local k={id=nextWord(),x=assert(math.tointeger(number())),r=number(),g=number(),b=number()}
+      assert(not points[k.id] and k.x<=1000000 and (#a==0 and k.x==0 or #a>0 and k.x>a[#a].x))
+      for _,v in ipairs({k.r,k.g,k.b}) do assert(v>=0 and v<=1) end
+      points[k.id]=true
+      a[#a+1]=k
     elseif token=="R" then
       assert(e and seen.map_track)
       local c=e.params.map_track
@@ -67,6 +80,9 @@ function M.decode(text,defs)
         c.keys[i]={t,v}
       end
     end
+  end
+  for _,entry in ipairs(stack) do
+    assert(not entry.stops or entry.stops[#entry.stops].x==1000000)
   end
   return stack
 end

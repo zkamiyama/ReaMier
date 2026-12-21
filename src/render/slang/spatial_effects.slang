@@ -156,11 +156,15 @@ float4 stylize(int2 xy,float4 center,int id,float4 a) {
         float2 axis = float2(cos(angle),sin(angle));
         float t = dot(pos-.5f*size,axis)/dot(size,abs(axis));
         if(c.z>0.f) center.a=1.f;
-        center.rgb=lerp(center.rgb,center.a*lerp(b.xyz,float3(b.w,c.xy),saturate(.5f+(t-a.y)/a.z)),a.w);
+        float u=saturate(.5f+(t-a.y)/a.z);
+        float3 ramp=p.parameter_span.y>11 ? stopRGB(11,u) : lerp(b.xyz,float3(b.w,c.xy),u);
+        center.rgb=lerp(center.rgb,center.a*ramp,a.w);
     } else if (id == RM_POINT_RADIAL_RAMP) {
         float t = length((uv-a.xy)*size)/min(size.x,size.y);
         if(c.z>0.f) center.a=1.f;
-        center.rgb=lerp(center.rgb,center.a*lerp(b.xyz,float3(b.w,c.xy),saturate(t/a.z)),a.w);
+        float u=saturate(t/a.z);
+        float3 ramp=p.parameter_span.y>11 ? stopRGB(11,u) : lerp(b.xyz,float3(b.w,c.xy),u);
+        center.rgb=lerp(center.rgb,center.a*ramp,a.w);
     } else if (id == RM_POINT_VENETIAN_BLINDS) {
         float angle = tau*a.z/360.f;
         float t = dot(pos,float2(cos(angle),sin(angle)))/a.x+a.w/360.f;

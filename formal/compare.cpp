@@ -301,6 +301,9 @@ int main() {
         } else if (op=="retire") {
             std::cin>>a>>b>>v;
             ok=detail::stream_start(a,b,27)==unsigned(v);
+        } else if (op=="validStop") {
+            std::cin>>a>>b>>v;
+            ok=video::valid_stop(a,b)==bool(v);
         } else if (op=="videoSlot") {
             std::cin>>a>>b>>v;
             std::vector<std::string> ids(a-1,"other");
@@ -405,5 +408,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=20963;
+    return errors || cases!=20983;
 }

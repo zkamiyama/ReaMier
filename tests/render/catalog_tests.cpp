@@ -169,6 +169,12 @@ int main(int argc,char** argv) {
         return draw(k,Pixels(width*height,rgba),height)[0];
     };
     const Pixel quarter{.125f,.125f,.125f,.5f};
+    const std::map<std::string,double> stops={{"stop_0_x",0},{"stop_0_r",0},{"stop_0_g",0},{"stop_0_b",0},
+        {"stop_1_x",.25},{"stop_1_r",1},{"stop_1_g",0},{"stop_1_b",.5},
+        {"stop_2_x",1},{"stop_2_r",1},{"stop_2_g",1},{"stop_2_b",1}};
+    for(auto effect:{"reamier.curves","reamier.gradient_map"})
+        if(!same(sample(effect,quarter,stops),Pixel{.5f,0,.25f,.5f}))
+            throw std::runtime_error("Variable RGB stops");
     if(!same(sample("reamier.curves",quarter),Pixel{.075f,.075f,.075f,.5f}) ||
        !same(sample("reamier.chroma_key",{0,.5f,0,.5f}),Pixel{0,0,0,0}) ||
        !same(sample("reamier.luma_to_alpha",quarter),Pixel{.03125f,.03125f,.03125f,.125f}) ||

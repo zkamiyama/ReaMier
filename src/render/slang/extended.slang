@@ -17,10 +17,13 @@ float4 gradeFX(float4 src,int id,float4 a,float4 b,float4 c) {
         float m=min(a.y,a.z), l=min(a.x,m);
         float3 t=4.f*saturate(x);
         float3 q=l*saturate(t)+(m-l)*saturate(t-1.f)+(a.z-m)*saturate(t-2.f)+(1.f-a.z)*saturate(t-3.f);
+        if(p.parameter_span.y>4)
+            q=float3(stopRGB(4,x.r).r,stopRGB(4,x.g).g,stopRGB(4,x.b).b);
         x=lerp(x,q+x-saturate(x),a.w);
     } else if(id==RM_POINT_GRADIENT_MAP) {
         float3 mid=gridColor(1);
         float3 q=y<c.y ? lerp(a.xyz,mid,saturate(y/c.y)) : lerp(mid,gridColor(2),saturate((y-c.y)/(1.f-c.y)));
+        if(p.parameter_span.y>11) q=stopRGB(11,y);
         x=lerp(x,q,c.z);
     } else if(id==RM_POINT_LIFT_GAMMA_GAIN || id==RM_POINT_CDL) {
         bool cdl=id==RM_POINT_CDL;

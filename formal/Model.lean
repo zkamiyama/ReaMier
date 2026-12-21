@@ -1272,8 +1272,8 @@ theorem held_at_or_after (l r b t : Nat) (h : b ≤ t) :
 end ReaMier
 
 namespace ReaMier
-def videoSlot (matches : List Nat) : Nat :=
-  match matches with
+def videoSlot (indices : List Nat) : Nat :=
+  match indices with
   | [n] => if n ≤ 512 then n else 0
   | _ => 0
 theorem slot_unique (n : Nat) (h : n ≤ 512) : videoSlot [n] = n := by
@@ -1281,4 +1281,12 @@ theorem slot_unique (n : Nat) (h : n ≤ 512) : videoSlot [n] = n := by
 theorem slot_missing : videoSlot [] = 0 := rfl
 theorem slot_ambiguous (a b : Nat) (rest : List Nat) :
     videoSlot (a::b::rest) = 0 := rfl
+end ReaMier
+
+namespace ReaMier
+def validStop (prev x : Nat) : Bool := decide (prev < x ∧ x ≤ 1000000)
+theorem stop_ordered (p x : Nat) (h : validStop p x = true) : p < x := by
+  simp [validStop] at h
+  exact h.1
+theorem stop_duplicate (x : Nat) : validStop x x = false := by simp [validStop]
 end ReaMier

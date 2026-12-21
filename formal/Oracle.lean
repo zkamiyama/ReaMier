@@ -290,3 +290,6 @@ def main : IO Unit := do
   for n in [1,2,512,513] do
     for k in [:3] do
       IO.println s!"videoSlot {n} {k} {videoSlot (List.replicate k n)}"
+  for a in [0,1,500000,1000000] do
+    for b in [0,1,500000,1000000,1000001] do
+      IO.println s!"validStop {a} {b} {bit (validStop a b)}"

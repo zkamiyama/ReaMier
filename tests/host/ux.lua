@@ -206,3 +206,9 @@ local ms=stack.decode("RM1 E a test 1 P map_track 1 - 0 R chosen",{test=md})
 assert(ms[1].params.map_track.target=="chosen")
 assert(stack.encode(ms)=="RM1 E a test 1 P map_track 1 - 0 R chosen")
 assert(not pcall(stack.decode,"RM1 E a test 1 P map_track 1 - 0 R chosen R b",{test=md}))
+local ramp=editor.pointByPlugin["ReaMier/gradient_map_v1.jsfx"]
+local custom=stack.new(ramp,"m")
+custom.stops={{id="a",x=0,r=0,g=0,b=0},{id="b",x=1000000,r=1,g=1,b=1}}
+local payload=stack.encode({custom})
+assert(stack.decode(payload,{[ramp.plugin]=ramp})[1].stops[2].id=="b")
+assert(not pcall(stack.decode,payload.." K c 1000000 1 0 0",{[ramp.plugin]=ramp}))
