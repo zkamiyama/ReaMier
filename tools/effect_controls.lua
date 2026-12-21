@@ -36,6 +36,9 @@ local function enumValue(param,v)
   return v
 end
 local function clamp(v,a,b) return math.max(a,math.min(v,b)) end
+local function numericCommit(current,finished,valid,changed)
+  return current and finished and valid and changed
+end
 local function localTime(cursor,start,rate) return (cursor-start)*rate end
 local function projectTime(t,start,rate) return start+t/rate end
 local function defaults(kind,p)
@@ -429,8 +432,8 @@ local function rgb(values,index)
     and values[index+2].key==prefix.."b"
 end
 if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
-  pointByPlugin=pointByPlugin,enumValue=enumValue} end
-local clipboard,drag
+  pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit} end
+local clipboard,drag,numeric
 local folded,scroll,filter,wasDown,last={},0,"",false
 local section="ReaMier.Controls"
 local guide,overlay
@@ -482,11 +485,15 @@ local function edit(name,f)
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
 end
 local function loop()
-  if not panelVisible() or gfx.getchar()<0 then return end
+  if not panelVisible() then return end
+  local key=gfx.getchar()
+  if key<0 then return end
   local down=gfx.mouse_cap&1==1
   local click=down and not wasDown
   wasDown=down
   local w,h=gfx.w,gfx.h
+  if numeric and (key==27 or (click and (gfx.mouse_x<numeric.left or gfx.mouse_x>=numeric.right
+      or gfx.mouse_y<numeric.y or gfx.mouse_y>=numeric.y+24))) then numeric=nil end
   local function row(x,y,width,title,highlight)
     if width<1 or y<0 or y>=h then return false end
     local hover=gfx.mouse_x>=x and gfx.mouse_x<x+width and gfx.mouse_y>=y and gfx.mouse_y<y+24
@@ -518,6 +525,7 @@ local function loop()
   if not track or (item and not take) or select(2,r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.kind","",false))~="video" then
     clearOverlay()
     clearGuide()
+    numeric=nil
     row(0,28,w,"Select a Video item or track")
     gfx.update() r.defer(loop) return
   end
@@ -534,6 +542,74 @@ local function loop()
   local field="P_EXT:ReaMier.videoStack"
   local function read() return select(2,ext(target,field,"",false)) or "" end
   local original=read()
+  local numericSeen=false
+  local function editScope()
+    local project=r.EnumProjects(-1,"")
+    local revision=r.GetProjectStateChangeCount and r.GetProjectStateChangeCount(project)
+    return project,revision
+  end
+  local function currentNumeric(n)
+    local project,revision=editScope()
+    return n.target==target and n.project==project and n.revision==revision
+      and n.original==original and n.pos==pos
+  end
+  if numeric and not currentNumeric(numeric) then numeric=nil end
+  local function numericField(left,y,width,id,value,lo,hi,param,commit)
+    local active=numeric and numeric.id==id and numeric
+    local title=("%.5g"):format(value)
+    if active then
+      numericSeen=true
+      active.left,active.right,active.y=left,left+width,y
+      if active.phase=="press" or active.phase=="drag" then
+        if down then
+          local dx=gfx.mouse_x-active.last
+          if active.phase=="drag" or math.abs(gfx.mouse_x-active.press)>=3 then
+            active.phase="drag"
+            active.last=gfx.mouse_x
+            local cap=gfx.mouse_cap
+            local step=param and param.discrete and .1 or math.min(1,(hi-lo)/250)
+            if cap&4~=0 then step=step*.1
+            elseif cap&8~=0 then step=step*10 end
+            active.value=clamp(active.value+dx*step,lo,hi)
+          end
+        elseif active.phase=="drag" then
+          local v=clamp(enumValue(param,active.value),lo,hi)
+          numeric=nil
+          if numericCommit(currentNumeric(active),true,true,v~=value) then commit(v) end
+          return
+        else
+          active.phase="text"
+        end
+      end
+      if active.phase=="text" then
+        if key==13 then
+          local v=tonumber(active.text)
+          if v and math.abs(v)<math.huge then
+            v=clamp(enumValue(param,v),lo,hi)
+            numeric=nil
+            if numericCommit(currentNumeric(active),true,true,v~=value) then commit(v) end
+            return
+          end
+          active.invalid=true
+        elseif key==8 or (key>=32 and key<=126 and string.char(key):match("^[%d%.%+%-eE]$")) then
+          if active.replace then active.text="" active.replace=false end
+          if key==8 then active.text=active.text:sub(1,-2)
+          elseif #active.text<40 then active.text=active.text..string.char(key) end
+          active.invalid=false
+        end
+        title=(active.invalid and "! " or "")..active.text.."|"
+      elseif active.phase=="drag" then
+        title=("%.5g"):format(clamp(enumValue(param,active.value),lo,hi))
+      end
+    end
+    if row(left,y,width,title,true) and not active then
+      local project,revision=editScope()
+      numeric={id=id,target=target,project=project,revision=revision,original=original,pos=pos,
+        left=left,right=left+width,y=y,press=gfx.mouse_x,last=gfx.mouse_x,phase="press",
+        value=value,text=tostring(value),replace=true}
+      numericSeen=true
+    end
+  end
   local stack=video.decode(original,definitions,pos)
   if overlay then
     local exists=false
@@ -811,17 +887,15 @@ local function loop()
           if y>=76 and y<h then
             row(12,y,w-120,label)
             local initial=defaults(kind,n-1)
-            if row(w-108,y,108,tostring(initial),true) then
-              local ok,value=r.GetUserInputs(label,1,"Value",tostring(initial))
-              if ok and tonumber(value) and tonumber(value)~=initial then
-                change("Set "..label,function()
-                  local i=addEffect(definitions["ReaMier/"..kind:lower().."_v1.jsfx"])
-                  local _,lo,hi=fx("GetParam",i,n-1)
-                  fx("SetParam",i,n-1,clamp(tonumber(value),lo,hi))
-                  fx("EndParamEdit",i,n-1)
-                end)
-              end
-            end
+            local definition=definitions["ReaMier/"..kind:lower().."_v1.jsfx"]
+            local param=definition.values[n]
+            numericField(w-108,y,108,"default:"..kind..":"..n,initial,param.low,param.high,param,function(value)
+              change("Set "..label,function()
+                local i=addEffect(definition)
+                fx("SetParam",i,n-1,value)
+                fx("EndParamEdit",i,n-1)
+              end)
+            end)
           end
           y=y+25
         end
@@ -1471,7 +1545,12 @@ local function loop()
           if param and param.kind=="toggle" then choice=enumValue(param,value)==1 and "[x] On" or "[ ] Off" end
           if curve and curve.target then choice=resolve(curve) and ("ID "..value) or "Missing" end
           local reset=row(w-242,y,44,"Reset")
-          if reset or row(w-198,y,86,choice,true) then
+          local scalar=#choices==0 and (not param or (param.kind~="toggle" and param.kind~="track"))
+          if scalar and not reset then
+            numericField(w-198,y,86,e.key..":"..(param and param.key or p),value,lo,hi,param,function(v)
+              edit("Set "..label,function() fx("SetParam",i,p,v) fx("EndParamEdit",i,p) end)
+            end)
+          elseif reset or row(w-198,y,86,choice,true) then
             local selectedId
             local ok,v=true,param and param.initial or defaults(e.title,p)
             if not reset then
@@ -1492,7 +1571,7 @@ local function loop()
                 gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
                 local pick=gfx.showmenu(table.concat(choices,"|"))
                 ok,v=pick>0,pick-1
-              else ok,v=r.GetUserInputs(label,1,"Value",tostring(value)) end
+              end
             end
             if ok and tonumber(v) then edit("Set "..label,function()
               fx("SetParam",i,p,clamp(enumValue(param,tonumber(v)),lo,hi)) fx("EndParamEdit",i,p)
@@ -1536,6 +1615,7 @@ local function loop()
     end
   end
   for _,e in ipairs(entries) do if draw(e) then break end end
+  if not numericSeen then numeric=nil end
   if not down then drag=nil end
   scroll=math.min(scroll,math.max(0,y+scroll-h+24))
   gfx.update() r.defer(loop)

@@ -1,5 +1,9 @@
 #pragma once
+#include <string_view>
 namespace rm_workspace {
+constexpr int menu_workspace(std::string_view mode){
+    return mode=="Audio" ? 1 : mode=="Video" ? 2 : mode=="Compositing" ? 3 : 0;
+}
 constexpr bool pinned(bool offline,bool audio,bool live,bool same_root) {
     return !offline && !audio && live && same_root;
 }

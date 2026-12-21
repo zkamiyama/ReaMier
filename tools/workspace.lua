@@ -109,6 +109,7 @@ local function loop()
     elseif n>0 then put(mode..".slot",tostring(n-1),true) change(mode) end
   end
   if mode~="Audio" then
+    if button("+ Video Track",false) and click then action("CREATE_VIDEO_TRACK") end
     if button("Viewer",false) and click then action("VIEWER") end
     if button("Dock/Float",false) and click then action("DOCK_VIEWER") end
     if button(pinned and "Unlock: "..pinned or "Lock viewer",pinned~=nil) and click then action("LOCK_VIEWER") end

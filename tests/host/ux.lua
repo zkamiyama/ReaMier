@@ -166,16 +166,24 @@ assert(not tabs[2].pin and tabs[2].name=="煙" and tabs[2].project==102)
 local vars,fx,draw,exit={}, {},nil,nil
 local function nop() end
 reaper={GetExtState=function(s,k)return vars[k] or "" end,SetExtState=function(s,k,v) vars[k]=v end,
-NamedCommandLookup=function(n)return ({_REAMIER_SHOW_EFFECTS=1,_REAMIER_PROJECT_PANEL=2,_REAMIER_AUDIO=3,_REAMIER_VIDEO=4,_REAMIER_COMPOSITING=5,_REAMIER_LOCK_VIEWER=6,_REAMIER_SHOW_VIEWER=7})[n] or 0 end,
+NamedCommandLookup=function(n)return ({_REAMIER_SHOW_EFFECTS=1,_REAMIER_PROJECT_PANEL=2,_REAMIER_AUDIO=3,_REAMIER_VIDEO=4,_REAMIER_COMPOSITING=5,_REAMIER_LOCK_VIEWER=6,_REAMIER_SHOW_VIEWER=7,_REAMIER_CREATE_VIDEO_TRACK=8})[n] or 0 end,
 GetToggleCommandState=function()return vars.mode=="Audio" and 0 or 1 end,
 Main_OnCommand=function(id)fx[id]=(fx[id] or 0)+1 if id==3 then vars.mode="Audio" end end,
 DockGetPosition=function(i)return i end,ReaMier_ProjectRoot=function()return 1 end,
 EnumProjects=function(i)return i==-1 and 1 or i+1 end,time_precise=function()return 1 end,
 ReaMier_ProjectCommand=function(op)return ({tabs="0\t0\t@root\n1\t1\tk\n",list="k\t10\t1\tTest\n",sync=""})[op] end,
 atexit=function(f) exit=f end,defer=function(f)draw=f end}
-gfx={mouse_x=10,mouse_y=5,mouse_cap=0,mouse_wheel=0,w=1400,init=nop,setfont=nop,set=nop,rect=nop,drawstr=nop,getchar=function()return 0 end,measurestr=function(s)return #s*8 end,dock=function()return 513 end,quit=nop,update=nop}
+local videoButton
+gfx={mouse_x=10,mouse_y=5,mouse_cap=0,mouse_wheel=0,w=1400,init=nop,setfont=nop,set=nop,rect=nop,
+drawstr=function(label) if label=="+ Video Track" then videoButton={gfx.x+2,gfx.y+2} end end,getchar=function()return 0 end,measurestr=function(s)return #s*8 end,dock=function()return 513 end,quit=nop,update=nop}
 dofile("tools/workspace.lua")
 assert(fx[7]==1 and fx[1]==1 and fx[2]==1 and vars.mode=="Video")
+assert(videoButton and not fx[8],"entering Video workspace must not create a track")
+gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=videoButton[1],videoButton[2],1
+draw() draw()
+gfx.mouse_cap=0 draw()
+assert(fx[8]==1,"Video Track button must dispatch once per press")
+gfx.mouse_x,gfx.mouse_y=10,5
 gfx.mouse_cap=1 draw()
 gfx.mouse_cap=0 draw()
 assert(fx[7]==1 and vars.mode=="Audio" and fx[40078]==2)
@@ -420,3 +428,61 @@ assert(editor.captionMask(temp,"日本語","Yu Gothic").mask==string.rep("ff",30
 assert(temp.dest==-1 and temp.x==3 and temp.y==4)
 temp.getpixel=function()error("mock") end
 assert(not pcall(editor.captionMask,temp,"title","Arial") and temp.dest==-1)
+
+-- Drive the actual deferred Effect Controls panel instead of testing a second UI model.
+local function numericPanel()
+  local nop=function() end
+  local take,item,track,project={},{},{},{}
+  local revision,writeCount,undoCount,cursor=0,0,0,0
+  local data=""
+  local draw,key
+  gfx={init=nop,setfont=nop,set=nop,rect=nop,circle=nop,line=nop,drawstr=nop,update=nop,getchar=function() local k=key or 0 key=nil return k end,
+    w=500,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0}
+  reaper={GetExtState=function() return "" end,SetExtState=nop,atexit=nop,
+    defer=function(f) draw=f end,GetSelectedMediaItem=function() return item end,
+    GetMediaItemTrack=function() return track end,GetActiveTake=function() return take end,
+    GetSetMediaTrackInfo_String=function(_,k) return true,k:find("kind") and "video" or "" end,
+    GetSetMediaItemTakeInfo_String=function(_,k,s,write)
+      assert(k=="P_EXT:ReaMier.videoStack")
+      if write then data=s writeCount=writeCount+1 revision=revision+1 end
+      return true,data
+    end,
+    GetTakeName=function() return "Clip" end,GetMediaItemInfo_Value=function(_,k) return k=="D_LENGTH" and 10 or 0 end,
+    GetMediaItemTakeInfo_Value=function() return 1 end,GetCursorPosition=function() return cursor end,
+    TakeFX_GetCount=function() return 0 end,
+    EnumProjects=function() return project end,GetProjectStateChangeCount=function() return revision end,
+    UpdateItemInProject=nop,UpdateArrange=nop,MarkProjectDirty=nop,genGuid=function() return "fx1" end,
+    Undo_BeginBlock2=function() undoCount=undoCount+1 end,Undo_EndBlock2=nop,
+    GetUserInputs=function() error("numeric editing opened a modal dialog") end,
+    ShowMessageBox=function(text) error(text) end}
+  local function input(x,y,cap,k)
+    gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap,key=x,y,cap,k
+    draw()
+  end
+  dofile("tools/effect_controls.lua")
+  assert(data=="" and undoCount==0)
+  -- Default Position X row; click starts an inline edit, not a real effect or Undo.
+  input(420,110,1) input(420,110,0)
+  input(420,110,0,52) input(420,110,0,50) -- 42
+  assert(data=="" and undoCount==0)
+  input(420,110,0,13)
+  assert(data:find("translate_x 42") and writeCount==1 and undoCount==1)
+  -- Find this now-materialized Position X value row via its rendered text.
+  local numericRow
+  gfx.drawstr=function(s) if s=="42" then numericRow=gfx.y end end
+  input(420,0,0)
+  assert(numericRow)
+  input(320,numericRow,1) input(320,numericRow,0)
+  input(320,numericRow,0,57) input(320,numericRow,0,27)
+  assert(data:find("translate_x 42") and writeCount==1 and undoCount==1)
+  input(320,numericRow,1) input(360,numericRow,1) input(370,numericRow,1)
+  assert(writeCount==1 and undoCount==1)
+  input(370,numericRow,0)
+  assert(writeCount==2 and undoCount==2 and not data:find("translate_x 42"))
+  -- A target/revision change mid-gesture must not edit another saved state.
+  input(320,numericRow,1) input(350,numericRow,1)
+  revision=revision+1
+  input(350,numericRow,0)
+  assert(writeCount==2 and undoCount==2)
+end
+numericPanel()

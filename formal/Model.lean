@@ -1455,3 +1455,25 @@ theorem package_stream_limit (id n : Nat) (h : packagePoint id n = true) : n ≤
   simp [packagePoint] at h
   omega
 end ReaMier
+
+namespace ReaMier
+def menuWorkspace (workspace : String) : Nat :=
+  if workspace == "Audio" then 1 else if workspace == "Video" then 2
+  else if workspace == "Compositing" then 3 else 0
+
+theorem workspace_menu_empty : menuWorkspace "" = 0 := by rfl
+theorem workspace_menu_bounded (workspace : String) : menuWorkspace workspace ≤ 3 := by
+  unfold menuWorkspace
+  split <;> try omega
+  split <;> try omega
+  split <;> omega
+
+def numericCommit (current finished valid changed : Bool) :=
+  current && finished && valid && changed
+
+theorem numeric_stale (f v c : Bool) : numericCommit false f v c = false := by rfl
+theorem numeric_preview (s v c : Bool) : numericCommit s false v c = false := by simp [numericCommit]
+theorem numeric_invalid (s f c : Bool) : numericCommit s f false c = false := by simp [numericCommit]
+theorem numeric_noop (s f v : Bool) : numericCommit s f v false = false := by simp [numericCommit]
+theorem numeric_ready : numericCommit true true true true = true := by rfl
+end ReaMier

@@ -355,3 +355,5 @@ def main : IO Unit := do
   for id in [8,183,1023,1024,65535,65536] do
     for n in [0,1,8,9] do
       IO.println s!"packagePoint {id} {n} {bit (packagePoint id n)}"
+  for name in ["Audio", "Video", "Compositing", "video", "unknown"] do
+    IO.println s!"workspaceMenu {name} {menuWorkspace name}"
