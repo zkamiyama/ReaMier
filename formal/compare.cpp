@@ -316,6 +316,9 @@ int main() {
         } else if (op=="textMask") {
             std::cin>>a>>b>>v;
             ok=video::text_mask_size(a,b)==v;
+        } else if (op=="packageInput") {
+            std::cin>>a>>b>>c>>v;
+            ok=detail::package_input_slot(a,b,c).value_or(999)==v;
         } else if (op=="remapBinding") {
             std::cin>>a>>b>>c>>v;
             ok=video::remap_binding(a,b,c)==bool(v);
@@ -475,5 +478,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21459;
+    return errors || cases!=21483;
 }

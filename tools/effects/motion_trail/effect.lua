@@ -32,6 +32,7 @@ return [=[
       1
     ]
   ],
-  "temporal": "trail"
+  "temporal": "trail",
+  "editor": "weights"
 }
 ]=]

@@ -58,3 +58,9 @@ assert ".jsfx" not in header and ".jsfx" not in files["point_effects.lua"]
 
 # All catalog parameters have one editable descriptor.
 assert {p.parent.name for p in (ROOT/"tools/effects").glob("*/effect.lua")}=={e["key"] for e in catalog}
+for effect in catalog:
+    key=effect["key"]
+    source=ROOT/"tools/effects"/key/"effect.slang"
+    assert source.is_file(),key
+    assert f"effect_{key}(" in source.read_text(encoding="utf8"),key
+    assert "kernel" not in effect

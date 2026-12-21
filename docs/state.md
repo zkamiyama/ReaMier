@@ -6,17 +6,13 @@
 
 REAPER 7.86では、音声デバイスを停止し、音声ソースもないTakeで、パラメータ変更直後の読出しと保存・再読込を試験しています。CLAPは映像フレームを渡す部分と、内部の音声遮断FXに限定しています。
 
-## 旧版の JSFX と Envelope の対応
+## エフェクトと Envelope の対応
 
-効果の識別には`Take GUID + FX GUID`、または`Track GUID + FX GUID`を使います。REAPERのnative SplitやDuplicateではTake FX GUIDが複製されるため、FX GUIDだけでは所有者を区別できません。パラメータは各効果内の固定キーで識別します。
+内部スタックは効果を `reamier.<key>`、値をパラメーターキーで識別します。未公開の値やキーフレームは JSFX を作らずに保存します。
 
-| 効果 | 保存する識別子 | 固定パラメータ |
-| --- | --- | --- |
-| Opacity | `ReaMier/opacity_v1.jsfx` | `value` |
-| Transform | `ReaMier/transform_v1.jsfx` | `translate_x`、`translate_y`、`scale_x`、`scale_y`、`rotation_degrees` |
-| Brightness | `ReaMier/brightness_v1.jsfx` | `gain` |
+公開した値は `video_control_v1.jsfx` の Value（0〜1）に接続します。Time Remap は専用インスタンスの Source Time (s)（0〜86400秒）を参照します。テイクの `P_EXT:ReaMier.timeRemap` に保存した GUID が一致するときだけ、秒数を読み取ります。
 
-並べ替えではFXの配列番号だけが変わり、効果とEnvelopeの所有関係は変わりません。削除したFXをUndoするとnativeのFXとEnvelopeが戻ります。追加した別の効果へ、削除済みのパラメータ枠を割り当てる処理はありません。
+FX の並べ替えや名前変更後も、所有者の GUID と FX の GUID で接続を識別します。別テイクで同じ FX GUID が使われても接続を共有しません。
 
 ## Splitと編集の継承
 

@@ -64,6 +64,6 @@ return [=[
       0.001
     ]
   ],
-  "kernel": "core"
+  "halo": 4096
 }
 ]=]

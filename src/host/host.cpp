@@ -512,9 +512,11 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             fx.properties["upstream"]=(entry.upstream=="@input" || video::external_stage(entry.upstream)) ? entry.upstream :
                 fx.id.substr(0,fx.id.size()-entry.id.size())+entry.upstream;
         auto defs=schema(entry.plugin,fx.service);
+        const auto* descriptor=point_effect(fx.service);
+        const auto format=descriptor ? payload(descriptor->id) : Payload::none;
         std::vector<std::string> extra_bands;
         if(!entry.audio.empty()) {
-            if(fx.service!="reamier.audio_display") throw std::runtime_error("Audio source on non-audio effect");
+            if(format!=Payload::audio) throw std::runtime_error("Audio source on non-audio effect");
             for(int i=8;i<entry.bands;++i) extra_bands.push_back("band_"+std::to_string(i));
             for(const auto& key:extra_bands) {
                 defs.push_back({key.c_str(),-1,1});
@@ -524,7 +526,7 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         if(defs.empty() || entry.plugin==REAMIER_SERVICE_TIME_REMAP)
             throw std::runtime_error("Unknown ReaMier video schema: "+entry.plugin);
         if(!entry.maskHex.empty()) {
-            if(fx.service!="reamier.readout") throw std::runtime_error("Text on non-Readout effect");
+            if(format!=Payload::caption) throw std::runtime_error("Text on non-Readout effect");
             auto mask=std::make_shared<TextMask>();
             mask->width=entry.textWidth;
             mask->height=entry.textHeight;
@@ -556,7 +558,7 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             for(std::size_t n=0;n<data.weights.size();++n)
                 frame.values["weight_"+std::to_string(n)]=data.weights[n];
             if(!data.grid.empty()) {
-                if((fx.service=="reamier.mesh_warp" ? 2 : fx.service=="reamier.gradient_mesh" ? 3 : 0)!=data.channels)
+                if((format==Payload::warp ? 2 : format==Payload::colors ? 3 : 0)!=data.channels)
                     throw std::runtime_error("Invalid effect grid");
                 frame.values["grid_width"]=data.columns;
                 frame.values["grid_height"]=data.rows;

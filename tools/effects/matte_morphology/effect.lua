@@ -40,6 +40,6 @@ return [=[
       ]
     ]
   ],
-  "kernel": "core"
+  "halo": "first"
 }
 ]=]

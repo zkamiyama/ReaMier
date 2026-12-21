@@ -57,7 +57,6 @@ return [=[
         "White"
       ]
     ]
-  ],
-  "kernel": "core"
+  ]
 }
 ]=]

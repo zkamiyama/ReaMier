@@ -209,7 +209,7 @@ return {
     { key="color_b", label="Color B", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
     { key="coverage", label="Coverage", low=0, high=1, initial=0, discrete=true, kind="enum", hold=true, choices={"Input","Canvas"} },
   } },
-  { group="Generate", name="Gradient Ramp", plugin="reamier.gradient_ramp", values={
+  { editor="ramp", group="Generate", name="Gradient Ramp", plugin="reamier.gradient_ramp", values={
     { key="angle_deg", label="Angle Deg", low=-360, high=360, initial=0, discrete=false, kind="angle", hold=false, choices={} },
     { key="offset", label="Offset", low=-2, high=2, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="scale", label="Scale", low=0.01, high=10, initial=1, discrete=false, kind="float", hold=false, choices={} },
@@ -222,7 +222,7 @@ return {
     { key="end_b", label="End B", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
     { key="coverage", label="Coverage", low=0, high=1, initial=0, discrete=true, kind="enum", hold=true, choices={"Input","Canvas"} },
   } },
-  { group="Generate", name="Radial Ramp", plugin="reamier.radial_ramp", values={
+  { editor="ramp", group="Generate", name="Radial Ramp", plugin="reamier.radial_ramp", values={
     { key="center_x", label="Center X", low=-1, high=2, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="center_y", label="Center Y", low=-1, high=2, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="radius", label="Radius", low=0.001, high=3, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
@@ -599,7 +599,7 @@ return {
     { key="color_g", label="Color G", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
     { key="color_b", label="Color B", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Generate", name="Beam", plugin="reamier.beam", values={
+  { editor="profile", group="Generate", name="Beam", plugin="reamier.beam", values={
     { key="start_x", label="Start X", low=-2, high=3, initial=0.15, discrete=false, kind="float", hold=false, choices={} },
     { key="start_y", label="Start Y", low=-2, high=3, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="end_x", label="End X", low=-2, high=3, initial=0.85, discrete=false, kind="float", hold=false, choices={} },
@@ -641,7 +641,7 @@ return {
     { key="phase", label="Phase", low=-100, high=100, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="speed", label="Speed", low=-20, high=20, initial=1, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Generate", name="Lens Flare", plugin="reamier.lens_flare", values={
+  { editor="ghosts", group="Generate", name="Lens Flare", plugin="reamier.lens_flare", values={
     { key="light_x", label="Light X", low=-2, high=3, initial=0.3, discrete=false, kind="float", hold=false, choices={} },
     { key="light_y", label="Light Y", low=-2, high=3, initial=0.3, discrete=false, kind="float", hold=false, choices={} },
     { key="amount", label="Amount", low=0, high=4, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
@@ -708,7 +708,7 @@ return {
     { key="seed", label="Seed", low=0, high=65535, initial=13, discrete=true, kind="integer", hold=false, choices={} },
     { key="distance_px", label="Distance Px", low=-256, high=256, initial=10, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Generate", name="Particles", plugin="reamier.particles", values={
+  { editor="profile", group="Generate", name="Particles", plugin="reamier.particles", values={
     { key="center_x", label="Center X", low=-2, high=3, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="center_y", label="Center Y", low=-2, high=3, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="count", label="Count", low=1, high=256, initial=32, discrete=true, kind="integer", hold=false, choices={} },
@@ -748,7 +748,7 @@ return {
     { key="angle_deg", label="Angle Deg", low=-360, high=360, initial=30, discrete=false, kind="angle", hold=false, choices={} },
     { key="speed", label="Speed", low=-20, high=20, initial=1, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Generate", name="Audio Display", plugin="reamier.audio_display", values={
+  { editor="audio", group="Generate", name="Audio Display", plugin="reamier.audio_display", values={
     { key="mode", label="Mode", low=0, high=1, initial=0, discrete=true, kind="enum", hold=true, choices={"Waveform","Spectrum"} },
     { key="amount", label="Amount", low=0, high=4, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="width_px", label="Width Px", low=0.1, high=256, initial=3, discrete=false, kind="float", hold=false, choices={} },
@@ -764,7 +764,7 @@ return {
     { key="band_6", label="Band 6", low=-1, high=1, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="band_7", label="Band 7", low=-1, high=1, initial=0, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Generate", name="Readout", plugin="reamier.readout", values={
+  { editor="caption", group="Generate", name="Readout", plugin="reamier.readout", values={
     { key="mode", label="Mode", low=0, high=1, initial=0, discrete=true, kind="enum", hold=true, choices={"Timecode","Number"} },
     { key="value", label="Value", low=-999999, high=999999, initial=123, discrete=true, kind="integer", hold=false, choices={} },
     { key="origin_x", label="Origin X", low=-2, high=3, initial=0.05, discrete=false, kind="float", hold=false, choices={} },
@@ -774,13 +774,13 @@ return {
     { key="color_g", label="Color G", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
     { key="color_b", label="Color B", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Color", name="Curves", plugin="reamier.curves", values={
+  { editor="curve", group="Color", name="Curves", plugin="reamier.curves", values={
     { key="shadows", label="Shadows", low=0, high=1, initial=0.15, discrete=false, kind="float", hold=false, choices={} },
     { key="midtones", label="Midtones", low=0, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="highlights", label="Highlights", low=0, high=1, initial=0.85, discrete=false, kind="float", hold=false, choices={} },
     { key="mix", label="Mix", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Color", name="Gradient Map", plugin="reamier.gradient_map", values={
+  { editor="map", group="Color", name="Gradient Map", plugin="reamier.gradient_map", values={
     { key="low_r", label="Low R", low=0, high=1, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="low_g", label="Low G", low=0, high=1, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="low_b", label="Low B", low=0, high=1, initial=0.2, discrete=false, kind="float", hold=false, choices={} },
@@ -820,7 +820,7 @@ return {
     { key="power_b", label="Power B", low=0.1, high=4, initial=1, discrete=false, kind="float", hold=false, choices={} },
     { key="saturation", label="Saturation", low=0, high=4, initial=0.8, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Color", name="Channel Mixer", plugin="reamier.channel_mixer", values={
+  { editor="matrix", group="Color", name="Channel Mixer", plugin="reamier.channel_mixer", values={
     { key="red_r", label="Red R", low=-2, high=2, initial=0.8, discrete=false, kind="float", hold=false, choices={} },
     { key="red_g", label="Red G", low=-2, high=2, initial=0.2, discrete=false, kind="float", hold=false, choices={} },
     { key="red_b", label="Red B", low=-2, high=2, initial=0, discrete=false, kind="float", hold=false, choices={} },
@@ -831,7 +831,7 @@ return {
     { key="blue_g", label="Blue G", low=-2, high=2, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="blue_b", label="Blue B", low=-2, high=2, initial=1, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Color", name="False Color", plugin="reamier.false_color", values={
+  { editor="palette", group="Color", name="False Color", plugin="reamier.false_color", values={
     { key="black", label="Black", low=-2, high=2, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="span", label="Span", low=0.01, high=8, initial=1, discrete=false, kind="float", hold=false, choices={} },
     { key="mix", label="Mix", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
@@ -964,7 +964,7 @@ return {
     { key="amount", label="Amount", low=-1, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="edges", label="Edges", low=0, high=3, initial=0, discrete=true, kind="enum", hold=true, choices={"Clamp","Transparent","Wrap","Mirror"} },
   } },
-  { group="Transform", name="Mesh Warp", plugin="reamier.mesh_warp", values={
+  { editor="warp", group="Transform", name="Mesh Warp", plugin="reamier.mesh_warp", values={
     { key="p0_x", label="P0 X", low=-1, high=1, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="p0_y", label="P0 Y", low=-1, high=1, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="p1_x", label="P1 X", low=-1, high=1, initial=0, discrete=false, kind="float", hold=false, choices={} },
@@ -1038,7 +1038,7 @@ return {
     { key="radius", label="Radius", low=0, high=0.7, initial=0.3, discrete=false, kind="float", hold=false, choices={} },
     { key="mix", label="Mix", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Generate", name="Gradient Mesh", plugin="reamier.gradient_mesh", values={
+  { editor="colors", group="Generate", name="Gradient Mesh", plugin="reamier.gradient_mesh", values={
     { key="node0_r", label="Node0 R", low=0, high=1, initial=0.0, discrete=false, kind="float", hold=false, choices={} },
     { key="node0_g", label="Node0 G", low=0, high=1, initial=0.0, discrete=false, kind="float", hold=false, choices={} },
     { key="node0_b", label="Node0 B", low=0, high=1, initial=0, discrete=false, kind="float", hold=false, choices={} },
@@ -1074,7 +1074,7 @@ return {
     { key="density", label="Density", low=0, high=1, initial=0.4, discrete=false, kind="float", hold=false, choices={} },
     { key="speed", label="Speed", low=-1, high=1, initial=0.1, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Generate", name="Shape Fill", plugin="reamier.shape_fill", values={
+  { editor="path", group="Generate", name="Shape Fill", plugin="reamier.shape_fill", values={
     { key="center_x", label="Center X", low=0, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="center_y", label="Center Y", low=0, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="width", label="Width", low=0.01, high=2, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
@@ -1084,7 +1084,7 @@ return {
     { key="color_g", label="Color G", low=0, high=1, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="color_b", label="Color B", low=0, high=1, initial=0, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Generate", name="Shape Stroke", plugin="reamier.shape_stroke", values={
+  { editor="path", group="Generate", name="Shape Stroke", plugin="reamier.shape_stroke", values={
     { key="center_x", label="Center X", low=0, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="center_y", label="Center Y", low=0, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="width", label="Width", low=0.01, high=2, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
@@ -1211,7 +1211,7 @@ return {
     { key="center_x", label="Center X", low=0, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
     { key="center_y", label="Center Y", low=0, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Time", name="Echo", plugin="reamier.echo", values={
+  { editor="weights", group="Time", name="Echo", plugin="reamier.echo", values={
     { key="step", label="Step", low=1, high=16, initial=1, discrete=true, kind="integer", hold=false, choices={} },
     { key="mix", label="Mix", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
     { key="decay", label="Decay", low=0, high=1, initial=0.6, discrete=false, kind="float", hold=false, choices={} },
@@ -1221,12 +1221,12 @@ return {
     { key="step", label="Step", low=1, high=16, initial=1, discrete=true, kind="integer", hold=false, choices={} },
     { key="mix", label="Mix", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
   } },
-  { group="Time", name="Motion Trail", plugin="reamier.motion_trail", values={
+  { editor="weights", group="Time", name="Motion Trail", plugin="reamier.motion_trail", values={
     { key="step", label="Step", low=1, high=16, initial=1, discrete=true, kind="integer", hold=false, choices={} },
     { key="mix", label="Mix", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
     { key="samples", label="Samples", low=1, high=16, initial=4, discrete=true, kind="integer", hold=false, choices={} },
   } },
-  { group="Time", name="Accumulation", plugin="reamier.accumulation", values={
+  { editor="weights", group="Time", name="Accumulation", plugin="reamier.accumulation", values={
     { key="step", label="Step", low=1, high=16, initial=1, discrete=true, kind="integer", hold=false, choices={} },
     { key="mix", label="Mix", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
     { key="samples", label="Samples", low=1, high=16, initial=4, discrete=true, kind="integer", hold=false, choices={} },

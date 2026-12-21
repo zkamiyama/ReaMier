@@ -367,3 +367,7 @@ def main : IO Unit := do
     for s in [false,true] do
       for m in [false,true] do
         IO.println s!"remapBinding {bit t} {bit s} {bit m} {bit (remapBinding t s m)}"
+  for s in [false,true] do
+    for slot in [0,1,63,64] do
+      for n in [0,1,64] do
+        IO.println s!"packageInput {bit s} {slot} {n} {(packageInput s slot n).getD 999}"

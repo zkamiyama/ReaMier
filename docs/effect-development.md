@@ -117,8 +117,8 @@ Build only trusted sources. Loading a project never compiles shader code.
 
 ### Point filters
 
-Define `float3 effect_<key>(float3 x,float4 a,float4 b)`. The first four
-parameters are in a and the next four in b. Supply one to eight parameters.
+Define `float3 effect_<key>(float3 x,float4 a,float4 b,float alpha,float3 w)`. The first four
+parameters are in a and the next four in b. The host supplies coverage in alpha and luminance weights in w. Supply one to eight parameters.
 Expected values are straight linear RGB triples. The host retains alpha.
 
 ### Spatial filters
@@ -152,8 +152,16 @@ The four controls in a begin with Step and Mix. Use premultiplied RGBA fixtures.
 
 Stabilize accepts a fifth host control for rotation and scale. Use
 `timeVector(xy)` for block motion and `timeSample(q,otherFrame)` for sampling.
-The 166 descriptors marked `kernel: core` still use central shader code.
-New multi-input routing and variable-size payload types require core integration.
+### Additional inputs and payloads
+
+All 183 catalog shaders live in their package directory. Spatial packages
+can declare a zero-based `input` index pointing at a track selector. Use
+`mapFX` to sample that image. The seven-control gradient layout also binds
+a third image through `gradient_<key>`. See `gradient_wipe` for the exact ABI.
+Use `passes` with `box` or `gaussian` for separable passes. A dynamic halo
+can use `first`, `second`, `twice`, `half` or `directional`, as defined
+in the generator. The `editor` field selects a supported payload layout.
+New kinds of payloads or scheduling require host changes.
 
 Each parameter uses the catalog order of key, label,
 default, minimum, maximum, step and optional choice array. Use a step of

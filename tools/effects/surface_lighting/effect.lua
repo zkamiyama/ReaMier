@@ -69,6 +69,7 @@ return [=[
       1
     ]
   ],
-  "kernel": "core"
+  "halo": 4096,
+  "input": 6
 }
 ]=]

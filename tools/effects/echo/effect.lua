@@ -40,6 +40,7 @@ return [=[
       1
     ]
   ],
-  "temporal": "decay"
+  "temporal": "decay",
+  "editor": "weights"
 }
 ]=]

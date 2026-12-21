@@ -167,6 +167,7 @@ return [=[
       ]
     ]
   ],
-  "kernel": "core"
+  "halo": 4096,
+  "editor": "warp"
 }
 ]=]

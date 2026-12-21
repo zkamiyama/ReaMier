@@ -44,8 +44,11 @@ def validate(records):
     return records
 
 
-# Keys reserve the original persisted IDs, not a separate execution path.
-BUILTIN_IDS = {'echo': 169, 'temporal_median': 170, 'motion_trail': 171, 'accumulation': 172, 'frame_hold': 173, 'temporal_denoise': 174, 'time_displacement': 175, 'adaptive_motion_blur': 176, 'flow_interpolation': 177, 'frame_difference': 178, 'temporal_luma_key': 179, 'stabilization': 180, 'motion_smear': 181, 'optical_distortion': 182, 'rolling_shutter': 183, 'invert': 8, 'mosaic': 19}
+HALO = {"first":"first", "second":"second", "half":"second/2",
+        "twice":"2*first", "directional":"first ? first+1 : 0"}
+EDITORS = {"path": 8, "warp": 19, "colors": 28, "profile": 8, "palette": 3,
+           "curve": 4, "map": 9, "ramp": 10, "caption": 8, "weights": 3,
+           "ghosts": 7, "matrix": 9, "audio": 14}
 TIME_MODES = ("past","pair","absolute","sequence","average","trail","decay",
               "motion","flow","stabilize")
 
@@ -73,28 +76,45 @@ def validate_time(entry):
             raise ValueError("Invalid time pass bounds")
 
 
-def package_metadata(source, key):
+def package_metadata(source, key, *, catalog=False):
     # Read a single literal. Never execute code from a package descriptor.
     source = source.removeprefix("-- SPDX-License-Identifier: GPL-3.0-or-later").strip()
     if not source.startswith("return [=[") or not source.endswith("]=]"):
         raise ValueError("Expected a literal package descriptor")
     entry = json.loads(source[10:-3])
     validate([entry])
-    if entry.get("kernel")=="core":
-        if not (entry["key"]==key and 1<=entry["id"]<=168 and key not in BUILTIN_IDS
-                and "temporal" not in entry and "halo" not in entry):
-            raise ValueError("Invalid core descriptor")
-        return entry
     spatial = entry.get("spatial", False)
     if "temporal" in entry:
         validate_time(entry)
     elif entry.get("group") == "Time":
         raise ValueError("Time effects require a sampling mode")
     halo = entry.get("halo")
+    if "passes" in entry:
+        if not spatial or entry["passes"] not in ("box","gaussian") or len(entry["parameters"])!=3:
+            raise ValueError("Invalid separable pass")
+        x,y,_=entry["parameters"]
+        if (x[3]<0 or x[4]>256 or x[5]!=1 or
+                (entry["passes"]=="box" and (y[3]<0 or y[4]>256 or y[5]!=1)) or
+                (entry["passes"]=="gaussian" and y[3]<=0)):
+            raise ValueError("Invalid blur bounds")
+    if "editor" in entry:
+        editor=entry["editor"]
+        if editor not in EDITORS or len(entry["parameters"])<EDITORS[editor]:
+            raise ValueError(f"Invalid editor for {key}")
+    if entry.get("ordered_pair") and len(entry["parameters"])<2:
+        raise ValueError("Missing parameter pair")
+    if "gradient" in entry and (entry.get("input")!=2 or entry["gradient"]!=6):
+        raise ValueError("Use the seven-field gradient layout")
+    for slot in ("input","gradient"):
+        if slot in entry:
+            n=entry[slot]
+            if (not spatial or type(n) is not int or not 0<=n<len(entry["parameters"])
+                    or not entry["parameters"][n][0].endswith("_track")):
+                raise ValueError(f"Invalid {slot} selector")
     if (entry["key"] != key or (spatial and "temporal" in entry) or len(entry["parameters"]) > (64 if spatial else 8)
-            or (spatial and (type(halo) is not int or not 0 <= halo <= 4096))
+            or (spatial and not ((type(halo) is int and 0 <= halo <= 4096) or (isinstance(halo,str) and halo in HALO)))
             or (not spatial and "halo" in entry)
-            or not (entry["id"] >= 1024 or BUILTIN_IDS.get(key) == entry["id"])
+            or not (entry["id"] >= 1024 or (catalog and entry["id"]<=183))
             or not LABEL.fullmatch(entry.get("group", "Color"))):
         raise ValueError(f"Invalid package {key}")
     return entry
@@ -103,8 +123,8 @@ def package_metadata(source, key):
 def packages(root):
     for path in sorted((root / "tools/effects").glob("*/effect.lua")):
         directory = path.parent
-        entry = package_metadata(path.read_text(encoding="utf8"), directory.name)
-        if entry.get("kernel")!="core" and not (directory / "effect.slang").is_file():
+        entry = package_metadata(path.read_text(encoding="utf8"), directory.name, catalog=True)
+        if not (directory / "effect.slang").is_file():
             raise ValueError(f"Missing kernel for {path}")
         yield directory, entry
 
@@ -124,13 +144,11 @@ def catalog_records(root):
 def package_outputs(root):
     time_body, time_calls = [], []
     spatial_body, spatial_calls = [], []
-    kernels, overlays, cases = [], [], []
+    kernels, overlays, cases, gradients = [], [], [], []
     body = ["// Generated from tools/effects by generate_point_effects.py"]
     for directory, entry in packages(root):
-        if entry.get("kernel")=="core":
-            continue
         key = entry["key"]
-        source = (directory / "effect.slang").read_text(encoding="utf8").rstrip()
+        source = f'#include "../../../tools/effects/{key}/effect.slang"'
         spatial = entry.get("spatial", False)
         if "temporal" in entry:
             spatial = True
@@ -138,14 +156,19 @@ def package_outputs(root):
             time_calls.append(f"    if(id=={entry['id']}) return effect_{key}(xy,x,y,z,a);")
         elif spatial:
             spatial_body.append(source)
+            if "gradient" in entry:
+                gradients.append(f"    if(id=={entry['id']}) return gradient_{key}(x,y,z,a,extra);")
             spatial_calls.append(f"    if(id=={entry['id']}) return effect_{key}(xy,center);")
         else:
             body.append(source)
-            kernels.append(f"    if(id=={entry['id']}) return effect_{key}(x,a,b);")
+            kernels.append(f"    if(id=={entry['id']}) return effect_{key}(x,a,b,alpha,w);")
         overlay = directory / "overlay.slang"
         if overlay.exists():
             body.append(overlay.read_text(encoding="utf8").rstrip())
             overlays.append(f"    if(id=={entry['id']}) return overlay_{key}(shown,stage,xy);")
+        # Nonuniform generators and filters use the catalog image oracle.
+        if entry["id"]<=168 and entry["id"] not in (8,19):
+            continue
         tests = json.loads((directory / "tests/defaults.json").read_text(encoding="utf8"))
         for color, rgb in (("black",0),("white",16777215)):
             v=tests[color]
@@ -155,11 +178,13 @@ def package_outputs(root):
                 v=[0.5*x for x in v]+[0.5]
             expected=",".join(str(x) for x in v)
             cases.append(f'    checkPackage("reamier.{key}",{rgb},{{{expected}}});')
-    body += ["float3 packagePoint(int id,float3 x,float4 a,float4 b) {", *kernels, "    return x;", "}",
+    body += ["float3 packagePoint(int id,float3 x,float4 a,float4 b,float alpha,float3 w) {", *kernels, "    return x;", "}",
              "float4 packageOverlay(int id,float4 shown,float4 stage,int2 xy) {", *overlays, "    return shown;", "}"]
     time_body += ["float4 packageTime(int id,int2 xy,float4 x,float4 y,float4 z,float4 a) {",
                   *time_calls, "    return x;", "}"]
     yield root / "src/render/slang/time_packages.slang", "\n".join(time_body+[""])
+    spatial_body += ["float4 packageGradient(int id,float4 x,float4 y,float4 z,float4 a,float2 extra) {",
+                     *gradients, "    return x;", "}"]
     spatial_body += ["float4 packageSpatial(int id,int2 xy,float4 center) {", *spatial_calls,
                      "    return center;", "}"]
     yield root / "src/render/slang/spatial_packages.slang", "\n".join(spatial_body+[""])
@@ -203,7 +228,8 @@ def outputs(records):
                  "Transform" if 40 <= ident <= 43 or 63 <= ident <= 81 else
                  "Generate" if 35 <= ident <= 38 or ident >= 82 else "Stylize")
         group = e.get("group", group)
-        lua += [f'  {{ group={quote(group)}, name={quote(name)}, plugin={quote(plugin)}, values={{']
+        editor = f'editor={quote(e["editor"])}, ' if "editor" in e else ""
+        lua += [f'  {{ {editor}group={quote(group)}, name={quote(name)}, plugin={quote(plugin)}, values={{']
         for idx, (pkey, label, initial, low, high, step, *choices) in enumerate(params, 1):
             discrete = str(step == 1).lower()
             kind = ("enum" if choices else "toggle" if step == 1 and (low,high)==(0,1)
@@ -219,6 +245,13 @@ def outputs(records):
             "    for (const auto& e : point_effects) if (service == e.service) return &e;",
             "    return nullptr;",
             "}",
+            "enum class Payload { none, "+", ".join(EDITORS)+" };",
+            "inline constexpr Payload payload(PointId id) {",
+            "    switch(id) {",
+            *[f"    case PointId::{e['key']}: return Payload::{e['editor']};" for e in records if "editor" in e],
+            "    default: return Payload::none;",
+            "    }",
+            "}",
             "enum class TimeMode { none, "+", ".join(TIME_MODES)+" };",
             "inline constexpr TimeMode time_mode(PointId id) {",
             "    switch(id) {",
@@ -232,14 +265,21 @@ def outputs(records):
             "inline constexpr bool spatial_package(int id,int fields,int halo) {",
             "    return id>=1024 && id<=65535 && fields>=1 && fields<=64 && halo>=0 && halo<=4096;",
             "}",
-            "inline constexpr int package_halo(int id) {",
-            *[f"    if(id=={e['id']}) return {e['halo']};" for e in records if "halo" in e],
-            "    return -1;",
+            "inline constexpr int package_halo(int id,int first=0,int second=0) {",
+            "    switch(id) {",
+            *[f"    case {e['id']}: return {HALO.get(e['halo'],e['halo'])};" for e in records if "halo" in e],
+            "    default: return -1;",
+            "    }",
             "}",
+            *[line for role in ("input","gradient","passes","ordered_pair") for line in [
+                f"inline constexpr int package_{role}(int id) {{",
+                *[f"    if(id=={e['id']}) return {int(dict(box=1,gaussian=2).get(e[role],e[role]))};"
+                  for e in records if role in e],
+                "    return -1;", "}"]],
             "inline constexpr int point_operation(int id, int count) {",
             "    if (id>=1024 && (package_halo(id)<0 ? !package_point(id,count) : !spatial_package(id,count,package_halo(id)))) return 0;",
             "    if (count <= 0) return 0;",
-            "    for (const auto& e : point_effects) if (id == int(e.id) && (count == e.count || (e.id == PointId::audio_display && count > e.count))) return e.spatial ? spatial_dispatch : point_dispatch;",
+            "    for (const auto& e : point_effects) if (id == int(e.id) && (count == e.count || (payload(e.id) == Payload::audio && count > e.count))) return e.spatial ? spatial_dispatch : point_dispatch;",
             "    return 0;",
             "}",
             "}", ""]

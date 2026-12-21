@@ -7,7 +7,7 @@ function M.new(def,id)
   return e
 end
 function M.audio(e,guid,count)
-  assert(e.def.name=="Audio Display" and guid and (count==8 or count==16 or count==32 or count==64 or count==128))
+  assert(e.def.editor=="audio" and guid and (count==8 or count==16 or count==32 or count==64 or count==128))
   local def={}
   for key,v in pairs(e.def) do def[key]=v end
   def.values={}
@@ -208,7 +208,7 @@ function M.decode(text,defs,pos,nested)
       seen,points={},{}
       stack[#stack+1]=e
     elseif token=="H" then
-      assert(e and e.def.name=="Readout" and not e.caption)
+      assert(e and e.def.editor=="caption" and not e.caption)
       local w,h=math.tointeger(number()),math.tointeger(number())
       assert(w>=1 and w<=1024 and h>=1 and h<=128)
       local font,text=unhex(nextWord(),512),unhex(nextWord(),8192)
@@ -224,7 +224,7 @@ function M.decode(text,defs,pos,nested)
       assert(#e.frames==0 or t>e.frames[#e.frames][1])
       table.insert(e.frames,{t,snapshot(frame)})
     elseif token=="D" then
-      assert(e and (e.def.name=="Shape Fill" or e.def.name=="Shape Stroke"))
+      assert(e and e.def.editor=="path")
       e.path=e.path or {}
       local v={id=assert(nextWord())}
       assert(not points[v.id] and #e.path<64)
@@ -232,7 +232,7 @@ function M.decode(text,defs,pos,nested)
       for j=1,6 do v[j]=number() assert(math.abs(v[j])<=16) end
       table.insert(e.path,v)
     elseif token=="F" then
-      assert(e and e.def.name=="Lens Flare")
+      assert(e and e.def.editor=="ghosts")
       e.ghosts=e.ghosts or {}
       local g={id=nextWord(),axis=number(),radius=number(),gain=number(),r=number(),g=number(),b=number()}
       assert(#e.ghosts<64 and not points[g.id] and math.abs(g.axis)<=8 and g.radius>=0 and g.radius<=4 and g.gain>=0 and g.gain<=8)
@@ -247,7 +247,7 @@ function M.decode(text,defs,pos,nested)
       assert(e and e.def.group=="Time" and not e.upstream and source~=e.id and (source=="@input" or external(source) or ids[source]))
       e.upstream=source
     elseif token=="W" then
-      assert(e and not e.weights and (e.def.name=="Motion Trail" or e.def.name=="Echo" or e.def.name=="Accumulation"))
+      assert(e and not e.weights and e.def.editor=="weights")
       local count=assert(math.tointeger(number()))
       assert(count>=1 and count<=256)
       e.weights={}
@@ -260,7 +260,7 @@ function M.decode(text,defs,pos,nested)
       assert(e and not e.grid)
       local g={w=math.tointeger(number()),h=math.tointeger(number()),channels=math.tointeger(number())}
       assert(g.w>=2 and g.w<=64 and g.h>=2 and g.h<=64)
-      assert(e.def.name=="Mesh Warp" and g.channels==2 or e.def.name=="Gradient Mesh" and g.channels==3)
+      assert(e.def.editor=="warp" and g.channels==2 or e.def.editor=="colors" and g.channels==3)
       for n=1,g.w*g.h*g.channels do
         g[n]=number()
         assert(g[n]>=(g.channels==2 and -1 or 0) and g[n]<=1)
@@ -268,10 +268,10 @@ function M.decode(text,defs,pos,nested)
       e.grid=g
     elseif token=="K" or token=="L" then
       if token=="L" then
-        assert(e and (e.def.name=="Particles" or e.def.name=="Beam"))
+        assert(e and e.def.editor=="profile")
       else
-      assert(e and (e.def.name=="Curves" or e.def.name=="Gradient Map" or
-             e.def.name=="Gradient Ramp" or e.def.name=="Radial Ramp" or e.def.name=="False Color"))
+        assert(e and (e.def.editor=="curve" or e.def.editor=="map" or
+             e.def.editor=="ramp" or e.def.editor=="palette"))
       end
       e.stops=e.stops or {}
       local a=e.stops

@@ -36,6 +36,7 @@ return [=[
       ]
     ]
   ],
-  "kernel": "core"
+  "halo": "second",
+  "passes": "box"
 }
 ]=]

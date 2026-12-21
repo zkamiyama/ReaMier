@@ -64,6 +64,7 @@ return [=[
       0.001
     ]
   ],
-  "kernel": "core"
+  "halo": 0,
+  "editor": "ghosts"
 }
 ]=]

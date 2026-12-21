@@ -1315,6 +1315,30 @@ inline constexpr const PointEffect* point_effect(std::string_view service) {
     for (const auto& e : point_effects) if (service == e.service) return &e;
     return nullptr;
 }
+enum class Payload { none, path, warp, colors, profile, palette, curve, map, ramp, caption, weights, ghosts, matrix, audio };
+inline constexpr Payload payload(PointId id) {
+    switch(id) {
+    case PointId::gradient_ramp: return Payload::ramp;
+    case PointId::radial_ramp: return Payload::ramp;
+    case PointId::beam: return Payload::profile;
+    case PointId::lens_flare: return Payload::ghosts;
+    case PointId::particles: return Payload::profile;
+    case PointId::audio_display: return Payload::audio;
+    case PointId::readout: return Payload::caption;
+    case PointId::curves: return Payload::curve;
+    case PointId::gradient_map: return Payload::map;
+    case PointId::channel_mixer: return Payload::matrix;
+    case PointId::false_color: return Payload::palette;
+    case PointId::mesh_warp: return Payload::warp;
+    case PointId::gradient_mesh: return Payload::colors;
+    case PointId::shape_fill: return Payload::path;
+    case PointId::shape_stroke: return Payload::path;
+    case PointId::echo: return Payload::weights;
+    case PointId::motion_trail: return Payload::weights;
+    case PointId::accumulation: return Payload::weights;
+    default: return Payload::none;
+    }
+}
 enum class TimeMode { none, past, pair, absolute, sequence, average, trail, decay, motion, flow, stabilize };
 inline constexpr TimeMode time_mode(PointId id) {
     switch(id) {
@@ -1342,14 +1366,192 @@ inline constexpr bool package_point(int id,int fields) {
 inline constexpr bool spatial_package(int id,int fields,int halo) {
     return id>=1024 && id<=65535 && fields>=1 && fields<=64 && halo>=0 && halo<=4096;
 }
-inline constexpr int package_halo(int id) {
-    if(id==19) return 8;
+inline constexpr int package_halo(int id,int first=0,int second=0) {
+    switch(id) {
+    case 12: return second;
+    case 13: return first;
+    case 14: return first ? first+1 : 0;
+    case 15: return 1;
+    case 16: return first;
+    case 17: return 1;
+    case 18: return first;
+    case 19: return second/2;
+    case 32: return 0;
+    case 33: return 0;
+    case 34: return 0;
+    case 35: return 0;
+    case 36: return 0;
+    case 37: return 0;
+    case 38: return 0;
+    case 39: return 0;
+    case 40: return 4096;
+    case 41: return 0;
+    case 42: return 4096;
+    case 43: return 0;
+    case 44: return first;
+    case 45: return first;
+    case 46: return first;
+    case 47: return first;
+    case 48: return 0;
+    case 49: return first;
+    case 50: return first;
+    case 51: return 4096;
+    case 52: return 4096;
+    case 53: return first;
+    case 54: return 0;
+    case 55: return 0;
+    case 56: return 0;
+    case 57: return first;
+    case 58: return first;
+    case 59: return first;
+    case 60: return first;
+    case 61: return 4096;
+    case 62: return 0;
+    case 63: return 4096;
+    case 64: return 4096;
+    case 65: return 4096;
+    case 66: return 4096;
+    case 67: return 4096;
+    case 68: return 4096;
+    case 69: return 4096;
+    case 70: return 4096;
+    case 71: return 4096;
+    case 72: return 4096;
+    case 73: return 4096;
+    case 74: return 4096;
+    case 75: return 4096;
+    case 76: return 4096;
+    case 77: return 4096;
+    case 78: return 4096;
+    case 79: return 4096;
+    case 80: return 4096;
+    case 81: return 4096;
+    case 82: return 0;
+    case 83: return 0;
+    case 84: return 0;
+    case 85: return 0;
+    case 86: return 0;
+    case 87: return 0;
+    case 88: return 0;
+    case 89: return 4096;
+    case 90: return 0;
+    case 91: return 0;
+    case 92: return 4096;
+    case 93: return 0;
+    case 94: return 0;
+    case 95: return 0;
+    case 96: return 4096;
+    case 97: return 0;
+    case 98: return 0;
+    case 99: return 4096;
+    case 100: return 4096;
+    case 101: return 0;
+    case 102: return 0;
+    case 103: return 0;
+    case 104: return 0;
+    case 105: return 0;
+    case 106: return 0;
+    case 107: return 0;
+    case 108: return 0;
+    case 109: return 0;
+    case 110: return 0;
+    case 111: return 0;
+    case 112: return 0;
+    case 113: return 0;
+    case 114: return 0;
+    case 115: return 0;
+    case 116: return 0;
+    case 117: return 4096;
+    case 118: return 4096;
+    case 119: return first;
+    case 120: return first;
+    case 121: return first;
+    case 122: return 1;
+    case 123: return 2*first;
+    case 124: return first;
+    case 125: return first;
+    case 126: return first;
+    case 127: return first;
+    case 128: return 0;
+    case 129: return 0;
+    case 130: return 0;
+    case 131: return first;
+    case 132: return first;
+    case 133: return 0;
+    case 134: return 4096;
+    case 135: return 4096;
+    case 136: return 4096;
+    case 137: return 4096;
+    case 138: return 4096;
+    case 139: return 4096;
+    case 140: return 0;
+    case 141: return 0;
+    case 142: return 0;
+    case 143: return 0;
+    case 144: return 0;
+    case 145: return 0;
+    case 146: return 0;
+    case 147: return 0;
+    case 148: return 0;
+    case 149: return 0;
+    case 150: return 0;
+    case 151: return 0;
+    case 152: return 0;
+    case 153: return 0;
+    case 154: return 0;
+    case 155: return 0;
+    case 156: return first;
+    case 157: return first;
+    case 158: return 0;
+    case 159: return 0;
+    case 160: return 0;
+    case 161: return 0;
+    case 162: return 0;
+    case 163: return 0;
+    case 164: return 4096;
+    case 165: return 4096;
+    case 166: return 0;
+    case 167: return 0;
+    case 168: return 4096;
+    default: return -1;
+    }
+}
+inline constexpr int package_input(int id) {
+    if(id==52) return 6;
+    if(id==59) return 4;
+    if(id==73) return 2;
+    if(id==136) return 0;
+    if(id==153) return 0;
+    if(id==158) return 0;
+    if(id==159) return 2;
+    if(id==160) return 2;
+    if(id==161) return 2;
+    if(id==162) return 2;
+    if(id==163) return 2;
+    if(id==164) return 2;
+    if(id==165) return 2;
+    if(id==166) return 2;
+    if(id==167) return 2;
+    if(id==168) return 2;
+    return -1;
+}
+inline constexpr int package_gradient(int id) {
+    if(id==159) return 6;
+    return -1;
+}
+inline constexpr int package_passes(int id) {
+    if(id==12) return 1;
+    if(id==13) return 2;
+    return -1;
+}
+inline constexpr int package_ordered_pair(int id) {
+    if(id==3) return 1;
     return -1;
 }
 inline constexpr int point_operation(int id, int count) {
     if (id>=1024 && (package_halo(id)<0 ? !package_point(id,count) : !spatial_package(id,count,package_halo(id)))) return 0;
     if (count <= 0) return 0;
-    for (const auto& e : point_effects) if (id == int(e.id) && (count == e.count || (e.id == PointId::audio_display && count > e.count))) return e.spatial ? spatial_dispatch : point_dispatch;
+    for (const auto& e : point_effects) if (id == int(e.id) && (count == e.count || (payload(e.id) == Payload::audio && count > e.count))) return e.spatial ? spatial_dispatch : point_dispatch;
     return 0;
 }
 }

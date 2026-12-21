@@ -17,6 +17,6 @@ return [=[
       1
     ]
   ],
-  "kernel": "core"
+  "halo": 0
 }
 ]=]

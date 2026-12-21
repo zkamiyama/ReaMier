@@ -33,6 +33,7 @@ return [=[
       1
     ]
   ],
-  "kernel": "core"
+  "halo": 0,
+  "input": 2
 }
 ]=]

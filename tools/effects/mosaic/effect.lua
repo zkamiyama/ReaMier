@@ -24,6 +24,6 @@ return [=[
       1
     ]
   ],
-  "halo": 8
+  "halo": "half"
 }
 ]=]

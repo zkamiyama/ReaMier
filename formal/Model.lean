@@ -1483,3 +1483,14 @@ theorem remap_requires_owned_control (t s m : Bool) (h : remapBinding t s m = tr
     t = true ∧ s = true ∧ m = true := by
   cases t <;> cases s <;> cases m <;> simp_all [remapBinding]
 end ReaMier
+
+namespace ReaMier
+def packageInput (spatial : Bool) (slot count : Nat) :=
+  if spatial && decide (slot < count) then some slot else none
+theorem package_input_in_bounds (s : Bool) (slot count n : Nat)
+    (h : packageInput s slot count = some n) : n < count := by
+  unfold packageInput at h
+  split at h
+  · simp_all
+  · contradiction
+end ReaMier

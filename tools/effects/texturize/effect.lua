@@ -48,6 +48,7 @@ return [=[
       1
     ]
   ],
-  "kernel": "core"
+  "halo": "first",
+  "input": 4
 }
 ]=]

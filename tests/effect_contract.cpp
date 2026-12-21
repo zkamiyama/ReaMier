@@ -3,6 +3,8 @@
 #include <cassert>
 using namespace reamier;
 int main(){
+    static_assert(!detail::package_input_slot(true,1,1));
+    static_assert(detail::package_input_slot(true,0,1).value()==0);
     assert(detail::replay_layer(1,2,true) && !detail::replay_layer(1,2,false));
     int builtins=0;
     for(const auto& fx:point_effects) {

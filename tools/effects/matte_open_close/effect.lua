@@ -25,6 +25,6 @@ return [=[
       1
     ]
   ],
-  "kernel": "core"
+  "halo": "twice"
 }
 ]=]

@@ -834,7 +834,7 @@ local function loop()
         if row(w-72,y,72,"Options") then
           gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
           local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
-            (e.title=="Audio Display" and "|Bake audio" or ""))
+            (e.point and e.point.editor=="audio" and "|Bake audio" or ""))
           if pick==5 then
             local snapshot=video.decode(video.encode(stack),definitions,pos)[n]
             clipboard={kind=e.title,targets={},caption=snapshot.caption,path=snapshot.path,stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
@@ -886,7 +886,7 @@ local function loop()
       if row(w-130,y,58,enabled and "On" or "Off") then edit("Toggle FX",function() fx("SetEnabled",i,not enabled) end) end
       if row(w-72,y,72,"Options") then
         gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-        local audio=e.title=="Audio Display"
+        local audio=e.point and e.point.editor=="audio"
         local pick=gfx.showmenu("Open|Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
           (audio and "|Bake audio (replace bands in time selection)" or ""))
         if audio and pick==8 then edit("Bake audio bands",function() bakeAudio(i) end) end

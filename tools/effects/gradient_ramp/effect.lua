@@ -100,6 +100,7 @@ return [=[
       ]
     ]
   ],
-  "kernel": "core"
+  "halo": 0,
+  "editor": "ramp"
 }
 ]=]

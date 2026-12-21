@@ -32,6 +32,7 @@ return [=[
       1
     ]
   ],
-  "temporal": "average"
+  "temporal": "average",
+  "editor": "weights"
 }
 ]=]

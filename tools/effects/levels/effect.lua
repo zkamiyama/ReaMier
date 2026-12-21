@@ -47,6 +47,6 @@ return [=[
       0.001
     ]
   ],
-  "kernel": "core"
+  "ordered_pair": true
 }
 ]=]
