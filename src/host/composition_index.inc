@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 // Host-side view of legacy and current RPP items. Source IDs are scoped to a Root.
 using Fingerprint = std::map<std::string,std::string>;
 struct CompositionEdit {

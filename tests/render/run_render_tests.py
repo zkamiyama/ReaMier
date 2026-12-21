@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Generate exact RGBA fixtures with FFmpeg and execute the renderer tests."""
-# This is free and unencumbered software released into the public domain.
 
 from pathlib import Path
 import importlib.util

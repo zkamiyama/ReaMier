@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- @description ReaMier Project
 -- @noindex
 local r=reaper

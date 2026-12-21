@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 
 #include "reamier/renderer.hpp"
 #include "windows_runtime.hpp"

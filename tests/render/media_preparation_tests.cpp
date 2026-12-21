@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "../../src/host/media_preparation.hpp"
 
 #include <filesystem>

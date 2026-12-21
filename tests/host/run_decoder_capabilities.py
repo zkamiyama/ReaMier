@@ -4,7 +4,6 @@
 The native decoder remains REAPER-owned. Fixture CLI FFmpeg and REAPER's loaded
 codec libraries are separate dependencies. This does not verify a Windows GUI.
 """
-# SPDX-License-Identifier: Unlicense
 from __future__ import annotations
 
 import argparse

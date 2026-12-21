@@ -1,0 +1,26 @@
+# レイヤーと親子付け
+
+## 調整レイヤーの使い方
+
+1. 対象のVideoアイテムを選択して `ReaMier: Create Adjustment Layer` を実行します。選択した最上段のVideoトラックの上に調整アイテムができます。時間選択があればその範囲を使います。選択アイテムがなければ選択中のVideoトラックを使い、時間指定もなければ編集カーソルから5秒間に設定します。
+2. 調整アイテムを選択した状態で `Add Brightness to selected items or tracks` を実行し、Take FXのGainを変更します。フォルダー内の下層と同一トラックで背面にある映像に作用します。Soundの背景は処理対象外です。
+3. アイテムの音量を0〜100%の適用強度として使います。フェードと掛け合わせて調整し、Muteで効果を止められます。調整アイテム同士が重なる場合は背面から順に処理します。
+4. `Add Adjustment mask Transform` を実行すると、画面サイズの長方形を移動、回転、拡縮して適用範囲を指定できます。`Add Transform` は映像自体を変形します。
+5. `Toggle Adjustment Layer` で生成した調整アイテムの処理を一時停止できます。既存の動画では、元のTakeを保持したまま調整用に切り替え、もう一度実行すると動画に戻ります。
+
+## レイヤーの管理
+
+- `Create Solid` で白い平面を追加し、`Set Solid color` でRGBの16進数6桁を指定します。
+- `Create Null and parent selected items` で共通のTransformを作成します。`Set parent` は単独のNullを優先し、ほかの場合はトラック順の先頭を親にします。設定と解除は編集カーソル時点の見た目を保ちます。補正を加えない場合は `without compensation` を使います。
+- `Pre-compose selected items` は同一プロジェクト内の選択アイテムをまとめ、元の範囲に参照アイテムを追加します。元のアイテムはその位置で編集できます。`Select composition contents` で選択し、`Reverse composition` で参照側の再生方向を切り替えます。参照を複製すると内容を共有します。
+- 展開には `Uncompose selected item` を使います。参照が1個で、元の位置・長さ・速度・順方向かつTake FXがない状態で実行します。参照アイテムを削除した場合はUndoで復元してください。
+- 生成アイテムは空のMIDI Takeに種類を保存します。Vulkan合成が有効なら、調整マスク、Videoフォルダー、入れ子のコンポジションもGPUで合成します。テクスチャの上限を超えた場合はCPUで再試行します。
+
+## 親を変えても表示位置を保つ
+
+- `Set parent and keep world transform` は、選択中のNullが1個ならそのNullを親にします。それ以外はトラック順で最初の選択アイテムを親にします。表示を維持する時刻に編集カーソルを置いて実行してください。
+- `Clear parent and keep world transform` は、編集カーソル位置の見た目を保って親を解除します。
+- `Bake parent transform to frame keys` は、親の動きをプロジェクトの各フレームで評価し、子に行列のキーを保存して親を解除します。キーはRPPのアイテム拡張情報に保存し、フレーム間は係数を線形補間します。標準のEnvelopeエディターで直接編集する用途には対応していません。1アイテムあたりの上限は20万フレームです。
+- `Reset parent offset and baked keys` で位置補正とBakeしたキーを消せます。
+
+Track FXはそのトラック内の映像に作用します。Videoフォルダーの親のFXは子の合成結果に作用します。アイテム端のFadeはREAPER 7.81以降の曲率とS字の設定から近似します。形を細かく調整する場合はOpacityのEnvelopeを使ってください。

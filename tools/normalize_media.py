@@ -8,7 +8,6 @@ original file. The working format is progressive square-pixel
 8-bit SDR FFV1 BGRA. A verified single
 image stores one frame and is explicitly marked for holding over its Clip range.
 
-This is free and unencumbered software released into the public domain.
 """
 
 from __future__ import annotations

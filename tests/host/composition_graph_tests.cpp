@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "composition_graph.hpp"
 #include <stdexcept>
 using namespace reamier::host;

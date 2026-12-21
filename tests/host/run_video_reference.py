@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Run native extracted-WAV provenance, source timing, and Sound restoration tests."""
-# SPDX-License-Identifier: Unlicense
 from __future__ import annotations
 
 import argparse

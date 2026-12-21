@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Earlier portions remain available under LICENSE.Unlicense.
 #pragma once
 #include <algorithm>
 #include <cstdint>

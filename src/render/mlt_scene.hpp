@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #pragma once
 #include "reamier/model.hpp"
 extern "C" {

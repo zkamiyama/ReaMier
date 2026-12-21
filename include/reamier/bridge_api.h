@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: Unlicense */
 #ifndef REAMIER_BRIDGE_API_H
 #define REAMIER_BRIDGE_API_H
 

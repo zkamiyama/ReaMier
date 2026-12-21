@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Generate an exact blue video and run the native Bezier/dense editing pipeline."""
-# SPDX-License-Identifier: Unlicense
 from __future__ import annotations
 
 import argparse

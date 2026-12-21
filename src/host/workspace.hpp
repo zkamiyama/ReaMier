@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #pragma once
 namespace rm_workspace {
 constexpr bool pinned(bool offline,bool audio,bool live,bool same_root) {

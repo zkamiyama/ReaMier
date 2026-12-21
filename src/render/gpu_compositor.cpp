@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Earlier portions remain available under LICENSE.Unlicense.
 #include "windows_loader.hpp"
 #include "gpu_compositor.hpp"
 #include "vulkan_compute.hpp"

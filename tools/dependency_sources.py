@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Collect and verify the exact source archives for the Windows runtime."""
-# SPDX-License-Identifier: Unlicense
 from __future__ import annotations
 
 import argparse

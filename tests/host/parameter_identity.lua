@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- Real-host tests. They do not certify GUI embedding, video callback scheduling,
 -- native compositing, or render correctness. See mock bridge tests separately.
 local run_id = assert(os.getenv("REAMIER_TEST_RUN_ID"))

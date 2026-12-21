@@ -4,7 +4,6 @@
 The resource directory persists between invocations. This runner neither obtains
 REAPER nor changes its licensing/evaluation state. No GUI interaction is claimed.
 """
-# SPDX-License-Identifier: Unlicense
 from __future__ import annotations
 
 import argparse

@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- Independent native PCM output measures the Take envelope's time domain.
 local run_id = assert(os.getenv("REAMIER_TEST_RUN_ID"))
 local report_path = assert(os.getenv("REAMIER_TEST_REPORT"))

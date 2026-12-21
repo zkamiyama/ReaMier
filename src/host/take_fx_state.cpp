@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "take_fx_state.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX

@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- @description ReaMier Workspaces and composition tabs
 local r,section=reaper,"ReaMier.UI"
 local function get(k) return r.GetExtState(section,k) end

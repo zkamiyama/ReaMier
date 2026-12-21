@@ -4,7 +4,6 @@
 Fixture creation and inspection use the selected CLI FFmpeg/ffprobe. REAPER's
 --sink ffmpeg encoder is provided by REAPER itself and is a separate dependency.
 """
-# SPDX-License-Identifier: Unlicense
 from __future__ import annotations
 
 import argparse

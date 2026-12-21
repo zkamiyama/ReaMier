@@ -1,6 +1,6 @@
 # Third-party notices
 
-ReaMier is GPL-3.0-or-later. Earlier portions retain their Unlicense dedication. That dedication does not change any third-party license. Build inputs are pinned in `cmake/Slang.cmake`, `cmake/Dependencies.cmake`, `cmake/mlt-runtime/vcpkg.json`, and `tools/build_mlt_windows.ps1`.
+ReaMier is GPL-3.0-or-later. Build inputs are pinned in `cmake/Slang.cmake`, `cmake/Dependencies.cmake`, `cmake/mlt-runtime/vcpkg.json`, and `tools/build_mlt_windows.ps1`.
 
 | Component | Upstream | License / use |
 | --- | --- | --- |

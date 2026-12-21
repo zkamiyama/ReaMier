@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "video_bridge.hpp"
 
 #include <algorithm>

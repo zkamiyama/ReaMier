@@ -1,5 +1,4 @@
 #pragma once
-// SPDX-License-Identifier: Unlicense
 
 #include "process.hpp"
 

@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- Actual Master PCM renders: Video routing must not alter the Sound mix.
 local run_id = assert(os.getenv("REAMIER_TEST_RUN_ID"))
 local report_path = assert(os.getenv("REAMIER_TEST_REPORT"))

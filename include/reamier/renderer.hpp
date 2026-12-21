@@ -1,7 +1,6 @@
 #pragma once
 
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Earlier portions remain available under LICENSE.Unlicense.
 
 #include "reamier/model.hpp"
 

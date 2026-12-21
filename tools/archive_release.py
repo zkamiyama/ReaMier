@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Archive only the complete tested platform artifacts from the current run."""
-# SPDX-License-Identifier: Unlicense
 from __future__ import annotations
 import argparse
 import json

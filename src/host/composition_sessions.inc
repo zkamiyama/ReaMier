@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 Fingerprint fingerprint(const std::vector<MediaItem*>& items) {
     Fingerprint result;
     for (auto* item : items) {

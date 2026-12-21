@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- @description ReaMier Effect Controls
 local r=reaper
 local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""

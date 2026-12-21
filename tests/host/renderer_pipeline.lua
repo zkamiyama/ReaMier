@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- Actual native editing, source ownership, automation and RPP round-trip gates.
 local run_id = assert(os.getenv("REAMIER_TEST_RUN_ID"))
 local report_path = assert(os.getenv("REAMIER_TEST_REPORT"))

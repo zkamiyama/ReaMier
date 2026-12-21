@@ -1,5 +1,4 @@
 #pragma once
-// SPDX-License-Identifier: Unlicense
 #include <cstring>
 #include <cmath>
 #include "reaper_plugin.h"

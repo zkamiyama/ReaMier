@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include <algorithm>
 #include <array>
 #include <cmath>

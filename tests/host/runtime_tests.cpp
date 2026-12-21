@@ -2,7 +2,6 @@
 #include "comp_bake.hpp"
 #include <chrono>
 #include "preview_archive.hpp"
-// SPDX-License-Identifier: Unlicense
 #include "runtime.hpp"
 #include <future>
 #include <iostream>

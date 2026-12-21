@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "reamier/model.hpp"
 
 #include <algorithm>

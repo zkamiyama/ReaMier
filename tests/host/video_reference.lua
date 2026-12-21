@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- Native audio-only WAV source + explicit provenance to a different video.
 -- The companion runner extracts audio at original-video t=1.0. This test uses
 -- WAV offset .25 and rate 1.5, so video time is 1+.25+(project_time-2)*1.5.

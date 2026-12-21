@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- Native REAPER offline output, not just the extension's standalone frame API.
 local run_id = assert(os.getenv("REAMIER_TEST_RUN_ID"))
 local report_path = assert(os.getenv("REAMIER_TEST_REPORT"))

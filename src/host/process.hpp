@@ -1,5 +1,4 @@
 #pragma once
-// SPDX-License-Identifier: Unlicense
 #include <chrono>
 #include <atomic>
 #include <string>

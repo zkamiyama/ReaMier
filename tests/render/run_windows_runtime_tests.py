@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Exercise the packaged private DLL loader in isolated native Windows children."""
-# SPDX-License-Identifier: Unlicense
 
 import importlib.util
 import json

@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- Run through run_decoder_capabilities.py in one persistent isolated resource.
 local report_path = assert(os.getenv("REAMIER_TEST_REPORT"))
 local project_path = assert(os.getenv("REAMIER_TEST_PROJECT"))

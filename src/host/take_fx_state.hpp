@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #pragma once
 
 #include "edit_state.hpp"

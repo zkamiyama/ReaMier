@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 
 #include "windows_runtime.hpp"
 #include "../render/private_mlt.hpp"

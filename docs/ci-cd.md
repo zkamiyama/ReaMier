@@ -6,7 +6,8 @@
 
 | ジョブ | 実行する内容 |
 | --- | --- |
-| Linux / MLT / host extension | Ubuntu 24.04のMLT・FFmpegを使った全体ビルド、CTest、Mesaのシェーダー試験、パッケージ作成 |
+| formal | Lean の証明と C++ の差分テスト |
+| Linux / MLT / host / software Vulkan | Ubuntu 24.04 で MLT フォークをビルドし、CTest と Mesa のソフトウェア Vulkan で検証 |
 | Windows / MSVC / bridge | 編集モデルとCLAPのMSVCビルド、CTest |
 | Windows / MSVC / MLT runtime | 固定コミットのMLT、vcpkg経由のFFmpeg、拡張全体、CTest、専用ランタイムと対応ソースの梱包 |
 
@@ -37,7 +38,7 @@ GitHubが提供するGPU付きlarger runnerを使う選択肢もあります。�
 
 `v*`タグのpushでは同じビルド・試験を実行し、全ジョブが成功した場合にReleaseのドラフトを作ります。公開用ZIPはその実行で試験したパッケージから作り、ソースのアーカイブとSHA-256一覧を添付します。ドラフトの確認後に公開できます。
 
-mainにpushしたコミットのメッセージが `Release ReaMier v0.12.0` で始まると、Lean、Linux、Windowsのコアとランタイムの全ジョブが成功した後に、そのコミットからタグを作成し、成果物を添付して公開します。
+`main` への push では、コミットメッセージの先頭が [ci.yml](https://github.com/zkamiyama/ReaMier/blob/main/.github/workflows/ci.yml) の Release ジョブに指定した文字列と一致し、依存ジョブがすべて成功すると自動公開します。リリース時は条件、タグ、タイトル、[リリースノート](release-notes.md)のバージョンをそろえます。
 
 ## REAPERを起動する試験
 

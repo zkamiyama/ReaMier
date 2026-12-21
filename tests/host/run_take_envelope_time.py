@@ -4,7 +4,6 @@
 This is an opt-in test with an explicitly supplied REAPER executable. The common
 host runner retains a separate persistent configuration and licensing state.
 """
-# SPDX-License-Identifier: Unlicense
 from __future__ import annotations
 
 import argparse

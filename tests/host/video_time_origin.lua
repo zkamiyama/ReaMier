@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- Compare the native source timeline with the same item after moving to Video.
 local run_id = assert(os.getenv("REAMIER_TEST_RUN_ID"))
 local report_path = assert(os.getenv("REAMIER_TEST_REPORT"))

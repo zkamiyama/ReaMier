@@ -1,5 +1,4 @@
 desc:ReaMier Opacity
-// SPDX-License-Identifier: Unlicense
 // Immutable schema: ReaMier/opacity_v1.jsfx, parameter 0 = value.
 // REAPER persists sliders without requiring any audio processing.
 // https://www.reaper.fm/sdk/js/js.php

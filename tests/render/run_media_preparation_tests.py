@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Unlicense
 from pathlib import Path
 import subprocess
 import sys
