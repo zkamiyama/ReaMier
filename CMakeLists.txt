@@ -204,7 +204,7 @@ if(REAMIER_BUILD_TESTS)
 endif()
 
 install(FILES tools/render_project.py tools/render_project.lua DESTINATION tools)
-install(FILES LICENSE LICENSE.Unlicense DESTINATION .)
+install(FILES LICENSE DESTINATION .)
 install(FILES README.md THIRD_PARTY_NOTICES.md DESTINATION . OPTIONAL)
 foreach(dependency IN ITEMS REAPER_SDK CLAP WDL JSON)
   if(DEFINED REAMIER_${dependency}_DIR)

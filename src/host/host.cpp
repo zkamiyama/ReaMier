@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #define REAPERAPI_IMPLEMENT
 #include "host_api.hpp"
 #include "reamier/point_registry.hpp"

@@ -1,6 +1,5 @@
 #include "../src/render/cpu_rows.hpp"
 #include "../src/render/backend_retry.hpp"
-// SPDX-License-Identifier: Unlicense
 #include "../src/render/fusion.hpp"
 #include "reamier/point_registry.hpp"
 #include "../src/render/spatial_footprint.hpp"

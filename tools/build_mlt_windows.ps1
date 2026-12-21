@@ -1,4 +1,3 @@
-# SPDX-License-Identifier: Unlicense
 #Requires -Version 7.0
 # Build the pinned MSVC x64 MLT/FFmpeg development and runtime prefix.
 # Run from an x64 VS 2022 developer environment with CMake, Ninja, Git and pwsh.

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "native_media_probe.hpp"
 #include "reaper_plugin.h"
 #include "../WDL/lice/lice.h"

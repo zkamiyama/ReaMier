@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 // A real DLL with an intentionally older public FFmpeg version. It is loaded
 // only by an isolated test process, never by REAPER or the installed package.
 #include <libavutil/version.h>

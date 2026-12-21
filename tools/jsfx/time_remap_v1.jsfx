@@ -1,5 +1,4 @@
 desc:ReaMier Time Remap
-// SPDX-License-Identifier: Unlicense
 // Video-only absolute source seconds, evaluated before decoding.
 slider1:0<0,86400,0.000000001>Source Time (s)
 options:no_meter

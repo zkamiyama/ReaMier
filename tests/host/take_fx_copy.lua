@@ -1,4 +1,3 @@
--- SPDX-License-Identifier: Unlicense
 -- Native split-copy-off recovery: the surviving left curve is truncated, so
 -- recover the full pre-edit native envelope before rebasing its time coordinate.
 local run_id = assert(os.getenv("REAMIER_TEST_RUN_ID"))

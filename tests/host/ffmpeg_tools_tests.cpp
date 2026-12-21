@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "../../src/host/ffmpeg_tools.hpp"
 
 #include <chrono>

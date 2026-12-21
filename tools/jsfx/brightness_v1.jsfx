@@ -1,5 +1,4 @@
 desc:ReaMier Brightness
-// SPDX-License-Identifier: Unlicense
 // Immutable schema: ReaMier/brightness_v1.jsfx, parameter 0 = gain.
 // These controls describe a video effect; no audio samples are modified.
 // https://www.reaper.fm/sdk/js/js.php

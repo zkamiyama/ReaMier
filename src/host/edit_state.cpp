@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "edit_state.hpp"
 
 #include <nlohmann/json.hpp>

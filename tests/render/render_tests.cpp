@@ -1,4 +1,3 @@
-// This is free and unencumbered software released into the public domain.
 
 #ifdef REAMIER_EXR
 #include <OpenEXR/ImfRgbaFile.h>

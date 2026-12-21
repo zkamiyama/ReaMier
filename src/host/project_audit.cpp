@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif

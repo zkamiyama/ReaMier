@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 // Host objects are resolved exclusively on the UI thread. The bridge only
 // compares opaque identities, and never calls the REAPER UI from playback.
 struct Workspace {

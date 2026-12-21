@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Run shader parity tests and distinguish hardware, software GL, and CPU fallback."""
-# SPDX-License-Identifier: Unlicense
 import argparse
 import json
 from pathlib import Path

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "runtime.hpp"
 #include "reamier/point_registry.hpp"
 #include "../render/checkpoints.hpp"

@@ -1,4 +1,3 @@
-# SPDX-License-Identifier: Unlicense
 #Requires -Version 7.0
 [CmdletBinding()]
 param([string]$BuildDirectory = 'build', [Parameter(Mandatory=$true)][string]$DependencyRoot,

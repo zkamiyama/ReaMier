@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "process.hpp"
 #include <algorithm>
 #include <stdexcept>

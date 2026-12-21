@@ -1,5 +1,4 @@
 desc:ReaMier Transform
-// SPDX-License-Identifier: Unlicense
 // Immutable schema: ReaMier/transform_v1.jsfx.
 // Parameter 0..4: translate_x, translate_y, scale_x, scale_y, rotation_degrees.
 // Never reorder or retype these sliders; introduce a new filename for a new schema.

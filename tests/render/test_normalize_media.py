@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# This is free and unencumbered software released into the public domain.
 
 from fractions import Fraction
 import hashlib

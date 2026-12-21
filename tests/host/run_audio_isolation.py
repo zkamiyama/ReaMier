@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Opt-in REAPER audio isolation test, with audible FFV1/PCM A/V fixtures."""
-# SPDX-License-Identifier: Unlicense
 from __future__ import annotations
 
 import argparse

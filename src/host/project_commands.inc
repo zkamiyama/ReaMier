@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 void composition_action(ReaProject* project,bool open) {
     const auto selected=video_selection(project);
     if (selected.size()!=1) throw std::runtime_error("Select one composition");

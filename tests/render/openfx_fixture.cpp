@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include <ofxImageEffect.h>
 #include <cstring>
 #include <map>

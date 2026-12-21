@@ -1,5 +1,4 @@
 #pragma once
-// SPDX-License-Identifier: Unlicense
 #include "reamier/renderer.hpp"
 #include <cmath>
 #include <set>

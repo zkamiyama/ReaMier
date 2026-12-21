@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "video_source.hpp"
 
 #ifndef NOMINMAX

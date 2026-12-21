@@ -1,5 +1,4 @@
 #pragma once
-// SPDX-License-Identifier: Unlicense
 #include "reamier/bridge_api.h"
 #include "reamier/model.hpp"
 #include "reamier/renderer.hpp"

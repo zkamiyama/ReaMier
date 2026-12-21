@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: Unlicense
 #include "ffmpeg_tools.hpp"
 
 #include <filesystem>

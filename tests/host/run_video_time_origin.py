@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Compare native and ReaMier timing for one positive-first-PTS Matroska fixture."""
-# SPDX-License-Identifier: Unlicense
 from __future__ import annotations
 
 import argparse

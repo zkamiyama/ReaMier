@@ -1,13 +1,10 @@
 # Slang effect catalog
 
-Use **+ More FX…** in Effect Controls on a selected Video take or track. The
-same parameter marker JSFX can be added directly in REAPER's FX chain. These
-JSFX carry controls, envelopes and saved identity; they do not process audio.
-The native renderer evaluates the effect stack, in order, on CPU or Vulkan.
-New effects can be bypassed, reset, reordered and duplicated like the existing
-effects. Existing REAPER regular wet/delta controls are not used for video.
-Unsupported nesting (an FX Container or Input FX) is rejected by the host audit,
-rather than silently ignored. Full native REAPER interaction still needs testing.
+Select a Video take or track and choose **More FX...** in Effect Controls.
+ReaMier saves the effect stack in the project. Use **Pub** to expose a parameter
+to REAPER. Legacy JSFX run before the internal stack.
+
+[Adding an effect](effect-development.md) · [References and planned effects](effect-references.md)
 
 ## Color and channel batch: 11
 
@@ -92,90 +89,3 @@ three source row sums of 1, 1 and 3 integer codes under a 3×3 box must round
 5/9 to one only at the final write; rounding each horizontal row first gives
 the wrong output of zero. This is not a playback, high-radius filter or
 physical-GPU performance guarantee.
-
-## Evidence from the reference tools
-
-- Adobe's [effect inventory](https://helpx.adobe.com/after-effects/desktop/apply-effects-and-animation-presets/effects-and-animation-presets/effect-list.html)
-  establishes categories and supported features, not parameter defaults.
-  [Color correction](https://helpx.adobe.com/after-effects/desktop/adjust-colors/work-with-color-correction-effects/color-correction-effects.html)
-  establishes Exposure/Offset/Gamma, input/output points for Levels, tonal
-  controls, Hue/Saturation/Lightness and color mapping controls. The
-  [channel effects](https://helpx.adobe.com/ca/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/channel-effects.html)
-  document Invert channel/blend controls and channel routing. The
-  [stylize effects](https://helpx.adobe.com/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/stylize-effects.html)
-  document Posterize's 2–255 level interval.
-- The [AviUtl author site](https://spring-fragrance.mints.ne.jp/aviutl/) links
-  ExEdit2. Its author-written bundled text is browsable through a
-  [nonofficial mirror](https://docs.aviutl2.jp/usage). It informed the separation
-  of color-space/clipping controls, gradient color interpolation, blur extent,
-  masks and grayscale-image wipes. Exact native slider bounds/defaults were not
-  verified there, and none are attributed to AviUtl2 in this table.
-- For later work, Adobe's [blur/sharpen](https://helpx.adobe.com/ca/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/blur-sharpen-effects.html),
-  [generate](https://helpx.adobe.com/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/generate-effects.html),
-  [distort](https://helpx.adobe.com/uk/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/distort-effects.html),
-  [matte](https://helpx.adobe.com/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/matte-effects.html)
-  and [transition](https://helpx.adobe.com/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/transition-effects.html)
-  document candidate controls such as radius, repeated edge pixels, radial
-  center, directional angle, gradient endpoint positions, corner pins, mask
-  softness, transition completion, direction and feather.
-
-## Separate implementation batches
-
-This list is exploration and implementation order, **not** a list of shipped
-effects or a target count padded with variants. Pair the references with small
-ReaMier-first controls, and combine synonymous features as modes where
-appropriate. Count only distinct dispatches or graph operations with usable
-controls, docs and passing reference tests.
-
-| Batch | Candidate work (not shipped) | Representative controls and new contracts |
-|---|---|---|
-| More color and channels | Curves, Gradient Map, Tritone, Color Balance, Lift/Gamma/Gain, White Balance, CDL, Channel Mixer, False Color, Color Replace, Luma Roll-off, Gamut Compression, Selective Color, Color Adaptation, Chroma Smoothing, Split Toning, Luma-to-Alpha, Unpremultiply/Premultiply utility | Monotonic curves and bounded LUT interpolation; lift/gamma/gain triplets; target color, similarity, softness; explicit alpha conventions. Grayscale remains a Saturation setting. |
-| Spatial filters | Radial, Zoom, Bilateral and Bokeh blur; Sharpen, Emboss, Laplacian, Morphological Open/Close, Outline, Glow, Drop Shadow, Gradient Edge, High Pass, Local Contrast, Pixel Sort, Halftone, Dither, Oil Paint, Kuwahara | Radius, angle, sigma, threshold, iterations, edge mode, horizontal/vertical blocks, glow threshold/radius/intensity. Explicit halo bounds; tiled reference for asymmetric input and insufficient halos. Some filters may share an implementation without being offered twice. |
-| Coordinates and warp | Mirror, Tile, Crop, Lens Distortion, Pinch, Twirl, Wave, Ripple, Corner Pin, Mesh Warp, Polar Transform, Displacement Map, Vector Warp, Chromatic Aberration, Offset, Rolling Shutter, Fisheye, Page Curl | Global pixel center and normalized anchor; explicit second image and channel; amount, edge policy, mesh/inverse validity; immutable input IDs with cycle rejection. |
-| Generators and textures | Gradient Ramp, Checker/Grid, Color Bars, Blue Noise, Fractal Noise, Voronoi, Cell Noise, Turbulence, Stripes, Scanlines, Dot Matrix, Grain, Vignette, Gradient Mesh, Lens Flare, Starfield, Shape Fill, Shape Stroke, Fractal Texture, Radial Rays | Seed, scale, octave count, phase and time; angle, radius, endpoints, blend; deterministic global coordinates across tiles; no browser- or hardware-random seed. |
-| Mattes, compositing and transitions | Chroma Key, Luma Key, Difference Matte, Despill, Matte Cleanup, Edge Color Extend, Feather Matte, Blend Modes, Gradient/Image Wipe, Linear Wipe, Radial Wipe, Iris, Block Dissolve, Directional Slide, Push, Venetian Blinds, Luma Fade, Color Dip, Lens Reveal | Threshold, clip/soften, spill color/strength, masks, completion, feather and direction. Define straight versus premultiplied inputs, representative background controls, ROI and black/white-point inversion behavior. Existing dissolve is not a new effect. |
-| Time and advanced input | Echo, Temporal Median, Motion Trail, Accumulation, Strobe, Frame Hold, Temporal Denoise, Time Displacement, Adaptive Motion Blur, Flow-based Interpolation, Film Gate Weave, Frame Difference, Temporal Luma Key, Stabilization, Motion Smear, Optical Distortion with Motion Vectors | Explicit requested offsets, frame selection and duration, flow diagnostics, history reset, reverse/random access and incomplete-source fallback. No time approximation substituted for exact source times. |
-
-## Add a catalog effect
-
-Use a stable new ID and service key in the manifest. Treat a saved JSFX slider
-order and semantics as immutable; incompatible revisions need a new identity.
-Run python3 tools/generate_point_effects.py to regenerate C++, Slang IDs,
-Lua controls and silent audio markers. Register the original kernel mathematics
-in point_effects.slang, add distinct non-identity analytic fixtures, and
-extend the Lean arity model and oracle. The formal pass checks that generated
-files match the manifest. The release archiver requires the generated files in
-both packages.
-
-Each dispatch carries a span into an immutable stream of FP32 values. The
-reflected 128-byte push block stores the base and count in words in
-`parameter_span.xy`. The CPU binds one record at offset zero. Vulkan binds
-the current bank's mapped storage buffer at binding 2. Mask compositing uses
-that slot in separate passes. A whole record must fit the device's storage
-range and the renderer's memory budget. A full page ends the current batch.
-The next page can be reused after its last timeline value completes, or after
-the fence path retires the previous submission.
-
-Catalog values follow manifest order. Gaussian taps follow the three blur
-controls. Affine passes start with eight transform coefficients followed by
-any fused scalar gains. Audio Display accepts additional contiguous
-`band_8`, `band_9`, ... values through the renderer API. Effect Controls reads the full
-schema. The legacy JSFX adapter exposes its original prefix (up to 64).
-Each explicitly published parameter gets a separate normalized envelope.
-
-For a spatial effect set spatial=true, implement its original kernel in
-spatial_effects.slang, and add its maximum vertical support to
-spatial_footprint.hpp and the independent Lean/fixture oracle. The spatial
-opcode is distinct from the point opcode and from the existing fusion encoding.
-Sampling uses a separate output and does not mutate its current source.
-If your effect cannot bound its footprint, disable strip routing instead of
-assuming its neighborhood fits. In addition to ordinary numeric tests, verify
-top, bottom, short final strips, nonuniform alpha, and cross-stage support.
-
-Verification separates model proofs, C++ conformance, analytic pixel checks
-against each backend, and native acceptance. The GPU test runs the same
-independent numeric oracle and rejects CPU fallback; CPU/Vulkan agreement
-alone is not a color-correctness oracle. Native acceptance should verify
-take and track insertion in an actual REAPER session, disabled effects,
-keyframes, Undo/redo, saved/reopened project, and render output before comparing
-physical GPU performance or estimating parity with the reference apps.
