@@ -4,7 +4,12 @@
 using namespace reamier;
 int main(){
     assert(detail::replay_layer(1,2,true) && !detail::replay_layer(1,2,false));
-    assert(std::size(point_effects)==183);
+    int builtins=0;
+    for(const auto& fx:point_effects) {
+        if(int(fx.id)<=183) ++builtins;
+        else assert(package_point(int(fx.id),fx.count) && point_operation(int(fx.id),fx.count)==point_dispatch);
+    }
+    assert(builtins==183);
     assert(point_effects[158].count==7);
     for(auto id:{PointId::box_blur,PointId::gaussian_blur,PointId::directional_blur})
         assert(point_effects[int(id)-1].parameters[0].high==256);

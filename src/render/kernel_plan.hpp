@@ -195,6 +195,20 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
         if(previous>=0 && previous!=1)
             throw RenderError(RenderErrorCode::unsupported_effect,"Missing final stop");
     }
+    if(fx.caption) {
+        const auto& mask=*fx.caption;
+        if(spec.id!=PointId::readout || mask.width<1 || mask.width>1024 || mask.height<1 ||
+           mask.height>128 || mask.alpha.size()!=std::size_t(mask.width*mask.height))
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid text mask");
+        k.values.push_back(float(mask.width));
+        k.values.push_back(float(mask.height));
+        // Three 8-bit samples per exactly representable FP32 integer.
+        for(std::size_t j=0;j<mask.alpha.size();j+=3) {
+            unsigned word=0;
+            for(unsigned n=0;n<3 && j+n<mask.alpha.size();++n) word|=unsigned(mask.alpha[j+n])<<(8*n);
+            k.values.push_back(float(word));
+        }
+    }
     if(spec.id==PointId::shape_fill || spec.id==PointId::shape_stroke) {
         std::vector<std::array<double,6>> path;
         while(path.size()<64 && fx.parameters.count("vertex_"+std::to_string(6*path.size()))) {

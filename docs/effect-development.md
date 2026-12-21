@@ -70,7 +70,7 @@ editor('profile')
 A pad binds two distinct continuous parameters in the same effect.
 Horizontal and vertical positions span the declared numeric limits.
 A panel may include four pads. Clicking writes both values as one edit.
-These declarations cannot register a new rendering kernel.
+For new kernels, see the build-time package format below.
 
 - `group('Endpoints','start_x')` adds a heading before the named field.
 - `wheel('Gain','gain_r')` binds an adjacent RGB triplet to a color wheel.
@@ -91,6 +91,10 @@ parameters. The first and last positions must be 0 and 1. M records carry
 columns, rows, channel count and row-major samples. The kernel derives the
 channel count from the service and receives dimensions followed by samples.
 
+Readout stores a static H record with width, height, hex-encoded UTF-8 font
+family and text, and a hex-encoded 8-bit mask. Three samples fit in one
+FP32 integer in the device stream. Mask dimensions precede the packed data.
+
 T records store local seconds and one shape payload with spaces encoded
 as tildes. Only D (vertex ID, XY, relative incoming and outgoing XY), F, K/L with optional Q, M and W are accepted inside a key.
 Nested timelines are invalid. Interpolate values only if ordered IDs,
@@ -102,3 +106,31 @@ the selected catalog stage to transient device buffer 177. The final display
 pass reads it as input B. Capture and export requests never enable the
 diagnostic. The UI receives no pixel data. Keep overlays out of the
 parameter stream and out of cached image data.
+
+## Build a point effect package
+
+Copy `tools/effects/invert/` to `tools/effects/<key>/`. This source SDK
+accepts point operations that preserve alpha. Spatial filters, temporal
+inputs and new variable-size field types still require core integration.
+Only build trusted source. Loading a project never compiles shader code.
+
+| File | Contract |
+|---|---|
+| effect.lua | Return one Lua long string with a JSON descriptor. Use a unique lowercase key matching the directory and an ID from 1024 to 65535. Invert keeps its original ID 8. |
+| effect.slang | Define `float3 effect_<key>(float3 x,float4 a,float4 b)`. Input and result are straight linear RGB in working primaries. The first four fields are in a and the next four in b. |
+| ui.lua | Place the panel declarations described above here. |
+| viewer.lua | Declare handles and optionally `overlay('package')`. |
+| overlay.slang | Define `float4 overlay_<key>(float4 shown,float4 stage,int2 xy)` for preview only. Stage contains premultiplied RGBA and shown contains display RGB. |
+| tests/defaults.json | Specify expected linear RGB triples for opaque black and white at default settings. The render test applies 50% coverage and checks premultiplication and unchanged alpha on both backends. |
+
+Each of the one to eight parameters uses the catalog order of key, label,
+default, minimum, maximum, step and optional choice array. Use a step of
+one for integers. Keep names and keys stable after shipping. The host
+routes the resulting controls through the same edit, keyframe, publish,
+persistence and Undo paths as the built-in effects.
+
+Run `python3 tools/generate_point_effects.py` and commit the generated
+adapters, package shader and test cases. Run `bash formal/check.sh`, rebuild,
+then run the CPU and software Vulkan catalog tests. Use Reload UI for
+panel-only edits after installation. A kernel or schema change requires
+a rebuild. The SDK does not execute arbitrary Lua callbacks.

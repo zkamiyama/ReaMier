@@ -14,7 +14,8 @@ def main() -> None:
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    points = json.loads(Path(__file__).with_name('point_effects.json').read_text(encoding='utf8'))
+    from generate_point_effects import catalog_records
+    points = catalog_records(Path(__file__).resolve().parents[1])
     for platform, extension in (('linux', 'reaper_reamier.so'), ('windows', 'reaper_reamier.dll')):
         package = args.artifacts / f'ReaMier-{platform}-x64-development'
         required = ['licenses/Slang/LICENSE', 'licenses/Slang/include/slang-cpp-prelude.h',

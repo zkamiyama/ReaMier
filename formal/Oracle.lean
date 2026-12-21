@@ -317,7 +317,7 @@ def main : IO Unit := do
     IO.println s!"audioBands {n} {bit (audioBands n)}"
   for p in [false,true] do
     for s in [false,true] do
-      for m in [:7] do
+      for m in [:8] do
         IO.println s!"guideMode {bit p} {bit s} {m} {guideMode p s m}"
   for n in [0,1,5,63,64,65] do
     IO.println s!"ghostCount {n} {bit (ghostCount n)}"
@@ -349,3 +349,9 @@ def main : IO Unit := do
         IO.println s!"handleAxis {x} {k} {t} {handleAxis x k t}"
   for n in [0,1,2,3,4,63,64,65] do
     IO.println s!"pathCount {n} {bit (pathCount n)}"
+  for w in [0,1,1024,1025] do
+    for h in [0,1,128,129] do
+      IO.println s!"textMask {w} {h} {textMaskSize w h}"
+  for id in [8,183,1023,1024,65535,65536] do
+    for n in [0,1,8,9] do
+      IO.println s!"packagePoint {id} {n} {bit (packagePoint id n)}"

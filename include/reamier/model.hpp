@@ -122,6 +122,11 @@ struct StructuredFrame {
 };
 using StructuredFrames=std::map<double,StructuredFrame>;
 
+struct TextMask {
+    int width=0,height=0;
+    std::vector<std::uint8_t> alpha;
+};
+
 struct Effect {
     std::string id; // Owner Take/Track GUID + FX GUID. Independent of stack position.
     std::string service;
@@ -130,6 +135,7 @@ struct Effect {
     std::map<std::string, std::string> properties;
     Affine affine = identity_affine;
     std::shared_ptr<const StructuredFrames> frames{};
+    std::shared_ptr<const TextMask> caption{};
 };
 
 // The host owns curves. A missing value uses the persisted static parameter value.

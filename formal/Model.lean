@@ -1355,10 +1355,10 @@ end ReaMier
 
 namespace ReaMier
 def guideMode (preview selected : Bool) (mode : Nat) :=
-  if preview && selected && decide (mode ≤ 5) then mode else 0
+  if preview && selected && decide (mode ≤ 6) then mode else 0
 theorem guide_export_clean (s : Bool) (m : Nat) : guideMode false s m = 0 := by simp [guideMode]
 theorem guide_other_stage (p : Bool) (m : Nat) : guideMode p false m = 0 := by simp [guideMode]
-theorem guide_mode_unknown (p s : Bool) (m : Nat) (h : 5 < m) : guideMode p s m = 0 := by
+theorem guide_mode_unknown (p s : Bool) (m : Nat) (h : 6 < m) : guideMode p s m = 0 := by
   simp [guideMode,Nat.not_le.mpr h]
 end ReaMier
 
@@ -1432,4 +1432,26 @@ theorem path_handle_budget (n : Nat) (h : pathCount n = true) : n ≤ 64 ∧ n *
   simp [pathCount] at h
   omega
 theorem path_no_pair : pathCount 2 = false := by rfl
+end ReaMier
+
+namespace ReaMier
+def textMaskSize (w h : Nat) := if 1 ≤ w ∧ w ≤ 1024 ∧ 1 ≤ h ∧ h ≤ 128 then w*h else 0
+theorem text_mask_bound (w h : Nat) : textMaskSize w h ≤ 131072 := by
+  unfold textMaskSize
+  split
+  · rename_i hb
+    exact Nat.mul_le_mul hb.2.1 hb.2.2.2
+  · omega
+theorem empty_text_mask (w : Nat) : textMaskSize w 0 = 0 := by simp [textMaskSize]
+end ReaMier
+
+namespace ReaMier
+def packagePoint (id fields : Nat) :=
+  decide (1024 ≤ id ∧ id ≤ 65535 ∧ 1 ≤ fields ∧ fields ≤ 8)
+theorem package_id_isolated (id n : Nat) (h : packagePoint id n = true) : 183 < id := by
+  simp [packagePoint] at h
+  omega
+theorem package_stream_limit (id n : Nat) (h : packagePoint id n = true) : n ≤ 8 := by
+  simp [packagePoint] at h
+  omega
 end ReaMier

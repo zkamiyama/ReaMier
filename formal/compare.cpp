@@ -313,6 +313,12 @@ int main() {
         } else if (op=="handleAxis") {
             std::cin>>a>>b>>c>>v;
             ok=rv::handle_axis(a,b,c)==v;
+        } else if (op=="textMask") {
+            std::cin>>a>>b>>v;
+            ok=video::text_mask_size(a,b)==v;
+        } else if (op=="packagePoint") {
+            std::cin>>a>>b>>v;
+            ok=package_point(a,b)==bool(v);
         } else if (op=="pathCount") {
             std::cin>>a>>v;
             ok=detail::path_count(a)==bool(v);
@@ -460,5 +466,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21295;
+    return errors || cases!=21339;
 }

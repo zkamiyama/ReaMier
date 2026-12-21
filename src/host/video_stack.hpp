@@ -54,8 +54,21 @@ inline int grid_words(int w,int h,int c) {
 constexpr int sample_count(int n) {return n>0 && n<=256 ? n : 0;}
 constexpr bool audio_bands(int n) {return n==8 || n==16 || n==32 || n==64 || n==128;}
 struct Ghost {std::string id; double axis,radius,gain,r,g,b;};
+constexpr int text_mask_size(int w,int h) {return w>=1 && w<=1024 && h>=1 && h<=128?w*h:0;}
+inline int nibble(char c) {
+    if(c>='0' && c<='9') return c-'0';
+    if(c>='a' && c<='f') return c-'a'+10;
+    if(c>='A' && c<='F') return c-'A'+10;
+    return -1;
+}
+inline bool hex_field(const std::string& data,std::size_t limit) {
+    return !data.empty() && data.size()<=limit && data.size()%2==0 &&
+        std::all_of(data.begin(),data.end(),[](char c){return nibble(c)>=0;});
+}
 struct Vertex { std::string id; double components[6]{}; };
 struct Entry {
+    int textWidth=0,textHeight=0;
+    std::string fontHex,textHex,maskHex;
     std::vector<Vertex> path;
     std::map<double,Entry> frames;
     std::vector<Ghost> ghosts;
@@ -88,6 +101,12 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             Entry e;
             require(bool(in>>e.id>>e.plugin>>e.enabled) && ids.insert(e.id).second);
             entries.push_back(std::move(e));
+        } else if(token=="H") {
+            require(!entries.empty());
+            auto& e=entries.back();
+            require(e.maskHex.empty() && bool(in>>e.textWidth>>e.textHeight>>e.fontHex>>e.textHex>>e.maskHex));
+            require(hex_field(e.fontHex,512) && hex_field(e.textHex,8192) && hex_field(e.maskHex,262144)
+                 && e.maskHex.size()==2u*text_mask_size(e.textWidth,e.textHeight));
         } else if(token=="T") {
             double t;
             std::string payload;
@@ -203,6 +222,7 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     out<<std::setprecision(17)<<"RM1";
     for(const auto& e:entries) {
         out<<" E "<<e.id<<" "<<e.plugin<<" "<<e.enabled;
+        if(!e.maskHex.empty()) out<<" H "<<e.textWidth<<" "<<e.textHeight<<" "<<e.fontHex<<" "<<e.textHex<<" "<<e.maskHex;
         if(!e.audio.empty()) out<<" A "<<e.audio<<" "<<e.bands;
         if(!e.upstream.empty()) out<<" U "<<e.upstream;
         write_shape(out,e);

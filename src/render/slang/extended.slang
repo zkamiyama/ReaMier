@@ -253,7 +253,7 @@ float4 textureFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c) {
             [loop] for(int n=firstWord;n<p.parameter_span.y;n+=2) {
                 float2 nextPoint=(control4(n).xy-q)*scale;
                 float2 edge=nextPoint-prev;
-                float2 delta=prev-edge*saturate(dot(prev,edge)/max(dot(edge,edge),1e-12f));
+                float2 delta=prev+edge*saturate(-dot(prev,edge)/max(dot(edge,edge),1e-12f));
                 nearest=min(nearest,dot(delta,delta));
                 if((prev.y>0.f)!=(nextPoint.y>0.f)) {
                     if(prev.x-edge.x*prev.y/edge.y>0.f) filled=!filled;

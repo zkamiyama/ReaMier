@@ -516,6 +516,16 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         }
         if(defs.empty() || entry.plugin==REAMIER_PLUGIN_TIME_REMAP)
             throw std::runtime_error("Unknown ReaMier video schema: "+entry.plugin);
+        if(!entry.maskHex.empty()) {
+            if(fx.service!="reamier.readout") throw std::runtime_error("Text on non-Readout effect");
+            auto mask=std::make_shared<TextMask>();
+            mask->width=entry.textWidth;
+            mask->height=entry.textHeight;
+            mask->alpha.reserve(entry.maskHex.size()/2);
+            for(std::size_t j=0;j<entry.maskHex.size();j+=2)
+                mask->alpha.push_back(std::uint8_t(16*video::nibble(entry.maskHex[j])+video::nibble(entry.maskHex[j+1])));
+            fx.caption=mask;
+        }
         auto unpack=[&](const video::Entry& data) {
             StructuredFrame frame;
             frame.columns=data.columns;

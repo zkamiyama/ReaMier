@@ -60,6 +60,13 @@ void smoke(){
     screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xffffff) throw std::runtime_error("Missing alpha overlay");
     XDestroyImage(screen);
+    s.overlayMode=6;
+    auto custom=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    if(!custom.gpu || custom.image || !custom.pixels.empty()) throw std::runtime_error("Package guide forced readback");
+    XSync(d,False);
+    screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
+    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xffffff) throw std::runtime_error("Missing Invert guide");
+    XDestroyImage(screen);
     s.overlayMode=4;
     auto hist=engine.draw(project,reamier::Time(0),opts,target,s,{});
     if(!hist.gpu || hist.image || !hist.pixels.empty()) throw std::runtime_error("Histogram forced readback");

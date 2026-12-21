@@ -14,6 +14,7 @@ float4 previewOverlay(float4 displayPixel,int2 xy,int i) {
         return displayPixel;
     }
     float4 v=readB(i);
+    if(mode==6) return packageOverlay(p.parameter_span.w,displayPixel,v,xy);
     if(mode==1) return float4(float3(saturate(v.a)),1.f);
     if(mode==2) {
         if(v.a>0.f && (any(v.rgb>v.a) || any(v.rgb<0.f)) && ((xy.x+xy.y)&7)<4)

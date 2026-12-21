@@ -305,6 +305,45 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
     else table.insert(a,index,k) end
   end)
 end
+-- Bake only on explicit edits. The renderer never calls the host font API.
+local function captionMask(g,text,font)
+  assert(#font>0 and #font<=256 and #text>0 and #text<=4096 and utf8.len(text) and utf8.len(font),
+    "Enter a font and a non-empty UTF-8 string.")
+  local dest,x,y,mode=g.dest,g.x,g.y,g.mode
+  local ok,result=pcall(function()
+    local w,h
+    for size=96,8,-4 do
+      g.setfont(2,font,size)
+      w,h=g.measurestr(text)
+      w,h=math.ceil(w)+4,math.ceil(h)+4
+      if w<=1024 and h<=128 then break end
+    end
+    assert(w<=1024 and h<=128,"Text is too wide for a 1024 x 128 mask.")
+    g.setimgdim(900,w,h)
+    local rw,rh=g.getimgdim(900)
+    assert(rw==w and rh==h,"Could not allocate text mask.")
+    g.dest,g.mode=900,0
+    g.set(0,0,0,1)
+    g.rect(0,0,w,h,1)
+    g.set(1,1,1,1)
+    g.x,g.y=2,2
+    g.drawstr(text)
+    local alpha={}
+    for j=0,h-1 do
+      for i=0,w-1 do
+        g.x,g.y=i,j
+        local r,gc,b=g.getpixel()
+        alpha[#alpha+1]=("%02x"):format(math.floor(clamp((r+gc+b)/3,0,1)*255+.5))
+      end
+    end
+    return {text=text,font=font,w=w,h=h,mask=table.concat(alpha)}
+  end)
+  g.dest,g.x,g.y,g.mode=dest,x,y,mode
+  g.setimgdim(900,-1,-1)
+  g.setfont(1)
+  if not ok then error(result) end
+  return result
+end
 local function sampledRGB(raw)
   local space,a,b,c=raw:match("^(%a+%d*) (%S+) (%S+) (%S+)$")
   if not space or not ({linear=true,srgb=true,rec709=true,acescg=true})[space] then return end
@@ -389,7 +428,7 @@ local function rgb(values,index)
   return prefix and values[index+2] and values[index+1].key==prefix.."g"
     and values[index+2].key==prefix.."b"
 end
-if ...=="test" then return {siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue} end
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
@@ -804,7 +843,7 @@ local function loop()
             (e.title=="Audio Display" and "|Bake audio" or ""))
           if pick==5 then
             local snapshot=video.decode(video.encode(stack),definitions,pos)[n]
-            clipboard={kind=e.title,targets={},path=snapshot.path,stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
+            clipboard={kind=e.title,targets={},caption=snapshot.caption,path=snapshot.path,stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
             for j=1,e.params do
               clipboard[j]=fx("GetParam",i,j-1)
               clipboard.targets[j]=i.params[i.def.values[j].key].target
@@ -824,6 +863,7 @@ local function loop()
               elseif pick==4 and n<#stack then stack[n],stack[n+1]=stack[n+1],i
               elseif pick==6 then
                 assert(clipboard and clipboard.kind==e.title and #clipboard==e.params,"Copy from the same effect type and band count")
+                i.caption=clipboard.caption
                 i.path=clipboard.path
                 i.stops,i.grid,i.weights,i.ghosts=clipboard.stops,clipboard.grid,clipboard.weights,clipboard.ghosts
                 for j,v in ipairs(clipboard) do
@@ -918,7 +958,7 @@ local function loop()
     if mode and filter=="" and enabled then
       for _,mode in ipairs(mode==2 and {2,4} or {mode}) do
         local selected=overlay and overlay.id==i.id and overlay.mode==mode
-        local label=({"Alpha","Clipping","Alpha edges","Peak RGB histogram (sampled)","Motion vectors"})[mode]
+        local label=({"Alpha","Clipping","Alpha edges","Peak RGB histogram (sampled)","Motion vectors","Effect guide"})[mode]
         if y>=76 and row(12,y,w-24,(selected and "Hide " or "Show ")..label.." / Vulkan Viewer",selected) then
           clearOverlay()
           if not selected then
@@ -989,6 +1029,34 @@ local function loop()
       y=y+2*radius+38
     end
     local widget=ui and ui.editor
+    if e.private and widget=="caption" and filter=="" then
+      local m=i.caption
+      if y>=76 and row(12,y,w-24,m and ("Text / "..m.font.." / "..m.text) or "Use custom text") then
+        gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+        local pick=m and gfx.showmenu("Edit text|Choose font|Restore timecode or number") or 1
+        local text,font=m and m.text or "ReaMier",m and m.font or "Arial"
+        if pick==1 then
+          local ok,raw=r.GetUserInputs("Readout",1,"Text,extrawidth=360",text)
+          if not ok then return true end
+          text=raw
+        elseif pick==2 then
+          local choices={"Arial","Yu Gothic","Meiryo","Noto Sans CJK JP","Noto Sans","DejaVu Sans","Custom..."}
+          local n=gfx.showmenu(table.concat(choices,"|"))
+          if n<1 then return true end
+          if n==#choices then
+            local ok,raw=r.GetUserInputs("Font",1,"Family,extrawidth=160",font)
+            if not ok then return true end
+            font=raw
+          else font=choices[n] end
+        elseif pick==3 then edit("Restore Readout",function() i.caption=nil end) end
+        if pick==1 or pick==2 then
+          local ok,mask=pcall(captionMask,gfx,text,font)
+          if ok then edit("Set text and font",function() i.caption=mask end)
+          else r.ShowMessageBox(tostring(mask),"Readout",0) end
+        end
+      end
+      y=y+25
+    end
     if e.private and widget=="path" and filter=="" then
       local active=guide and guide.path and guide.id==i.id
       if y>=76 and row(12,y,w-24,i.path and ("Path ("..#i.path..") / Options") or "Edit custom path") then
@@ -1231,6 +1299,7 @@ local function loop()
       local inactive=e.private and i.stops and ((name=="Curves" and p<3) or
         (map and p<10) or ((name=="Gradient Ramp" or name=="Radial Ramp") and p>=4 and p<=9))
       if e.private and i.stops and widget=="profile" and e.point.values[p+1].key:match("^color_") then inactive=true end
+      if e.private and i.caption and p<2 then inactive=true end
       if e.private and i.path and p==4 then inactive=true end
       if e.private and i.weights and p>=2 then inactive=true end
       if e.private and i.grid and p<9*i.grid.channels then inactive=true end

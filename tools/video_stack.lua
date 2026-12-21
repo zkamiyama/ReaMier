@@ -140,10 +140,23 @@ end
 local function external(source)
   return source and source:match("^@node:[^|%s]+|[^|%s]+$")
 end
+local function hex(s)
+  return (s:gsub(".",function(c) return ("%02x"):format(c:byte()) end))
+end
+local function unhex(s,limit)
+  assert(#s>0 and #s<=limit and #s%2==0 and s:match("^%x+$"))
+  local raw=s:gsub("..",function(pair) return string.char(tonumber(pair,16)) end)
+  assert(utf8.len(raw) and not raw:find("%z"))
+  return raw
+end
 function M.encode(stack)
   local a,prior={"RM1"},{}
   for _,e in ipairs(stack) do
     a[#a+1]=table.concat({"E",e.id,e.def.plugin,e.enabled and 1 or 0}," ")
+    if e.caption then
+      local m=e.caption
+      a[#a+1]=table.concat({"H",m.w,m.h,hex(m.font),hex(m.text),m.mask}," ")
+    end
     if e.audio then a[#a+1]="A "..e.audio.." "..e.bands end
     if e.upstream then
       assert(e.def.group=="Time" and (e.upstream=="@input" or external(e.upstream) or prior[e.upstream]),
@@ -194,6 +207,14 @@ function M.decode(text,defs,pos,nested)
       e.enabled=on=="1"
       seen,points={},{}
       stack[#stack+1]=e
+    elseif token=="H" then
+      assert(e and e.def.name=="Readout" and not e.caption)
+      local w,h=math.tointeger(number()),math.tointeger(number())
+      assert(w>=1 and w<=1024 and h>=1 and h<=128)
+      local font,text=unhex(nextWord(),512),unhex(nextWord(),8192)
+      local mask=nextWord()
+      assert(#mask==w*h*2 and mask:match("^%x+$"))
+      e.caption={w=w,h=h,font=font,text=text,mask=mask}
     elseif token=="T" then
       assert(e and not nested)
       local t,payload=number(),assert(nextWord())

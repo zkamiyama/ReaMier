@@ -61,7 +61,7 @@ public:
     int width=0,height=0;
     int depth=4;
     int halo=0,needed=0,outputRow=0,outputRows=0;
-    int requestedGuide=0,visibleGuide=0;
+    int requestedGuide=0,visibleGuide=0,guideId=0;
     Time guideTime{};
     // A full-width tile needs bounds only along y. The maximum of an
     // affine displacement on a rectangle occurs at a corner. Sum across
@@ -240,6 +240,7 @@ public:
                     auto saved=p;
                     pass(1,texture,0,177,1,4);
                     visibleGuide=requestedGuide;
+                    guideId=k.depth_code;
                     p=std::move(saved);
                 }
             }
@@ -628,8 +629,9 @@ public:
         // Explicit half-up byte quantization and canonical transparent pixels.
         p.in_space=space;
         p.parameter_span[2]=visibleGuide;
+        p.parameter_span[3]=visibleGuide==6?guideId:0;
         pass(fused?13:5,output,visibleGuide?177:0,defer?204:201,1,sink?4:1);
-        p.parameter_span[2]=0;
+        p.parameter_span[2]=p.parameter_span[3]=0;
         if(defer){ vk.submitBatch(); return; }
         vk.flush();
 

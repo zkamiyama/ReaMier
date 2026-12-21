@@ -20,7 +20,7 @@ constexpr int stabilization_pass(bool similarity,int blocks) {
     return similarity && blocks>1 ? 3 : 2;
 }
 constexpr int guide_mode(bool preview,bool selected,int mode) {
-    return preview && selected && mode>=1 && mode<=5 ? mode : 0;
+    return preview && selected && mode>=1 && mode<=6 ? mode : 0;
 }
 constexpr bool ghost_count(std::size_t n) { return n<=64; }
 constexpr int stop_stride(PointId id) {

@@ -21,7 +21,21 @@ float digitFX(float2 q,int digit) {
     bool v=d.y<.42f && (bits&side)!=0 && abs(d.x-.36f)<.065f;
     return h || v ? 1.f : 0.f;
 }
+float captionTap(int2 xy,int2 size) {
+    if(any(xy<0) || any(xy>=size)) return 0.f;
+    int i=xy.y*size.x+xy.x;
+    uint word=uint(control(10+i/3));
+    return float((word>>(8*(i%3)))&255u)/255.f;
+}
 float readoutFX(float2 pos,float4 a,float h) {
+    if(p.parameter_span.y>10) {
+        int2 size=int2(control(8),control(9));
+        float2 uv=(pos-a.zw*dimensions())*(float(size.y)/h)-.5f;
+        int2 base=int2(floor(uv));
+        float2 f=frac(uv);
+        return lerp(lerp(captionTap(base,size),captionTap(base+int2(1,0),size),f.x),
+                    lerp(captionTap(base+int2(0,1),size),captionTap(base+1,size),f.x),f.y);
+    }
     float2 q=(pos-a.zw*dimensions())/float2(.62f*h,h);
     int col=int(floor(q.x));
     if(q.y<0.f || q.y>=1.f || col<0 || col>10) return 0.f;

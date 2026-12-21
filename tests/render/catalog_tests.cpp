@@ -85,6 +85,32 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
 }
 
 static void variable_payload(Renderer& renderer,bool gpu) {
+    auto checkPackage=[&](const char* service,unsigned rgb,std::array<double,3> expected) {
+        auto scene=point_fixture::source();
+        scene.tracks[0].clips[0].rgb=rgb;
+        scene.tracks[0].effects={point_fixture::effect(service)};
+        auto frames=renderer.diagnostics().gpu_frames;
+        auto values=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=frames+1) throw std::runtime_error("Package CPU fallback");
+        for(std::size_t i=0;i<values.size();++i) {
+            double target=i%4==3?.5:.5*expected[i%4];
+            if(!std::isfinite(values[i]) || std::abs(values[i]-target)>.0001)
+                throw std::runtime_error(std::string(service)+" package default fixture");
+        }
+    };
+#include "package_cases.inc"
+    {
+        auto scene=point_fixture::source();
+        auto label=point_fixture::effect("reamier.readout",{{"origin_x",0},{"origin_y",0},{"height_px",4}});
+        label.caption=std::make_shared<TextMask>(TextMask{2,4,{255,0,127,12,0,0,0,255}});
+        scene.tracks[0].effects={label};
+        auto count=renderer.diagnostics().gpu_frames;
+        auto pixels=point_fixture::capture(renderer,scene);
+        if((gpu && renderer.diagnostics().gpu_frames!=count+1) ||
+           pixels[3]!=1 || pixels[7]!=.5f || pixels[4*(3*scene.width+1)+3]!=1 ||
+           std::abs(pixels[4*scene.width+3]-(.5f+.5f*127/255))>.0001f)
+            throw std::runtime_error("Embedded text mask");
+    }
     for(auto name:{"reamier.shape_fill","reamier.shape_stroke"}) {
         auto scene=point_fixture::source();
         auto polygon=point_fixture::effect(name);
@@ -101,7 +127,7 @@ static void variable_payload(Renderer& renderer,bool gpu) {
         if((gpu && renderer.diagnostics().gpu_frames!=count+1) ||
            std::abs(result[center+3]-(fill?1.f:.5f))>.0001f ||
            std::abs(result[3]-original[3])>.0001f || result[center+8*scene.width+3]<=.5f)
-            throw std::runtime_error("Closed shape coverage");
+            throw std::runtime_error(polygon.service+" coverage at center, corner, edge "+std::to_string(result[center+3])+" "+std::to_string(result[3])+" "+std::to_string(result[center+8*scene.width+3]));
     }
     {
         auto scene=point_fixture::source();

@@ -189,7 +189,7 @@ local catalog=assert(loadfile("tools/point_effects.lua"))()
 local menu,index=controls.catalogMenu(catalog,"")
 assert(#index==#catalog and menu:find(">Transform",1,true))
 local _,trackIndex=controls.catalogMenu(catalog,"",true)
-assert(#trackIndex==183)
+assert(#trackIndex==#catalog and #catalog>=183 and catalog[183].name=="Rolling Shutter")
 local _,filtered=controls.catalogMenu(catalog,"lens")
 assert(#filtered==3 and filtered[3].name=="Lens Reveal" and filtered[1].name=="Lens" and filtered[2].name=="Lens Flare")
 local samples={}
@@ -405,3 +405,18 @@ sdk.attach("tools/",custom,"profiles/",function(path)
   if path=="tools/effects/beam/viewer.lua" then return "point('start_x','start_y')" end
 end)
 assert(custom.layoutError and custom.viewer.start_x=="start_y" and custom.ui.groups.start_x=="Test")
+local readout=editor.pointByPlugin["ReaMier/readout_v1.jsfx"]
+local title=stack.new(readout,"label")
+title.caption={text="日本語 A",font="Yu Gothic",w=2,h=1,mask="007f"}
+local textDefs={[readout.plugin]=readout}
+local persisted=stack.encode({title})
+local restored=stack.decode(persisted,textDefs)[1].caption
+assert(restored.text=="日本語 A" and restored.font=="Yu Gothic" and restored.mask=="007f")
+assert(not pcall(stack.decode,persisted:gsub("007f","ff"),textDefs))
+local temp={dest=-1,x=3,y=4,mode=0,setfont=function()end,measurestr=function()return 2,1 end,
+  setimgdim=function()end,getimgdim=function()return 6,5 end,
+  set=function()end,rect=function()end,drawstr=function()end,getpixel=function()return 1,1,1 end}
+assert(editor.captionMask(temp,"日本語","Yu Gothic").mask==string.rep("ff",30))
+assert(temp.dest==-1 and temp.x==3 and temp.y==4)
+temp.getpixel=function()error("mock") end
+assert(not pcall(editor.captionMask,temp,"title","Arial") and temp.dest==-1)

@@ -348,7 +348,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     std::string stage;
     int mode=0;
     std::istringstream overlayRequest(overlay);
-    if(locked || !(overlayRequest>>mode>>stage) || mode<1 || mode>5) {
+    if(locked || !(overlayRequest>>mode>>stage) || mode<1 || mode>6) {
         mode=0;
         stage.clear();
     }
