@@ -323,3 +323,25 @@ local ghostText="RM1 E flare "..flare.plugin.." 1 F one -1 0.1 0.5 0 1 0"
 local ghosts=stack.decode(ghostText,flareDefs)
 assert(stack.decode(stack.encode(ghosts),flareDefs)[1].ghosts[1].axis==-1)
 assert(not pcall(stack.decode,ghostText.." F one 2 0.1 0.1 0 1 1",flareDefs))
+local dynamic=stack.new(ramp,"keys")
+dynamic.stops={{id="first",x=0,r=0,g=0,b=0},{id="last",x=1000000,r=1,g=1,b=1}}
+stack.toggleShape(dynamic,0)
+dynamic.stops[1].r=1
+stack.toggleShape(dynamic,2)
+local mid=stack.decode(stack.encode({dynamic}),{[ramp.plugin]=ramp},1)[1]
+assert(mid.stops[1].r==.5)
+mid.stops[1].id="changed"
+stack.toggleShape(mid,1)
+local held=stack.decode(stack.encode({mid}),{[ramp.plugin]=ramp},.75)[1]
+assert(held.stops[1].r==0 and held.stops[1].id=="first")
+local defs={[ramp.plugin]=ramp}
+held.stops[1].r=.25
+stack.updateShape(held,.75)
+assert(#held.frames==4)
+assert(stack.decode(stack.encode({held}),defs,.75)[1].stops[1].r==.25)
+stack.toggleShape(held,.75)
+assert(held.stops[1].r==0)
+held.stops=nil
+stack.updateShape(held,.75)
+assert(not held.frames)
+assert(not pcall(stack.decode,"RM1 E x "..ramp.plugin.." 1 T 0 T~0~K",defs))

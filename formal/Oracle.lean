@@ -321,3 +321,7 @@ def main : IO Unit := do
         IO.println s!"guideMode {bit p} {bit s} {m} {guideMode p s m}"
   for n in [0,1,5,63,64,65] do
     IO.println s!"ghostCount {n} {bit (ghostCount n)}"
+  for i in [false,true] do
+    for d in [false,true] do
+      for f in [false,true] do
+        IO.println s!"shapeBlend {bit i} {bit d} {bit f} {bit (interpolateShape i d f)}"

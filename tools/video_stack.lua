@@ -23,13 +23,104 @@ local function num(v)
   assert(v and math.abs(v)<math.huge,"Invalid video curve number")
   return ("%.17g"):format(v)
 end
+local function shape(e)
+  local a={}
+  for _,g in ipairs(e.ghosts or {}) do
+    a[#a+1]=table.concat({"F",g.id,num(g.axis),num(g.radius),num(g.gain),num(g.r),num(g.g),num(g.b)}," ")
+  end
+  if e.weights then
+    a[#a+1]="W "..#e.weights
+    for _,v in ipairs(e.weights) do a[#a+1]=num(v) end
+  end
+  if e.grid then
+    local g=e.grid
+    a[#a+1]=table.concat({"M",g.w,g.h,g.channels}," ")
+    for _,value in ipairs(g) do a[#a+1]=num(value) end
+  end
+  for _,k in ipairs(e.stops or {}) do
+    local record=table.concat({k.size and "L" or "K",k.id,k.x,num(k.r),num(k.g),num(k.b)}," ")
+    if k.size then record=record.." "..num(k.size).." "..num(k.opacity) end
+    a[#a+1]=record
+  end
+  return table.concat(a," ")
+end
+
+local function copy(value)
+  if type(value)~="table" then return value end
+  local result={}
+  for k,v in pairs(value) do result[k]=copy(v) end
+  return result
+end
+local function snapshot(e)
+  return copy({grid=e.grid,weights=e.weights,ghosts=e.ghosts,stops=e.stops})
+end
+local function compatible(a,b)
+  if type(a)~=type(b) then return false end
+  if type(a)~="table" then return type(a)=="number" or a==b end
+  if a.w~=b.w or a.h~=b.h or a.channels~=b.channels then return false end
+  for k,v in pairs(a) do if not compatible(v,b[k]) then return false end end
+  for k in pairs(b) do if a[k]==nil then return false end end
+  return true
+end
+local function blend(a,b,f)
+  for k,v in pairs(a) do
+    if type(v)=="table" then blend(v,b[k],f)
+    elseif type(v)=="number" then
+      a[k]=v+(b[k]-v)*f
+      if k=="x" then a[k]=math.floor(a[k]+.5) end
+    end
+  end
+end
+local function sample(e,t)
+  local left=e.frames[1]
+  local data
+  for _,right in ipairs(e.frames) do
+    if right[1]>t then
+      if left~=right and compatible(left[2],right[2]) then
+        data=copy(left[2])
+        blend(data,right[2],(t-left[1])/(right[1]-left[1]))
+      end
+      break
+    end
+    left=right
+  end
+  data=data or copy(left[2])
+  e.grid,e.weights,e.ghosts,e.stops=data.grid,data.weights,data.ghosts,data.stops
+  e._shape=shape(e)
+end
+function M.shapeKey(e,t)
+  for n,key in ipairs(e.frames or {}) do
+    if math.abs(key[1]-t)<1e-8 then return n end
+  end
+end
+function M.toggleShape(e,t)
+  local n=M.shapeKey(e,t)
+  if n then
+    table.remove(e.frames,n)
+    if #e.frames==0 then e.frames=nil else sample(e,t) end
+  else
+    assert(shape(e)~="")
+    e.frames=e.frames or {}
+    table.insert(e.frames,{t,snapshot(e)})
+    table.sort(e.frames,function(a,b) return a[1]<b[1] end)
+  end
+  e._shape=shape(e)
+end
+function M.updateShape(e,t)
+  if not e.frames then return end
+  local raw=shape(e)
+  if raw==e._shape then return end
+  local n=M.shapeKey(e,t)
+  if raw=="" then e.frames=nil
+  elseif n then e.frames[n][2]=snapshot(e)
+  else M.toggleShape(e,t) end
+  e._shape=raw
+end
+
 function M.encode(stack)
   local a,prior={"RM1"},{}
   for _,e in ipairs(stack) do
     a[#a+1]=table.concat({"E",e.id,e.def.plugin,e.enabled and 1 or 0}," ")
-    for _,g in ipairs(e.ghosts or {}) do
-      a[#a+1]=table.concat({"F",g.id,num(g.axis),num(g.radius),num(g.gain),num(g.r),num(g.g),num(g.b)}," ")
-    end
     if e.audio then a[#a+1]="A "..e.audio.." "..e.bands end
     if e.upstream then
       assert(e.def.group=="Time" and (e.upstream=="@input" or prior[e.upstream]),
@@ -37,19 +128,13 @@ function M.encode(stack)
       a[#a+1]="U "..e.upstream
     end
     prior[e.id]=true
-    if e.weights then
-      a[#a+1]="W "..#e.weights
-      for _,v in ipairs(e.weights) do a[#a+1]=num(v) end
-    end
-    if e.grid then
-      local g=e.grid
-      a[#a+1]=table.concat({"M",g.w,g.h,g.channels}," ")
-      for _,value in ipairs(g) do a[#a+1]=num(value) end
-    end
-    for _,k in ipairs(e.stops or {}) do
-      local record=table.concat({k.size and "L" or "K",k.id,k.x,num(k.r),num(k.g),num(k.b)}," ")
-      if k.size then record=record.." "..num(k.size).." "..num(k.opacity) end
-      a[#a+1]=record
+    if e.frames then
+      for _,key in ipairs(e.frames) do
+        a[#a+1]="T "..num(key[1]).." "..shape(key[2]):gsub(" ","~")
+      end
+    else
+      local raw=shape(e)
+      if raw~="" then a[#a+1]=raw end
     end
     for _,p in ipairs(e.def.values) do
       local c=e.params[p.key]
@@ -63,7 +148,7 @@ function M.encode(stack)
   end
   return table.concat(a," ")
 end
-function M.decode(text,defs)
+function M.decode(text,defs,pos,nested)
   if text=="" then return {} end
   local nextWord=text:gmatch("%S+")
   local function number()
@@ -75,6 +160,9 @@ function M.decode(text,defs)
   local stack,ids,links={},{},{}
   local e,seen,points
   for token in nextWord do
+    if nested and e then
+      assert(token=="F" or token=="K" or token=="L" or token=="W" or token=="M")
+    end
     if token=="E" then
       local id,plugin,on=nextWord(),nextWord(),nextWord()
       assert(not ids[id] and (on=="1" or on=="0"))
@@ -83,6 +171,14 @@ function M.decode(text,defs)
       e.enabled=on=="1"
       seen,points={},{}
       stack[#stack+1]=e
+    elseif token=="T" then
+      assert(e and not nested)
+      local t,payload=number(),assert(nextWord())
+      local frame=M.decode("RM1 E frame "..e.def.plugin.." 1 "..payload:gsub("~"," "),defs,0,true)[1]
+      assert(shape(frame)~="")
+      e.frames=e.frames or {}
+      assert(#e.frames==0 or t>e.frames[#e.frames][1])
+      table.insert(e.frames,{t,snapshot(frame)})
     elseif token=="F" then
       assert(e and e.def.name=="Lens Flare")
       e.ghosts=e.ghosts or {}
@@ -160,6 +256,10 @@ function M.decode(text,defs)
     end
   end
   for _,entry in ipairs(stack) do
+    if entry.frames then
+      assert(shape(entry)=="")
+      sample(entry,pos or 0)
+    end
     assert(not entry.stops or entry.stops[#entry.stops].x==1000000)
   end
   return stack

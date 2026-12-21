@@ -332,6 +332,13 @@ int main() {
         } else if (op=="timeStage") {
             std::cin>>a>>v;
             ok=detail::temporal_effect(PointId(a))==bool(v);
+        } else if (op=="shapeBlend") {
+            std::cin>>a>>b>>c>>v;
+            StructuredFrame left,right;
+            if(!a) left.ids.push_back("new");
+            if(!b) left.columns=2;
+            if(!c) left.values["x"]=1;
+            ok=left.compatible(right)==bool(v);
         } else if (op=="ghostCount") {
             std::cin>>a>>v;
             ok=detail::ghost_count(a)==bool(v);
@@ -432,5 +439,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21159;
+    return errors || cases!=21167;
 }

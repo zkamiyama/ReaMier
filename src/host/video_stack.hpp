@@ -49,6 +49,7 @@ constexpr int sample_count(int n) {return n>0 && n<=256 ? n : 0;}
 constexpr bool audio_bands(int n) {return n==8 || n==16 || n==32 || n==64 || n==128;}
 struct Ghost {std::string id; double axis,radius,gain,r,g,b;};
 struct Entry {
+    std::map<double,Entry> frames;
     std::vector<Ghost> ghosts;
     std::string audio;
     int bands=8;
@@ -62,7 +63,7 @@ struct Entry {
 };
 // E starts a private effect. P carries numeric keys, R and U select inputs.
 // K/L carry ordered transfer points, M a mesh, W temporal weights and A audio metadata.
-inline std::vector<Entry> parse(const std::string& data) {
+inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     std::vector<Entry> entries;
     if(data.empty()) return entries;
     std::istringstream in(data);
@@ -72,11 +73,22 @@ inline std::vector<Entry> parse(const std::string& data) {
     std::set<std::string> ids,bridges,points;
     require(bool(in>>token) && token=="RM1");
     while(in>>token) {
+        if(nested && !entries.empty())
+            require(token=="F" || token=="K" || token=="L" || token=="M" || token=="W");
         if(token=="E") {
             points.clear();
             Entry e;
             require(bool(in>>e.id>>e.plugin>>e.enabled) && ids.insert(e.id).second);
             entries.push_back(std::move(e));
+        } else if(token=="T") {
+            double t;
+            std::string payload;
+            require(!nested && !entries.empty() && bool(in>>t>>payload) && std::isfinite(t));
+            auto& frames=entries.back().frames;
+            require(frames.empty() || frames.rbegin()->first<t);
+            std::replace(payload.begin(),payload.end(),'~',' ');
+            auto parsed=parse("RM1 E frame fx 1 "+payload,true);
+            frames.emplace(t,std::move(parsed.front()));
         } else if(token=="F") {
             require(!entries.empty() && entries.back().ghosts.size()<64);
             Ghost g{};
@@ -138,8 +150,28 @@ inline std::vector<Entry> parse(const std::string& data) {
             require(entries.back().params.emplace(name,std::move(c)).second);
         }
     }
-    for(const auto& e:entries) require(e.stops.empty() || e.stops.back().x==1000000);
+    for(const auto& e:entries) {
+        require(e.stops.empty() || e.stops.back().x==1000000);
+        const int shapes=int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
+        require(nested?shapes==1:shapes+int(!e.frames.empty())<=1);
+    }
     return entries;
+}
+inline void write_shape(std::ostream& out,const Entry& e) {
+    for(const auto& g:e.ghosts)
+        out<<" F "<<g.id<<" "<<g.axis<<" "<<g.radius<<" "<<g.gain<<" "<<g.r<<" "<<g.g<<" "<<g.b;
+    if(!e.weights.empty()) {
+        out<<" W "<<e.weights.size();
+        for(auto v:e.weights) out<<" "<<v;
+    }
+    if(!e.grid.empty()) {
+        out<<" M "<<e.columns<<" "<<e.rows<<" "<<e.channels;
+        for(auto v:e.grid) out<<" "<<v;
+    }
+    for(const auto& k:e.stops) {
+        out<<(k.profile?" L ":" K ")<<k.id<<" "<<k.x<<" "<<k.r<<" "<<k.g<<" "<<k.b;
+        if(k.profile) out<<" "<<k.size<<" "<<k.opacity;
+    }
 }
 inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     std::ostringstream out;
@@ -147,21 +179,17 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     out<<std::setprecision(17)<<"RM1";
     for(const auto& e:entries) {
         out<<" E "<<e.id<<" "<<e.plugin<<" "<<e.enabled;
-        for(const auto& g:e.ghosts)
-            out<<" F "<<g.id<<" "<<g.axis<<" "<<g.radius<<" "<<g.gain<<" "<<g.r<<" "<<g.g<<" "<<g.b;
         if(!e.audio.empty()) out<<" A "<<e.audio<<" "<<e.bands;
         if(!e.upstream.empty()) out<<" U "<<e.upstream;
-        if(!e.weights.empty()) {
-            out<<" W "<<e.weights.size();
-            for(auto v:e.weights) out<<" "<<v;
-        }
-        if(!e.grid.empty()) {
-            out<<" M "<<e.columns<<" "<<e.rows<<" "<<e.channels;
-            for(auto v:e.grid) out<<" "<<v;
-        }
-        for(const auto& k:e.stops) {
-            out<<(k.profile?" L ":" K ")<<k.id<<" "<<k.x<<" "<<k.r<<" "<<k.g<<" "<<k.b;
-            if(k.profile) out<<" "<<k.size<<" "<<k.opacity;
+        write_shape(out,e);
+        for(const auto& key:e.frames) {
+            std::ostringstream payload;
+            payload.imbue(std::locale::classic());
+            payload<<std::setprecision(17);
+            write_shape(payload,key.second);
+            auto raw=payload.str().substr(1);
+            std::replace(raw.begin(),raw.end(),' ','~');
+            out<<" T "<<key.first-delta<<" "<<raw;
         }
         for(const auto& pair:e.params) {
             const auto& c=pair.second;

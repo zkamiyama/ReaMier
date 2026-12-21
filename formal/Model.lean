@@ -1373,3 +1373,10 @@ theorem ghost_record_limit (n : Nat) (h : ghostCount n = true) :
   simp [ghostCount] at h
   omega
 end ReaMier
+
+namespace ReaMier
+def interpolateShape (ids dimensions fields : Bool) := ids && dimensions && fields
+theorem shape_hold_ids (d f : Bool) : interpolateShape false d f = false := by rfl
+theorem shape_hold_dimension (i f : Bool) : interpolateShape i false f = false := by simp [interpolateShape]
+theorem shape_matching : interpolateShape true true true = true := by rfl
+end ReaMier

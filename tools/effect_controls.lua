@@ -401,7 +401,7 @@ local function loop()
   local field="P_EXT:ReaMier.videoStack"
   local function read() return select(2,ext(target,field,"",false)) or "" end
   local original=read()
-  local stack=video.decode(original,definitions)
+  local stack=video.decode(original,definitions,pos)
   if overlay then
     local exists=false
     for _,entry in ipairs(stack) do
@@ -423,6 +423,7 @@ local function loop()
   end
   local function save()
     assert(read()==original,"Video effects changed. Retry the edit.")
+    for _,entry in ipairs(stack) do video.updateShape(entry,pos) end
     local text=video.encode(stack)
     if text==original then return end
     if not ext(target,field,text,true) or read()~=text then
@@ -689,7 +690,7 @@ local function loop()
           local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
             (e.title=="Audio Display" and "|Bake audio" or ""))
           if pick==5 then
-            local snapshot=video.decode(video.encode(stack),definitions)[n]
+            local snapshot=video.decode(video.encode(stack),definitions,pos)[n]
             clipboard={kind=e.title,targets={},stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
             for j=1,e.params do
               clipboard[j]=fx("GetParam",i,j-1)
@@ -698,7 +699,7 @@ local function loop()
           elseif pick>0 then
             edit("Edit "..e.title,function()
               if pick==1 then
-                local copy=video.decode(video.encode(stack),definitions)[n]
+                local copy=video.decode(video.encode(stack),definitions,pos)[n]
                 copy.id=r.genGuid("")
                 for _,c in pairs(copy.params) do c.bridge="-" end
                 table.insert(stack,n+1,copy)
@@ -765,6 +766,12 @@ local function loop()
     end
     y=y+25
     if folded[e.key] and filter=="" then return end
+    if e.private and filter=="" and (i.grid or i.stops or i.weights or i.ghosts) then
+      if y>=76 and row(12,y,w-24,video.shapeKey(i,pos) and "- Shape key" or "+ Shape key") then
+        edit("Toggle shape key",function() video.toggleShape(i,pos) end)
+      end
+      y=y+25
+    end
     local name=e.point and e.point.name
     if e.private and i.def.group=="Time" and filter=="" then
       local options={"Previous stage","Stack input"}

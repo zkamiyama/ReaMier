@@ -81,7 +81,14 @@ static void variable_payload(Renderer& renderer,bool gpu) {
         scene.tracks.front().effects={flare};
         auto count=renderer.diagnostics().gpu_frames;
         auto base=point_fixture::capture(renderer,scene);
-        scene.tracks.front().effects[0].parameters["ghost_0_gain"]=.5;
+        auto frames=std::make_shared<StructuredFrames>();
+        for(int t:{-1,1}) {
+            auto& key=(*frames)[t];
+            key.ids={"ghost"};
+            key.values["ghost_0_gain"]=t<0?0:1;
+        }
+        scene.tracks.front().effects[0].parameters.erase("ghost_0_gain");
+        scene.tracks.front().effects[0].frames=frames;
         auto tinted=point_fixture::capture(renderer,scene);
         const int mid=(scene.width*scene.height/2)*4;
         if((gpu && renderer.diagnostics().gpu_frames!=count+2) ||

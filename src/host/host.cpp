@@ -516,37 +516,54 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         }
         if(defs.empty() || entry.plugin==REAMIER_PLUGIN_TIME_REMAP)
             throw std::runtime_error("Unknown ReaMier video schema: "+entry.plugin);
-        for(std::size_t n=0;n<entry.ghosts.size();++n) {
-            const auto& g=entry.ghosts[n];
-            auto prefix="ghost_"+std::to_string(n)+"_";
-            fx.parameters[prefix+"axis"]=g.axis;
-            fx.parameters[prefix+"radius"]=g.radius;
-            fx.parameters[prefix+"gain"]=g.gain;
-            fx.parameters[prefix+"r"]=g.r;
-            fx.parameters[prefix+"g"]=g.g;
-            fx.parameters[prefix+"b"]=g.b;
-        }
-        for(std::size_t n=0;n<entry.weights.size();++n)
-            fx.parameters["weight_"+std::to_string(n)]=entry.weights[n];
-        if(!entry.grid.empty()) {
-            if((fx.service=="reamier.mesh_warp" ? 2 : fx.service=="reamier.gradient_mesh" ? 3 : 0)!=entry.channels)
-                throw std::runtime_error("Invalid effect grid");
-            fx.parameters["grid_width"]=entry.columns;
-            fx.parameters["grid_height"]=entry.rows;
-            for(std::size_t n=0;n<entry.grid.size();++n)
-                fx.parameters["grid_"+std::to_string(n)]=entry.grid[n];
-        }
-        for(std::size_t n=0;n<entry.stops.size();++n) {
-            const auto& k=entry.stops[n];
-            const auto prefix="stop_"+std::to_string(n)+"_";
-            fx.parameters[prefix+"x"]=k.x/1000000.;
-            fx.parameters[prefix+"r"]=k.r;
-            fx.parameters[prefix+"g"]=k.g;
-            fx.parameters[prefix+"b"]=k.b;
-            if(k.profile) {
-                fx.parameters[prefix+"size"]=k.size;
-                fx.parameters[prefix+"opacity"]=k.opacity;
+        auto unpack=[&](const video::Entry& data) {
+            StructuredFrame frame;
+            frame.columns=data.columns;
+            frame.rows=data.rows;
+            for(std::size_t n=0;n<data.ghosts.size();++n) {
+                const auto& g=data.ghosts[n];
+                frame.ids.push_back(g.id);
+                auto prefix="ghost_"+std::to_string(n)+"_";
+                frame.values[prefix+"axis"]=g.axis;
+                frame.values[prefix+"radius"]=g.radius;
+                frame.values[prefix+"gain"]=g.gain;
+                frame.values[prefix+"r"]=g.r;
+                frame.values[prefix+"g"]=g.g;
+                frame.values[prefix+"b"]=g.b;
             }
+            for(std::size_t n=0;n<data.weights.size();++n)
+                frame.values["weight_"+std::to_string(n)]=data.weights[n];
+            if(!data.grid.empty()) {
+                if((fx.service=="reamier.mesh_warp" ? 2 : fx.service=="reamier.gradient_mesh" ? 3 : 0)!=data.channels)
+                    throw std::runtime_error("Invalid effect grid");
+                frame.values["grid_width"]=data.columns;
+                frame.values["grid_height"]=data.rows;
+                for(std::size_t n=0;n<data.grid.size();++n)
+                    frame.values["grid_"+std::to_string(n)]=data.grid[n];
+            }
+            for(std::size_t n=0;n<data.stops.size();++n) {
+                const auto& k=data.stops[n];
+                frame.ids.push_back(k.id);
+                const auto prefix="stop_"+std::to_string(n)+"_";
+                frame.values[prefix+"x"]=k.x/1000000.;
+                frame.values[prefix+"r"]=k.r;
+                frame.values[prefix+"g"]=k.g;
+                frame.values[prefix+"b"]=k.b;
+                if(k.profile) {
+                    frame.values[prefix+"size"]=k.size;
+                    frame.values[prefix+"opacity"]=k.opacity;
+                }
+            }
+            return frame;
+        };
+        if(entry.frames.empty()) {
+            auto fields=unpack(entry);
+            fx.parameters.insert(fields.values.begin(),fields.values.end());
+        } else {
+            auto frames=std::make_shared<StructuredFrames>();
+            for(const auto& key:entry.frames)
+                frames->emplace(start+key.first/take_rate,unpack(key.second));
+            fx.frames=frames;
         }
         for(const auto& pair:entry.params) {
             const auto& name=pair.first;

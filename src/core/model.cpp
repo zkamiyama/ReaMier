@@ -409,6 +409,20 @@ Time normalized_source_time(const MediaAsset& asset, const SourceMapping& mappin
 
 Effect evaluate_effect(const Effect& effect, Time time, const ParameterEvaluator& evaluator) {
     Effect evaluated = effect;
+    if(effect.enabled && effect.frames && !effect.frames->empty()) {
+        const auto& keys=*effect.frames;
+        const double t=time.to_double();
+        auto right=keys.upper_bound(t);
+        auto left=right==keys.begin()?right:std::prev(right);
+        const bool blend=right!=keys.end() && left!=right && left->second.compatible(right->second);
+        const double a=blend?(t-left->first)/(right->first-left->first):0;
+        for(const auto& field:left->second.values) {
+            double value=field.second;
+            if(blend) value+=a*(right->second.values.at(field.first)-value);
+            evaluated.parameters[field.first]=value;
+        }
+        evaluated.frames.reset();
+    }
     if (!evaluator || !effect.enabled) {
         return evaluated;
     }

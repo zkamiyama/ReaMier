@@ -109,6 +109,19 @@ Time normalized_source_time(const MediaAsset& asset, const SourceMapping& mappin
 using Affine = std::array<double,6>;
 inline constexpr Affine identity_affine{1,0,0,0,1,0};
 
+struct StructuredFrame {
+    std::vector<std::string> ids;
+    int columns=0,rows=0;
+    std::map<std::string,double> values;
+    bool compatible(const StructuredFrame& other) const {
+        if(ids!=other.ids || columns!=other.columns || rows!=other.rows ||
+           values.size()!=other.values.size()) return false;
+        for(const auto& field:values) if(!other.values.count(field.first)) return false;
+        return true;
+    }
+};
+using StructuredFrames=std::map<double,StructuredFrame>;
+
 struct Effect {
     std::string id; // Owner Take/Track GUID + FX GUID. Independent of stack position.
     std::string service;
@@ -116,6 +129,7 @@ struct Effect {
     std::map<std::string, double> parameters;
     std::map<std::string, std::string> properties;
     Affine affine = identity_affine;
+    std::shared_ptr<const StructuredFrames> frames{};
 };
 
 // The host owns curves. A missing value uses the persisted static parameter value.
