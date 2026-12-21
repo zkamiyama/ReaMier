@@ -221,6 +221,11 @@ def main : IO Unit := do
   for w in [(0 : Int), 1024] do
     for h in [59, 60, 61, 668] do
       IO.println s!"dockCanvas {w} {h} {bit (dockCanvasUsable w h)}"
+  for left in ([0, 5, 16] : List Int) do
+    for width in ([0, 1, 14, 32] : List Int) do
+      for x in [left-1, left, left+width-1, left+width] do
+        for y in ([4, 5, 24, 25, 29, 30] : List Int) do
+          IO.println s!"toolbarHit {x} {y} {left} {width} {bit (toolbarHit x y left 5 width 20)}"
   for x in [(-4 : Int), 0, 2, 9] do
     IO.println s!"viewtime {x} {viewerParent 10 3 x}"
   for m in [:4] do

@@ -58,6 +58,49 @@ void smoke(const char* video){
     auto screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xff0000) throw std::runtime_error("Wrong Vulkan pixel");
     XDestroyImage(screen);
+    // Exercise the visible chrome on the same native window and prove that
+    // hovering and repainting it cannot enqueue a rendering input, nor overwrite
+    // the existing direct Vulkan surface.
+    const auto chromeLayout=chrome::layout(window.w,window.bar(),window.dpi,0);
+    const auto firstButton=chromeLayout.buttons[0];
+    const auto secondButton=chromeLayout.buttons[1];
+    chrome::State state;
+    state.status="sRGB display";state.meta="100% fit   |   F 1   |   Vulkan";
+    window.paint({},"Viewer smoke",state);
+    window.dirty=false; // The session has received the initial configure/expose.
+    auto toolbarPixel=[&](int x,int y) {
+        XSync(d,False);
+        auto frame=XGetImage(d,window.handle,x,y,1,1,AllPlanes,ZPixmap);
+        if(!frame)throw std::runtime_error("Native toolbar surface unavailable");
+        auto rgb=XGetPixel(frame,0,0)&0xffffff;
+        XDestroyImage(frame);
+        return rgb;
+    };
+    const auto selected=toolbarPixel(firstButton.x+1,firstButton.y+1);
+    const auto idle=toolbarPixel(secondButton.x+1,secondButton.y+1);
+    window.pointer(secondButton.x+1,secondButton.y+1,0);
+    if(!window.chromeDirty || !window.keys.empty() || window.dirty)
+        throw std::runtime_error("Hover invalidated image or generated a key");
+    window.paint({},"Viewer smoke",state);
+    const auto hover=toolbarPixel(secondButton.x+1,secondButton.y+1);
+    if(selected==idle || idle==hover || selected==hover ||
+       !presentedPixel(d,window,window.w/2,window.h/2,[](unsigned px){return px==0xff0000;}))
+        throw std::runtime_error("Chrome repaint changed presented image or did not mark state");
+    window.pointer(secondButton.x+1,secondButton.y+1,1);
+    window.pointer(secondButton.x+2,secondButton.y+1,1);
+    window.pointer(secondButton.x+1,window.bar()+4,1);
+    if(window.keys!="b" || window.buttons)throw std::runtime_error("Toolbar click leaked into canvas drag");
+    window.pointer(secondButton.x+1,window.bar()+4,0);window.keys.clear();
+    const int originalWidth=window.w,originalHeight=window.h+2*window.bar();
+    window.resize(235,originalHeight);
+    const auto narrow=chrome::layout(window.w,window.bar(),window.dpi,0);
+    const auto pager=narrow.buttons[narrow.count-1];
+    if(pager.id!=chrome::more || narrow.pages<2)throw std::runtime_error("Missing narrow-toolbar paging");
+    window.pointer(pager.x,pager.y,1);
+    window.pointer(pager.x,pager.y,0);
+    if(window.page!=1 || !window.keys.empty() || window.h!=target.h)
+        throw std::runtime_error("Pager action changed canvas height or queued render input");
+    window.page=0;window.resize(originalWidth,originalHeight);
     target.guide.points={{window.w/2,window.h/2},{window.w/4,window.h/4}};
     auto guide=engine.draw(project,reamier::Time(0),opts,target,s,{});
     if(!guide.gpu || guide.image || !guide.pixels.empty()) throw std::runtime_error("Guide forced readback");

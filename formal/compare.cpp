@@ -5,6 +5,7 @@
 #include "../src/render/spatial_footprint.hpp"
 #include "video_stack.hpp"
 #include "viewer_math.hpp"
+#include "viewer_chrome.hpp"
 #include "workspace.hpp"
 #include <cmath>
 #include "composition_graph.hpp"
@@ -457,6 +458,9 @@ int main() {
             int expected;
             std::cin>>a>>expected;
             ok=video::local_time(a,2,3)==expected;
+        } else if (op=="toolbarHit") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::chrome::contains(a,b,{c,5,d,20,0})==bool(v);
         } else if (op=="dockCanvas") {
             std::cin>>a>>b>>v;
             ok=rv::dock_canvas_usable(a,b)==bool(v);
@@ -472,5 +476,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21363;
+    return errors || cases!=21651;
 }
