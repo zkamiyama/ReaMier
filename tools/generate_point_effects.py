@@ -47,6 +47,35 @@ def validate(records):
     return records
 
 
+# Keys reserve the original persisted IDs, not a separate execution path.
+BUILTIN_IDS = {'echo': 169, 'temporal_median': 170, 'motion_trail': 171, 'accumulation': 172, 'frame_hold': 173, 'temporal_denoise': 174, 'time_displacement': 175, 'adaptive_motion_blur': 176, 'flow_interpolation': 177, 'frame_difference': 178, 'temporal_luma_key': 179, 'stabilization': 180, 'motion_smear': 181, 'optical_distortion': 182, 'rolling_shutter': 183, 'invert': 8, 'mosaic': 19}
+TIME_MODES = ("past","pair","absolute","sequence","average","trail","decay",
+              "motion","flow","stabilize")
+
+
+def validate_time(entry):
+    mode = entry["temporal"]
+    params = entry["parameters"]
+    if (entry.get("group") != "Time" or mode not in TIME_MODES
+            or len(params) < 2 or params[0][0] != "step" or params[1][0] != "mix"
+            or params[0][3:6] != [1,16,1] or params[1][3:5] != [0,1]):
+        raise ValueError("Expected a time mode, integer step and mix")
+    bounds = {"absolute": [(0,1000000)], "decay": [(0,1),(1,16)],
+              "sequence": [(1,16)], "average": [(1,16)], "trail": [(1,16)],
+              "motion": [(1,8),(0,1)], "flow": [(1,8),(0,1)],
+              "stabilize": [(1,8),(0,1),(0,1)]}
+    fields = bounds.get(mode)
+    if fields is None:
+        if len(params)>4:
+            raise ValueError("Too many temporal controls")
+        return
+    if len(params)!=len(fields)+2:
+        raise ValueError("Missing time pass controls")
+    for param, (lo,hi) in zip(params[2:],fields):
+        if param[3]<lo or param[4]>hi or (hi>1 and param[5]!=1):
+            raise ValueError("Invalid time pass bounds")
+
+
 def package_metadata(source, key):
     # Read a single literal. Never execute code from a package descriptor.
     source = source.removeprefix("-- SPDX-License-Identifier: GPL-3.0-or-later").strip()
@@ -55,11 +84,15 @@ def package_metadata(source, key):
     entry = json.loads(source[10:-3])
     validate([entry])
     spatial = entry.get("spatial", False)
+    if "temporal" in entry:
+        validate_time(entry)
+    elif entry.get("group") == "Time":
+        raise ValueError("Time effects require a sampling mode")
     halo = entry.get("halo")
-    if (entry["key"] != key or len(entry["parameters"]) > (64 if spatial else 8)
+    if (entry["key"] != key or (spatial and "temporal" in entry) or len(entry["parameters"]) > (64 if spatial else 8)
             or (spatial and (type(halo) is not int or not 0 <= halo <= 4096))
             or (not spatial and "halo" in entry)
-            or not (entry["id"] >= 1024 or (key, entry["id"]) in {("invert",8),("mosaic",19)})
+            or not (entry["id"] >= 1024 or BUILTIN_IDS.get(key) == entry["id"])
             or not LABEL.fullmatch(entry.get("group", "Color"))):
         raise ValueError(f"Invalid package {key}")
     return entry
@@ -79,12 +112,15 @@ def catalog_records(root):
     for directory, entry in packages(root):
         if entry["id"] >= 1024:
             entry.setdefault("group", "Stylize" if entry.get("spatial") else "Color")
+        if "temporal" in entry:
+            entry["spatial"] = True
         records.append(entry)
     records.sort(key=lambda e:e["id"])
     return validate(records)
 
 
 def package_outputs(root):
+    time_body, time_calls = [], []
     spatial_body, spatial_calls = [], []
     kernels, overlays, cases = [], [], []
     body = ["// Generated from tools/effects by generate_point_effects.py"]
@@ -92,7 +128,11 @@ def package_outputs(root):
         key = entry["key"]
         source = (directory / "effect.slang").read_text(encoding="utf8").rstrip()
         spatial = entry.get("spatial", False)
-        if spatial:
+        if "temporal" in entry:
+            spatial = True
+            time_body.append(source)
+            time_calls.append(f"    if(id=={entry['id']}) return effect_{key}(xy,x,y,z,a);")
+        elif spatial:
             spatial_body.append(source)
             spatial_calls.append(f"    if(id=={entry['id']}) return effect_{key}(xy,center);")
         else:
@@ -113,6 +153,9 @@ def package_outputs(root):
             cases.append(f'    checkPackage("reamier.{key}",{rgb},{{{expected}}});')
     body += ["float3 packagePoint(int id,float3 x,float4 a,float4 b) {", *kernels, "    return x;", "}",
              "float4 packageOverlay(int id,float4 shown,float4 stage,int2 xy) {", *overlays, "    return shown;", "}"]
+    time_body += ["float4 packageTime(int id,int2 xy,float4 x,float4 y,float4 z,float4 a) {",
+                  *time_calls, "    return x;", "}"]
+    yield root / "src/render/slang/time_packages.slang", "\n".join(time_body+[""])
     spatial_body += ["float4 packageSpatial(int id,int2 xy,float4 center) {", *spatial_calls,
                      "    return center;", "}"]
     yield root / "src/render/slang/spatial_packages.slang", "\n".join(spatial_body+[""])
@@ -186,6 +229,13 @@ def outputs(records):
             "inline constexpr const PointEffect* point_plugin(std::string_view plugin) {",
             "    for (const auto& e : point_effects) if (plugin == e.plugin) return &e;",
             "    return nullptr;",
+            "}",
+            "enum class TimeMode { none, "+", ".join(TIME_MODES)+" };",
+            "inline constexpr TimeMode time_mode(PointId id) {",
+            "    switch(id) {",
+            *[f"    case PointId::{e['key']}: return TimeMode::{e['temporal']};" for e in records if "temporal" in e],
+            "    default: return TimeMode::none;",
+            "    }",
             "}",
             "inline constexpr bool package_point(int id,int fields) {",
             "    return id>=1024 && id<=65535 && fields>=1 && fields<=8;",

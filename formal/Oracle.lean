@@ -359,3 +359,7 @@ def main : IO Unit := do
     for n in [0,1,9,64,65] do
       for h in [0,4095,4096,4097] do
         IO.println s!"spatialPackage {id} {n} {h} {bit (spatialPackage id n h)}"
+  for f in [false,true] do
+    for s in [1,16] do
+      for i in [1,16,256] do
+        IO.println s!"referenceDelta {bit f} {s} {i} {referenceDelta f s i}"

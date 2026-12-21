@@ -26,8 +26,14 @@ constexpr bool ghost_count(std::size_t n) { return n<=64; }
 constexpr int stop_stride(PointId id) {
     return id==PointId::beam || id==PointId::particles ? 8 : 6;
 }
+constexpr int reference_delta(bool future,int step,int iteration) {
+    return future ? step : -iteration*step;
+}
+constexpr bool weighted_time(TimeMode mode) {
+    return mode==TimeMode::decay || mode==TimeMode::average || mode==TimeMode::trail;
+}
 constexpr bool temporal_effect(PointId id) {
-    return id>=PointId::echo && id<=PointId::rolling_shutter;
+    return time_mode(id)!=TimeMode::none;
 }
 constexpr std::optional<std::size_t> time_prefix(std::size_t stages,std::size_t edge) {
     if(edge>=stages) return std::nullopt;
@@ -45,7 +51,7 @@ constexpr int catalog_slot(int id) {
     if(id>=1024) {
         int slot=0;
         for(const auto& effect:point_effects) {
-            if(int(effect.id)==id && effect.spatial) return slot;
+            if(int(effect.id)==id && effect.spatial && !temporal_effect(effect.id)) return slot;
             ++slot;
         }
     }

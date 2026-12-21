@@ -1464,3 +1464,15 @@ theorem spatial_package_bounds (id n h : Nat) (ok : spatialPackage id n h = true
   simp [spatialPackage] at ok
   omega
 end ReaMier
+
+namespace ReaMier
+def referenceDelta (future : Bool) (step iteration : Nat) : Int :=
+  if future then Int.ofNat step else -(Int.ofNat (iteration * step))
+theorem reference_past_bounded (s i : Nat) (hs : s ≤ 16) (hi : i ≤ 256) :
+    -4096 ≤ referenceDelta false s i ∧ referenceDelta false s i ≤ 0 := by
+  have h : i * s ≤ 256 * 16 := Nat.mul_le_mul hi hs
+  simp [referenceDelta]
+  <;> omega
+theorem reference_future_one_step (s i : Nat) :
+    referenceDelta true s i = Int.ofNat s := by simp [referenceDelta]
+end ReaMier

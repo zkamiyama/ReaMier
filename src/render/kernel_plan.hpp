@@ -248,7 +248,7 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             }
         }
     }
-    if(spec.id==PointId::echo || spec.id==PointId::accumulation || spec.id==PointId::motion_trail) {
+    if(weighted_time(time_mode(spec.id))) {
         for(int i=0;i<256;++i) {
             const auto key="weight_"+std::to_string(i);
             if(!fx.parameters.count(key)) break;

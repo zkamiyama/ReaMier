@@ -51,6 +51,11 @@ static void temporal_reference(const Pixels& source) {
         else if(weighted) fx.parameters={{"weight_0",.3},{"weight_1",0},{"weight_2",1},{"weight_3",.75}};
         auto input=time_input(scene,fx,&clip,&track,"");
         auto oracle=*at(frame);
+        if(int(spec.id)>=1024) {
+            // External shaders have package-specific expected RGBA vectors.
+            // This independent C++ oracle implements only the original 15.
+            continue;
+        }
         temporal_pixels(oracle,spec.id,standalone_point(fx,spec).values,[&](int offset){
             return at(spec.id==PointId::frame_hold?offset:frame+offset);
         });

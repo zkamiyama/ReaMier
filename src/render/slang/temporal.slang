@@ -15,6 +15,21 @@ float4 timeSample(float2 q,bool otherFrame){
     return lerp(lerp(timeTap(u,otherFrame),timeTap(u+int2(1,0),otherFrame),f.x),
                 lerp(timeTap(u+int2(0,1),otherFrame),timeTap(u+1,otherFrame),f.x),f.y);
 }
+float2 timeVector(int2 xy) {
+    return readMask((xy.y/8)*((int(p.canvas.x)+7)/8)+xy.x/8).xy;
+}
+float4 timeBlur(int2 xy,float4 x,float amount,bool forwardOnly) {
+    float2 d=timeVector(xy);
+    int taps=int(ceil(amount*length(d)));
+    float4 result=x;
+    for(int k=1;k<=taps;k++) {
+        float t=float(k)/float(taps);
+        float shift=amount*(forwardOnly?t:t-.5f);
+        result=lerp(result,timeSample(float2(xy)+d*shift,false),1.f/float(k+1));
+    }
+    return result;
+}
+#include "time_packages.slang"
 float4 timePass(int2 xy,int i) {
     int id=p.bounds.w;
     float4 a=p.color;
@@ -71,40 +86,6 @@ float4 timePass(int2 xy,int i) {
     }
     float4 x=readA(i),y=readB(i),z=readMask(i),outv=z;
     int j=p.bounds.x,count=p.bounds.y;
-    if(id==RM_POINT_ECHO || id==RM_POINT_ACCUMULATION) outv=lerp(z,y,p.amount);
-    else if(id==RM_POINT_MOTION_TRAIL) outv=z+y*(1.f-z.a)*p.amount;
-    else if(id==RM_POINT_FRAME_HOLD) outv=y;
-    else if(id==RM_POINT_TEMPORAL_MEDIAN) outv=clamp(z,min(x,y),max(x,y));
-    else if(id==RM_POINT_TEMPORAL_DENOISE) {
-        float2 d=(float2(timeY(y),timeY(z))-timeY(x))/a.z;
-        float2 w=exp(-.5f*d*d);
-        outv=(x+y*w.x+z*w.y)/(1.f+w.x+w.y);
-    } else if(id==RM_POINT_TIME_DISPLACEMENT || id==RM_POINT_ROLLING_SHUTTER) {
-        float t=id==RM_POINT_ROLLING_SHUTTER?float(xy.y)/max(1.f,p.canvas.y-1.f):saturate(timeY(x));
-        if(int(floor(t*a.z+.5f))==j) outv=y;
-    } else if(id==RM_POINT_FRAME_DIFFERENCE) outv=float4(abs(x.rgb-y.rgb),max(x.a,y.a));
-    else if(id==RM_POINT_TEMPORAL_LUMA_KEY) outv=abs(timeY(x)-timeY(y))<=a.z?float4(0.f):x;
-    else {
-        float2 d=readMask(id==RM_POINT_STABILIZATION?0:(xy.y/8)*blocks.x+xy.x/8).xy;
-        float2 q=float2(xy);
-        if(id==RM_POINT_FLOW_INTERPOLATION)
-            outv=lerp(timeSample(q-a.w*d,false),timeSample(q+(1.f-a.w)*d,true),a.w);
-        else if(id==RM_POINT_STABILIZATION) {
-            float2 c=readMask(0).zw;
-            float2 r=q-(4.f*float2(blocks)-.5f);
-            d+=c.x*r+c.y*float2(-r.y,r.x);
-            outv=timeSample(q-a.w*d,false);
-        }
-        else if(id==RM_POINT_OPTICAL_DISTORTION) outv=timeSample(q+a.w*d,false);
-        else {
-            int taps=int(ceil(a.w*length(d)));
-            outv=x;
-            for(int k=1;k<=taps;k++) {
-                float t=float(k)/float(taps);
-                float shift=a.w*(id==RM_POINT_MOTION_SMEAR?t:t-.5f);
-                outv=lerp(outv,timeSample(q+d*shift,false),1.f/float(k+1));
-            }
-        }
-    }
+    outv=packageTime(id,xy,x,y,z,a);
     return j==count?lerp(x,outv,a.y):outv;
 }

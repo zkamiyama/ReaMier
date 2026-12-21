@@ -1321,6 +1321,27 @@ inline constexpr const PointEffect* point_plugin(std::string_view plugin) {
     for (const auto& e : point_effects) if (plugin == e.plugin) return &e;
     return nullptr;
 }
+enum class TimeMode { none, past, pair, absolute, sequence, average, trail, decay, motion, flow, stabilize };
+inline constexpr TimeMode time_mode(PointId id) {
+    switch(id) {
+    case PointId::echo: return TimeMode::decay;
+    case PointId::temporal_median: return TimeMode::pair;
+    case PointId::motion_trail: return TimeMode::trail;
+    case PointId::accumulation: return TimeMode::average;
+    case PointId::frame_hold: return TimeMode::absolute;
+    case PointId::temporal_denoise: return TimeMode::pair;
+    case PointId::time_displacement: return TimeMode::sequence;
+    case PointId::adaptive_motion_blur: return TimeMode::motion;
+    case PointId::flow_interpolation: return TimeMode::flow;
+    case PointId::frame_difference: return TimeMode::past;
+    case PointId::temporal_luma_key: return TimeMode::past;
+    case PointId::stabilization: return TimeMode::stabilize;
+    case PointId::motion_smear: return TimeMode::motion;
+    case PointId::optical_distortion: return TimeMode::motion;
+    case PointId::rolling_shutter: return TimeMode::sequence;
+    default: return TimeMode::none;
+    }
+}
 inline constexpr bool package_point(int id,int fields) {
     return id>=1024 && id<=65535 && fields>=1 && fields<=8;
 }

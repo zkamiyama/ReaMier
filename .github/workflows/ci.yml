@@ -85,7 +85,7 @@ jobs:
         run: cmake --install build --prefix build/package
       - name: Build an external spatial package after staging production files
         run: |
-          cp -R tests/sdk/coverage_shift tools/effects/
+          cp -R tests/sdk/coverage_shift tests/sdk/past_alpha tools/effects/
           python3 tools/generate_point_effects.py
           c++ -std=c++17 -Iinclude tests/effect_contract.cpp -o build/sdk-contract
           build/sdk-contract

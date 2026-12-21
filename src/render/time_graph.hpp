@@ -16,7 +16,7 @@ struct TimeInput {
     Time sample(const Scene& s,Time now,PointId id,int offset) const {
         Time start=clip?clip->range.start:Time{};
         auto n=((now-start)*s.frame_rate).floor();
-        Time t=id==PointId::frame_hold ? frame_time(offset,s.frame_rate,start) :
+        Time t=time_mode(id)==TimeMode::absolute ? frame_time(offset,s.frame_rate,start) :
             now+frame_time(offset<0?earlier_frame(n,-offset)-n:offset,s.frame_rate);
         return clip && !clip->range.contains(t)?now:t;
     }
@@ -81,6 +81,7 @@ void run_time(const Scene& scene,Time now,const TimeInput& node,const Effect& fx
               Fetch fetch,Emit emit) {
     const auto& spec=*point_effect(fx.service);
     const auto id=spec.id;
+    const auto mode=time_mode(id);
     auto controls=fx;
     controls.properties.erase("upstream");
     auto args=standalone_point(controls,spec);
@@ -92,21 +93,19 @@ void run_time(const Scene& scene,Time now,const TimeInput& node,const Effect& fx
     int step=int(k.color[0]);
     auto get=[&](int offset,int slot){fetch(node.sample(scene,now,id,offset),slot);};
     int count=1;
-    if(id==PointId::echo) count=int(k.color[3]);
-    if(id==PointId::motion_trail || id==PointId::accumulation ||
-       id==PointId::time_displacement || id==PointId::rolling_shutter) count=int(k.color[2]);
-    const bool custom=(id==PointId::echo || id==PointId::accumulation || id==PointId::motion_trail)
-                      && int(args.values.size())>spec.count;
+    if(mode==TimeMode::decay) count=int(k.color[3]);
+    if(mode==TimeMode::trail || mode==TimeMode::average || mode==TimeMode::sequence)
+        count=int(k.color[2]);
+    const bool custom=weighted_time(mode) && int(args.values.size())>spec.count;
     if(custom) count=int(args.values.size())-spec.count;
-    bool motion=id==PointId::adaptive_motion_blur || id==PointId::flow_interpolation ||
-                id==PointId::stabilization || id==PointId::motion_smear || id==PointId::optical_distortion;
+    const bool motion=mode==TimeMode::motion || mode==TimeMode::flow || mode==TimeMode::stabilize;
     float weight=1,total=1;
     for(int j=1;j<=count;++j) {
-        get(id==PointId::frame_hold?int(k.color[2]):id==PointId::flow_interpolation?step:-j*step,0);
-        if(id==PointId::temporal_median || id==PointId::temporal_denoise) get(step,1);
+        get(mode==TimeMode::absolute?int(k.color[2]):reference_delta(mode==TimeMode::flow,step,j),0);
+        if(mode==TimeMode::pair) get(step,1);
         if(motion) {
             k.bounds[2]=1; emit(k,false);
-            if(id==PointId::stabilization) {
+            if(mode==TimeMode::stabilize) {
                 const int blocks=((scene.width+7)/8)*((scene.height+7)/8);
                 k.bounds[2]=stabilization_pass(args.scalar(4)!=0,blocks);
                 emit(k,false);
@@ -115,9 +114,9 @@ void run_time(const Scene& scene,Time now,const TimeInput& node,const Effect& fx
         }
         k.bounds[0]=j; k.bounds[1]=count;
         if(custom) weight=args.scalar(spec.count+j-1);
-        else if(id==PointId::echo) weight*=k.color[2];
+        else if(mode==TimeMode::decay) weight*=k.color[2];
         total+=weight;
-        k.amount=id==PointId::motion_trail ? (custom ? weight : 1.f-float(j)/float(count+1)) : weight/total;
+        k.amount=mode==TimeMode::trail ? (custom ? weight : 1.f-float(j)/float(count+1)) : weight/total;
         emit(k,j==count);
     }
 }

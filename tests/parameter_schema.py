@@ -39,3 +39,14 @@ for change in [dict(halo=-1),dict(halo=True),dict(halo=4097),
     except ValueError:
         continue
     raise AssertionError(change)
+
+time=dict(example,group="Time",temporal="past",parameters=[
+    ["step","Step",1,1,16,1],["mix","Mix",1,0,1,0.001]])
+assert package_metadata(literal(time),"third_party")==time
+for change in [dict(temporal="unknown"),dict(temporal="motion"),dict(halo=0),
+               dict(parameters=time["parameters"][::-1]),dict(group="Color")]:
+    try:
+        package_metadata(literal(dict(time,**change)),"third_party")
+    except ValueError:
+        continue
+    raise AssertionError(change)

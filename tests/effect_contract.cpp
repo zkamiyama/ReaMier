@@ -7,7 +7,10 @@ int main(){
     int builtins=0;
     for(const auto& fx:point_effects) {
         if(int(fx.id)<=183) ++builtins;
-        else if(fx.spatial) {
+        else if(detail::temporal_effect(fx.id)) {
+            assert(!detail::catalog_key(spatial_dispatch,int(fx.id)));
+            assert(point_operation(int(fx.id),fx.count)==spatial_dispatch);
+        } else if(fx.spatial) {
             int id=int(fx.id);
             assert(spatial_package(id,fx.count,package_halo(id)));
             assert(point_operation(id,fx.count)==spatial_dispatch);
