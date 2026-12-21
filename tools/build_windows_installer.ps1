@@ -17,13 +17,19 @@ $Version = $Matches[1]
 foreach ($File in @(
     'UserPlugins/reaper_reamier.dll', 'UserPlugins/FX/ReaMier.clap',
     'UserPlugins/ReaMier/normalize_media.py', 'Effects/ReaMier/video_control_v1.jsfx',
-    'DependencySources/source-manifest.json', 'UserPlugins/ReaMier/runtime/dependency-manifest.json',
+    'DISTRIBUTION-SOURCES.md', 'UserPlugins/ReaMier/runtime/dependency-manifest.json',
     'LICENSE', 'THIRD_PARTY_NOTICES.md'
 )) {
     $Item = Join-Path $Package $File
     if (!(Test-Path -LiteralPath $Item -PathType Leaf) -or (Get-Item -LiteralPath $Item).Length -eq 0) {
         throw "The tested Windows package is missing $File."
     }
+}
+if ((Test-Path -LiteralPath (Join-Path $Package 'DependencySources')) -or
+    (Get-ChildItem -LiteralPath $Package -File -Recurse | Where-Object {
+        $_.Name -match '\.(tar(?:\.(gz|xz|bz2|zst))?|tgz|txz|tbz2|zip|7z)$'
+    } | Select-Object -First 1)) {
+    throw 'Separate corresponding source archives before building the runtime-only installer.'
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $Asset = Join-Path $OutputDirectory 'ReaMier-windows-x64-setup.exe'

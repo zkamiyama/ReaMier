@@ -19,7 +19,7 @@ Sound側の映像と最終的な書き出しにはREAPER標準の動画機能を
 
 配布ページに `ReaMier-windows-x64-setup.exe` のある版では、これを実行してインストール・更新できます。REAPERを一度起動しておき、保存して終了してからセットアップを進めてください。通常はユーザーの `%APPDATA%\REAPER` が選ばれます。ポータブル版は REAPER の Options → Show REAPER resource path in explorer/finder に出るフォルダーを指定します（`reaper.ini` が必要です）。管理者権限を要求せず、実行中の REAPER を閉じたり、WindowsにVulkanやPythonを導入したりしません。
 
-拡張、専用ランタイム、JSFXを一緒に更新します。REAPERの設定やプロジェクトは変更せず、配布ライセンスと対応ソースはリソースフォルダー内の `ReaMier/Distribution` に置きます。ZIPでの手動導入も引き続き可能です。
+拡張、専用ランタイム、JSFXを一緒に更新します。REAPERの設定やプロジェクトは変更せず、配布ライセンスと対応ソースの入手先 `DISTRIBUTION-SOURCES.md` はリソースフォルダー内の `ReaMier/Distribution` に置きます。ソースアーカイブはインストールしません。ZIPでの手動導入も引き続き可能です。
 
 ## ZIPで手動インストール
 
@@ -33,7 +33,7 @@ REAPER の Options → Show REAPER resource path in explorer/finder でリソー
 | `UserPlugins/ReaMier/normalize_media.py` | 素材準備ツール |
 | `UserPlugins/ReaMier/runtime/` | Windows用のMLT・FFmpegランタイム |
 
-`CLAP_PATH`の設定は不要です。再起動後、Actionsで`ReaMier:`を検索します。Windowsのパッケージに含まれる`DependencySources`とライセンス文書も保管してください。
+`CLAP_PATH`の設定は不要です。再起動後、Actionsで`ReaMier:`を検索します。ライセンス文書と `DISTRIBUTION-SOURCES.md` も保管してください。対応ソースが必要な場合は同じReleaseにある `ReaMier-source.tar.gz` とOS別の `ReaMier-*-x64-dependency-sources.zip` を入手できます。ランタイムの動作に、これらのソースアーカイブは不要です。
 
 WindowsのMLT module loaderにはパス文字列の制約が残っています。ASCIIの短縮パスを取得できない非ASCIIのインストール先では、読込時に明示的なエラーになります。その場合はASCIIのパスへ配置したportable REAPERを使用してください。
 
