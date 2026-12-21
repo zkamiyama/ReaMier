@@ -2,7 +2,7 @@
 
 #include "reamier/renderer.hpp"
 #include "kernel_plan.hpp"
-#include "temporal.hpp"
+#include "time_graph.hpp"
 #include "slang_cpu.hpp"
 #include "backend_retry.hpp"
 #include "private_mlt.hpp"
@@ -478,29 +478,38 @@ public:
         if (temporal.failed)
             throw RenderError(RenderErrorCode::unsupported_effect,"Cannot resolve OpenFX source time");
     }
-    void temporal(Surface& now,const Scene& scene,Time time,const Effect& fx,const Clip* input) {
-        if(!input) throw RenderError(RenderErrorCode::unsupported_effect,"Time effects require a video take");
-        const auto& spec=*point_effect(fx.service);
-        const auto values=detail::standalone_point(fx,spec).values;
-        const auto stages=evaluated(scene,input->effects,time);
-        auto edge=std::find_if(stages.begin(),stages.end(),[&](const auto& e){return e.id==fx.id;});
-        auto checked=detail::time_prefix(stages.size(),std::size_t(edge-stages.begin()));
-        if(!checked) throw RenderError(RenderErrorCode::invalid_scene,"Missing time effect");
-        const auto prefix=*checked;
-        const auto n=((time-input->range.start)*scene.frame_rate).floor();
+    void temporal(Surface& now,const Scene& scene,Time time,const Effect& fx,const Clip* input,
+                  const VideoTrack* track=nullptr,const std::string& owner={}) {
+        const auto node=detail::time_input(scene,fx,input,track,input?input->owner:owner);
         const detail::Region full{0,0,scene.width,scene.height};
-        detail::temporal_pixels(now,spec.id,values,[&](int offset) {
+        std::shared_ptr<const Surface> images[2];
+        Surface tmp(now.width,now.height);
+        std::optional<Surface> state;
+        detail::run_time(scene,time,node,fx,[&](Time at,int index) {
             check_current(scene);
-            Time at;
-            if(spec.id==PointId::frame_hold) {
-                at=frame_time(offset,scene.frame_rate,input->range.start);
-            } else {
-                const auto delta=offset<0 ? detail::earlier_frame(n,-offset)-n : offset;
-                at=time+frame_time(delta,scene.frame_rate);
+            if(node.take()) {
+                images[index]=pull(scene,*input,at,node.cut,full);
+                return;
             }
-            if(!input->range.contains(at)) at=time;
-            return pull(scene,*input,at,prefix,full);
+            auto w=scene.profile(node.owner);
+            const auto bytes=now.pixels.size()*sizeof(Pixel);
+            const auto name=std::to_string(node.owner.size())+":"+node.owner+node.track->id;
+            detail::DemandKey key{name,node.cut,at,scene.width,scene.height,w.depth,w.space,
+                                  -1,input?int(input-track->clips.data())+1:0,scene.width,scene.height};
+            images[index]=demand.pull(key,full,full,bytes,options.buffer_limit/4,[&] {
+                FrameCache cache;
+                cache.isolated=std::make_unique<detail::GraphPool>();
+                cache.isolated->begin_frame(scene);
+                int visits=0;
+                return group(scene,at,node.owner,track->folder,0,visits,cache,&node);
+            });
+        },[&](const detail::Constants& k,bool) {
+            const auto& aux=images[1]?*images[1]:state?*state:now;
+            cpu_dispatch(k,tmp.pixels,now.pixels,&images[0]->pixels,&aux.pixels);
+            if(!state) state.emplace(now.width,now.height);
+            tmp.pixels.swap(state->pixels);
         });
+        if(state) now.pixels.swap(state->pixels);
     }
     void feedback(Surface& now,const Scene& scene,Time time,const Effect& fx,const Clip* input,bool gpu_sample=false) {
         if(!input) throw std::runtime_error("Feedback requires a clip");
@@ -568,7 +577,7 @@ public:
     }
     void apply_effects(const Scene& scene,Time time,Surface& surface,
                        const std::vector<Effect>& effects,Working profile={},const Clip* input=nullptr,
-                       double alpha=1,Surface* background=nullptr) {
+                       double alpha=1,Surface* background=nullptr,const VideoTrack* track=nullptr,const std::string& owner={}) {
         detail::plan_effects(effects,alpha,background!=nullptr,[&](detail::Constants k) {
             k.managed=!scene.working.empty();
             if(k.operation==point_dispatch || k.operation==spatial_dispatch) k.in_space=k.managed?profile.space:1;
@@ -602,7 +611,7 @@ public:
             } else cpu_dispatch(k,surface.pixels,surface.pixels);
         },[&](const Effect& effect) {
             if(auto spec=point_effect(effect.service);spec && detail::temporal_effect(spec->id)) {
-                temporal(surface,scene,time,effect,input);
+                temporal(surface,scene,time,effect,input,track,owner);
             } else if(effect.service=="reamier.feedback") {
                 feedback(surface,scene,time,effect,input);
             } else if(effect.service.rfind("openfx.",0)==0) {
@@ -894,7 +903,7 @@ public:
         cpu_dispatch(k,result.pixels,foreground.pixels,&result.pixels);
     }
 
-    void adjust(const Scene& scene, Surface& output, const Clip& clip, Time time) {
+    void adjust(const Scene& scene, Surface& output, const Clip& clip, Time time,const VideoTrack* track) {
         const float weight = static_cast<float>(clip_opacity_at(clip,time));
         if (clip.bypass || !weight || clip.effects.empty()) return;
         auto effects = evaluated(scene,clip.effects,time);
@@ -905,7 +914,7 @@ public:
         }
         if (effects.empty()) return;
         auto filtered = output;
-        apply_effects(scene,time,filtered,effects,scene.profile(clip.owner));
+        apply_effects(scene,time,filtered,effects,scene.profile(clip.owner),&clip,1,nullptr,track);
         std::optional<Surface> mask;
         if (!mask_fx.empty()) {
             mask.emplace(scene.width,scene.height);
@@ -1133,7 +1142,7 @@ public:
     }
 
     Surface group(const Scene& scene, Time time, const std::string& owner,
-                  const std::string& folder, int depth, int& visits,FrameCache& cache) {
+                  const std::string& folder, int depth, int& visits,FrameCache& cache,const detail::TimeInput* stop=nullptr) {
         cache.reserve_work((depth+5ULL)*sizeof(Pixel)*scene.width*scene.height);
         if (depth > 48 || ++visits > 4096 || (depth + 5ULL) * sizeof(Pixel) * scene.width * scene.height >
             RendererLimits::max_working_buffer_bytes)
@@ -1144,6 +1153,10 @@ public:
         auto& pool=cache.isolated?*cache.isolated:graphs;
         detail::pull_scene(pool,scene,time,owner,folder,[&](detail::MltTrack& node,bool children) {
             auto* it=node.track;
+            if(stop && !stop->includes(scene,it)) {
+                node.layers.clear(); node.begin=[]{}; node.finish=[]{}; return;
+            }
+            const bool target=stop && stop->track==it;
             // Setup runs before MLT asks for a single track. Queue both sides
             // of dissolves and independent layers; draw still folds in order.
             if(!cache.isolated) for(const auto& layer:node.layers) {
@@ -1170,17 +1183,34 @@ public:
                 opacity(surface,clip_opacity_at(clip,time));
                 return surface;
             };
-            const auto flush = [&,it]() {
-                if (!local) return;
-                apply_effects(scene,time,*local,evaluated(scene,it->effects,time),scene.profile(owner),
-                              nullptr,it->opacity,&output);
+            const auto flush = [&,it,target]() {
+                if (!local) {
+                    const bool timeDependent=std::any_of(it->effects.begin(),it->effects.end(),[](const Effect& e) {
+                        auto spec=point_effect(e.service);
+                        return e.enabled && spec && detail::temporal_effect(spec->id);
+                    });
+                    if(!timeDependent) return;
+                    local.emplace(scene.width,scene.height);
+                }
+                auto fx=evaluated(scene,it->effects,time);
+                if(target && !stop->clip) {
+                    stop->truncate(fx);
+                    apply_effects(scene,time,*local,fx,scene.profile(owner),nullptr,1,nullptr,it,owner);
+                    output=std::move(*local);
+                } else apply_effects(scene,time,*local,fx,scene.profile(owner),nullptr,it->opacity,&output,it,owner);
                 local.reset();
             };
-            node.draw=[&,image,flush](const Layer& layer) {
+            node.draw=[&,image,flush,it,target,&nodeRef=node](const Layer& layer) {
                 const auto* first = layer.outgoing ? layer.outgoing : layer.incoming;
                 if (first->kind == LayerKind::adjustment) {
                     flush();
-                    adjust(scene,output,*first,time);
+                    if(target && stop->clip==first) {
+                        auto fx=evaluated(scene,first->effects,time);
+                        stop->truncate(fx);
+                        if(first->mask_transform && !fx.empty() && fx.front().service=="reamier.transform") fx.erase(fx.begin());
+                        apply_effects(scene,time,output,fx,scene.profile(owner),first,1,nullptr,it,owner);
+                        nodeRef.cursor=nodeRef.layers.size();
+                    } else adjust(scene,output,*first,time,it);
                     return;
                 }
                 auto foreground = image(*first);
@@ -1198,9 +1228,10 @@ public:
                 if (!local) local.emplace(std::move(foreground));
                 else composite(*local,foreground);
             };
-            node.finish=flush;
+            if(target && stop->adjustment()) node.finish=[]{};
+            else node.finish=flush;
         });
-        if (folder.empty() && !scene.working.empty())
+        if (!stop && folder.empty() && !scene.working.empty())
             transfer(output,scene,scene.profile(owner).space,scene.profile(owner));
         return output;
     }

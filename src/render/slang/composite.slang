@@ -21,6 +21,7 @@ struct Constants {
 [[vk::push_constant]] ConstantBuffer<Constants> p;
 #include "storage.slang"
 #include "spatial_effects.slang"
+#include "temporal.slang"
 
 float4 fetchPixel(int2 xy, int op) {
     if (op == 3) {
@@ -91,6 +92,7 @@ float4 finishPixel(float4 v, int i, int code, int depth) {
     return v;
 }
 void evaluatePixel(int2 xy, int i, int code) {
+    if(code==7 && p.bounds.w>=RM_POINT_ECHO) { writePixel(i,timePass(xy,i)); return; }
 #ifdef RM_CPU
     if (code == RM_SPATIAL_DISPATCH) {
         writePixel(i,spatialEffect(xy + int2(0,p.bounds.x),p.depth_code));

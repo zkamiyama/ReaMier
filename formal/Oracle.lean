@@ -281,3 +281,7 @@ def main : IO Unit := do
   for stages in [0,1,4,257] do
     for edge in [0,1,3,4,256,257] do
       IO.println s!"timePrefix {stages} {edge} {(timePrefix stages edge).getD 999}"
+  for t in [:5] do
+    for c in [:5] do
+      for adj in [false,true] do
+        IO.println s!"replayLayer {t} {c} {bit adj} {bit (replayLayer t c adj)}"

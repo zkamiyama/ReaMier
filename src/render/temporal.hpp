@@ -5,6 +5,7 @@
 #include <vector>
 #include <utility>
 namespace reamier::detail {
+// Scalar reference for tests only. Production uses the shared Slang passes.
 // Each request names an exact frame offset in the same, strictly shorter
 // prefix. Hold alone requests an absolute clip-relative frame. No mutable
 // history survives a seek or a snapshot change.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "reamier/renderer.hpp"
 #include "point_effects.hpp"
+#include "reamier/point_registry.hpp"
 #include "spatial_effects.hpp"
 #include "gpu_compositor.hpp"
 #include "vulkan_timeline.hpp"
@@ -217,6 +218,14 @@ int main(int argc, char** argv) {
             });
             require(bridges==1,"CPU island repeated");
             uniform(result,{0,128,0,128},"GPU resumed after CPU filter");
+            // No bridge is supplied. Any CPU round trip fails the render.
+            layer.effects.clear();
+            for(const auto& spec:point_effects) {
+                if(int(spec.id)<169 || int(spec.id)>183) continue;
+                input.tracks.front().effects={effect(spec.service,{})};
+                auto resident=mixed.render(input,Time(2,25),{});
+                require(resident.rgba.size()==16*16*4,"Missing device temporal result");
+            }
         }
         {
             int calls=0;
@@ -408,6 +417,28 @@ int main(int argc, char** argv) {
             const auto prior=gpu->diagnostics().gpu_frames;
             uniform(compare(cpu,*gpu,temporal,Time(2,25),"temporal bridge"),{0,255,255,255},"temporal difference");
             require(gpu->diagnostics().gpu_frames==prior+1,"temporal bridge used fallback");
+            auto trackTime=value;
+            for(const auto& spec:point_effects) {
+                if(int(spec.id)<169 || int(spec.id)>183) continue;
+                trackTime.tracks[0].effects={effect(spec.service,{})};
+                const auto frames=gpu->diagnostics().gpu_frames;
+                compare(cpu,*gpu,trackTime,Time(2,25),spec.service);
+                require(gpu->diagnostics().gpu_frames==frames+1,"temporal GPU fallback");
+            }
+            trackTime.tracks[0].effects={effect("reamier.frame_difference",{})};
+            uniform(compare(cpu,*gpu,trackTime,Time(2,25),"track prefix"),{0,255,255,255},"track difference");
+            auto overlay=value;
+            VideoTrack upper; upper.id="top";
+            auto adj=clip("generated","adjust-time");
+            adj.kind=LayerKind::adjustment;
+            adj.effects=trackTime.tracks[0].effects;
+            upper.clips.push_back(adj);
+            overlay.tracks.insert(overlay.tracks.begin(),upper);
+            uniform(compare(cpu,*gpu,overlay,Time(2,25),"adjustment prefix"),{0,255,255,255},"adjustment difference");
+            upper.clips.clear(); upper.effects=adj.effects;
+            overlay.tracks[0]=upper;
+            overlay.tracks[1].folder=upper.id;
+            uniform(compare(cpu,*gpu,overlay,Time(2,25),"folder prefix"),{0,255,255,255},"folder difference");
             auto history=value;
             history.snapshot=std::make_shared<int>(1);
             history.tracks[0].clips[0].effects={effect("reamier.feedback",{{"decay",.5}})};
