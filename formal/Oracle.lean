@@ -363,3 +363,7 @@ def main : IO Unit := do
     for s in [1,16] do
       for i in [1,16,256] do
         IO.println s!"referenceDelta {bit f} {s} {i} {referenceDelta f s i}"
+  for t in [false,true] do
+    for s in [false,true] do
+      for m in [false,true] do
+        IO.println s!"remapBinding {bit t} {bit s} {bit m} {bit (remapBinding t s m)}"

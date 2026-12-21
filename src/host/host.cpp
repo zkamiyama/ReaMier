@@ -149,9 +149,7 @@ bool is_plugin(const std::string& identifier, const char* plugin) {
     return identifier == plugin;
 }
 bool parameter_plugin(const std::string& identifier) {
-    return identifier=="ReaMier/video_control_v1.jsfx" || point_plugin(identifier) || is_plugin(identifier, REAMIER_PLUGIN_OPACITY) ||
-           is_plugin(identifier, REAMIER_PLUGIN_TRANSFORM) ||
-           is_plugin(identifier, REAMIER_PLUGIN_BRIGHTNESS) || is_plugin(identifier, REAMIER_PLUGIN_TIME_REMAP);
+    return identifier == REAMIER_PLUGIN_CONTROL;
 }
 int find_fx(MediaTrack* track, const char* plugin) {
     for (int i = 0; i < TrackFX_GetCount(track); ++i)
@@ -351,22 +349,22 @@ void convert_item(MediaItem* item, bool video, Rational fps) {
 }
 
 struct ParameterDefinition { const char* key; double minimum; double maximum; bool hold=false; };
-std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& service, bool native=false) {
-    if (is_plugin(plugin, REAMIER_PLUGIN_TIME_REMAP)) {
+std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& service) {
+    if (is_plugin(plugin, REAMIER_SERVICE_TIME_REMAP)) {
         service = REAMIER_SERVICE_TIME_REMAP;
         return {{"source_time", 0, time_remap_max_seconds}};
     }
-    if (is_plugin(plugin, REAMIER_PLUGIN_OPACITY)) { service = REAMIER_SERVICE_OPACITY; return {{"value", 0, 1}}; }
-    if (is_plugin(plugin, REAMIER_PLUGIN_BRIGHTNESS)) { service = REAMIER_SERVICE_BRIGHTNESS; return {{"gain", 0, 4}}; }
-    if (is_plugin(plugin, REAMIER_PLUGIN_TRANSFORM)) {
+    if (is_plugin(plugin, REAMIER_SERVICE_OPACITY)) { service = REAMIER_SERVICE_OPACITY; return {{"value", 0, 1}}; }
+    if (is_plugin(plugin, REAMIER_SERVICE_BRIGHTNESS)) { service = REAMIER_SERVICE_BRIGHTNESS; return {{"gain", 0, 4}}; }
+    if (is_plugin(plugin, REAMIER_SERVICE_TRANSFORM)) {
         service = REAMIER_SERVICE_TRANSFORM;
         return {{"translate_x", -16384, 16384}, {"translate_y", -16384, 16384},
                 {"scale_x", .01, 16}, {"scale_y", .01, 16}, {"rotation_degrees", -3600, 3600}};
     }
-    if (const auto* point = point_plugin(plugin)) {
+    if (const auto* point = point_effect(plugin)) {
         service = point->service;
         std::vector<ParameterDefinition> parameters;
-        const int size=native ? point->count : point->jsfx_count;
+        const int size=point->count;
         parameters.reserve(size);
         for (int i = 0; i < size; ++i) {
             const auto& p = point->parameters[i];
@@ -377,6 +375,14 @@ std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& 
     return {};
 }
 
+constexpr auto remap_key="P_EXT:ReaMier.timeRemap";
+constexpr int seconds_slot=1;
+bool remap_control(MediaItem_Take* take,int index) {
+    if(!take) return false;
+    const auto owner=take_text(take,remap_key);
+    return video::remap_binding(true,fx_id(nullptr,take,index)==REAMIER_PLUGIN_CONTROL,
+        !owner.empty() && owner==guid(TakeFX_GetFXGUID(take,index)));
+}
 constexpr auto stack_key="P_EXT:ReaMier.videoStack";
 std::string new_id();
 std::string append_video(MediaTrack* track,MediaItem_Take* take,const char* plugin) {
@@ -399,7 +405,8 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
     const int count = take ? TakeFX_GetCount(take) : TrackFX_GetCount(track);
     for (int index = 0; index < count; ++index) {
         std::string service;
-        const auto definitions = schema(fx_id(track, take, index), service);
+        if(!remap_control(take,index)) continue;
+        const auto definitions = schema(REAMIER_SERVICE_TIME_REMAP, service);
         if (definitions.empty()) continue;
         Effect effect;
         // REAPER preserves a Take FX GUID when splitting/duplicating an item.
@@ -423,8 +430,8 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
                 (std::strcmp(extra, ":delta") == 0 && std::abs(value - minimum) > 1e-8))
                 throw std::runtime_error("Native FX wet/delta or bypass automation is not supported for video; use the ReaMier parameter envelopes");
         }
-        for (int parameter = 0; parameter < static_cast<int>(definitions.size()); ++parameter) {
-            const auto definition = definitions[static_cast<std::size_t>(parameter)];
+        for (const auto& definition : definitions) {
+            constexpr int parameter=seconds_slot;
             double minimum = 0, maximum = 1;
             const double value = take ? TakeFX_GetParam(take, index, parameter, &minimum, &maximum)
                                       : TrackFX_GetParam(track, index, parameter, &minimum, &maximum);
@@ -493,7 +500,7 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
     if(stack.empty()) return effects;
     std::map<std::string,int> bridges;
     for(int i=0;i<count;++i)
-        if(fx_id(track,take,i)=="ReaMier/video_control_v1.jsfx")
+        if(fx_id(track,take,i)==REAMIER_PLUGIN_CONTROL && !remap_control(take,i))
             bridges.emplace(guid(take ? TakeFX_GetFXGUID(take,i) : TrackFX_GetFXGUID(track,i)),i);
     std::size_t samples=0;
     for(const auto& existing:prepared.automation) if(existing.values) samples+=existing.values->size();
@@ -504,7 +511,7 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         if(!entry.upstream.empty())
             fx.properties["upstream"]=(entry.upstream=="@input" || video::external_stage(entry.upstream)) ? entry.upstream :
                 fx.id.substr(0,fx.id.size()-entry.id.size())+entry.upstream;
-        auto defs=schema(entry.plugin,fx.service,true);
+        auto defs=schema(entry.plugin,fx.service);
         std::vector<std::string> extra_bands;
         if(!entry.audio.empty()) {
             if(fx.service!="reamier.audio_display") throw std::runtime_error("Audio source on non-audio effect");
@@ -514,7 +521,7 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
                 fx.parameters[key]=0;
             }
         }
-        if(defs.empty() || entry.plugin==REAMIER_PLUGIN_TIME_REMAP)
+        if(defs.empty() || entry.plugin==REAMIER_SERVICE_TIME_REMAP)
             throw std::runtime_error("Unknown ReaMier video schema: "+entry.plugin);
         if(!entry.maskHex.empty()) {
             if(fx.service!="reamier.readout") throw std::runtime_error("Text on non-Readout effect");
@@ -781,7 +788,7 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
         data["start"] = start;
         data["duration"] = end - start;
     }
-    if (kind=="null") append_video(nullptr,take,REAMIER_PLUGIN_TRANSFORM);
+    if (kind=="null") append_video(nullptr,take,REAMIER_SERVICE_TRANSFORM);
     set_take_text(take,"P_NAME",kind == "null" ? "Null" : composition ? "Composition" :
         kind == "solid" ? "Solid" : "Adjustment");
     set_take_text(take,layer_key,data.dump());
@@ -1234,7 +1241,7 @@ void add_time_remap(ReaProject* project) {
 
     auto existing = [](MediaItem_Take* take) {
         for (int fx=0; fx<TakeFX_GetCount(take); ++fx)
-            if (fx_id(nullptr,take,fx) == REAMIER_PLUGIN_TIME_REMAP) return fx;
+            if (remap_control(take,fx)) return fx;
         return -1;
     };
     // Opening an existing control must never rewrite the user's keys.
@@ -1293,17 +1300,20 @@ void add_time_remap(ReaProject* project) {
         plans.push_back(std::move(plan));
     }
 
-    std::vector<std::pair<MediaItem_Take*,int>> added;
+    struct Added { MediaItem_Take* take; int index; std::string previous; };
+    std::vector<Added> added;
     added.reserve(plans.size());
     try {
         for (const auto& plan : plans) {
-            int fx = TakeFX_AddByName(plan.take,REAMIER_PLUGIN_TIME_REMAP,-1);
-            if (fx < 0) fx = TakeFX_AddByName(plan.take,"JS: ReaMier Time Remap",-1);
-            if (fx < 0) throw std::runtime_error("Install the ReaMier Time Remap JSFX");
-            added.emplace_back(plan.take,fx);
-            auto* env = TakeFX_GetEnvelope(plan.take,fx,0,true);
+            int fx = TakeFX_AddByName(plan.take,REAMIER_PLUGIN_CONTROL,-1);
+            if (fx < 0) fx = TakeFX_AddByName(plan.take,"JS: ReaMier Video Control",-1);
+            if (fx < 0) throw std::runtime_error("Install the ReaMier Video Control JSFX");
+            added.push_back({plan.take,fx,take_text(plan.take,remap_key)});
+            set_take_text(plan.take,remap_key,guid(TakeFX_GetFXGUID(plan.take,fx)));
+            if(!remap_control(plan.take,fx)) throw std::runtime_error("Could not bind Time Remap");
+            auto* env = TakeFX_GetEnvelope(plan.take,fx,seconds_slot,true);
             double low=0, high=0;
-            TakeFX_GetParam(plan.take,fx,0,&low,&high);
+            TakeFX_GetParam(plan.take,fx,seconds_slot,&low,&high);
             if (!env || !(high > low) ||
                 !DeleteEnvelopePointRange(env,-1.,plan.points.back().first+1.))
                 throw std::runtime_error("Could not initialize Time Remap envelope");
@@ -1320,8 +1330,10 @@ void add_time_remap(ReaProject* project) {
         }
     } catch (...) {
         bool restored = true;
-        for (auto it=added.rbegin(); it!=added.rend(); ++it)
-            if (!TakeFX_Delete(it->first,it->second)) restored = false;
+        for (auto it=added.rbegin(); it!=added.rend(); ++it) {
+            set_take_text(it->take,remap_key,it->previous);
+            if (!TakeFX_Delete(it->take,it->index) || take_text(it->take,remap_key)!=it->previous) restored = false;
+        }
         if (!restored) throw std::runtime_error("Time Remap rollback failed; undo the action");
         throw;
     }
@@ -2277,7 +2289,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                     if (!mask.empty() && guid(TakeFX_GetFXGUID(take,index)) == mask) found = true;
                 for(const auto& e:video::parse(take_text(take,stack_key)))
                     if(e.id==mask) found=true;
-                if(!found) data["mask_fx"]=append_video(nullptr,take,REAMIER_PLUGIN_TRANSFORM);
+                if(!found) data["mask_fx"]=append_video(nullptr,take,REAMIER_SERVICE_TRANSFORM);
             } else if (op == Command::reverse_comp && kind=="composition") data["reverse"]=!data.value("reverse",false);
             else throw std::runtime_error("Select the corresponding layer type");
             set_take_text(take,layer_key,data.is_null() ? "" : data.dump());
@@ -2447,7 +2459,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         } else if (action->command == Command::native_chain || action->command == Command::opacity ||
                    action->command == Command::transform || action->command == Command::brightness) {
             const bool show = action->command == Command::native_chain;
-            const char* plugin = action->command == Command::opacity ? REAMIER_PLUGIN_OPACITY : action->command == Command::transform ? REAMIER_PLUGIN_TRANSFORM : REAMIER_PLUGIN_BRIGHTNESS;
+            const char* plugin = action->command == Command::opacity ? REAMIER_SERVICE_OPACITY : action->command == Command::transform ? REAMIER_SERVICE_TRANSFORM : REAMIER_SERVICE_BRIGHTNESS;
             bool handled = false;
             for (int i = 0; i < CountSelectedMediaItems(project); ++i) {
                 auto* item = GetSelectedMediaItem(project, i);

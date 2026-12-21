@@ -14,14 +14,11 @@ def main() -> None:
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    from generate_point_effects import catalog_records
-    points = catalog_records(Path(__file__).resolve().parents[1])
     for platform, extension in (('linux', 'reaper_reamier.so'), ('windows', 'reaper_reamier.dll')):
         package = args.artifacts / f'ReaMier-{platform}-x64-development'
         required = ['licenses/Slang/LICENSE', 'licenses/Slang/include/slang-cpp-prelude.h',
                     'licenses/LZ4/LICENSE', 'licenses/LZ4/lz4.c', 'licenses/LZ4/lz4.h', 'tools/render_project.lua', 'tools/render_project.py', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md',
-                    f'UserPlugins/{extension}', 'Effects/ReaMier/opacity_v1.jsfx', 'Effects/ReaMier/time_remap_v1.jsfx',
-                    'Effects/ReaMier/brightness_v1.jsfx', 'Effects/ReaMier/transform_v1.jsfx',
+                    f'UserPlugins/{extension}',
                     'UserPlugins/FX/ReaMier.clap', 'UserPlugins/ReaMier/normalize_media.py',
                     'UserPlugins/ReaMier/project_panel.lua', 'UserPlugins/ReaMier/effect_controls.lua', 'UserPlugins/ReaMier/grid_editor.lua',
                     'licenses/REAPER_SDK/LICENSE', 'licenses/CLAP/LICENSE',
@@ -31,7 +28,9 @@ def main() -> None:
         required += ["UserPlugins/ReaMier/effect_ui.lua", "UserPlugins/ReaMier/color_wheel.lua"]
         required += ["UserPlugins/ReaMier/"+f.relative_to(Path(__file__).parent).as_posix()
                      for f in Path(__file__).with_name("effects").glob("*/*.lua")]
-        required += [f"Effects/ReaMier/{effect['key']}_v1.jsfx" for effect in points]
+        if {p.name for p in (package/"Effects/ReaMier").glob("*.jsfx")} != {
+                "video_control_v1.jsfx"}:
+            raise SystemExit(f"Unexpected JSFX set in {platform} package")
         if platform == 'windows':
             required += ['UserPlugins/ReaMier/runtime/vulkan/reamier_vk_loader.dll',
                          'UserPlugins/ReaMier/runtime/vulkan/Vulkan-Loader.tar.gz',

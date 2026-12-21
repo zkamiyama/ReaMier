@@ -11,8 +11,7 @@ records = [dict(key="wide", id=1, name="Wide", neutral=False,
                 parameters=[[f"value_{i}", f"Value {i}", 0, 0, 1, 1] for i in range(257)])]
 files = {path.name: content for path, content in outputs(validate(records))}
 header = files["point_registry.hpp"]
-assert "257, 64, point_fields+0" in header and '"value_256"' in header
-assert "slider64:" in files["wide_v1.jsfx"] and "slider65:" not in files["wide_v1.jsfx"]
+assert "257, point_fields+0" in header and '"value_256"' in header
 assert '"value_63"' in files["point_effects.lua"] and '"value_256"' in files["point_effects.lua"]
 
 from generate_point_effects import package_metadata
@@ -50,3 +49,12 @@ for change in [dict(temporal="unknown"),dict(temporal="motion"),dict(halo=0),
     except ValueError:
         continue
     raise AssertionError(change)
+
+from generate_point_effects import catalog_records, ROOT
+catalog=catalog_records(ROOT)
+assert not any(p.suffix==".jsfx" for p,_ in outputs(catalog))
+assert [p.name for p in (ROOT/"tools/jsfx").glob("*.jsfx")]==["video_control_v1.jsfx"]
+assert ".jsfx" not in header and ".jsfx" not in files["point_effects.lua"]
+
+# All catalog parameters have one editable descriptor.
+assert {p.parent.name for p in (ROOT/"tools/effects").glob("*/effect.lua")}=={e["key"] for e in catalog}

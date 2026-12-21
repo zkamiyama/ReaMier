@@ -1,13 +1,12 @@
 # Add a catalog effect
 
-Use a stable new ID and service key in the manifest. Treat a saved JSFX slider
-order and semantics as immutable; incompatible revisions need a new identity.
-Run python3 tools/generate_point_effects.py to regenerate C++, Slang IDs,
-Lua controls and silent audio markers. Register the original kernel mathematics
-in point_effects.slang, add distinct non-identity analytic fixtures, and
-extend the Lean arity model and oracle. The formal pass checks that generated
-files match the manifest. The release archiver requires the generated files in
-both packages.
+Edit the single descriptor at `tools/effects/<key>/effect.lua`. The build
+generator produces the Lua controls and C++ registry from those descriptors.
+Projects store `reamier.<key>` and stable parameter keys. Ordinary edits
+require no REAPER FX instance. Publishing a parameter creates one instance of
+`video_control_v1.jsfx` and binds its normalized Value envelope by GUID.
+Time Remap uses a separate instance of the same file and its Source Time
+envelope. A take stores the matching GUID in `P_EXT:ReaMier.timeRemap`.
 
 Each dispatch carries a span into an immutable stream of FP32 values. The
 reflected 128-byte push block stores the base and count in words in
@@ -22,17 +21,10 @@ Catalog values follow manifest order. Gaussian taps follow the three blur
 controls. Affine passes start with eight transform coefficients followed by
 any fused scalar gains. Audio Display accepts additional contiguous
 `band_8`, `band_9`, ... values through the renderer API. Effect Controls reads the full
-schema. The legacy JSFX adapter exposes its original prefix (up to 64).
-Each explicitly published parameter gets a separate normalized envelope.
+schema. The number of fields is independent of the JSFX slider count.
 
-For a spatial effect set spatial=true, implement its original kernel in
-spatial_effects.slang, and add its maximum vertical support to
-spatial_footprint.hpp and the independent Lean/fixture oracle. The spatial
-opcode is distinct from the point opcode and from the existing fusion encoding.
-Sampling uses a separate output and does not mutate its current source.
-If your effect cannot bound its footprint, disable strip routing instead of
-assuming its neighborhood fits. In addition to ordinary numeric tests, verify
-top, bottom, short final strips, nonuniform alpha, and cross-stage support.
+Spatial packages declare a vertical halo. Check boundaries, short final
+strips, nonuniform alpha and cumulative support across consecutive filters.
 
 Verification separates model proofs, C++ conformance, analytic pixel checks
 against each backend, and native acceptance. The GPU test runs the same
@@ -142,8 +134,26 @@ for fractional coordinates. Read one to 64 scalar parameters with zero-based
 `control(i)`. Input, output and expected fixtures are premultiplied RGBA.
 See `tests/sdk/coverage_shift/` for a filter that changes alpha.
 
-Temporal inputs, additional image inputs and new variable-size field types
-still require core integration.
+### Temporal filters
+
+Copy `tools/effects/frame_difference/`. Set group to `Time` and select
+a `temporal` mode. The host requests the chosen upstream prefix at the
+specified step, clamps past requests to the start and applies Mix once.
+The shader entry is `float4 effect_<key>(int2 xy,float4 x,float4 y,float4 z,float4 a)`.
+The four controls in a begin with Step and Mix. Use premultiplied RGBA fixtures.
+
+| Mode | Inputs after current pixel x |
+|---|---|
+| past, pair | Previous y, with future z for pair |
+| absolute | Frame selected by control 3 |
+| sequence, average, trail | Past y and accumulated z, count in control 3 |
+| decay | Past y and accumulated z, decay and count in controls 3 and 4 |
+| motion, flow, stabilize | Past or future y and a motion field, search and amount in controls 3 and 4 |
+
+Stabilize accepts a fifth host control for rotation and scale. Use
+`timeVector(xy)` for block motion and `timeSample(q,otherFrame)` for sampling.
+The 166 descriptors marked `kernel: core` still use central shader code.
+New multi-input routing and variable-size payload types require core integration.
 
 Each parameter uses the catalog order of key, label,
 default, minimum, maximum, step and optional choice array. Use a step of

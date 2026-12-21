@@ -1,5 +1,7 @@
 # インストール
 
+**v0.22.0 は旧形式のエフェクトを読み込みません。** 新規プロジェクトで使用してください。以前のインストールを更新するときは、旧 Effects/ReaMier フォルダーを退避してから展開してください。
+
 ## 必要な環境
 
 | 項目 | 条件 |
@@ -23,7 +25,7 @@ REAPER の Options → Show REAPER resource path in explorer/finder でリソー
 | --- | --- |
 | `UserPlugins/reaper_reamier.dll` または `.so` | REAPER拡張 |
 | `UserPlugins/FX/ReaMier.clap` | Master用Video Bridgeと音声遮断用の内部FX |
-| `Effects/ReaMier/` | Envelopeを提供するJSFX |
+| `Effects/ReaMier/` | 共通の video_control_v1.jsfx 1本 |
 | `UserPlugins/ReaMier/normalize_media.py` | 素材準備ツール |
 | `UserPlugins/ReaMier/runtime/` | Windows用のMLT・FFmpegランタイム |
 

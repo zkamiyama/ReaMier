@@ -1476,3 +1476,10 @@ theorem reference_past_bounded (s i : Nat) (hs : s ≤ 16) (hi : i ≤ 256) :
 theorem reference_future_one_step (s i : Nat) :
     referenceDelta true s i = Int.ofNat s := by simp [referenceDelta]
 end ReaMier
+
+namespace ReaMier
+def remapBinding (take shared matched : Bool) := take && shared && matched
+theorem remap_requires_owned_control (t s m : Bool) (h : remapBinding t s m = true) :
+    t = true ∧ s = true ∧ m = true := by
+  cases t <;> cases s <;> cases m <;> simp_all [remapBinding]
+end ReaMier

@@ -1,8 +1,0 @@
-desc:ReaMier Time Remap
-// Video-only absolute source seconds, evaluated before decoding.
-slider1:0<0,86400,0.000000001>Source Time (s)
-options:no_meter
-
-@init
-ext_nodenorm = 1;
-ext_tail_size = -2;

@@ -12,6 +12,9 @@
 #include <vector>
 
 namespace video {
+constexpr bool remap_binding(bool take,bool shared,bool matched) {
+    return take && shared && matched;
+}
 inline bool external_stage(const std::string& name) {
     auto pos=name.find('|');
     return name.rfind("@node:",0)==0 && pos!=std::string::npos && pos>6 && pos+1<name.size()

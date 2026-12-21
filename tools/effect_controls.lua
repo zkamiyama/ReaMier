@@ -24,7 +24,7 @@ local function field(key,label,initial,low,high)
   return {key=key,label=label,initial=initial,low=low,high=high,choices={}}
 end
 local function basic(name,values)
-  local plugin="ReaMier/"..name:lower().."_v1.jsfx"
+  local plugin="reamier."..name:lower()
   definitions[plugin]={plugin=plugin,name=name,values=values}
 end
 basic("Transform",{field("translate_x","Position X",0,-16384,16384),field("translate_y","Position Y",0,-16384,16384),
@@ -614,10 +614,14 @@ local function loop()
     end)
     if not ok then fx("Delete",j) c.bridge="-" error(msg) end
   end
+  local remap=take and select(2,ext(target,"P_EXT:ReaMier.timeRemap","",false))
+  local timeIndex
+  local secondsOps={GetParam=true,GetParamName=true,SetParam=true,EndParamEdit=true,GetEnvelope=true}
   local hostFX=fx
   fx=function(op,i,p,v,...)
     if type(i)~="table" then
       if i==nil then return hostFX(op) end
+      if i==timeIndex and p==0 and secondsOps[op] then p=1 end
       if p==nil then return hostFX(op,i) end
       if v==nil then return hostFX(op,i,p) end
       return hostFX(op,i,p,v,...)
@@ -751,20 +755,10 @@ local function loop()
   local count=fx("GetCount")
   local entries,found={},{}
   for i=0,count-1 do
-    local _,label=fx("GetFXName",i,"")
-    local kind=label:match("ReaMier%s+(%a+)")
-    if take and label:find("ReaMier Time Remap",1,true) then kind="Time Remap" end
-    local point
-    if r[prefix.."GetNamedConfigParm"] then
-      local ok,id=fx("GetNamedConfigParm",i,"fx_ident")
-      if ok then point=pointByPlugin[id] end
-    end
-    if point or kind=="Time Remap" or kind=="Transform" or kind=="Opacity" or kind=="Brightness" then
-      kind=point and point.name or kind
-      found[kind]=true
-      local guid=fx("GetFXGUID",i)
-      entries[#entries+1]={index=i,key=guid,title=kind,point=point,
-        params=point and #point.values or kind=="Transform" and 5 or 1}
+    if remap and remap~="" and fx("GetFXGUID",i)==remap and
+        select(2,fx("GetNamedConfigParm",i,"fx_ident"))=="ReaMier/video_control_v1.jsfx" then
+      timeIndex=i
+      entries[#entries+1]={index=i,key=remap,title="Time Remap",params=1}
     end
   end
   for n,e in ipairs(stack) do
@@ -815,7 +809,7 @@ local function loop()
               local ok,value=r.GetUserInputs(label,1,"Value",tostring(initial))
               if ok and tonumber(value) and tonumber(value)~=initial then
                 change("Set "..label,function()
-                  local i=addEffect(definitions["ReaMier/"..kind:lower().."_v1.jsfx"])
+                  local i=addEffect(definitions["reamier."..kind:lower()])
                   local _,lo,hi=fx("GetParam",i,n-1)
                   fx("SetParam",i,n-1,clamp(tonumber(value),lo,hi))
                   fx("EndParamEdit",i,n-1)
@@ -908,7 +902,7 @@ local function loop()
         end
         if pick==2 and e.title=="Time Remap" then return end
         if pick==1 then fx("Show",i,3)
-        elseif pick==3 then edit("Remove FX",function() fx("Delete",i) end) return true
+        elseif pick==3 then edit("Remove FX",function() if fx("Delete",i) then ext(target,"P_EXT:ReaMier.timeRemap","",true) end end) return true
         elseif pick==2 or pick==4 or pick==5 then
           local dest=pick==2 and i+1 or pick==4 and i-1 or i+1
           if dest>=0 and (pick==2 or dest<count) then

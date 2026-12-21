@@ -30,15 +30,15 @@ assert(fx.defaults("Transform",2)==1)
 assert(fx.defaults("Transform",4)==0)
 assert(fx.defaults("Opacity",0)==1)
 assert(fx.defaults("Brightness",0)==1)
-local tint=assert(fx.pointByPlugin["ReaMier/tint_v1.jsfx"])
+local tint=assert(fx.pointByPlugin["reamier.tint"])
 assert(tint.name=="Tint" and #tint.values==7 and tint.values[7].initial==1)
-local swizzle=assert(fx.pointByPlugin["ReaMier/channel_swizzle_v1.jsfx"])
+local swizzle=assert(fx.pointByPlugin["reamier.channel_swizzle"])
 assert(swizzle.values[2].initial==1 and swizzle.values[2].choices[5]=="Luminance")
 assert(fx.enumValue(swizzle.values[2],1.5)==2 and fx.enumValue(tint.values[7],.25)==.25)
-assert(not fx.pointByPlugin["ReaMier/unregistered_v1.jsfx"])
-local matte=assert(fx.pointByPlugin["ReaMier/matte_morphology_v1.jsfx"])
+assert(not fx.pointByPlugin["reamier.unregistered"])
+local matte=assert(fx.pointByPlugin["reamier.matte_morphology"])
 assert(#matte.values==3 and matte.values[2].choices[2]=="Contract" and matte.values[3].initial==1)
-local mosaic=assert(fx.pointByPlugin["ReaMier/mosaic_v1.jsfx"])
+local mosaic=assert(fx.pointByPlugin["reamier.mosaic"])
 assert(#mosaic.values==2 and mosaic.values[1].discrete and mosaic.values[1].initial==8)
 
 assert(p.pathKey("a/b.mov")=="a/b.mov")
@@ -68,10 +68,11 @@ local function frame()
   reaper.TakeFX_GetParam=function() return 0,-1,1 end
   reaper.TakeFX_GetEnvelope=function(_,_,_,create) assert(not create) end
   fn()
-  local data="RM1 E abc ReaMier/opacity_v1.jsfx 1"
+  local data="RM1 E abc reamier.opacity 1"
   local before,after,draw,proxy
   reaper.GetSetMediaItemTakeInfo_String=function(_,k,v,write)
     if k=="GUID" then return true,"take" end
+    if k=="P_EXT:ReaMier.timeRemap" then return true,"" end
     assert(k=="P_EXT:ReaMier.videoStack")
     if write then data=v end
     return true,data
@@ -85,7 +86,7 @@ local function frame()
   reaper.defer=function(f) draw=f end
   reaper.ShowMessageBox=function(m,_,flags) if flags==4 then return 6 end error(m) end
   reaper.TakeFX_GetCount=function() return proxy and 1 or 0 end
-  reaper.TakeFX_AddByName=function(_,name) proxy=name return 0 end
+  reaper.TakeFX_AddByName=function(_,name) assert(name=="ReaMier/video_control_v1.jsfx") proxy=name return 0 end
   reaper.TakeFX_GetNamedConfigParm=function() return true,proxy end
   reaper.TakeFX_GetFXName=function() return true,"JS: ReaMier Video Control" end
   reaper.TakeFX_SetNamedConfigParm=noop
@@ -119,7 +120,7 @@ local function frame()
   reaper.GetExtState=function(_,k)return ext[k] or "" end
   reaper.genGuid=function()return "token" end
   gfx.drawstr=function(text)if text=="View" then button={gfx.x,gfx.y} end end
-  data="RM1 E center ReaMier/vignette_v1.jsfx 1"
+  data="RM1 E center reamier.vignette 1"
   draw()
   assert(button)
   gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=button[1],button[2],1
@@ -130,11 +131,11 @@ local function frame()
   ext.commit="token 0.25 0.75"
   draw()
   assert(after:find("center_x 0.25") and after:find("center_y 0.75"))
-  assert(before=="RM1 E center ReaMier/vignette_v1.jsfx 1")
+  assert(before=="RM1 E center reamier.vignette 1")
   ext.commit="stale 0.5 0.5"
   draw()
   assert(data==after and data:find("center_x 0.25"))
-  data="RM1 E line ReaMier/beam_v1.jsfx 1"
+  data="RM1 E line reamier.beam 1"
   button=nil
   draw()
   assert(button)
@@ -243,7 +244,7 @@ local ms=stack.decode("RM1 E a test 1 P map_track 1 - 0 R chosen",{test=md})
 assert(ms[1].params.map_track.target=="chosen")
 assert(stack.encode(ms)=="RM1 E a test 1 P map_track 1 - 0 R chosen")
 assert(not pcall(stack.decode,"RM1 E a test 1 P map_track 1 - 0 R chosen R b",{test=md}))
-local ramp=editor.pointByPlugin["ReaMier/gradient_map_v1.jsfx"]
+local ramp=editor.pointByPlugin["reamier.gradient_map"]
 local custom=stack.new(ramp,"m")
 custom.stops={{id="a",x=0,r=0,g=0,b=0},{id="b",x=1000000,r=1,g=1,b=1}}
 local payload=stack.encode({custom})
@@ -263,7 +264,7 @@ for _,rgb in ipairs({{1,0,0},{0,0,0},{1,1,1},{.2,.8,.4},{.8,.25,.4},{.3,.1,3}}) 
   local result={editor.fromHSV(editor.toHSV(table.unpack(rgb)))}
   for i=1,3 do assert(math.abs(rgb[i]-result[i])<1e-8) end
 end
-local meshDef=editor.pointByPlugin["ReaMier/mesh_warp_v1.jsfx"]
+local meshDef=editor.pointByPlugin["reamier.mesh_warp"]
 local meshDefs={[meshDef.plugin]=meshDef}
 local record="RM1 E grid "..meshDef.plugin.." 1 M 2 2 2 0 0 0 0 0 0 1 -1"
 local mesh=stack.decode(record,meshDefs)
@@ -276,7 +277,7 @@ assert(#resized==30 and resized[29]==1 and resized[30]==-1)
 assert(resized[15]==.25 and resized[16]==-.25)
 assert(not pcall(gridUI.resize,resized,1,2))
 local sdk=assert(loadfile("tools/effect_ui.lua"))()
-local beam=assert(editor.pointByPlugin["ReaMier/beam_v1.jsfx"])
+local beam=assert(editor.pointByPlugin["reamier.beam"])
 assert(beam.viewer.start_x=="start_y" and beam.viewer.end_x=="end_y")
 assert(ramp.ui.editor=="map")
 assert(not sdk.evaluate("return os.execute('false')",beam,"ui"))
@@ -291,7 +292,7 @@ local savedProfile=stack.decode(profile,profiles)
 assert(savedProfile[1].stops[2].opacity==0)
 assert(stack.decode(stack.encode(savedProfile),profiles)[1].stops[1].size==0)
 assert(not pcall(stack.decode,profile:gsub("1 0$","1 3"),profiles))
-local echo=editor.pointByPlugin["ReaMier/echo_v1.jsfx"]
+local echo=editor.pointByPlugin["reamier.echo"]
 local weights="RM1 E fx "..echo.plugin.." 1 W 3 1 0 0.5"
 local echoDefs={[echo.plugin]=echo}
 local w=stack.decode(weights,echoDefs)
@@ -313,9 +314,9 @@ local r1,g1,b1=wheels.rgb(dx,dy,lum)
 assert(math.abs(r1-.7)<1e-9 and math.abs(g1-.1)<1e-9 and math.abs(b1-.3)<1e-9)
 assert(math.abs(wheels.angle(720,0,-1)-630)<1e-8)
 assert(math.abs(wheels.angle(-350,1,0)+360)<1e-8)
-assert(editor.pointByPlugin["ReaMier/cdl_v1.jsfx"].ui.wheels[2].index==4)
+assert(editor.pointByPlugin["reamier.cdl"].ui.wheels[2].index==4)
 assert(not sdk.evaluate("wheel('Tint','start_x')",beam,"ui"))
-local audio=editor.pointByPlugin["ReaMier/audio_display_v1.jsfx"]
+local audio=editor.pointByPlugin["reamier.audio_display"]
 local audioDefs={[audio.plugin]=audio}
 local audioText="RM1 E audio "..audio.plugin.." 1 A guid 128 P band_127 0 - 1 0 0.5"
 local audioStack=stack.decode(audioText,audioDefs)
@@ -327,16 +328,16 @@ assert(#spectrum==128 and spectrum[8]>.99 and spectrum[19]<.01)
 assert(#editor.analyze(samples,false,32)==32)
 assert(sdk.evaluate("overlay('alpha')",beam,"viewer").overlay==1)
 assert(not sdk.evaluate("overlay('readback')",beam,"viewer"))
-local wipe=editor.pointByPlugin["ReaMier/gradient_wipe_v1.jsfx"]
+local wipe=editor.pointByPlugin["reamier.gradient_wipe"]
 local wipeText="RM1 E wipe "..wipe.plugin.." 1 P map_track 1 - 0 R dest P gradient_track 2 - 0 G gradient"
 local wipeDefs={[wipe.plugin]=wipe}
 local decoded=stack.decode(wipeText,wipeDefs)
 assert(stack.decode(stack.encode(decoded),wipeDefs)[1].params.gradient_track.target=="gradient")
 assert(decoded[1].params.map_track.target=="dest")
-assert(editor.rgb(editor.pointByPlugin["ReaMier/fill_v1.jsfx"].values,1))
-assert(editor.rgb(editor.pointByPlugin["ReaMier/color_replace_v1.jsfx"].values,4))
-assert(editor.pointByPlugin["ReaMier/channel_mixer_v1.jsfx"].ui.editor=="matrix")
-local flare=editor.pointByPlugin["ReaMier/lens_flare_v1.jsfx"]
+assert(editor.rgb(editor.pointByPlugin["reamier.fill"].values,1))
+assert(editor.rgb(editor.pointByPlugin["reamier.color_replace"].values,4))
+assert(editor.pointByPlugin["reamier.channel_mixer"].ui.editor=="matrix")
+local flare=editor.pointByPlugin["reamier.lens_flare"]
 local flareDefs={[flare.plugin]=flare}
 local ghostText="RM1 E flare "..flare.plugin.." 1 F one -1 0.1 0.5 0 1 0"
 local ghosts=stack.decode(ghostText,flareDefs)
@@ -385,7 +386,7 @@ local mock={
 }
 local names,refs=editor.siblingStages(mock,1,{[beam.plugin]=beam,[echo.plugin]=echo})
 assert(#names==2 and refs[1]=="@node:owner2|one" and refs[2]=="@node:owner2|two")
-local shape=editor.pointByPlugin["ReaMier/shape_fill_v1.jsfx"]
+local shape=editor.pointByPlugin["reamier.shape_fill"]
 local poly=stack.new(shape,"poly")
 poly.path={{id="a",0,0,0,0,0,1},{id="b",1,0,0,1,0,0},{id="c",1,1,0,0,0,0}}
 stack.toggleShape(poly,0)
@@ -405,7 +406,7 @@ sdk.attach("tools/",custom,"profiles/",function(path)
   if path=="tools/effects/beam/viewer.lua" then return "point('start_x','start_y')" end
 end)
 assert(custom.layoutError and custom.viewer.start_x=="start_y" and custom.ui.groups.start_x=="Test")
-local readout=editor.pointByPlugin["ReaMier/readout_v1.jsfx"]
+local readout=editor.pointByPlugin["reamier.readout"]
 local title=stack.new(readout,"label")
 title.caption={text="日本語 A",font="Yu Gothic",w=2,h=1,mask="007f"}
 local textDefs={[readout.plugin]=readout}

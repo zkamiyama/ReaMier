@@ -117,15 +117,14 @@ local function test()
   local _, gate_inputs, gate_outputs = reaper.TrackFX_GetIOSize(track, gate)
   check(gate_inputs == 64 and gate_outputs == 64, "Host sees all 64 audio gate input/output pins")
   reaper.TrackFX_Delete(track, gate)
-  local opacity = track_add(track, "ReaMier Opacity")
-  local brightness = track_add(track, "ReaMier Brightness")
-  local transform = track_add(track, "ReaMier Transform")
-  local schemas = {
-    {fx = opacity, id = "ReaMier/opacity_v1.jsfx", names = {"Opacity"}, mins = {0}, maxs = {1}},
-    {fx = brightness, id = "ReaMier/brightness_v1.jsfx", names = {"Gain"}, mins = {0}, maxs = {4}},
-    {fx = transform, id = "ReaMier/transform_v1.jsfx", names = {"Position X (px)", "Position Y (px)",
-      "Scale X", "Scale Y", "Rotation (degrees)"}, mins = {-16384, -16384, .01, .01, -3600},
-      maxs = {16384, 16384, 16, 16, 3600}}}
+  local opacity = track_add(track, "ReaMier Video Control")
+  local brightness = track_add(track, "ReaMier Video Control")
+  local transform = track_add(track, "ReaMier Video Control")
+  local schemas = {}
+  for _,fx in ipairs({opacity,brightness,transform}) do
+    schemas[#schemas+1]={fx=fx,id="ReaMier/video_control_v1.jsfx",
+      names={"Value","Source Time (s)"},mins={0,0},maxs={1,86400}}
+  end
   report.observations.schemas = {}
   for _, schema in ipairs(schemas) do
     local ok, ident = reaper.TrackFX_GetNamedConfigParm(track, schema.fx, "fx_ident")
@@ -146,10 +145,10 @@ local function test()
   local opacity_guid = reaper.TrackFX_GetFXGUID(track, opacity)
   local brightness_guid = reaper.TrackFX_GetFXGUID(track, brightness)
   check(opacity_guid ~= brightness_guid, "Separate effect instances have separate FX GUIDs")
-  reaper.TrackFX_SetParam(track, brightness, 0, 2.5)
-  reaper.TrackFX_SetParam(track, transform, 0, 123.5)
+  reaper.TrackFX_SetParam(track, brightness, 0, .625)
+  reaper.TrackFX_SetParam(track, transform, 1, 123.5)
   report.observations.brightness_after_set = reaper.TrackFX_GetParam(track, brightness, 0)
-  check(near(report.observations.brightness_after_set, 2.5), "Track slider changes immediately without audio processing")
+  check(near(report.observations.brightness_after_set, .625), "Track slider changes immediately without audio processing")
   fill_envelope(reaper.GetFXEnvelope(track, opacity, 0, true))
   reaper.TrackFX_CopyToTrack(track, opacity, track, 3, true)
   opacity = track_fx_by_guid(track, opacity_guid)
@@ -169,7 +168,7 @@ local function test()
   check(track_fx_by_guid(track, opacity_guid) == -1, "Redo removes the same FX identity")
   check(reaper.Undo_DoUndo2(0) ~= 0, "Undo makes original effect available again")
   track = reaper.GetTrack(0, 0)
-  local fresh = track_add(track, "ReaMier Opacity")
+  local fresh = track_add(track, "ReaMier Video Control")
   check(reaper.TrackFX_GetFXGUID(track, fresh) ~= opacity_guid, "New effect never reuses deleted effect GUID")
   check(reaper.GetFXEnvelope(track, fresh, 0, false) == nil, "New effect does not inherit the old envelope")
 
@@ -177,12 +176,12 @@ local function test()
   reaper.SetMediaItemInfo_Value(item, "D_POSITION", 10)
   reaper.SetMediaItemInfo_Value(item, "D_LENGTH", 4)
   local take = reaper.AddTakeToMediaItem(item)
-  local take_opacity = take_add(take, "ReaMier Opacity")
-  local take_brightness = take_add(take, "ReaMier Brightness")
-  check(reaper.TakeFX_SetParam(take, take_brightness, 0, 1.75), "Take slider change is accepted by host API")
+  local take_opacity = take_add(take, "ReaMier Video Control")
+  local take_brightness = take_add(take, "ReaMier Video Control")
+  check(reaper.TakeFX_SetParam(take, take_brightness, 0, .4375), "Take slider change is accepted by host API")
   report.observations.take_value_before_processing = reaper.TakeFX_GetParam(take, take_brightness, 0)
   report.observations.take_normalized_before_processing = reaper.TakeFX_GetParamNormalized(take, take_brightness, 0)
-  report.observations.take_idle_parameter_delivery = near(report.observations.take_value_before_processing, 1.75)
+  report.observations.take_idle_parameter_delivery = near(report.observations.take_value_before_processing, .4375)
   report.observations.take_has_media_file = false
   check(report.observations.take_idle_parameter_delivery, "Sourceless idle Take slider changes immediately")
   check(near(report.observations.take_normalized_before_processing, .4375), "Idle Take normalized slider value is current")
@@ -192,7 +191,7 @@ local function test()
   track = reaper.GetTrack(0, 0)
   item = reaper.GetTrackMediaItem(track, 0)
   take = reaper.GetActiveTake(item)
-  check(near(reaper.TakeFX_GetParam(take, take_brightness, 0), 1.75), "Immediate save/reopen preserves an unprocessed Take slider")
+  check(near(reaper.TakeFX_GetParam(take, take_brightness, 0), .4375), "Immediate save/reopen preserves an unprocessed Take slider")
   local take_guid = reaper.TakeFX_GetFXGUID(take, take_opacity)
   fill_envelope(reaper.TakeFX_GetEnvelope(take, take_opacity, 0, true))
   reaper.TakeFX_CopyToTake(take, take_opacity, take, 2, true)
@@ -228,7 +227,7 @@ local function test()
   opacity = track_fx_by_guid(track, opacity_guid)
   brightness = track_fx_by_guid(track, brightness_guid)
   check(opacity >= 0 and brightness >= 0, "Save/reopen preserves FX GUIDs")
-  check(near(reaper.TrackFX_GetParam(track, brightness, 0), 2.5), "Native JSFX state restores the plain brightness value")
+  check(near(reaper.TrackFX_GetParam(track, brightness, 0), .625), "Native JSFX state restores the normalized brightness value")
   envelope_preserved(reaper.GetFXEnvelope(track, opacity, 0, false), "Save/reopen restores original automation binding")
   report.passed = true
 end

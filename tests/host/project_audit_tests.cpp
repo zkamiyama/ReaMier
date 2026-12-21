@@ -148,21 +148,19 @@ void containers_and_folders() {
     video.chain_count = 1; video.fx[0] = Fx{"Container", true, {0x2000001}};
     video.fx[0x2000001].id = "ordinary-native-audio-fx";
     audit_project(&project); // Ordinary audio FX containers may be parked.
-    video.fx[0x2000001].id = REAMIER_PLUGIN_OPACITY;
+    video.fx[0x2000001].id = REAMIER_PLUGIN_CONTROL;
     rejects([&] { audit_project(&project); }, "nested ReaMier Track parameter was silently ignored");
-    video.fx[0x2000001].id = "ReaMier/exposure_v1.jsfx";
-    rejects([&] { audit_project(&project); }, "nested standalone point effect was silently ignored");
-    video.fx[0].id = "ReaMier/levels_v1.jsfx";
+    video.fx[0].id = REAMIER_PLUGIN_CONTROL;
     video.fx[0].container = false;
     audit_project(&project);
     video.chain_count = 0;
     MediaItem item; MediaItem_Take take; video.items = {&item}; item.takes = {&take};
     take.chain = {0}; take.fx[0] = Fx{"Container", true, {0x2000001}};
-    take.fx[0x2000001].id = REAMIER_PLUGIN_TRANSFORM;
+    take.fx[0x2000001].id = REAMIER_PLUGIN_CONTROL;
     rejects([&] { audit_project(&project); }, "nested ReaMier Take parameter was silently ignored");
-    take.fx[0] = Fx{}; take.fx[0].id = REAMIER_PLUGIN_BRIGHTNESS;
+    take.fx[0] = Fx{}; take.fx[0].id = REAMIER_PLUGIN_CONTROL;
     audit_project(&project);
-    video.input_count = 1; video.fx[0x1000000].id = REAMIER_PLUGIN_OPACITY;
+    video.input_count = 1; video.fx[0x1000000].id = REAMIER_PLUGIN_CONTROL;
     rejects([&] { audit_project(&project); }, "Input FX ReaMier parameter was silently ignored");
 }
 

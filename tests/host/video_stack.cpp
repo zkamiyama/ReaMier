@@ -1,6 +1,8 @@
 #include "video_stack.hpp"
 #include <cassert>
 int main() {
+    static_assert(video::remap_binding(true,true,true));
+    static_assert(!video::remap_binding(true,true,false));
     auto s=video::parse("RM1 E guid plugin 1 P gain 1 - 2 0 1 2 3");
     auto& c=s.at(0).params.at("gain");
     assert(c.eval(-1)==1 && c.eval(1)==2 && c.eval(3)==3);

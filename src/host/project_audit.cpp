@@ -27,8 +27,7 @@ std::string track_name(MediaTrack* track) {
 }
 
 bool parameter_fx(const std::string& id) {
-    return id == "ReaMier/video_control_v1.jsfx" || point_plugin(id) || id == REAMIER_PLUGIN_OPACITY || id == REAMIER_PLUGIN_TRANSFORM ||
-           id == REAMIER_PLUGIN_BRIGHTNESS || id == REAMIER_PLUGIN_TIME_REMAP;
+    return id == REAMIER_PLUGIN_CONTROL;
 }
 
 int nonnegative_integer(const char* text) {

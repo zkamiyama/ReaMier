@@ -20,7 +20,7 @@ struct Point { double time; double value; int shape; double tension; bool select
 class TrackEnvelope { public: std::string id; std::vector<Point> points; };
 struct MockEffect {
     GUID guid{};
-    std::string identifier = REAMIER_PLUGIN_OPACITY;
+    std::string identifier = REAMIER_PLUGIN_CONTROL;
     double static_value = .37;
     std::map<int, TrackEnvelope> envelopes;
 };
