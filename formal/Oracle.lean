@@ -293,3 +293,8 @@ def main : IO Unit := do
   for a in [0,1,500000,1000000] do
     for b in [0,1,500000,1000000,1000001] do
       IO.println s!"validStop {a} {b} {bit (validStop a b)}"
+  for a in [false,true] do
+    for l in [false,true] do
+      for p in [false,true] do
+        for r in [false,true] do
+          IO.println s!"guideEdit {bit a} {bit l} {bit p} {bit r} {bit (guideEdit a l p r)}"

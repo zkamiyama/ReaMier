@@ -113,6 +113,26 @@ local function frame()
   assert(proxy and data:find("guid"))
   click(10)
   assert(not proxy and data==saved)
+  local ext,button={},nil
+  reaper.SetExtState=function(_,k,v) ext[k]=v end
+  reaper.GetExtState=function(_,k)return ext[k] or "" end
+  reaper.genGuid=function()return "token" end
+  gfx.drawstr=function(text)if text=="View" then button={gfx.x,gfx.y} end end
+  data="RM1 E center ReaMier/vignette_v1.jsfx 1"
+  draw()
+  assert(button)
+  gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=button[1],button[2],1
+  draw()
+  gfx.mouse_cap=0
+  draw()
+  assert(ext.guide:match("^token "))
+  ext.commit="token 0.25 0.75"
+  draw()
+  assert(after:find("center_x 0.25") and after:find("center_y 0.75"))
+  assert(before=="RM1 E center ReaMier/vignette_v1.jsfx 1")
+  ext.commit="stale 0.5 0.5"
+  draw()
+  assert(data==after and data:find("center_x 0.25"))
 end
 frame()
 assert(p.previewType("素材.JPEG")=="image")

@@ -143,6 +143,10 @@ struct Engine {
             out=display->color(pixel,a.space,s,k==2);
             if(s.mode==2 && x==cut)out=0xffba45;
         }
+        target.guide.paint(view.w,view.h,[&](int left,int top,int right,int bottom){
+            for(int y=top;y<bottom;++y) for(int x=left;x<right;++x)
+                result.pixels[size_t(y)*view.w+x]=0x00ffff;
+        });
         return result;
     }
 };
@@ -160,7 +164,9 @@ struct Session {
     bool flip=false;
     bool dirty=true,freeze=false,gpu=false,locked=false;
     int oldX=0,oldY=0,buttons=0,anchorX=0,anchorY=0;
-    std::string error;
+    std::string error,guideRequest;
+    Guide guide;
+    bool dragging=false;
     unsigned generation=0,submitted=0;
     void input(int iw,int ih){
         auto& s=settings;auto& w=window;
@@ -182,14 +188,14 @@ struct Session {
             case 'l':lock();break;
             case 'u':s.raw=!s.raw;break;
             case 'e':case 'g':case 'o':edit(s,char(std::tolower(static_cast<unsigned char>(key))));break;
-            case 27:w.close=true;break;
+            case 27:if(dragging) dragging=false;else w.close=true;break;
             }
             dirty=true;
         }
         w.keys.clear();
         if(w.buttons && w.my>=0 && w.my<w.h){
             if((w.buttons&2) && (buttons&2)){s.panX+=w.mx-oldX;s.panY+=w.my-oldY;dirty=true;}
-            if(w.buttons&1){
+            if((w.buttons&1) && !dragging){
                 if(s.roi){
                     View view{w.w,w.h,iw,ih,s.zoom,s.panX,s.panY,s.overscan};
                     auto [x,y]=view.source(w.mx,w.my);
@@ -236,7 +242,7 @@ void show(bool flip){
     session->flip=flip;
     session->dirty=true;
 }
-void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden){
+void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing){
     if(!session)return;
     auto& v=*session;auto& w=v.window;
     w.poll();
@@ -268,7 +274,42 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.source=project;v.locked=locked;w.dirty=false;v.dirty=true;
     }
     bool moved=w.mx!=v.oldX || w.my!=v.oldY;
+    auto& settingsRef=v.settings;
+    if(!guide_edit(!request.empty(),locked,playing,settingsRef.roi || settingsRef.mode!=0))
+        request.clear();
+    if(v.guideRequest!=request || w.keys.find(char(27))!=std::string::npos) {
+        v.guideRequest=request;
+        if(w.keys.find(char(27))==std::string::npos) v.dragging=false;
+    }
+    std::string token;
+    double gx=0,gy=0;
+    std::istringstream message(request);
+    message.imbue(std::locale::classic());
+    const bool activeGuide=bool(message>>token>>gx>>gy) && std::abs(gx)<=16 && std::abs(gy)<=16;
+    View view{w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
+    auto pt=view.screen(gx,gy);
+    if(activeGuide && !(v.buttons&1) && (w.buttons&1) && std::abs(w.mx-pt.first)<=7 && std::abs(w.my-pt.second)<=7)
+        v.dragging=true;
     v.input(snap->scene.width,snap->scene.height);
+    view={w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
+    pt=view.screen(gx,gy);
+    if(!activeGuide || settingsRef.roi || settingsRef.mode!=0) v.dragging=false;
+    if(v.dragging) {
+        pt={w.mx,w.my};
+        if(!(w.buttons&1)) {
+            v.dragging=false;
+            if(response && inside(0,w.w,w.mx) && inside(0,w.h,w.my)) {
+                auto uv=view.normalized(w.mx,w.my);
+                std::ostringstream out;
+                out.imbue(std::locale::classic());
+                out<<token<<" "<<std::setprecision(17)<<uv.first<<" "<<uv.second;
+                *response=out.str();
+            }
+        }
+    }
+    Guide next{activeGuide && !settingsRef.roi && !settingsRef.mode,pt.first,pt.second};
+    if(next.visible!=v.guide.visible || (next.visible && (next.x!=v.guide.x || next.y!=v.guide.y))) v.dirty=true;
+    v.guide=next;
     if(v.dirty){++v.generation;v.dirty=false;v.shown.reset();}
     if(v.pending.valid()){
         if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
@@ -288,7 +329,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     v.shown=snap;v.stamp=time;v.submitted=v.generation;
     auto settings=v.settings;
     if(v.freeze){settings.inspect=true;settings.mode=0;}
-    Target target{w.platform,w.canvas,w.w,w.h};
+    Target target{w.platform,w.canvas,w.w,w.h,v.guide};
     v.pending=std::async(std::launch::async,[&v,snap,time,options,target,settings,b=v.b]{
         return v.engine.draw(snap,time,options,target,settings,b);
     });

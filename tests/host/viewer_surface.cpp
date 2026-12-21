@@ -29,6 +29,14 @@ void smoke(){
     auto screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xff0000) throw std::runtime_error("Wrong Vulkan pixel");
     XDestroyImage(screen);
+    target.guide={true,window.w/2,window.h/2};
+    auto guide=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    if(!guide.gpu || guide.image || !guide.pixels.empty()) throw std::runtime_error("Guide forced readback");
+    XSync(d,False);
+    screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
+    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0x00ffff) throw std::runtime_error("Missing GPU guide");
+    XDestroyImage(screen);
+    target.guide={};
     s.inspect=true;
     auto a=engine.draw(project,reamier::Time(0),opts,target,s,{});
     if(!a.image || a.image->at(1,1)[0]!=1.f) throw std::runtime_error("Working pixel missing");

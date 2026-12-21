@@ -1519,8 +1519,12 @@ void timer() {
             double t=(GetPlayStateEx(editor)&1)?GetPlayPositionEx(editor):GetCursorPositionEx(editor);
             bool pinned=route && route->editor==editor;
             void* id=pinned?route->viewer:editor;
+            std::string response;
+            const auto* request=GetExtState("ReaMier.Controls","guide");
             rv::tick(root,id,worker->snapshot(id),pinned?t*route->scale+route->offset:t,
-                     worker->configuration(),pinned,audio_workspace);
+                     worker->configuration(),pinned,audio_workspace,request ? request : "",&response,
+                     (GetPlayStateEx(editor)&1)!=0);
+            if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
         } catch(const std::exception& e){worker->error(editor,e.what());}
     }
     for (auto& [tab,edit] : editing) {

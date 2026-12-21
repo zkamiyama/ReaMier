@@ -25,10 +25,28 @@ inline Pixel channel(Pixel p,int c){
 inline float grade(float x,float gamma){
     return std::isfinite(x)?std::pow(std::clamp(x,0.f,1.f),1.f/gamma):0.f;
 }
+constexpr bool guide_edit(bool active,bool locked,bool playing,bool roi) {
+    return active && !locked && !playing && !roi;
+}
+struct Guide {
+    bool visible=false;
+    int x=0,y=0;
+    template<class F> void paint(int w,int h,F rect) const {
+        if(!visible || !inside(0,w,x) || !inside(0,h,y)) return;
+        rect(std::max(0,x-5),std::max(0,y-5),std::min(w,x+6),std::min(h,y+6));
+    }
+};
 struct View {
     int w,h,iw,ih;
     double zoom,panX,panY,overscan;
     double scale()const{return zoom*std::min(double(w)/iw,double(h)/ih)/(1+2*overscan);}
+    std::pair<double,double> normalized(int x,int y)const {
+        return {.5+(x+.5-w*.5-panX)/(scale()*iw),.5+(y+.5-h*.5-panY)/(scale()*ih)};
+    }
+    std::pair<int,int> screen(double x,double y)const {
+        return {int(std::floor(std::clamp(w*.5+panX+(x-.5)*scale()*iw,-1e9,1e9))),
+                int(std::floor(std::clamp(h*.5+panY+(y-.5)*scale()*ih,-1e9,1e9)))};
+    }
     std::pair<int,int> source(int x,int y)const{
         auto s=scale();
         auto coord=[](double v){return int(std::floor(std::clamp(v,-1e9,1e9)));};

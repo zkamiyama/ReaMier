@@ -1290,3 +1290,11 @@ theorem stop_ordered (p x : Nat) (h : validStop p x = true) : p < x := by
   exact h.1
 theorem stop_duplicate (x : Nat) : validStop x x = false := by simp [validStop]
 end ReaMier
+
+namespace ReaMier
+def guideEdit (active locked playing roi : Bool) : Bool :=
+  active && !locked && !playing && !roi
+theorem guide_locked (a p r : Bool) : guideEdit a true p r = false := by simp [guideEdit]
+theorem guide_playing (a l r : Bool) : guideEdit a l true r = false := by simp [guideEdit]
+theorem guide_roi (a l p : Bool) : guideEdit a l p true = false := by simp [guideEdit]
+end ReaMier

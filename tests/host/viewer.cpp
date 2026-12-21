@@ -20,6 +20,10 @@ int main(){
     rv::View view{200,100,100,100,1,0,0,0};
     expect(view.source(49,0).first==-1 && view.source(50,0).first==0);
     view.overscan=.5;
+    auto uv=view.normalized(100,50);
+    auto screen=view.screen(uv.first,uv.second);
+    expect(screen.first==100 && screen.second==50);
+    expect(!rv::guide_edit(true,true,false,false));
     // At half scale, output pixel center 100.5 maps one source pixel right of center.
     expect(view.source(100,50).first==51 && view.source(50,0).first<0);
 }

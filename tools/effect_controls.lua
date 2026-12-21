@@ -236,6 +236,14 @@ if ...=="test" then return {makeStops=makeStops,sampleStops=sampleStops,mapMenu=
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
 local section="ReaMier.Controls"
+local guide
+local function clearGuide()
+  if guide then
+    r.SetExtState(section,"guide","",false)
+    r.SetExtState(section,"commit","",false)
+    guide=nil
+  end
+end
 local lastMode=r.GetExtState("ReaMier.UI","mode")
   local function defaultDock(mode)
     local stored=tonumber(r.GetExtState(section,"dock."..mode))
@@ -260,7 +268,7 @@ local lastMode=r.GetExtState("ReaMier.UI","mode")
   gfx.init("ReaMier Effect Controls",490,520,defaultDock(lastMode))
 gfx.setfont(1,"Arial",15)
 r.SetExtState("ReaMier.UI","controls","1",false)
-  r.atexit(function() r.SetExtState("ReaMier.UI","controls","",false) r.SetExtState(section,"dock."..lastMode,tostring(gfx.dock(-1)),true) gfx.quit() end)
+  r.atexit(function() clearGuide() r.SetExtState("ReaMier.UI","controls","",false) r.SetExtState(section,"dock."..lastMode,tostring(gfx.dock(-1)),true) gfx.quit() end)
 local function action(name)
   local cmd=r.NamedCommandLookup("_REAMIER_"..name)
   if cmd>0 then r.Main_OnCommand(cmd,0) end
@@ -302,6 +310,7 @@ local function loop()
   local take=item and r.GetActiveTake(item)
   local target=take or track
   if not track or (item and not take) or select(2,r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.kind","",false))~="video" then
+    clearGuide()
     row(0,28,w,"Select a Video item or track")
     gfx.update() r.defer(loop) return
   end
@@ -410,6 +419,34 @@ local function loop()
       c.target=nil
       if #c.keys==0 then c.base=v else video.put(c,pos,v) end
     elseif op~="EndParamEdit" then error("Unknown effect operation "..op) end
+  end
+  if guide then
+    if target~=guide.target or original~=guide.original or pos~=guide.pos or
+       r.EnumProjects(-1,"")~=guide.project then
+      clearGuide()
+    else
+      local msg=r.GetExtState(section,"commit")
+      if msg~="" then
+        r.SetExtState(section,"commit","",false)
+        local token,a,b=msg:match("^(%S+) (%S+) (%S+)$")
+        if token==guide.token and tonumber(a) and tonumber(b) then
+          for _,entry in ipairs(stack) do
+            if entry.id==guide.id then
+              local p=guide.index
+              local dx,dy=entry.def.values[p+1],entry.def.values[p+2]
+              change("Move center",function()
+                fx("SetParam",entry,p,clamp(tonumber(a),dx.low,dx.high))
+                fx("SetParam",entry,p+1,clamp(tonumber(b),dy.low,dy.high))
+              end)
+              guide.original=original
+              guide.token=r.genGuid("")
+              r.SetExtState(section,"guide",table.concat({guide.token,fx("GetParam",entry,p),(fx("GetParam",entry,p+1))}," "),false)
+              break
+            end
+          end
+        end
+      end
+    end
   end
   local function bakeAudio(i)
     local ok,answer=r.GetUserInputs("Bake audio in time selection",1,"Audio track number","1")
@@ -712,7 +749,19 @@ local function loop()
           local param=e.point and e.point.values[p+1]
           local colorGroup=param and rgb(e.point.values,p+1)
           local x=curve and 46 or 12
-          local pressed=row(x,y,w-x-242,label)
+          local handle=curve and param.key=="center_x" and e.point.values[p+2] and
+            e.point.values[p+2].key=="center_y" and i.params.center_y.bridge=="-" and w-x>300
+          local pressed=row(x,y,w-x-242-(handle and 56 or 0),label)
+          if handle then
+            local showing=guide and guide.id==i.id
+            if row(w-298,y,56,showing and "Hide" or "View",showing) then
+              clearGuide()
+              if not showing then
+                guide={target=target,project=r.EnumProjects(-1,""),id=i.id,index=p,token=r.genGuid(""),original=original,pos=pos}
+                r.SetExtState(section,"guide",table.concat({guide.token,value,(fx("GetParam",i,p+1))}," "),false)
+              end
+            end
+          end
           if colorGroup and w-x>=286 then
             gfx.set(clamp(value,0,1),clamp(fx("GetParam",i,p+1),0,1),clamp(fx("GetParam",i,p+2),0,1),1)
             gfx.rect(w-278,y+4,30,15)
