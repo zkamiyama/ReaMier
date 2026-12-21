@@ -4,6 +4,8 @@
 #include "viewer_math.hpp"
 namespace rv {
 struct Settings {
+    std::string overlayId;
+    int overlayMode=0;
     std::string path,display,view,look;
     float exposure=0,gamma=1;
     int channel=0,mode=0;
@@ -29,7 +31,7 @@ struct Window {
     void paint(const std::vector<unsigned>&,const std::string&,const std::string&);
     ~Window();
 };
-struct Target {void* platform; uintptr_t canvas; int w,h;};
+struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{};};
 bool present(const Target&,reamier::VulkanPreview,int,int);
 void toggle();
 void show(bool flip=false);
@@ -37,7 +39,8 @@ void disposePanel(Window&);
 bool active();
 void shutdown();
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
-          reamier::RendererOptions,bool locked,bool hidden);
+          reamier::RendererOptions,bool locked,bool hidden,
+          std::string request={},std::string* response=nullptr,bool playing=false,std::string overlay={});
 }
 namespace rv {
 bool edit(Settings&,char);

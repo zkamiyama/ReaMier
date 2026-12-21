@@ -417,6 +417,37 @@ int main(int argc, char** argv) {
             const auto prior=gpu->diagnostics().gpu_frames;
             uniform(compare(cpu,*gpu,temporal,Time(2,25),"temporal bridge"),{0,255,255,255},"temporal difference");
             require(gpu->diagnostics().gpu_frames==prior+1,"temporal bridge used fallback");
+            auto& selected=temporal.tracks[0].clips[0].effects;
+            selected={effect("reamier.frame_hold",{{"frame",1}}),
+                      effect("reamier.frame_hold",{{"frame",2}}),
+                      effect("reamier.frame_difference",{})};
+            selected[0].id="hold-green";
+            selected[1].id="hold-blue";
+            selected[1].properties["upstream"]="@input";
+            selected[2].properties["upstream"]="hold-green";
+            uniform(compare(cpu,*gpu,temporal,Time(2,25),"selected upstream stage"),
+                    {0,255,255,255},"named temporal prefix");
+            require(gpu->diagnostics().gpu_frames==prior+2,"selected temporal path used fallback");
+            {
+                auto cross=scene(root);
+                VideoTrack other;
+                other.id="lower";
+                other.clips={clip("blue","source")};
+                auto inv=effect("reamier.invert",{});
+                inv.id="source|first";
+                other.clips[0].effects={inv};
+                inv.id="lower|second";
+                other.effects={inv};
+                cross.tracks.push_back(other);
+                auto hold=effect("reamier.frame_hold",{});
+                hold.properties["upstream"]="@node:source|first";
+                cross.tracks[0].clips[0].effects={hold};
+                const auto before=gpu->diagnostics().gpu_frames;
+                uniform(compare(cpu,*gpu,cross,Time(2,25),"external take stage"),{255,255,0,255},"take prefix");
+                cross.tracks[0].clips[0].effects[0].properties["upstream"]="@node:lower|second";
+                uniform(compare(cpu,*gpu,cross,Time(2,25),"external track stage"),{0,0,255,255},"track endpoint");
+                require(gpu->diagnostics().gpu_frames==before+2,"external input fallback");
+            }
             auto trackTime=value;
             for(const auto& spec:point_effects) {
                 if(int(spec.id)<169 || int(spec.id)>183) continue;
@@ -425,6 +456,10 @@ int main(int argc, char** argv) {
                 compare(cpu,*gpu,trackTime,Time(2,25),spec.service);
                 require(gpu->diagnostics().gpu_frames==frames+1,"temporal GPU fallback");
             }
+            trackTime.tracks[0].effects={effect("reamier.stabilization",{{"similarity",1}})};
+            const auto fitFrames=gpu->diagnostics().gpu_frames;
+            compare(cpu,*gpu,trackTime,Time(2,25),"rotation and scale");
+            require(gpu->diagnostics().gpu_frames==fitFrames+1,"similarity GPU fallback");
             trackTime.tracks[0].effects={effect("reamier.frame_difference",{})};
             uniform(compare(cpu,*gpu,trackTime,Time(2,25),"track prefix"),{0,255,255,255},"track difference");
             auto overlay=value;

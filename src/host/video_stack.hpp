@@ -12,43 +12,166 @@
 #include <vector>
 
 namespace video {
+inline bool external_stage(const std::string& name) {
+    auto pos=name.find('|');
+    return name.rfind("@node:",0)==0 && pos!=std::string::npos && pos>6 && pos+1<name.size()
+        && name.find('|',pos+1)==std::string::npos;
+}
 inline int source(bool bound,bool active,bool keyed) {
     return bound && active ? 2 : keyed ? 1 : 0;
 }
 inline double local_time(double cursor,double start,double rate) { return (cursor-start)*rate; }
+inline int slot(const std::vector<std::string>& tracks,const std::string& id) {
+    int index=0;
+    for(std::size_t i=0;i<tracks.size();++i) {
+        if(tracks[i]!=id) continue;
+        if(index || i>=512) return 0;
+        index=static_cast<int>(i+1);
+    }
+    return index;
+}
 struct Curve {
+    std::string target;
     double base{};
     std::string bridge;
     std::map<double,double> keys;
-    double eval(double t) const {
+    double eval(double t,bool hold=false) const {
         if(keys.empty()) return base;
         auto right=keys.lower_bound(t);
         if(right==keys.end()) return keys.rbegin()->second;
-        if(right==keys.begin()) return right->second;
+        if(right==keys.begin() || right->first==t) return right->second;
         auto left=std::prev(right);
+        if(hold) return left->second;
         return left->second+(right->second-left->second)*((t-left->first)/(right->first-left->first));
     }
 };
+inline bool valid_stop(int previous,int x) { return previous<x && x<=1000000; }
+inline bool valid_handles(int a,int b) { return 0<=a && a<=b && b<=1000000; }
+struct Stop { std::string id; int x; double r,g,b,size=1,opacity=1; bool profile=false; int outgoing=-1,incoming=-1; };
+inline int grid_words(int w,int h,int c) {
+    return w>=2 && w<=64 && h>=2 && h<=64 && (c==2 || c==3) ? w*h*c : 0;
+}
+constexpr int sample_count(int n) {return n>0 && n<=256 ? n : 0;}
+constexpr bool audio_bands(int n) {return n==8 || n==16 || n==32 || n==64 || n==128;}
+struct Ghost {std::string id; double axis,radius,gain,r,g,b;};
+constexpr int text_mask_size(int w,int h) {return w>=1 && w<=1024 && h>=1 && h<=128?w*h:0;}
+inline int nibble(char c) {
+    if(c>='0' && c<='9') return c-'0';
+    if(c>='a' && c<='f') return c-'a'+10;
+    if(c>='A' && c<='F') return c-'A'+10;
+    return -1;
+}
+inline bool hex_field(const std::string& data,std::size_t limit) {
+    return !data.empty() && data.size()<=limit && data.size()%2==0 &&
+        std::all_of(data.begin(),data.end(),[](char c){return nibble(c)>=0;});
+}
+struct Vertex { std::string id; double components[6]{}; };
 struct Entry {
-    std::string id,plugin;
+    int textWidth=0,textHeight=0;
+    std::string fontHex,textHex,maskHex;
+    std::vector<Vertex> path;
+    std::map<double,Entry> frames;
+    std::vector<Ghost> ghosts;
+    std::string audio;
+    int bands=8;
+    std::vector<double> weights;
+    int columns=0,rows=0,channels=0;
+    std::vector<double> grid;
+    std::vector<Stop> stops;
+    std::string id,plugin,upstream;
     bool enabled{};
     std::map<std::string,Curve> params;
 };
-// RM1 E id schema enabled [P parameter base bridge keyCount (time value)*]*
-inline std::vector<Entry> parse(const std::string& data) {
+// E starts a private effect. P carries numeric keys, R and U select inputs.
+// K/L carry ordered transfer points, M a mesh, W temporal weights and A audio metadata.
+inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     std::vector<Entry> entries;
     if(data.empty()) return entries;
     std::istringstream in(data);
     in.imbue(std::locale::classic());
     auto require=[](bool ok){if(!ok) throw std::runtime_error("Invalid ReaMier video effect stack");};
     std::string token;
-    std::set<std::string> ids,bridges;
+    std::set<std::string> ids,bridges,points;
     require(bool(in>>token) && token=="RM1");
     while(in>>token) {
+        if(nested && !entries.empty())
+            require(token=="D" || token=="Q" || token=="F" || token=="K" || token=="L" || token=="M" || token=="W");
         if(token=="E") {
+            points.clear();
             Entry e;
             require(bool(in>>e.id>>e.plugin>>e.enabled) && ids.insert(e.id).second);
             entries.push_back(std::move(e));
+        } else if(token=="H") {
+            require(!entries.empty());
+            auto& e=entries.back();
+            require(e.maskHex.empty() && bool(in>>e.textWidth>>e.textHeight>>e.fontHex>>e.textHex>>e.maskHex));
+            require(hex_field(e.fontHex,512) && hex_field(e.textHex,8192) && hex_field(e.maskHex,262144)
+                 && e.maskHex.size()==2u*text_mask_size(e.textWidth,e.textHeight));
+        } else if(token=="T") {
+            double t;
+            std::string payload;
+            require(!nested && !entries.empty() && bool(in>>t>>payload) && std::isfinite(t));
+            auto& frames=entries.back().frames;
+            require(frames.empty() || frames.rbegin()->first<t);
+            std::replace(payload.begin(),payload.end(),'~',' ');
+            auto parsed=parse("RM1 E frame fx 1 "+payload,true);
+            frames.emplace(t,std::move(parsed.front()));
+        } else if(token=="D") {
+            require(!entries.empty() && entries.back().path.size()<64);
+            Vertex v;
+            require(bool(in>>v.id) && points.insert(v.id).second);
+            for(auto& x:v.components) require(bool(in>>x) && std::abs(x)<=16);
+            entries.back().path.push_back(v);
+        } else if(token=="F") {
+            require(!entries.empty() && entries.back().ghosts.size()<64);
+            Ghost g{};
+            require(bool(in>>g.id>>g.axis>>g.radius>>g.gain>>g.r>>g.g>>g.b) && points.insert(g.id).second);
+            require(g.axis>=-8 && g.axis<=8 && g.radius>=0 && g.radius<=4 && g.gain>=0 && g.gain<=8);
+            for(auto v:{g.r,g.g,g.b}) require(v>=0 && v<=1);
+            entries.back().ghosts.push_back(g);
+        } else if(token=="A") {
+            require(!entries.empty());
+            auto& e=entries.back();
+            require(e.audio.empty() && bool(in>>e.audio>>e.bands) && audio_bands(e.bands));
+        } else if(token=="U") {
+            require(!entries.empty());
+            auto& e=entries.back();
+            require(e.upstream.empty() && bool(in>>e.upstream) && e.upstream!=e.id &&
+                    (e.upstream=="@input" || external_stage(e.upstream) || ids.count(e.upstream)));
+        } else if(token=="W") {
+            int count=0;
+            require(!entries.empty() && entries.back().weights.empty() && bool(in>>count) && sample_count(count));
+            auto& weights=entries.back().weights;
+            weights.resize(count);
+            for(auto& v:weights) require(bool(in>>v) && v>=0 && v<=1);
+        } else if(token=="M") {
+            require(!entries.empty());
+            auto& e=entries.back();
+            require(e.grid.empty() && bool(in>>e.columns>>e.rows>>e.channels));
+            int count=grid_words(e.columns,e.rows,e.channels);
+            require(count>0);
+            e.grid.resize(count);
+            for(auto& v:e.grid) require(bool(in>>v) && v>=(e.channels==2?-1:0) && v<=1);
+        } else if(token=="K" || token=="L") {
+            require(!entries.empty());
+            auto& stops=entries.back().stops;
+            Stop k{};
+            require(bool(in>>k.id>>k.x>>k.r>>k.g>>k.b) && points.insert(k.id).second);
+            require(stops.empty() ? k.x==0 : valid_stop(stops.back().x,k.x));
+            for(auto v:{k.r,k.g,k.b}) require(v>=0 && v<=1);
+            k.profile=token=="L";
+            if(k.profile) require(bool(in>>k.size>>k.opacity) && k.size>=0 && k.size<=1 && k.opacity>=0 && k.opacity<=1);
+            require(stops.empty() || stops.front().profile==k.profile);
+            stops.push_back(k);
+        } else if(token=="Q") {
+            require(!entries.empty() && !entries.back().stops.empty());
+            auto& k=entries.back().stops.back();
+            require(k.outgoing<0 && bool(in>>k.outgoing>>k.incoming) && valid_handles(k.outgoing,k.incoming));
+        } else if(token=="R" || token=="G") {
+            const auto* field=token=="R"?"map_track":"gradient_track";
+            require(!entries.empty() && entries.back().params.count(field));
+            auto& c=entries.back().params.at(field);
+            require(c.keys.empty() && c.bridge=="-" && c.target.empty() && bool(in>>c.target));
         } else {
             std::string name;
             Curve c;
@@ -64,7 +187,34 @@ inline std::vector<Entry> parse(const std::string& data) {
             require(entries.back().params.emplace(name,std::move(c)).second);
         }
     }
+    for(const auto& e:entries) {
+        require(e.stops.empty() || e.stops.back().x==1000000);
+        require(e.path.empty() || e.path.size()>=3);
+        const int shapes=int(!e.path.empty())+int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
+        require(nested?shapes==1:shapes+int(!e.frames.empty())<=1);
+    }
     return entries;
+}
+inline void write_shape(std::ostream& out,const Entry& e) {
+    for(const auto& v:e.path) {
+        out<<" D "<<v.id;
+        for(double x:v.components) out<<" "<<x;
+    }
+    for(const auto& g:e.ghosts)
+        out<<" F "<<g.id<<" "<<g.axis<<" "<<g.radius<<" "<<g.gain<<" "<<g.r<<" "<<g.g<<" "<<g.b;
+    if(!e.weights.empty()) {
+        out<<" W "<<e.weights.size();
+        for(auto v:e.weights) out<<" "<<v;
+    }
+    if(!e.grid.empty()) {
+        out<<" M "<<e.columns<<" "<<e.rows<<" "<<e.channels;
+        for(auto v:e.grid) out<<" "<<v;
+    }
+    for(const auto& k:e.stops) {
+        out<<(k.profile?" L ":" K ")<<k.id<<" "<<k.x<<" "<<k.r<<" "<<k.g<<" "<<k.b;
+        if(k.profile) out<<" "<<k.size<<" "<<k.opacity;
+        if(k.outgoing>=0) out<<" Q "<<k.outgoing<<" "<<k.incoming;
+    }
 }
 inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     std::ostringstream out;
@@ -72,9 +222,23 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     out<<std::setprecision(17)<<"RM1";
     for(const auto& e:entries) {
         out<<" E "<<e.id<<" "<<e.plugin<<" "<<e.enabled;
+        if(!e.maskHex.empty()) out<<" H "<<e.textWidth<<" "<<e.textHeight<<" "<<e.fontHex<<" "<<e.textHex<<" "<<e.maskHex;
+        if(!e.audio.empty()) out<<" A "<<e.audio<<" "<<e.bands;
+        if(!e.upstream.empty()) out<<" U "<<e.upstream;
+        write_shape(out,e);
+        for(const auto& key:e.frames) {
+            std::ostringstream payload;
+            payload.imbue(std::locale::classic());
+            payload<<std::setprecision(17);
+            write_shape(payload,key.second);
+            auto raw=payload.str().substr(1);
+            std::replace(raw.begin(),raw.end(),' ','~');
+            out<<" T "<<key.first-delta<<" "<<raw;
+        }
         for(const auto& pair:e.params) {
             const auto& c=pair.second;
             out<<" P "<<pair.first<<" "<<c.base<<" "<<c.bridge<<" "<<c.keys.size();
+            if(!c.target.empty()) out<<(pair.first=="map_track"?" R ":" G ")<<c.target;
             for(auto k:c.keys) out<<" "<<k.first-delta<<" "<<k.second;
         }
     }

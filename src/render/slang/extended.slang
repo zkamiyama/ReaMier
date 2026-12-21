@@ -17,10 +17,13 @@ float4 gradeFX(float4 src,int id,float4 a,float4 b,float4 c) {
         float m=min(a.y,a.z), l=min(a.x,m);
         float3 t=4.f*saturate(x);
         float3 q=l*saturate(t)+(m-l)*saturate(t-1.f)+(a.z-m)*saturate(t-2.f)+(1.f-a.z)*saturate(t-3.f);
+        if(p.parameter_span.y>4)
+            q=float3(stopRGB(4,x.r).r,stopRGB(4,x.g).g,stopRGB(4,x.b).b);
         x=lerp(x,q+x-saturate(x),a.w);
     } else if(id==RM_POINT_GRADIENT_MAP) {
         float3 mid=gridColor(1);
         float3 q=y<c.y ? lerp(a.xyz,mid,saturate(y/c.y)) : lerp(mid,gridColor(2),saturate((y-c.y)/(1.f-c.y)));
+        if(p.parameter_span.y>11) q=stopRGB(11,y);
         x=lerp(x,q,c.z);
     } else if(id==RM_POINT_LIFT_GAMMA_GAIN || id==RM_POINT_CDL) {
         bool cdl=id==RM_POINT_CDL;
@@ -34,7 +37,7 @@ float4 gradeFX(float4 src,int id,float4 a,float4 b,float4 c) {
         x=float3(dot(x,a.xyz),dot(x,gridColor(1)),dot(x,gridColor(2)));
     } else if(id==RM_POINT_FALSE_COLOR) {
         float t=saturate((y-a.x)/a.y)*4.f;
-        x=lerp(x,saturate(1.5f-abs(t-float3(3,2,1))),a.z);
+        x=lerp(x,p.parameter_span.y>3 ? stopRGB(3,t*.25f) : saturate(1.5f-abs(t-float3(3,2,1))),a.z);
     } else if(id==RM_POINT_LUMA_ROLL_OFF && y>a.x) {
         x*=(a.x+a.y*(1.f-exp(-(y-a.x)/a.y)))/y;
     } else if(id==RM_POINT_GAMUT_COMPRESSION) {
@@ -179,7 +182,18 @@ float4 filterFX(int2 xy,float4 src,int id,float4 a,float4 b) {
     return sum;
 }
 
-float2 meshNode(int i) { return control4(2*i).xy; }
+float3 meshValue(float2 uv,int fixedCount,int components) {
+    bool custom=p.parameter_span.y>fixedCount;
+    int2 dims=custom ? int2(control4(fixedCount).xy) : int2(3,3);
+    float2 pos=saturate(uv)*float2(dims-1);
+    int2 cell=min(int2(pos),dims-2);
+    float2 t=pos-float2(cell);
+    int base=(custom ? fixedCount+2 : 0)+(cell.y*dims.x+cell.x)*components;
+    int below=base+dims.x*components;
+    float3 top=lerp(control4(base).xyz,control4(base+components).xyz,t.x);
+    float3 bottom=lerp(control4(below).xyz,control4(below+components).xyz,t.x);
+    return lerp(top,bottom,t.y);
+}
 float4 geometryFX(int2 xy,float4 src,int id,float4 a,float4 b) {
     float2 size=dimensions(),uv=(float2(xy)+.5f)/size;
     float2 d=uv-a.xy;
@@ -188,10 +202,7 @@ float4 geometryFX(int2 xy,float4 src,int id,float4 a,float4 b) {
     if(id==RM_POINT_PINCH) return sampleFX(uv+d*a.w*(1.f-smoothstep(0.f,a.z,r)),int(b.x));
     if(id==RM_POINT_MESH_WARP) {
         // Inverse displacement grid: no root finding or forward splat holes.
-        int2 cell=int2(uv*2.f);
-        int k=cell.y*3+cell.x;
-        float2 t=frac(uv*2.f);
-        float2 q=lerp(lerp(meshNode(k),meshNode(k+1),t.x),lerp(meshNode(k+3),meshNode(k+4),t.x),t.y);
+        float2 q=meshValue(uv,19,2).xy;
         return sampleFX(uv+q,int(control(18)));
     }
     if(id==RM_POINT_VECTOR_WARP) {
@@ -224,10 +235,7 @@ float4 textureFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c) {
         return blend(src,float4(v,v,v,1.f),a.y);
     }
     if(id==RM_POINT_GRADIENT_MESH) {
-        int2 cell=int2(uv*2.f);
-        float2 t=frac(uv*2.f);
-        int k=cell.y*3+cell.x;
-        float3 v=lerp(lerp(gridColor(k),gridColor(k+1),t.x),lerp(gridColor(k+3),gridColor(k+4),t.x),t.y);
+        float3 v=meshValue(uv,28,3);
         return blend(src,float4(v,1.f),control(27));
     }
     if(id==RM_POINT_SHAPE_FILL || id==RM_POINT_SHAPE_STROKE) {
@@ -236,6 +244,25 @@ float4 textureFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c) {
         float angle=phaseFX(q);
         float dist=length(q)*cos(angle-arc*floor(.5f+angle/arc))-cos(.5f*arc);
         float px=min(a.z*dimensions().x,a.w*dimensions().y)*.5f;
+        int firstWord=id==RM_POINT_SHAPE_FILL?8:9;
+        if(p.parameter_span.y>firstWord) {
+            float2 scale=.5f*a.zw*dimensions();
+            float2 prev=(control4(p.parameter_span.y-2).xy-q)*scale;
+            float nearest=1e30f;
+            bool filled=false;
+            [loop] for(int n=firstWord;n<p.parameter_span.y;n+=2) {
+                float2 nextPoint=(control4(n).xy-q)*scale;
+                float2 edge=nextPoint-prev;
+                float2 delta=prev+edge*saturate(-dot(prev,edge)/max(dot(edge,edge),1e-12f));
+                nearest=min(nearest,dot(delta,delta));
+                if((prev.y>0.f)!=(nextPoint.y>0.f)) {
+                    if(prev.x-edge.x*prev.y/edge.y>0.f) filled=!filled;
+                }
+                prev=nextPoint;
+            }
+            px=1.f;
+            dist=(filled?-1.f:1.f)*sqrt(nearest);
+        }
         float coverage=id==RM_POINT_SHAPE_FILL ? saturate(.5f-dist*px) : saturate(.5f+c.x*.5f-abs(dist)*px);
         return over(patternFX(b.yzw,coverage),src);
     }

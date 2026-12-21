@@ -34,10 +34,11 @@ def layout(reflection, host):
         # Slang may disambiguate identical field names with different suffixes.
         cpu_name, = re.findall(r"\b(" + name + r"_\d+);", host.split("struct Constants_0", 1)[1].split("};", 1)[0])
         cpu_checks.append(f"static_assert(offsetof(Constants_0, {cpu_name}) == {offset});")
-    return "\n".join(["#pragma once", "#include <cstddef>", "#include <vector>", "namespace reamier::detail {",
+    return "\n".join(["#pragma once", "#include <cstddef>", "#include <vector>", "#include <string>", "namespace reamier::detail {",
                       "struct PushConstants {", *fields, "};", "static_assert(sizeof(PushConstants)==128);",
                       "struct Constants : PushConstants {",
                       "    std::vector<float> values;",
+                      "    std::string stage_id;",
                       "    float scalar(std::size_t i) const { return i<values.size()?values[i]:0.f; }",
                       "};",
                       *checks, "}", "#ifdef RM_CHECK_CPU_ABI", "static_assert(sizeof(Constants_0)==128);",

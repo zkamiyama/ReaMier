@@ -285,3 +285,73 @@ def main : IO Unit := do
     for c in [:5] do
       for adj in [false,true] do
         IO.println s!"replayLayer {t} {c} {bit adj} {bit (replayLayer t c adj)}"
+  for t in [:7] do
+    IO.println s!"heldValue {t} {heldValue 5 1 4 t}"
+  for n in [1,2,512,513] do
+    for k in [:3] do
+      IO.println s!"videoSlot {n} {k} {videoSlot (List.replicate k n)}"
+  for a in [0,1,500000,1000000] do
+    for b in [0,1,500000,1000000,1000001] do
+      IO.println s!"validStop {a} {b} {bit (validStop a b)}"
+  for a in [false,true] do
+    for l in [false,true] do
+      for p in [false,true] do
+        for r in [false,true] do
+          IO.println s!"guideEdit {bit a} {bit l} {bit p} {bit r} {bit (guideEdit a l p r)}"
+  for id in [12,13,14] do
+    for radius in [9,32,255,256] do
+      let n := spatialHalo id radius radius
+      IO.println s!"spatialHalo {id} {radius} {radius} {n} {accumulateHalo 11 5 n}"
+  for w in [1,2,64,65] do
+    for h in [1,2,64,65] do
+      for c in [1,2,3,4] do
+        IO.println s!"gridWords {w} {h} {c} {gridWords w h c}"
+  for id in [86,97,103,104,109] do
+    IO.println s!"stopStride {id} {stopStride id}"
+  for n in [0,1,16,17,256,257] do
+    IO.println s!"sampleCount {n} {sampleCount n}"
+  for c in [:6] do
+    for s in [:6] do
+      IO.println s!"upstreamCut {c} {s} {(upstreamCut c s).getD 999}"
+  for n in [0,1,7,8,9,16,32,64,127,128,129] do
+    IO.println s!"audioBands {n} {bit (audioBands n)}"
+  for p in [false,true] do
+    for s in [false,true] do
+      for m in [:8] do
+        IO.println s!"guideMode {bit p} {bit s} {m} {guideMode p s m}"
+  for n in [0,1,5,63,64,65] do
+    IO.println s!"ghostCount {n} {bit (ghostCount n)}"
+  for i in [false,true] do
+    for d in [false,true] do
+      for f in [false,true] do
+        IO.println s!"shapeBlend {bit i} {bit d} {bit f} {bit (interpolateShape i d f)}"
+  for a in [0,500000,1000000,1000001] do
+    for b in [0,500000,1000000,1000001] do
+      IO.println s!"handles {a} {b} {bit (validHandles a b)}"
+  for n in [0,1,2,64,65] do
+    for i in [0,1,63,64] do
+      IO.println s!"guideSlot {n} {i} {bit (guideSlot n i)}"
+  for s in [false,true] do
+    for n in [0,1,2,16,65536] do
+      IO.println s!"stabilize {bit s} {n} {stabilizationPass s n}"
+  for i in [false,true] do
+    for c in [false,true] do
+      for s in [false,true] do
+        for a in [false,true] do
+          IO.println s!"allowSample {bit i} {bit c} {bit s} {bit a} {bit (allowSample i c s a)}"
+  for f in [false,true] do
+    for i in [:4] do
+      for j in [:4] do
+        IO.println s!"siblingStage {bit f} {i} {j} {bit (siblingStage f i j)}"
+  for x in [0,1,7] do
+    for k in [1,2,5] do
+      for t in [0,3] do
+        IO.println s!"handleAxis {x} {k} {t} {handleAxis x k t}"
+  for n in [0,1,2,3,4,63,64,65] do
+    IO.println s!"pathCount {n} {bit (pathCount n)}"
+  for w in [0,1,1024,1025] do
+    for h in [0,1,128,129] do
+      IO.println s!"textMask {w} {h} {textMaskSize w h}"
+  for id in [8,183,1023,1024,65535,65536] do
+    for n in [0,1,8,9] do
+      IO.println s!"packagePoint {id} {n} {bit (packagePoint id n)}"

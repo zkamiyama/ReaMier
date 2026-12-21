@@ -52,6 +52,18 @@ inline std::string history_key(const Scene& scene,const Clip& clip,const Effect&
         for(const auto& e:list) {
             if(e.enabled && e.service.rfind("reamier.",0)!=0) return false;
             h.fields(e.id,e.service,e.enabled,e.parameters.size(),e.properties.size());
+            h.add(bool(e.caption));
+            if(e.caption) {
+                h.fields(e.caption->width,e.caption->height,e.caption->alpha.size());
+                h.bytes(e.caption->alpha.data(),e.caption->alpha.size());
+            }
+            h.add(e.frames?e.frames->size():std::size_t(0));
+            if(e.frames) for(const auto& key:*e.frames) {
+                const auto& f=key.second;
+                h.fields(key.first,f.columns,f.rows,f.ids.size(),f.values.size());
+                for(const auto& id:f.ids) h.add(id);
+                for(const auto& v:f.values) h.fields(v.first,v.second);
+            }
             for(const auto& kv:e.parameters) h.fields(kv.first,kv.second);
             for(const auto& kv:e.properties) h.fields(kv.first,kv.second);
             for(double k:e.affine) h.add(k);

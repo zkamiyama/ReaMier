@@ -11,6 +11,46 @@ namespace rv {
 using namespace reamier;
 namespace {
 using Snapshot=std::shared_ptr<const host::PreparedProject>;
+// Map final canvas coordinates back to the selected effect input.
+std::optional<Affine> guideMatrix(const host::PreparedProject& project,Time time,const std::string& id) {
+    const auto& scene=project.scene;
+    ParameterEvaluator automation=[&](const std::string& fx,const std::string& key,Time t)->std::optional<double> {
+        for(const auto& value:project.automation)
+            if(value.effect_id==fx && value.parameter_id==key) return value.sample(t.to_double()*scene.frame_rate.to_double());
+        return {};
+    };
+    Affine result=identity_affine;
+    auto scan=[&](const std::vector<Effect>& effects,bool active) {
+        for(const auto& fx:effects) {
+            if(!fx.enabled) continue;
+            if(fx.id==id) active=true;
+            else if(active && fx.service=="reamier.transform")
+                result=compose(result,transform_matrix(evaluate_effect(fx,time,automation)));
+        }
+        return active;
+    };
+    for(const auto& track:scene.tracks) {
+        if(!track.enabled) continue;
+        bool found=false;
+        for(const auto& clip:track.clips) {
+            if(!clip.enabled || !clip.range.contains(time) || !scan(clip.effects,false)) continue;
+            if(clip.kind!=LayerKind::adjustment) result=compose(result,parent_matrix(scene,clip,time,automation));
+            found=true;
+            break;
+        }
+        if(!scan(track.effects,found)) continue;
+        auto parent=track.folder;
+        for(int depth=0;!parent.empty();++depth) {
+            if(depth>=48) return {};
+            auto it=std::find_if(scene.tracks.begin(),scene.tracks.end(),[&](const auto& t){return t.id==parent;});
+            if(it==scene.tracks.end() || !it->enabled) return {};
+            scan(it->effects,true);
+            parent=it->folder;
+        }
+        return result;
+    }
+    return {};
+}
 struct Image {
     int w=0,h=0,space=0;
     std::vector<float> data;
@@ -111,6 +151,8 @@ struct Engine {
             for(auto& c:track.clips) if(c.owner.empty() && c.range.contains(time)) apply(c.effects);
         }
         if(surface){
+            scene.preview_overlay_id=s.overlayId;
+            scene.preview_overlay_mode=s.overlayMode;
             renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
             if(result.gpu){cache.reset();previous.reset();return result;}
         }
@@ -143,6 +185,10 @@ struct Engine {
             out=display->color(pixel,a.space,s,k==2);
             if(s.mode==2 && x==cut)out=0xffba45;
         }
+        target.guide.paint(view.w,view.h,[&](int left,int top,int right,int bottom){
+            for(int y=top;y<bottom;++y) for(int x=left;x<right;++x)
+                result.pixels[size_t(y)*view.w+x]=0x00ffff;
+        });
         return result;
     }
 };
@@ -160,12 +206,16 @@ struct Session {
     bool flip=false;
     bool dirty=true,freeze=false,gpu=false,locked=false;
     int oldX=0,oldY=0,buttons=0,anchorX=0,anchorY=0;
-    std::string error;
+    std::string error,guideRequest,sampleStatus;
+    Guide guide;
+    bool dragging=false;
+    int dragIndex=-1;
     unsigned generation=0,submitted=0;
     void input(int iw,int ih){
         auto& s=settings;auto& w=window;
         for(char key:w.keys){
             switch(std::tolower(static_cast<unsigned char>(key))){
+            case 'p':continue; // Sampling is handled before navigation.
             case 'f':s.zoom=1;s.panX=s.panY=s.overscan=0;break;
             case '1':s.overscan=0;s.zoom=std::max(double(iw)/w.w,double(ih)/w.h);break;
             case '+':case '=':s.zoom=std::min(64.,s.zoom*1.25);break;
@@ -182,14 +232,14 @@ struct Session {
             case 'l':lock();break;
             case 'u':s.raw=!s.raw;break;
             case 'e':case 'g':case 'o':edit(s,char(std::tolower(static_cast<unsigned char>(key))));break;
-            case 27:w.close=true;break;
+            case 27:if(dragging) dragging=false;else w.close=true;break;
             }
             dirty=true;
         }
         w.keys.clear();
         if(w.buttons && w.my>=0 && w.my<w.h){
             if((w.buttons&2) && (buttons&2)){s.panX+=w.mx-oldX;s.panY+=w.my-oldY;dirty=true;}
-            if(w.buttons&1){
+            if((w.buttons&1) && !dragging){
                 if(s.roi){
                     View view{w.w,w.h,iw,ih,s.zoom,s.panX,s.panY,s.overscan};
                     auto [x,y]=view.source(w.mx,w.my);
@@ -215,6 +265,7 @@ struct Session {
         else if(s.inspect && image){
             View view{w.w,w.h,image->w,image->h,s.zoom,s.panX,s.panY,s.overscan};
             auto [x,y]=view.source(w.mx,w.my);
+            status<<(sampleStatus.empty()?"P: sample RGB":sampleStatus.c_str())<<"   ";
             status<<x<<", "<<y<<"  "<<spaces[image->space]<<" premult  A";
             for(float v:image->at(x,y)) status<<" "<<std::setprecision(9)<<v;
             if(b){status<<"   B";for(float v:b->at(x,y)) status<<" "<<v;}
@@ -236,7 +287,7 @@ void show(bool flip){
     session->flip=flip;
     session->dirty=true;
 }
-void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden){
+void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing,std::string overlay){
     if(!session)return;
     auto& v=*session;auto& w=v.window;
     w.poll();
@@ -268,7 +319,107 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.source=project;v.locked=locked;w.dirty=false;v.dirty=true;
     }
     bool moved=w.mx!=v.oldX || w.my!=v.oldY;
+    if(moved) v.sampleStatus.clear();
+    if(w.keys=="p" || w.keys=="P") {
+        const bool current=!playing && !v.dirty && !v.pending.valid() && v.error.empty() &&
+            v.shown==snap && v.image && v.stamp==frame_time(std::llround(seconds*snap->scene.frame_rate.to_double()),snap->scene.frame_rate);
+        const auto& s=v.settings;
+        std::optional<std::array<float,3>> rgb;
+        if(current) {
+            View view{w.w,w.h,v.image->w,v.image->h,s.zoom,s.panX,s.panY,s.overscan};
+            auto [x,y]=view.source(w.mx,w.my);
+            rgb=sample_rgb(v.image->at(x,y));
+        }
+        if(response && !v.dragging) {
+            *response="@rgb ";
+            v.sampleStatus="Sample unavailable";
+            if(allow_sample(s.inspect,current,!locked && !s.roi && !s.mode,bool(rgb))) {
+                std::ostringstream color;
+                color.imbue(std::locale::classic());
+                color<<spaces[v.image->space]<<std::setprecision(9);
+                for(auto value:*rgb) color<<" "<<value;
+                *response+=color.str();
+                v.sampleStatus="RGB sampled";
+            }
+        }
+        moved=true;
+    }
+    auto& settingsRef=v.settings;
+    std::string stage;
+    int mode=0;
+    std::istringstream overlayRequest(overlay);
+    if(locked || !(overlayRequest>>mode>>stage) || mode<1 || mode>6) {
+        mode=0;
+        stage.clear();
+    }
+    if(settingsRef.overlayId!=stage || settingsRef.overlayMode!=mode) {
+        settingsRef.overlayId=stage;
+        settingsRef.overlayMode=mode;
+        v.dirty=true;
+    }
+    if(!guide_edit(!request.empty(),locked,playing,settingsRef.roi || settingsRef.mode!=0))
+        request.clear();
+    if(v.guideRequest!=request) {
+        v.guideRequest=request;
+        v.dragging=false;
+    }
+    std::string token,stageId;
+    double gx=0,gy=0;
+    std::istringstream message(request);
+    message.imbue(std::locale::classic());
+    std::vector<std::pair<double,double>> coords;
+    message>>token>>stageId;
+    while(message>>std::ws && !message.eof()) {
+        if(!(message>>gx>>gy) || !(std::abs(gx)<=17 && std::abs(gy)<=17) || coords.size()>=64) {
+            coords.clear();
+            break;
+        }
+        coords.emplace_back(gx,gy);
+    }
+    View view{w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
+    Affine toLocal=identity_affine,toCanvas=identity_affine;
+    if(!coords.empty()) {
+        try {
+            const auto rate=snap->scene.frame_rate;
+            const auto at=frame_time(std::llround(seconds*rate.to_double()),rate);
+            auto matrix=guideMatrix(*snap,at,stageId);
+            if(!matrix) coords.clear();
+            else { toLocal=*matrix; toCanvas=inverse(toLocal); }
+        } catch(const std::invalid_argument&) { coords.clear(); }
+    }
+    auto projectHandles=[&] {
+        Guide result;
+        for(auto [x,y]:coords) {
+            auto uv=map_handle(toCanvas,x,y,view.iw,view.ih);
+            result.points.push_back(view.screen(uv.first,uv.second));
+        }
+        return result;
+    };
+    if(!(v.buttons&1) && (w.buttons&1)) {
+        v.dragIndex=projectHandles().hit(w.mx,w.my);
+        v.dragging=v.dragIndex>=0;
+    }
     v.input(snap->scene.width,snap->scene.height);
+    view={w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
+    if(settingsRef.roi || settingsRef.mode!=0) coords.clear();
+    Guide next=projectHandles();
+    if(!guide_slot(coords.size(),v.dragIndex)) v.dragging=false;
+    if(v.dragging) {
+        next.points[v.dragIndex]={w.mx,w.my};
+        if(!(w.buttons&1)) {
+            v.dragging=false;
+            if(response && inside(0,w.w,w.mx) && inside(0,w.h,w.my)) {
+                auto canvasPoint=view.normalized(w.mx,w.my);
+                auto uv=map_handle(toLocal,canvasPoint.first,canvasPoint.second,view.iw,view.ih);
+                std::ostringstream out;
+                out.imbue(std::locale::classic());
+                out<<token<<" "<<std::setprecision(17)<<uv.first<<" "<<uv.second<<" "<<v.dragIndex+1;
+                *response=out.str();
+            }
+        }
+    }
+    if(next.points!=v.guide.points) v.dirty=true;
+    v.guide=std::move(next);
     if(v.dirty){++v.generation;v.dirty=false;v.shown.reset();}
     if(v.pending.valid()){
         if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
@@ -288,7 +439,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     v.shown=snap;v.stamp=time;v.submitted=v.generation;
     auto settings=v.settings;
     if(v.freeze){settings.inspect=true;settings.mode=0;}
-    Target target{w.platform,w.canvas,w.w,w.h};
+    Target target{w.platform,w.canvas,w.w,w.h,v.guide};
     v.pending=std::async(std::launch::async,[&v,snap,time,options,target,settings,b=v.b]{
         return v.engine.draw(snap,time,options,target,settings,b);
     });

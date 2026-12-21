@@ -22,6 +22,6 @@ try {
     Copy-Item "$tmp/mesa.tar.gz" "$sources/mesa-26.3.2.tar.gz" -Force
     tar -xf "$tmp/mesa.tar.gz" -C "$dest" --strip-components=2 "mesa-mirror-$rev/docs/license.rst"
     if ($LASTEXITCODE -or !(Test-Path "$dest/license.rst")) { throw 'Missing Mesa notice' }
-    curl.exe --retry 2 --max-time 120 -fsSL https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-21.1.8/llvm/LICENSE.TXT -o "$dest/LLVM-LICENSE.txt"
-    if ($LASTEXITCODE) { throw 'Missing LLVM notice' }
+    # llvm/llvm-project llvmorg-23.1.7 llvm/LICENSE.TXT (Git blob fa6ac540007032cbd0ec772a1c72e6cb5527a4fe)
+    Copy-Item "$PSScriptRoot/notices/LLVM-LICENSE.txt" "$dest/LLVM-LICENSE.txt" -Force
 } finally { Remove-Item -LiteralPath $tmp.FullName -Force -Recurse }

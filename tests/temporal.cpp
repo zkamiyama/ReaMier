@@ -6,6 +6,8 @@ struct P { float x,y,z,w; };
 using namespace reamier;
 struct Image { int width=5,height=3; std::vector<P> pixels=std::vector<P>(15); };
 int main() {
+    assert(detail::stabilization_pass(true,1)==2 && detail::stabilization_pass(true,2)==3);
+    assert(point_effect("reamier.stabilization")->count==5);
     auto prev=std::make_shared<Image>(),next=std::make_shared<Image>();
     prev->pixels[6]={1,0,0,1};
     next->pixels[8]={1,0,0,1};

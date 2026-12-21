@@ -6,18 +6,36 @@
 #include <optional>
 
 namespace reamier::detail {
+constexpr bool path_count(std::size_t n) {return n>=3 && n<=64;}
+constexpr bool sibling_stage(bool sameFolder,std::size_t consumer,std::size_t source) {
+    return sameFolder && consumer<source;
+}
 constexpr bool replay_layer(std::size_t target,std::size_t candidate,bool adjustment) {
     return target==candidate || (adjustment && target<candidate);
 }
 // Compile spatial kernels lazily, once per ID, never per slider value.
 inline constexpr int catalog_first=int(PointId::box_blur);
 inline constexpr int catalog_last=int(PointId::lens_reveal);
+constexpr int stabilization_pass(bool similarity,int blocks) {
+    return similarity && blocks>1 ? 3 : 2;
+}
+constexpr int guide_mode(bool preview,bool selected,int mode) {
+    return preview && selected && mode>=1 && mode<=6 ? mode : 0;
+}
+constexpr bool ghost_count(std::size_t n) { return n<=64; }
+constexpr int stop_stride(PointId id) {
+    return id==PointId::beam || id==PointId::particles ? 8 : 6;
+}
 constexpr bool temporal_effect(PointId id) {
     return id>=PointId::echo && id<=PointId::rolling_shutter;
 }
 constexpr std::optional<std::size_t> time_prefix(std::size_t stages,std::size_t edge) {
     if(edge>=stages) return std::nullopt;
     return edge;
+}
+constexpr std::optional<std::size_t> upstream_cut(std::size_t consumer,std::size_t source) {
+    if(!time_prefix(consumer,source)) return std::nullopt;
+    return source+1;
 }
 constexpr std::int64_t earlier_frame(std::int64_t frame,std::int64_t distance) {
     return frame<distance ? 0 : frame-distance;

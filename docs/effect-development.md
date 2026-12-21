@@ -41,3 +41,96 @@ alone is not a color-correctness oracle. Native acceptance should verify
 take and track insertion in an actual REAPER session, disabled effects,
 keyframes, Undo/redo, saved/reopened project, and render output before comparing
 physical GPU performance or estimating parity with the reference apps.
+
+## Panel and Viewer declarations
+
+For a registered service such as `reamier.beam`, the panel reads optional
+`tools/effects/beam/ui.lua` and `tools/effects/beam/viewer.lua` at startup.
+Use one declaration per line with single-quoted literal arguments. Each
+file may contain up to 16 KiB. The reader accepts comments and validates
+field names against the catalog. It never runs the files as Lua programs.
+An invalid file falls back to the bundled version, then to the standard controls.
+
+To customize a registered effect without a rebuild, put a UTF-8 declaration
+in `ReaMier/effects/<key>/ui.lua` or `viewer.lua` under the REAPER resource
+directory. Press **Reload UI** to re-read both sets of declarations. Each
+override replaces its whole file independently. The panel lists invalid
+paths after reload. Remove an override and reload to restore the bundled UI.
+
+For example, this complete Beam panel adds a two-axis control for the
+start position while retaining the profile editor.
+
+```lua
+group('始点','start_x')
+pad('start_x','start_y')
+group('Appearance','width_px')
+editor('profile')
+```
+
+A pad binds two distinct continuous parameters in the same effect.
+Horizontal and vertical positions span the declared numeric limits.
+A panel may include four pads. Clicking writes both values as one edit.
+For new kernels, see the build-time package format below.
+
+- `group('Endpoints','start_x')` adds a heading before the named field.
+- `wheel('Gain','gain_r')` binds an adjacent RGB triplet to a color wheel.
+- `editor('profile')` selects the registered size, opacity and color editor
+  for Beam or Particles. Other editors require matching kernel support.
+- `point('start_x','start_y')` in viewer.lua binds two adjacent normalized
+  controls to a draggable Viewer handle. Up to 64 points can be displayed together.
+  A drag edits one point. The selected row wins ties.
+
+The host stores stable point IDs in the private stack. A K record has a
+position in millionths and three RGB components. An L record adds size and
+opacity. For rendering, dense stop indices replace IDs and positions are
+normalized. An optional Q record stores two ordered cubic control heights
+in millionths. Linear segments use one third and two thirds. The two heights
+follow RGB or profile data in the device stream. Each record occupies six
+or eight FP32 words after the fixed
+parameters. The first and last positions must be 0 and 1. M records carry
+columns, rows, channel count and row-major samples. The kernel derives the
+channel count from the service and receives dimensions followed by samples.
+
+Readout stores a static H record with width, height, hex-encoded UTF-8 font
+family and text, and a hex-encoded 8-bit mask. Three samples fit in one
+FP32 integer in the device stream. Mask dimensions precede the packed data.
+
+T records store local seconds and one shape payload with spaces encoded
+as tildes. Only D (vertex ID, XY, relative incoming and outgoing XY), F, K/L with optional Q, M and W are accepted inside a key.
+Nested timelines are invalid. Interpolate values only if ordered IDs,
+dimensions and field sets agree. Otherwise hold until the next key.
+
+A viewer declaration can request one of `overlay('alpha')`, `overlay('edges')`,
+`overlay('histogram')`, `overlay('motion')` or `overlay('clipping')`. On a direct Vulkan preview, the compositor copies
+the selected catalog stage to transient device buffer 177. The final display
+pass reads it as input B. Capture and export requests never enable the
+diagnostic. The UI receives no pixel data. Keep overlays out of the
+parameter stream and out of cached image data.
+
+## Build a point effect package
+
+Copy `tools/effects/invert/` to `tools/effects/<key>/`. This source SDK
+accepts point operations that preserve alpha. Spatial filters, temporal
+inputs and new variable-size field types still require core integration.
+Only build trusted source. Loading a project never compiles shader code.
+
+| File | Contract |
+|---|---|
+| effect.lua | Return one Lua long string with a JSON descriptor. Use a unique lowercase key matching the directory and an ID from 1024 to 65535. Invert keeps its original ID 8. |
+| effect.slang | Define `float3 effect_<key>(float3 x,float4 a,float4 b)`. Input and result are straight linear RGB in working primaries. The first four fields are in a and the next four in b. |
+| ui.lua | Place the panel declarations described above here. |
+| viewer.lua | Declare handles and optionally `overlay('package')`. |
+| overlay.slang | Define `float4 overlay_<key>(float4 shown,float4 stage,int2 xy)` for preview only. Stage contains premultiplied RGBA and shown contains display RGB. |
+| tests/defaults.json | Specify expected linear RGB triples for opaque black and white at default settings. The render test applies 50% coverage and checks premultiplication and unchanged alpha on both backends. |
+
+Each of the one to eight parameters uses the catalog order of key, label,
+default, minimum, maximum, step and optional choice array. Use a step of
+one for integers. Keep names and keys stable after shipping. The host
+routes the resulting controls through the same edit, keyframe, publish,
+persistence and Undo paths as the built-in effects.
+
+Run `python3 tools/generate_point_effects.py` and commit the generated
+adapters, package shader and test cases. Run `bash formal/check.sh`, rebuild,
+then run the CPU and software Vulkan catalog tests. Use Reload UI for
+panel-only edits after installation. A kernel or schema change requires
+a rebuild. The SDK does not execute arbitrary Lua callbacks.

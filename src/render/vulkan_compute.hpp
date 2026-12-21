@@ -343,7 +343,7 @@ public:
     void reused(){ ++stats->node_hits; }
     void releaseNodes(){
         flush();
-        for(unsigned i=160;i<177 && i<buffers.size();++i) release(buffers[i]);
+        for(unsigned i=160;i<178 && i<buffers.size();++i) release(buffers[i]);
     }
     bool pressured() const {
         if(!getHeaps || !used()) return false;

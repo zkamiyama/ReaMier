@@ -52,9 +52,9 @@ are discrete (nearest integer, half-up).
 
 | Effect | Default controls and ReaMier bounds | Behavior |
 |---|---|---|
-| Box Blur | Horizontal and vertical radii 2 px each (0…8), Edges Repeat | Uniform rectangular average of premultiplied RGB and coverage. Set both radii to 0 for identity. |
-| Gaussian Blur | Radius 3 px (0…8), Sigma 1.2 px (0.25…8), Edges Repeat | Normalized Gaussian over a bounded square; radius truncates support and sigma controls falloff. Alpha is filtered with color. |
-| Directional Blur | Half Length 3 px (0…8), Direction 0° (−180…180), Edges Repeat | Average uniformly spaced symmetric taps along the angle, with bilinear reconstruction. At 0° the path is horizontal; positive angles rotate toward increasing screen Y. |
+| Box Blur | Horizontal and vertical radii 2 px each (0…256), Edges Repeat | Uniform rectangular average of premultiplied RGB and coverage. Set both radii to 0 for identity. |
+| Gaussian Blur | Radius 3 px (0…256), Sigma 1.2 px (0.25…128), Edges Repeat | Normalized Gaussian over a bounded square; radius truncates support and sigma controls falloff. Alpha is filtered with color. |
+| Directional Blur | Half Length 3 px (0…256), Direction 0° (−180…180), Edges Repeat | Average uniformly spaced symmetric taps along the angle, with bilinear reconstruction. At 0° the path is horizontal; positive angles rotate toward increasing screen Y. |
 | Median Filter | Mix 1 (0…1), Edges Repeat | Fixed 3×3 component-wise median; Mix blends with the center. |
 | Unsharp Mask | Radius 2 px (0…8), Amount 0.8 (0…4), Threshold 0.02 (0…1), Edges Repeat | Subtract the neighborhood's alpha-weighted color and add back scaled detail per channel when its magnitude meets Threshold. Keeps center coverage. |
 | Sobel Edges | Strength 1 (0…4), Mix 1 (0…1), Edges Repeat | 3×3 Sobel gradient magnitude of premultiplied working luminance, shown as neutral intensity with center coverage. |
@@ -70,7 +70,7 @@ would produce seams. This is **not** a new arbitrary-graph ROI API or a claim
 that every CPU or external-effect allocation is cropped.
 
 Box and Gaussian use a horizontal pass followed by a vertical pass, with
-the same bounded radius controls as before. A radius-8 square visits 17 + 17
+radii up to 256 pixels. A radius-8 square visits 17 + 17
 taps rather than a 17×17 footprint. Gaussian weights are normalized once by
 the host. The horizontal result is FP32 (including for an 8-/16-bit comp), and
 only the vertical result is written at the requested precision. A horizontal

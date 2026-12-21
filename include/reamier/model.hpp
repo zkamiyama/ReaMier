@@ -109,6 +109,24 @@ Time normalized_source_time(const MediaAsset& asset, const SourceMapping& mappin
 using Affine = std::array<double,6>;
 inline constexpr Affine identity_affine{1,0,0,0,1,0};
 
+struct StructuredFrame {
+    std::vector<std::string> ids;
+    int columns=0,rows=0;
+    std::map<std::string,double> values;
+    bool compatible(const StructuredFrame& other) const {
+        if(ids!=other.ids || columns!=other.columns || rows!=other.rows ||
+           values.size()!=other.values.size()) return false;
+        for(const auto& field:values) if(!other.values.count(field.first)) return false;
+        return true;
+    }
+};
+using StructuredFrames=std::map<double,StructuredFrame>;
+
+struct TextMask {
+    int width=0,height=0;
+    std::vector<std::uint8_t> alpha;
+};
+
 struct Effect {
     std::string id; // Owner Take/Track GUID + FX GUID. Independent of stack position.
     std::string service;
@@ -116,6 +134,8 @@ struct Effect {
     std::map<std::string, double> parameters;
     std::map<std::string, std::string> properties;
     Affine affine = identity_affine;
+    std::shared_ptr<const StructuredFrames> frames{};
+    std::shared_ptr<const TextMask> caption{};
 };
 
 // The host owns curves. A missing value uses the persisted static parameter value.
@@ -203,6 +223,9 @@ struct Scene {
     // Only callers with immutable, versioned inputs may opt into replay reuse.
     std::shared_ptr<const void> snapshot{};
     bool preview_history=false;
+    // Transient display requests. Never part of serialized effect state.
+    std::string preview_overlay_id{};
+    int preview_overlay_mode=0;
     bool speculative=false;
     std::uint64_t available_bytes=UINT64_MAX; // headroom after reserving host memory
     std::function<bool()> cancelled{};

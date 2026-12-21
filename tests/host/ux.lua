@@ -71,6 +71,7 @@ local function frame()
   local data="RM1 E abc ReaMier/opacity_v1.jsfx 1"
   local before,after,draw,proxy
   reaper.GetSetMediaItemTakeInfo_String=function(_,k,v,write)
+    if k=="GUID" then return true,"take" end
     assert(k=="P_EXT:ReaMier.videoStack")
     if write then data=v end
     return true,data
@@ -113,6 +114,42 @@ local function frame()
   assert(proxy and data:find("guid"))
   click(10)
   assert(not proxy and data==saved)
+  local ext,button={},nil
+  reaper.SetExtState=function(_,k,v) ext[k]=v end
+  reaper.GetExtState=function(_,k)return ext[k] or "" end
+  reaper.genGuid=function()return "token" end
+  gfx.drawstr=function(text)if text=="View" then button={gfx.x,gfx.y} end end
+  data="RM1 E center ReaMier/vignette_v1.jsfx 1"
+  draw()
+  assert(button)
+  gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=button[1],button[2],1
+  draw()
+  gfx.mouse_cap=0
+  draw()
+  assert(ext.guide:match("^token "))
+  ext.commit="token 0.25 0.75"
+  draw()
+  assert(after:find("center_x 0.25") and after:find("center_y 0.75"))
+  assert(before=="RM1 E center ReaMier/vignette_v1.jsfx 1")
+  ext.commit="stale 0.5 0.5"
+  draw()
+  assert(data==after and data:find("center_x 0.25"))
+  data="RM1 E line ReaMier/beam_v1.jsfx 1"
+  button=nil
+  draw()
+  assert(button)
+  gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=button[1],button[2],1
+  draw()
+  gfx.mouse_cap=0
+  draw()
+  assert(ext.guide:match("^token take|line %S+ %S+ %S+ %S+$"))
+  ext.commit="token 0.125 0.875 3"
+  local original=data
+  draw()
+  assert(data==original)
+  ext.commit="token 0.125 0.875 2"
+  draw()
+  assert(data:find("start_x 0.125") and data:find("start_y 0.875"))
 end
 frame()
 assert(p.previewType("素材.JPEG")=="image")
@@ -152,7 +189,7 @@ local catalog=assert(loadfile("tools/point_effects.lua"))()
 local menu,index=controls.catalogMenu(catalog,"")
 assert(#index==#catalog and menu:find(">Transform",1,true))
 local _,trackIndex=controls.catalogMenu(catalog,"",true)
-assert(#trackIndex==183)
+assert(#trackIndex==#catalog and #catalog>=183 and catalog[183].name=="Rolling Shutter")
 local _,filtered=controls.catalogMenu(catalog,"lens")
 assert(#filtered==3 and filtered[3].name=="Lens Reveal" and filtered[1].name=="Lens" and filtered[2].name=="Lens Flare")
 local samples={}
@@ -176,3 +213,210 @@ local restored=stack.decode(saved,{test=def})
 assert(stack.encode(restored)==saved and stack.eval(restored[1].params.gain,1)==2)
 assert(not pcall(stack.decode,saved.." E guid test 1",{test=def}))
 assert(not pcall(stack.decode,"RM2",{test=def}))
+
+local editor=assert(loadfile("tools/effect_controls.lua"))("test")
+local mode={keys={{1,5},{4,1}}}
+assert(stack.eval(mode,3,true)==5)
+assert(stack.eval(mode,4,true)==1)
+assert(stack.eval(mode,3,false)>1 and stack.eval(mode,3,false)<5)
+assert(editor.curvePoints(.9,.2,.7)[2]==.2)
+assert(editor.rampValue(0,.8,1,.25,.25)==.8)
+assert(editor.rampValue(0,.8,1,.25,.125)==.4)
+local host={
+  CountTracks=function()return 4 end,
+  GetTrack=function(_,i)return i end,
+  GetSetMediaTrackInfo_String=function(i)return true,i%2==0 and "audio" or "video" end,
+  GetTrackName=function(i)return true,i==1 and ">A|B" or "Sky" end
+}
+local maps=editor.mapMenu(host,512)
+assert(#maps==3 and maps[2]=="1  >A B" and maps[3]=="2  Sky")
+assert(#editor.mapMenu(host,1)==2)
+assert(editor.rgb({{key="a_r"},{key="a_g"},{key="a_b"}},1))
+assert(not editor.rgb({{key="a_r"},{key="b_g"},{key="a_b"}},1))
+for _,def in ipairs(catalog) do
+  for _,d in ipairs(def.values) do
+    assert(d.kind and d.hold==(d.kind=="toggle" or d.kind=="enum" or d.kind=="track"))
+  end
+end
+local md={plugin="test",values={{key="map_track",kind="track",initial=0}}}
+local ms=stack.decode("RM1 E a test 1 P map_track 1 - 0 R chosen",{test=md})
+assert(ms[1].params.map_track.target=="chosen")
+assert(stack.encode(ms)=="RM1 E a test 1 P map_track 1 - 0 R chosen")
+assert(not pcall(stack.decode,"RM1 E a test 1 P map_track 1 - 0 R chosen R b",{test=md}))
+local ramp=editor.pointByPlugin["ReaMier/gradient_map_v1.jsfx"]
+local custom=stack.new(ramp,"m")
+custom.stops={{id="a",x=0,r=0,g=0,b=0},{id="b",x=1000000,r=1,g=1,b=1}}
+local payload=stack.encode({custom})
+assert(stack.decode(payload,{[ramp.plugin]=ramp})[1].stops[2].id=="b")
+assert(not pcall(stack.decode,payload.." K c 1000000 1 0 0",{[ramp.plugin]=ramp}))
+local serial=0
+local points=editor.makeStops("Curves",function(n)return ({.1,.5,.75})[n+1] end,
+  function() serial=serial+1 return tostring(serial) end)
+assert(#points==5 and points[5].x==1000000)
+assert(editor.sampleStops(points,125000)==.05)
+assert(editor.sampleStops(points,1000000)==1)
+for _,def in pairs(editor.pointByPlugin) do
+  assert(not def.layoutError,def.layoutError)
+  assert(not def.viewer.channel_x and not def.viewer.radius_x)
+end
+for _,rgb in ipairs({{1,0,0},{0,0,0},{1,1,1},{.2,.8,.4},{.8,.25,.4},{.3,.1,3}}) do
+  local result={editor.fromHSV(editor.toHSV(table.unpack(rgb)))}
+  for i=1,3 do assert(math.abs(rgb[i]-result[i])<1e-8) end
+end
+local meshDef=editor.pointByPlugin["ReaMier/mesh_warp_v1.jsfx"]
+local meshDefs={[meshDef.plugin]=meshDef}
+local record="RM1 E grid "..meshDef.plugin.." 1 M 2 2 2 0 0 0 0 0 0 1 -1"
+local mesh=stack.decode(record,meshDefs)
+assert(stack.decode(stack.encode(mesh),meshDefs)[1].grid[8]==-1)
+assert(not pcall(stack.decode,record:gsub("M 2","M 65"),meshDefs))
+assert(not pcall(stack.decode,record:gsub("1 %-1","1 -2"),meshDefs))
+local gridUI=assert(loadfile("tools/grid_editor.lua"))()
+local resized=gridUI.resize(mesh[1].grid,5,3)
+assert(#resized==30 and resized[29]==1 and resized[30]==-1)
+assert(resized[15]==.25 and resized[16]==-.25)
+assert(not pcall(gridUI.resize,resized,1,2))
+local sdk=assert(loadfile("tools/effect_ui.lua"))()
+local beam=assert(editor.pointByPlugin["ReaMier/beam_v1.jsfx"])
+assert(beam.viewer.start_x=="start_y" and beam.viewer.end_x=="end_y")
+assert(ramp.ui.editor=="map")
+assert(not sdk.evaluate("return os.execute('false')",beam,"ui"))
+assert(not sdk.evaluate("while true do end",beam,"ui"))
+assert(not sdk.evaluate("point('unknown','start_y')",beam,"viewer"))
+assert(not sdk.evaluate("point('start_y','start_y')",beam,"viewer"))
+assert(not sdk.evaluate("group('Bad','unknown')",beam,"ui"))
+assert(sdk.evaluate("point('start_x','start_y')",beam,"viewer").start_x=="start_y")
+local profile="RM1 E effect "..beam.plugin.." 1 L a 0 0 0 0 0 1 L b 1000000 1 1 1 1 0"
+local profiles={[beam.plugin]=beam}
+local savedProfile=stack.decode(profile,profiles)
+assert(savedProfile[1].stops[2].opacity==0)
+assert(stack.decode(stack.encode(savedProfile),profiles)[1].stops[1].size==0)
+assert(not pcall(stack.decode,profile:gsub("1 0$","1 3"),profiles))
+local echo=editor.pointByPlugin["ReaMier/echo_v1.jsfx"]
+local weights="RM1 E fx "..echo.plugin.." 1 W 3 1 0 0.5"
+local echoDefs={[echo.plugin]=echo}
+local w=stack.decode(weights,echoDefs)
+assert(stack.decode(stack.encode(w),echoDefs)[1].weights[3]==.5)
+assert(not pcall(stack.decode,weights:gsub("W 3","W 257"),echoDefs))
+assert(not pcall(stack.decode,weights:gsub("0.5$","-1"),echoDefs))
+local chain="RM1 E one "..beam.plugin.." 1 E two "..echo.plugin.." 1 U one"
+local defs={[beam.plugin]=beam,[echo.plugin]=echo}
+local stages=stack.decode(chain,defs)
+assert(stages[2].upstream=="one")
+assert(stack.decode(stack.encode(stages),defs)[2].upstream=="one")
+assert(not pcall(stack.encode,{stages[2],stages[1]}))
+assert(not pcall(stack.decode,chain:gsub("U one","U two"),defs))
+local external=stack.decode(chain:gsub("U one","U @node:track|stage"),defs)
+assert(stack.decode(stack.encode(external),defs)[2].upstream=="@node:track|stage")
+local wheels=assert(loadfile("tools/color_wheel.lua"))()
+local dx,dy,lum=wheels.position(.7,.1,.3)
+local r1,g1,b1=wheels.rgb(dx,dy,lum)
+assert(math.abs(r1-.7)<1e-9 and math.abs(g1-.1)<1e-9 and math.abs(b1-.3)<1e-9)
+assert(math.abs(wheels.angle(720,0,-1)-630)<1e-8)
+assert(math.abs(wheels.angle(-350,1,0)+360)<1e-8)
+assert(editor.pointByPlugin["ReaMier/cdl_v1.jsfx"].ui.wheels[2].index==4)
+assert(not sdk.evaluate("wheel('Tint','start_x')",beam,"ui"))
+local audio=editor.pointByPlugin["ReaMier/audio_display_v1.jsfx"]
+local audioDefs={[audio.plugin]=audio}
+local audioText="RM1 E audio "..audio.plugin.." 1 A guid 128 P band_127 0 - 1 0 0.5"
+local audioStack=stack.decode(audioText,audioDefs)
+assert(#audioStack[1].def.values==134 and #audio.values==14)
+assert(stack.decode(stack.encode(audioStack),audioDefs)[1].params.band_127.keys[1][2]==.5)
+assert(not pcall(stack.decode,audioText:gsub("128","129"),audioDefs))
+local spectrum=editor.analyze(samples,true,128)
+assert(#spectrum==128 and spectrum[8]>.99 and spectrum[19]<.01)
+assert(#editor.analyze(samples,false,32)==32)
+assert(sdk.evaluate("overlay('alpha')",beam,"viewer").overlay==1)
+assert(not sdk.evaluate("overlay('readback')",beam,"viewer"))
+local wipe=editor.pointByPlugin["ReaMier/gradient_wipe_v1.jsfx"]
+local wipeText="RM1 E wipe "..wipe.plugin.." 1 P map_track 1 - 0 R dest P gradient_track 2 - 0 G gradient"
+local wipeDefs={[wipe.plugin]=wipe}
+local decoded=stack.decode(wipeText,wipeDefs)
+assert(stack.decode(stack.encode(decoded),wipeDefs)[1].params.gradient_track.target=="gradient")
+assert(decoded[1].params.map_track.target=="dest")
+assert(editor.rgb(editor.pointByPlugin["ReaMier/fill_v1.jsfx"].values,1))
+assert(editor.rgb(editor.pointByPlugin["ReaMier/color_replace_v1.jsfx"].values,4))
+assert(editor.pointByPlugin["ReaMier/channel_mixer_v1.jsfx"].ui.editor=="matrix")
+local flare=editor.pointByPlugin["ReaMier/lens_flare_v1.jsfx"]
+local flareDefs={[flare.plugin]=flare}
+local ghostText="RM1 E flare "..flare.plugin.." 1 F one -1 0.1 0.5 0 1 0"
+local ghosts=stack.decode(ghostText,flareDefs)
+assert(stack.decode(stack.encode(ghosts),flareDefs)[1].ghosts[1].axis==-1)
+assert(not pcall(stack.decode,ghostText.." F one 2 0.1 0.1 0 1 1",flareDefs))
+local dynamic=stack.new(ramp,"keys")
+dynamic.stops={{id="first",x=0,r=0,g=0,b=0},{id="last",x=1000000,r=1,g=1,b=1}}
+stack.toggleShape(dynamic,0)
+dynamic.stops[1].r=1
+stack.toggleShape(dynamic,2)
+local mid=stack.decode(stack.encode({dynamic}),{[ramp.plugin]=ramp},1)[1]
+assert(mid.stops[1].r==.5)
+mid.stops[1].id="changed"
+stack.toggleShape(mid,1)
+local held=stack.decode(stack.encode({mid}),{[ramp.plugin]=ramp},.75)[1]
+assert(held.stops[1].r==0 and held.stops[1].id=="first")
+local defs={[ramp.plugin]=ramp}
+held.stops[1].r=.25
+stack.updateShape(held,.75)
+assert(#held.frames==4)
+assert(stack.decode(stack.encode({held}),defs,.75)[1].stops[1].r==.25)
+stack.toggleShape(held,.75)
+assert(held.stops[1].r==0)
+held.stops=nil
+stack.updateShape(held,.75)
+assert(not held.frames)
+assert(not pcall(stack.decode,"RM1 E x "..ramp.plugin.." 1 T 0 T~0~K",defs))
+local bez={{x=0,r=0,g=0,b=0,id="a",outgoing=0,incoming=1000000},{x=1000000,r=1,g=1,b=1,id="b"}}
+assert(editor.sampleStops(bez,250000)==.15625)
+held.stops=bez
+assert(stack.decode(stack.encode({held}),defs)[1].stops[1].incoming==1000000)
+assert(sdk.evaluate("overlay('histogram')",beam,"viewer").overlay==4)
+local picked,space=editor.sampledRGB("acescg -0.5 3 1.25")
+assert(space=="acescg" and picked[1]==-.5 and picked[2]==3 and picked[3]==1.25)
+assert(not editor.sampledRGB("srgb 1 0 1e500") and not editor.sampledRGB("bad 1 1 1"))
+local mock={
+  CountTracks=function() return 4 end, GetTrack=function(_,n)return n end,
+  GetParentTrack=function(t)return t==3 and 10 or 0 end,
+  GetMediaTrackInfo_Value=function()return 0 end,
+  GetTrackName=function(t)return true,"Video "..t end,
+  GetSetMediaTrackInfo_String=function(t,key)
+    if key=="P_EXT:ReaMier.kind" then return true,"video" end
+    return true,chain
+  end,
+  GetTrackGUID=function(n)return "owner"..n end,CountTrackMediaItems=function()return 0 end
+}
+local names,refs=editor.siblingStages(mock,1,{[beam.plugin]=beam,[echo.plugin]=echo})
+assert(#names==2 and refs[1]=="@node:owner2|one" and refs[2]=="@node:owner2|two")
+local shape=editor.pointByPlugin["ReaMier/shape_fill_v1.jsfx"]
+local poly=stack.new(shape,"poly")
+poly.path={{id="a",0,0,0,0,0,1},{id="b",1,0,0,1,0,0},{id="c",1,1,0,0,0,0}}
+stack.toggleShape(poly,0)
+stack.splitSegment(poly.path,1,"mid")
+assert(#poly.path==4 and poly.path[2][1]==.5 and poly.path[2][2]==.75)
+stack.updateShape(poly,2)
+local function readPath(t) return stack.decode(stack.encode({poly}),{[shape.plugin]=shape},t)[1].path end
+assert(#readPath(1)==3 and readPath(2)[2].id=="mid")
+local pairsUI=sdk.evaluate("group('端点','start_x')\npad('start_x','start_y')",beam,"ui")
+assert(pairsUI and pairsUI.groups.start_x=="端点" and pairsUI.pads[1].x==1)
+assert(not sdk.evaluate("pad('start_x','start_x')",beam,"ui"))
+assert(not sdk.evaluate("pad('start_x','missing')",beam,"ui"))
+local custom={plugin=beam.plugin,values=beam.values}
+sdk.attach("tools/",custom,"profiles/",function(path)
+  if path=="profiles/effects/beam/ui.lua" then return "group('Test','start_x')" end
+  if path=="profiles/effects/beam/viewer.lua" then return "invalid()" end
+  if path=="tools/effects/beam/viewer.lua" then return "point('start_x','start_y')" end
+end)
+assert(custom.layoutError and custom.viewer.start_x=="start_y" and custom.ui.groups.start_x=="Test")
+local readout=editor.pointByPlugin["ReaMier/readout_v1.jsfx"]
+local title=stack.new(readout,"label")
+title.caption={text="日本語 A",font="Yu Gothic",w=2,h=1,mask="007f"}
+local textDefs={[readout.plugin]=readout}
+local persisted=stack.encode({title})
+local restored=stack.decode(persisted,textDefs)[1].caption
+assert(restored.text=="日本語 A" and restored.font=="Yu Gothic" and restored.mask=="007f")
+assert(not pcall(stack.decode,persisted:gsub("007f","ff"),textDefs))
+local temp={dest=-1,x=3,y=4,mode=0,setfont=function()end,measurestr=function()return 2,1 end,
+  setimgdim=function()end,getimgdim=function()return 6,5 end,
+  set=function()end,rect=function()end,drawstr=function()end,getpixel=function()return 1,1,1 end}
+assert(editor.captionMask(temp,"日本語","Yu Gothic").mask==string.rep("ff",30))
+assert(temp.dest==-1 and temp.x==3 and temp.y==4)
+temp.getpixel=function()error("mock") end
+assert(not pcall(editor.captionMask,temp,"title","Arial") and temp.dest==-1)

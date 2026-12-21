@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Parse only literal declarations. No Lua chunk or project text is executed.
+local M={}
+local overlays={alpha=1,clipping=2,edges=3,histogram=4,motion=5,package=6}
+local editors={readout="caption",shape_fill="path",shape_stroke="path",channel_mixer="matrix",lens_flare="ghosts",echo="weights",motion_trail="weights",accumulation="weights",particles="profile",beam="profile",false_color="palette",curves="curve",gradient_map="map",gradient_ramp="ramp",radial_ramp="ramp",
+               gradient_mesh="colors",mesh_warp="warp"}
+local function key(def)
+  return assert(def.plugin:match("^ReaMier/([a-z][a-z0-9_]*)_v1%.jsfx$"))
+end
+function M.evaluate(source,def,kind)
+  if #source>16384 or not utf8.len(source) then return nil end
+  local fields,out={},{}
+  for n,d in ipairs(def.values) do fields[d.key]=n end
+  if kind=="ui" then out.groups={} out.wheels={} out.pads={} end
+  for line in source:gmatch("[^\r\n]+") do
+    if not line:match("^%s*$") and not line:match("^%s*%-%-") then
+      local op,a,b=line:match("^%s*(%a+)%('%s*([^%c'|]+)'%s*,%s*'([%w_]+)'%)%s*$")
+      local editor=line:match("^%s*editor%('(%a+)'%)%s*$")
+      local mode=line:match("^%s*overlay%('(%a+)'%)%s*$")
+      if kind=="viewer" and overlays[mode] and not out.overlay then
+        out.overlay=overlays[mode]
+      elseif kind=="viewer" and op=="point" and fields[a] and fields[b]==fields[a]+1 and not out[a] then
+        out[a]=b
+      elseif kind=="ui" and op=="pad" and fields[a] and fields[b] and a~=b and #out.pads<4 then
+        if def.values[fields[a]].discrete or def.values[fields[b]].discrete then return nil end
+        out.pads[#out.pads+1]={x=fields[a],y=fields[b]}
+      elseif kind=="ui" and op=="wheel" and fields[b] and #out.wheels<3 then
+        local n=fields[b]
+        local prefix=b:match("^(.*_)r$")
+        if not prefix or not def.values[n+2] or def.values[n+1].key~=prefix.."g" or
+           def.values[n+2].key~=prefix.."b" then return nil end
+        out.wheels[#out.wheels+1]={index=n,label=a}
+      elseif kind=="ui" and op=="group" and fields[b] and not out.groups[b] then
+        out.groups[b]=a
+      elseif kind=="ui" and editor and editors[key(def)]==editor and not out.editor then
+        out.editor=editor
+      else return nil end
+    end
+  end
+  return out
+end
+local function read(path)
+  local file=io.open(path,"rb")
+  if not file then return end
+  local source=file:read(16385) or ""
+  file:close()
+  return source
+end
+function M.attach(directory,def,profile,reader)
+  reader=reader or read
+  def.layoutError=nil
+  for _,kind in ipairs({"ui","viewer"}) do
+    local suffix="effects/"..key(def).."/"..kind..".lua"
+    local function loadLayout(path)
+      local source=reader(path)
+      if source==nil then return end
+      local result=M.evaluate(source,def,kind)
+      if not result then def.layoutError=path end
+      return result
+    end
+    def[kind]=(profile and loadLayout(profile..suffix)) or loadLayout(directory..suffix) or M.evaluate("",def,kind)
+  end
+end
+return M

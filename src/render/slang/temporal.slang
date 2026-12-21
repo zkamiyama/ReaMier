@@ -39,6 +39,20 @@ float4 timePass(int2 xy,int i) {
         }
         return float4(float2(best),low,1.f);
     }
+    if(p.bounds.z==3) {
+        if(i!=0) return 0.f;
+        // Centered block coordinates make translation orthogonal to scale and rotation.
+        float2 shift=0.f,coeff=0.f;
+        float moment=0.f;
+        for(int j=0;j<n;j++) {
+            float2 r=8.f*float2(j%blocks.x,j/blocks.x)-4.f*float2(blocks-1);
+            float2 d=readMask(j).xy;
+            shift+=d;
+            moment+=dot(r,r);
+            coeff+=float2(dot(r,d),r.x*d.y-r.y*d.x);
+        }
+        return float4(shift/float(n),coeff/max(moment,1.f));
+    }
     if(p.bounds.z==2) {
         if(i!=0) return 0.f;
         int hx[17],hy[17];
@@ -53,12 +67,12 @@ float4 timePass(int2 xy,int i) {
             if(sum.x<=n/2)m.x++;
             if(sum.y<=n/2)m.y++;
         }
-        return float4(float2(m),0.f,1.f);
+        return float4(float2(m),0.f,0.f);
     }
     float4 x=readA(i),y=readB(i),z=readMask(i),outv=z;
     int j=p.bounds.x,count=p.bounds.y;
     if(id==RM_POINT_ECHO || id==RM_POINT_ACCUMULATION) outv=lerp(z,y,p.amount);
-    else if(id==RM_POINT_MOTION_TRAIL) outv=z+y*(1.f-z.a)*(1.f-float(j)/float(count+1));
+    else if(id==RM_POINT_MOTION_TRAIL) outv=z+y*(1.f-z.a)*p.amount;
     else if(id==RM_POINT_FRAME_HOLD) outv=y;
     else if(id==RM_POINT_TEMPORAL_MEDIAN) outv=clamp(z,min(x,y),max(x,y));
     else if(id==RM_POINT_TEMPORAL_DENOISE) {
@@ -75,7 +89,12 @@ float4 timePass(int2 xy,int i) {
         float2 q=float2(xy);
         if(id==RM_POINT_FLOW_INTERPOLATION)
             outv=lerp(timeSample(q-a.w*d,false),timeSample(q+(1.f-a.w)*d,true),a.w);
-        else if(id==RM_POINT_STABILIZATION) outv=timeSample(q-a.w*d,false);
+        else if(id==RM_POINT_STABILIZATION) {
+            float2 c=readMask(0).zw;
+            float2 r=q-(4.f*float2(blocks)-.5f);
+            d+=c.x*r+c.y*float2(-r.y,r.x);
+            outv=timeSample(q-a.w*d,false);
+        }
         else if(id==RM_POINT_OPTICAL_DISTORTION) outv=timeSample(q+a.w*d,false);
         else {
             int taps=int(ceil(a.w*length(d)));

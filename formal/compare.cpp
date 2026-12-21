@@ -301,12 +301,83 @@ int main() {
         } else if (op=="retire") {
             std::cin>>a>>b>>v;
             ok=detail::stream_start(a,b,27)==unsigned(v);
+        } else if (op=="sampleCount") {
+            std::cin>>a>>v;
+            ok=video::sample_count(a)==v;
+        } else if (op=="stopStride") {
+            std::cin>>a>>v;
+            ok=detail::stop_stride(PointId(a))==v;
+        } else if (op=="gridWords") {
+            std::cin>>a>>b>>c>>v;
+            ok=video::grid_words(a,b,c)==v;
+        } else if (op=="handleAxis") {
+            std::cin>>a>>b>>c>>v;
+            ok=rv::handle_axis(a,b,c)==v;
+        } else if (op=="textMask") {
+            std::cin>>a>>b>>v;
+            ok=video::text_mask_size(a,b)==v;
+        } else if (op=="packagePoint") {
+            std::cin>>a>>b>>v;
+            ok=package_point(a,b)==bool(v);
+        } else if (op=="pathCount") {
+            std::cin>>a>>v;
+            ok=detail::path_count(a)==bool(v);
+        } else if (op=="guideSlot") {
+            std::cin>>a>>b>>v;
+            ok=rv::guide_slot(a,b)==bool(v);
+        } else if (op=="allowSample") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::allow_sample(a,b,c,d)==bool(v);
+        } else if (op=="guideEdit") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::guide_edit(a,b,c,d)==bool(v);
+        } else if (op=="validStop") {
+            std::cin>>a>>b>>v;
+            ok=video::valid_stop(a,b)==bool(v);
+        } else if (op=="videoSlot") {
+            std::cin>>a>>b>>v;
+            std::vector<std::string> ids(a-1,"other");
+            ids.insert(ids.end(),b,"selected");
+            ok=video::slot(ids,"selected")==v;
+        } else if (op=="heldValue") {
+            std::cin>>a>>v;
+            video::Curve control;
+            control.keys={{1,5},{4,1}};
+            ok=control.eval(a,true)==v;
         } else if (op=="replayLayer") {
             std::cin>>a>>b>>c>>v;
             ok=detail::replay_layer(a,b,c)==bool(v);
+        } else if (op=="siblingStage") {
+            std::cin>>a>>b>>c>>v;
+            ok=detail::sibling_stage(a,b,c)==bool(v);
         } else if (op=="timeStage") {
             std::cin>>a>>v;
             ok=detail::temporal_effect(PointId(a))==bool(v);
+        } else if (op=="handles") {
+            std::cin>>a>>b>>v;
+            ok=video::valid_handles(a,b)==bool(v);
+        } else if (op=="shapeBlend") {
+            std::cin>>a>>b>>c>>v;
+            StructuredFrame left,right;
+            if(!a) left.ids.push_back("new");
+            if(!b) left.columns=2;
+            if(!c) left.values["x"]=1;
+            ok=left.compatible(right)==bool(v);
+        } else if (op=="ghostCount") {
+            std::cin>>a>>v;
+            ok=detail::ghost_count(a)==bool(v);
+        } else if (op=="stabilize") {
+            std::cin>>a>>b>>v;
+            ok=detail::stabilization_pass(a,b)==v;
+        } else if (op=="guideMode") {
+            std::cin>>a>>b>>c>>v;
+            ok=detail::guide_mode(a,b,c)==v;
+        } else if (op=="audioBands") {
+            std::cin>>a>>v;
+            ok=video::audio_bands(a)==bool(v);
+        } else if (op=="upstreamCut") {
+            std::cin>>a>>b>>v;
+            ok=detail::upstream_cut(a,b).value_or(999)==std::size_t(v);
         } else if (op=="timePrefix") {
             std::cin>>a>>b>>v;
             ok=detail::time_prefix(a,b).value_or(999)==std::size_t(v);
@@ -395,5 +466,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=20944;
+    return errors || cases!=21339;
 }

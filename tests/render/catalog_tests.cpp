@@ -22,6 +22,18 @@ static void temporal_reference(const Pixels& source) {
     scene.width=width; scene.height=height;
     auto& track=scene.tracks[0];
     auto& clip=track.clips[0];
+    {
+        auto k=canvas(16,16);
+        k.operation=7; k.bounds[3]=int(PointId::stabilization); k.bounds[2]=3;
+        Pixels image(256),flow(256),result(256);
+        for(int j=0;j<4;++j) {
+            float x=j%2?1.f:-1.f,y=j/2?1.f:-1.f;
+            flow[j]={1+x-y,2+x+y,0,1};
+        }
+        cpu_dispatch(k,result,image,&image,&flow);
+        if(!same(result[0],Pixel{1,2,.25f,.25f}))
+            throw std::runtime_error("Similarity motion fit");
+    }
     constexpr int frame=8;
     auto at=[&](int index){
         auto out=std::make_shared<Image>(Image{width,height,source});
@@ -29,9 +41,14 @@ static void temporal_reference(const Pixels& source) {
             out->pixels[y*width+x]=source[y*width+(x+index+width-frame)%width];
         return out;
     };
+    for(bool weighted:{false,true})
     for(const auto& spec:point_effects) if(temporal_effect(spec.id)) {
+        if(weighted && spec.id!=PointId::echo && spec.id!=PointId::motion_trail && spec.id!=PointId::accumulation && spec.id!=PointId::stabilization)
+            continue;
         clip.effects={point_fixture::effect(spec.service)};
         auto& fx=clip.effects[0];
+        if(weighted && spec.id==PointId::stabilization) fx.parameters={{"similarity",1}};
+        else if(weighted) fx.parameters={{"weight_0",.3},{"weight_1",0},{"weight_2",1},{"weight_3",.75}};
         auto input=time_input(scene,fx,&clip,&track,"");
         auto oracle=*at(frame);
         temporal_pixels(oracle,spec.id,standalone_point(fx,spec).values,[&](int offset){
@@ -68,6 +85,152 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
 }
 
 static void variable_payload(Renderer& renderer,bool gpu) {
+    auto checkPackage=[&](const char* service,unsigned rgb,std::array<double,3> expected) {
+        auto scene=point_fixture::source();
+        scene.tracks[0].clips[0].rgb=rgb;
+        scene.tracks[0].effects={point_fixture::effect(service)};
+        auto frames=renderer.diagnostics().gpu_frames;
+        auto values=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=frames+1) throw std::runtime_error("Package CPU fallback");
+        for(std::size_t i=0;i<values.size();++i) {
+            double target=i%4==3?.5:.5*expected[i%4];
+            if(!std::isfinite(values[i]) || std::abs(values[i]-target)>.0001)
+                throw std::runtime_error(std::string(service)+" package default fixture");
+        }
+    };
+#include "package_cases.inc"
+    {
+        auto scene=point_fixture::source();
+        auto label=point_fixture::effect("reamier.readout",{{"origin_x",0},{"origin_y",0},{"height_px",4}});
+        label.caption=std::make_shared<TextMask>(TextMask{2,4,{255,0,127,12,0,0,0,255}});
+        scene.tracks[0].effects={label};
+        auto count=renderer.diagnostics().gpu_frames;
+        auto pixels=point_fixture::capture(renderer,scene);
+        if((gpu && renderer.diagnostics().gpu_frames!=count+1) ||
+           pixels[3]!=1 || pixels[7]!=.5f || pixels[4*(3*scene.width+1)+3]!=1 ||
+           std::abs(pixels[4*scene.width+3]-(.5f+.5f*127/255))>.0001f)
+            throw std::runtime_error("Embedded text mask");
+    }
+    for(auto name:{"reamier.shape_fill","reamier.shape_stroke"}) {
+        auto scene=point_fixture::source();
+        auto polygon=point_fixture::effect(name);
+        for(int j=0;j<4;++j) {
+            double v[]={j==0||j==3?-1.:1.,j<2?-1.:1.,0,0,0,j==0?-.25:0};
+            for(int c=0;c<6;++c) polygon.parameters["vertex_"+std::to_string(6*j+c)]=v[c];
+        }
+        auto original=point_fixture::capture(renderer,scene);
+        scene.tracks[0].effects={polygon};
+        auto count=renderer.diagnostics().gpu_frames;
+        auto result=point_fixture::capture(renderer,scene);
+        auto center=(scene.width*scene.height/2)*4;
+        bool fill=polygon.service=="reamier.shape_fill";
+        if((gpu && renderer.diagnostics().gpu_frames!=count+1) ||
+           std::abs(result[center+3]-(fill?1.f:.5f))>.0001f ||
+           std::abs(result[3]-original[3])>.0001f || result[center+8*scene.width+3]<=.5f)
+            throw std::runtime_error(polygon.service+" coverage at center, corner, edge "+std::to_string(result[center+3])+" "+std::to_string(result[3])+" "+std::to_string(result[center+8*scene.width+3]));
+    }
+    {
+        auto scene=point_fixture::source();
+        auto flare=point_fixture::effect("reamier.lens_flare",
+            {{"light_x",.5},{"light_y",.5},{"amount",.25},{"color_r",1},{"color_g",1},{"color_b",1},
+             {"ghost_0_axis",1},{"ghost_0_radius",0},{"ghost_0_gain",0},
+             {"ghost_0_r",0},{"ghost_0_g",1},{"ghost_0_b",0}});
+        scene.tracks.front().effects={flare};
+        auto count=renderer.diagnostics().gpu_frames;
+        auto base=point_fixture::capture(renderer,scene);
+        auto frames=std::make_shared<StructuredFrames>();
+        for(int t:{-1,1}) {
+            auto& key=(*frames)[t];
+            key.ids={"ghost"};
+            key.values["ghost_0_gain"]=t<0?0:1;
+        }
+        scene.tracks.front().effects[0].parameters.erase("ghost_0_gain");
+        scene.tracks.front().effects[0].frames=frames;
+        auto tinted=point_fixture::capture(renderer,scene);
+        const int mid=(scene.width*scene.height/2)*4;
+        if((gpu && renderer.diagnostics().gpu_frames!=count+2) ||
+            std::abs(tinted[mid+1]-base[mid+1]-.125f)>.0001f ||
+            base[mid]!=tinted[mid] || base[mid+2]!=tinted[mid+2])
+            throw std::runtime_error("Lens ghost color or amplitude");
+    }
+    for(int mask:{0,0xffffff}) {
+        auto scene=point_fixture::source();
+        auto& src=scene.tracks[0].clips[0];
+        src.opacity=1; src.rgb=0xff0000;
+        for(int j=1;j<=2;++j) {
+            auto track=scene.tracks.front();
+            track.id="aux-"+std::to_string(j);
+            auto& clip=track.clips[0];
+            clip.id=clip.take_id=clip.participant_id=track.id;
+            clip.rgb=j==1?0x00ff00:mask;
+            scene.tracks.push_back(track);
+        }
+        scene.tracks[0].effects={point_fixture::effect("reamier.gradient_wipe",
+            {{"map_track",2},{"gradient_track",3},{"completion",.5},{"feather",0}})};
+        auto count=renderer.diagnostics().gpu_frames;
+        auto result=point_fixture::capture(renderer,scene);
+        if((gpu && renderer.diagnostics().gpu_frames!=count+1) ||
+           result[0]!=(mask?1.f:0.f) || result[1]!=(mask?0.f:1.f) || result[2]!=0.f)
+            throw std::runtime_error("Independent gradient wipe destination and matte");
+    }
+    for(auto name:{"reamier.particles","reamier.beam"}) {
+        auto scene=point_fixture::source();
+        auto expected=point_fixture::capture(renderer,scene);
+        auto profile=point_fixture::effect(name);
+        for(int n=0;n<2;++n) {
+            auto prefix="stop_"+std::to_string(n)+"_";
+            profile.parameters[prefix+"x"]=n;
+            for(auto field:{"r","g","b","size"}) profile.parameters[prefix+field]=1;
+            profile.parameters[prefix+"opacity"]=0;
+        }
+        scene.tracks.front().effects={profile};
+        auto count=renderer.diagnostics().gpu_frames;
+        const auto result=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=count+1)
+            throw std::runtime_error("Profile fallback");
+        for(std::size_t i=0;i<result.size();++i)
+            if(!std::isfinite(result[i]) || std::abs(result[i]-expected[i])>.0001f)
+                throw std::runtime_error("Zero opacity profile changed input");
+    }
+    for(auto channels:{2,3}) {
+        auto scene=point_fixture::source();
+        const auto before=point_fixture::capture(renderer,scene);
+        auto grid=point_fixture::effect(channels==2?"reamier.mesh_warp":"reamier.gradient_mesh",
+                                        {{"grid_width",5},{"grid_height",4}});
+        for(int i=0;i<20*channels;++i)
+            grid.parameters["grid_"+std::to_string(i)]=channels==3 && i%3==1?1:0;
+        scene.tracks.front().effects={grid};
+        const auto count=renderer.diagnostics().gpu_frames;
+        auto result=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=count+1)
+            throw std::runtime_error("Grid fallback");
+        for(std::size_t i=0;i<result.size();++i) {
+            float expected=channels==2 ? before[i] : i%4==1 || i%4==3 ? 1.f : 0.f;
+            if(!std::isfinite(result[i]) || std::abs(result[i]-expected)>.0001f)
+                throw std::runtime_error("Grid interpolation");
+        }
+    }
+    for(auto name:{"reamier.curves","reamier.gradient_map","reamier.gradient_ramp","reamier.radial_ramp","reamier.false_color"}) {
+        auto scene=point_fixture::source();
+        auto transfer=point_fixture::effect(name);
+        for(int i=0;i<=256;++i) {
+            const auto prefix="stop_"+std::to_string(i)+"_";
+            transfer.parameters[prefix+"x"]=i/256.;
+            transfer.parameters[prefix+"r"]=1;
+            transfer.parameters[prefix+"g"]=0;
+            transfer.parameters[prefix+"b"]=.5;
+        }
+        scene.tracks.front().effects={transfer};
+        const auto count=renderer.diagnostics().gpu_frames;
+        const auto result=point_fixture::capture(renderer,scene);
+        if(std::abs(result[0]-.5f)>.0001f || std::abs(result[1])>.0001f ||
+           std::abs(result[2]-.25f)>.0001f || (gpu && renderer.diagnostics().gpu_frames!=count+1))
+            throw std::runtime_error(std::string(name)+" wide stop payload mismatch");
+        transfer.parameters["stop_1_x"]=0;
+        try { standalone_point(transfer,*point_effect(name)); }
+        catch(const RenderError&) { continue; }
+        throw std::runtime_error("Duplicate positions accepted");
+    }
     auto s=point_fixture::source();
     s.width=129; s.height=17;
     auto fx=point_fixture::effect("reamier.audio_display",{{"mode",1},{"amount",1}});
@@ -169,6 +332,19 @@ int main(int argc,char** argv) {
         return draw(k,Pixels(width*height,rgba),height)[0];
     };
     const Pixel quarter{.125f,.125f,.125f,.5f};
+    const std::map<std::string,double> stops={{"stop_0_x",0},{"stop_0_r",0},{"stop_0_g",0},{"stop_0_b",0},
+        {"stop_1_x",.25},{"stop_1_r",1},{"stop_1_g",0},{"stop_1_b",.5},
+        {"stop_2_x",1},{"stop_2_r",1},{"stop_2_g",1},{"stop_2_b",1}};
+    for(auto effect:{"reamier.curves","reamier.gradient_map"})
+        if(!same(sample(effect,quarter,stops),Pixel{.5f,0,.25f,.5f}))
+            throw std::runtime_error("Variable RGB stops");
+    auto smooth=stops;
+    smooth["stop_0_outgoing"]=0;
+    smooth["stop_0_incoming"]=1;
+    smooth["stop_1_x"]=.5;
+    const Pixel eighth{.0625f,.0625f,.0625f,.5f};
+    if(!same(sample("reamier.curves",eighth,smooth),Pixel{.078125f,0,.0390625f,.5f}))
+        throw std::runtime_error("Cubic stop interpolation");
     if(!same(sample("reamier.curves",quarter),Pixel{.075f,.075f,.075f,.5f}) ||
        !same(sample("reamier.chroma_key",{0,.5f,0,.5f}),Pixel{0,0,0,0}) ||
        !same(sample("reamier.luma_to_alpha",quarter),Pixel{.03125f,.03125f,.03125f,.125f}) ||

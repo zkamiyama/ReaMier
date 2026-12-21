@@ -5,6 +5,16 @@
 #include <cmath>
 using namespace reamier;
 int main(){
+    {
+        Effect fx;
+        auto frames=std::make_shared<StructuredFrames>();
+        (*frames)[0]={{"a"},0,0,{{"stop_0_r",0}}};
+        (*frames)[2]={{"a"},0,0,{{"stop_0_r",1}}};
+        (*frames)[4]={{"b"},0,0,{{"stop_0_r",0}}};
+        fx.frames=frames;
+        auto sample=[&](int t){return evaluate_effect(fx,Time(t),{}).parameters.at("stop_0_r");};
+        assert(sample(-1)==0 && sample(1)==.5 && sample(3)==1 && sample(4)==0 && sample(5)==0);
+    }
     assert(!admit_job(1,~0ULL,4,true,false,false));
     assert(proxy_bits(3,4)==16 && proxy_bits(4,2)==32);
     {detail::DemandGraph<int> graph; detail::DemandKey key{"clip",1,Time(1),8,8,1,1,0,0,8,8};

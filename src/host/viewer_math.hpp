@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <utility>
+#include <vector>
+#include <optional>
 namespace rv {
 using Pixel=std::array<float,4>;
 constexpr bool inside(int a,int b,int x){return a<=x && x<b;}
@@ -25,10 +27,58 @@ inline Pixel channel(Pixel p,int c){
 inline float grade(float x,float gamma){
     return std::isfinite(x)?std::pow(std::clamp(x,0.f,1.f),1.f/gamma):0.f;
 }
+constexpr bool allow_sample(bool inspect,bool current,bool single,bool covered) {
+    return inspect && current && single && covered;
+}
+inline std::optional<std::array<float,3>> sample_rgb(Pixel p) {
+    if(!(p[3]>0) || !std::isfinite(p[3])) return {};
+    std::array<float,3> rgb{};
+    for(int i=0;i<3;++i) {
+        rgb[i]=p[i]/p[3];
+        if(!std::isfinite(rgb[i])) return {};
+    }
+    return rgb;
+}
+constexpr bool guide_edit(bool active,bool locked,bool playing,bool roi) {
+    return active && !locked && !playing && !roi;
+}
+constexpr double handle_axis(double value,double scale,double shift) { return value*scale+shift; }
+inline std::pair<double,double> map_handle(const std::array<double,6>& m,double x,double y,int w,int h) {
+    const double u=(x-.5)*w,v=(y-.5)*h;
+    return {.5+handle_axis(u,m[0],v*m[1]+m[2])/w,.5+handle_axis(v,m[4],u*m[3]+m[5])/h};
+}
+constexpr bool guide_slot(std::size_t n,std::size_t i) { return i<n && n<=64; }
+struct Guide {
+    std::vector<std::pair<int,int>> points;
+    int hit(int x,int y) const {
+        int best=-1,dist=99;
+        for(std::size_t i=0;guide_slot(points.size(),i);++i) {
+            const auto [px,py]=points[i];
+            const int dx=x-px,dy=y-py;
+            if(std::abs(dx)>7 || std::abs(dy)>7) continue;
+            const int d=dx*dx+dy*dy;
+            if(d<dist) { best=int(i); dist=d; }
+        }
+        return best;
+    }
+    template<class F> void paint(int w,int h,F rect) const {
+        for(auto [x,y]:points) {
+            if(!inside(0,w,x) || !inside(0,h,y)) continue;
+            rect(std::max(0,x-5),std::max(0,y-5),std::min(w,x+6),std::min(h,y+6));
+        }
+    }
+};
 struct View {
     int w,h,iw,ih;
     double zoom,panX,panY,overscan;
     double scale()const{return zoom*std::min(double(w)/iw,double(h)/ih)/(1+2*overscan);}
+    std::pair<double,double> normalized(int x,int y)const {
+        return {.5+(x+.5-w*.5-panX)/(scale()*iw),.5+(y+.5-h*.5-panY)/(scale()*ih)};
+    }
+    std::pair<int,int> screen(double x,double y)const {
+        return {int(std::floor(std::clamp(w*.5+panX+(x-.5)*scale()*iw,-1e9,1e9))),
+                int(std::floor(std::clamp(h*.5+panY+(y-.5)*scale()*ih,-1e9,1e9)))};
+    }
     std::pair<int,int> source(int x,int y)const{
         auto s=scale();
         auto coord=[](double v){return int(std::floor(std::clamp(v,-1e9,1e9)));};

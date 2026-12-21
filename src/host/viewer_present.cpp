@@ -103,7 +103,7 @@ struct Swap {
         VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         check(vkCreateSemaphore(d,&sem,nullptr,&ready));
     }
-    void draw(VkBuffer pixels){
+    void draw(VkBuffer pixels,const Guide& guide){
         uint32_t index=0;
         check(vkAcquireNextImageKHR(d,chain,100000000,ready,VK_NULL_HANDLE,&index));
         auto dst=images.at(index);
@@ -135,6 +135,21 @@ struct Swap {
         VkImageBlit blit{};blit.srcSubresource=blit.dstSubresource=copy.imageSubresource;
         blit.srcOffsets[1]={w,h,1};blit.dstOffsets[0]={x,y,0};blit.dstOffsets[1]={x+dw,y+dh,1};
         vkCmdBlitImage(cmd,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst,write,1,&blit,VK_FILTER_NEAREST);
+        // Reuse the transient presentation image after the frame blit.
+        // The renderer buffer and working-space image remain untouched.
+        if(!guide.points.empty()) {
+            barrier(src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,write,VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+            VkClearColorValue cyan{{0.f,1.f,1.f,1.f}};
+            vkCmdClearColorImage(cmd,src,write,&cyan,1,&range);
+            barrier(src,write,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+        }
+        guide.paint(t.w,t.h,[&](int left,int top,int right,int bottom){
+            barrier(dst,write,write,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+            blit.srcOffsets[1]={1,1,1};
+            blit.dstOffsets[0]={left,top,0};
+            blit.dstOffsets[1]={right,bottom,1};
+            vkCmdBlitImage(cmd,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst,write,1,&blit,VK_FILTER_NEAREST);
+        });
         barrier(dst,write,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_ACCESS_TRANSFER_WRITE_BIT,0);
         check(vkEndCommandBuffer(cmd));
         VkPipelineStageFlags stage=VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -157,7 +172,7 @@ bool present(const Target& t,reamier::VulkanPreview v,int w,int h){
             v.presentation->reset();swap.reset();
             swap=std::make_shared<Swap>();swap->init(t,v,w,h);*v.presentation=swap;
         }
-        swap->draw(VkBuffer(v.buffer));return true;
+        swap->draw(VkBuffer(v.buffer),t.guide);return true;
     }catch(...){v.presentation->reset();return false;}
 }
 }

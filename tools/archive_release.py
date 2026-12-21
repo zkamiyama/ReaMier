@@ -14,7 +14,8 @@ def main() -> None:
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    points = json.loads(Path(__file__).with_name('point_effects.json').read_text(encoding='utf8'))
+    from generate_point_effects import catalog_records
+    points = catalog_records(Path(__file__).resolve().parents[1])
     for platform, extension in (('linux', 'reaper_reamier.so'), ('windows', 'reaper_reamier.dll')):
         package = args.artifacts / f'ReaMier-{platform}-x64-development'
         required = ['licenses/Slang/LICENSE', 'licenses/Slang/include/slang-cpp-prelude.h',
@@ -22,11 +23,14 @@ def main() -> None:
                     f'UserPlugins/{extension}', 'Effects/ReaMier/opacity_v1.jsfx', 'Effects/ReaMier/time_remap_v1.jsfx',
                     'Effects/ReaMier/brightness_v1.jsfx', 'Effects/ReaMier/transform_v1.jsfx',
                     'UserPlugins/FX/ReaMier.clap', 'UserPlugins/ReaMier/normalize_media.py',
-                    'UserPlugins/ReaMier/project_panel.lua', 'UserPlugins/ReaMier/effect_controls.lua',
+                    'UserPlugins/ReaMier/project_panel.lua', 'UserPlugins/ReaMier/effect_controls.lua', 'UserPlugins/ReaMier/grid_editor.lua',
                     'licenses/REAPER_SDK/LICENSE', 'licenses/CLAP/LICENSE',
                     'licenses/JSON/LICENSE.MIT', 'licenses/WDL/swell.h',
                     'docs/architecture.md', 'docs/testing.md', 'docs/ci-cd.md']
         required += ['UserPlugins/ReaMier/video_stack.lua','Effects/ReaMier/video_control_v1.jsfx','UserPlugins/ReaMier/point_effects.lua']
+        required += ["UserPlugins/ReaMier/effect_ui.lua", "UserPlugins/ReaMier/color_wheel.lua"]
+        required += ["UserPlugins/ReaMier/"+f.relative_to(Path(__file__).parent).as_posix()
+                     for f in Path(__file__).with_name("effects").glob("*/*.lua")]
         required += [f"Effects/ReaMier/{effect['key']}_v1.jsfx" for effect in points]
         if platform == 'windows':
             required += ['UserPlugins/ReaMier/runtime/vulkan/reamier_vk_loader.dll',

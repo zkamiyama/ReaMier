@@ -17,9 +17,9 @@
 | 9 | Channel Swizzle | Red Source 0 (Red / Green / Blue / Alpha / Luminance / Black / White)<br>Green Source 1 (Red / Green / Blue / Alpha / Luminance / Black / White)<br>Blue Source 2 (Red / Green / Blue / Alpha / Luminance / Black / White) |
 | 10 | Threshold | Level 0.5 (0 … 1)<br>Softness 0 (0 … 1) |
 | 11 | Posterize | Levels 8 (2 … 255) |
-| 12 | Box Blur | Horizontal Radius (px) 2 (0 … 8)<br>Vertical Radius (px) 2 (0 … 8)<br>Edges 0 (Repeat / Transparent) |
-| 13 | Gaussian Blur | Radius (px) 3 (0 … 8)<br>Sigma (px) 1.2 (0.25 … 8)<br>Edges 0 (Repeat / Transparent) |
-| 14 | Directional Blur | Half Length (px) 3 (0 … 8)<br>Direction (deg) 0 (-180 … 180)<br>Edges 0 (Repeat / Transparent) |
+| 12 | Box Blur | Horizontal Radius (px) 2 (0 … 256)<br>Vertical Radius (px) 2 (0 … 256)<br>Edges 0 (Repeat / Transparent) |
+| 13 | Gaussian Blur | Radius (px) 3 (0 … 256)<br>Sigma (px) 1.2 (0.25 … 128)<br>Edges 0 (Repeat / Transparent) |
+| 14 | Directional Blur | Half Length (px) 3 (0 … 256)<br>Direction (deg) 0 (-180 … 180)<br>Edges 0 (Repeat / Transparent) |
 | 15 | Median Filter | Mix 1 (0 … 1)<br>Edges 0 (Repeat / Transparent) |
 | 16 | Unsharp Mask | Radius (px) 2 (0 … 8)<br>Amount 0.8 (0 … 4)<br>Threshold 0.02 (0 … 1)<br>Edges 0 (Repeat / Transparent) |
 | 17 | Sobel Edges | Strength 1 (0 … 4)<br>Mix 1 (0 … 1)<br>Edges 0 (Repeat / Transparent) |
@@ -164,7 +164,7 @@
 | 156 | Edge Color Extend | Radius 3 (1 … 8)<br>Threshold 0.6 (0 … 1) |
 | 157 | Feather Matte | Radius 3 (1 … 8)<br>Mix 1 (0 … 1) |
 | 158 | Blend Modes | Map Track 0 (0 … 512)<br>Mode 0 (Multiply / Screen / Overlay / Add / Difference / Darken)<br>Mix 1 (0 … 1) |
-| 159 | Gradient Wipe | Completion 0.5 (0 … 1)<br>Feather 0.05 (0 … 1)<br>Map Track 0 (0 … 512)<br>Black 0 (0 … 1)<br>White 1 (0 … 1)<br>Invert 0 (0 … 1) |
+| 159 | Gradient Wipe | Completion 0.5 (0 … 1)<br>Feather 0.05 (0 … 1)<br>Destination Track 0 (0 … 512)<br>Black 0 (0 … 1)<br>White 1 (0 … 1)<br>Invert 0 (0 … 1)<br>Gradient Track 0 (0 … 512) |
 | 160 | Linear Wipe | Completion 0.5 (0 … 1)<br>Feather 0.05 (0 … 1)<br>Map Track 0 (0 … 512)<br>Angle 30 (-180 … 180) |
 | 161 | Radial Wipe | Completion 0.5 (0 … 1)<br>Feather 0.05 (0 … 1)<br>Map Track 0 (0 … 512)<br>Center X 0.5 (0 … 1)<br>Center Y 0.5 (0 … 1)<br>Angle 0 (-180 … 180) |
 | 162 | Iris | Completion 0.5 (0 … 1)<br>Feather 0.05 (0 … 1)<br>Map Track 0 (0 … 512)<br>Center X 0.5 (0 … 1)<br>Center Y 0.5 (0 … 1) |
@@ -185,7 +185,7 @@
 | 177 | Flow Interpolation | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1) |
 | 178 | Frame Difference | Step 1 (1 … 16)<br>Mix 1 (0 … 1) |
 | 179 | Temporal Luma Key | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Threshold 0.1 (0 … 1) |
-| 180 | Stabilization | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1) |
+| 180 | Stabilization | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1)<br>Rotation and Scale 0 (0 … 1) |
 | 181 | Motion Smear | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1) |
 | 182 | Optical Distortion | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1) |
 | 183 | Rolling Shutter | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Duration 2 (1 … 16) |

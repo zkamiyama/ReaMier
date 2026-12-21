@@ -958,7 +958,7 @@ def pointArity (id : Nat) : Nat :=
   | 156 => 2
   | 157 => 2
   | 158 => 3
-  | 159 => 6
+  | 159 => 7
   | 160 => 4
   | 161 => 6
   | 162 => 5
@@ -979,7 +979,7 @@ def pointArity (id : Nat) : Nat :=
   | 177 => 4
   | 178 => 2
   | 179 => 3
-  | 180 => 4
+  | 180 => 5
   | 181 => 4
   | 182 => 4
   | 183 => 3
@@ -1259,4 +1259,199 @@ theorem replay_track_only (t c : Nat) :
     replayLayer t c false = decide (c = t) := by simp [replayLayer]
 theorem replay_lower (t c : Nat) (h : t < c) :
     replayLayer t c true = true := by simp [replayLayer,h]
+end ReaMier
+
+namespace ReaMier
+def heldValue (left right boundary t : Nat) : Nat :=
+  if t < boundary then left else right
+
+theorem held_before (l r b t : Nat) (h : t < b) :
+    heldValue l r b t = l := by simp [heldValue, h]
+theorem held_at_or_after (l r b t : Nat) (h : b ≤ t) :
+    heldValue l r b t = r := by simp [heldValue, Nat.not_lt.mpr h]
+end ReaMier
+
+namespace ReaMier
+def videoSlot (indices : List Nat) : Nat :=
+  match indices with
+  | [n] => if n ≤ 512 then n else 0
+  | _ => 0
+theorem slot_unique (n : Nat) (h : n ≤ 512) : videoSlot [n] = n := by
+  simp [videoSlot,h]
+theorem slot_missing : videoSlot [] = 0 := rfl
+theorem slot_ambiguous (a b : Nat) (rest : List Nat) :
+    videoSlot (a::b::rest) = 0 := rfl
+end ReaMier
+
+namespace ReaMier
+def validStop (prev x : Nat) : Bool := decide (prev < x ∧ x ≤ 1000000)
+theorem stop_ordered (p x : Nat) (h : validStop p x = true) : p < x := by
+  simp [validStop] at h
+  exact h.1
+theorem stop_duplicate (x : Nat) : validStop x x = false := by simp [validStop]
+end ReaMier
+
+namespace ReaMier
+def guideEdit (active locked playing roi : Bool) : Bool :=
+  active && !locked && !playing && !roi
+theorem guide_locked (a p r : Bool) : guideEdit a true p r = false := by simp [guideEdit]
+theorem guide_playing (a l r : Bool) : guideEdit a l true r = false := by simp [guideEdit]
+theorem guide_roi (a l p : Bool) : guideEdit a l p true = false := by simp [guideEdit]
+end ReaMier
+
+namespace ReaMier
+theorem gaussian_tap_in_record (radius tap : Nat) (h : tap ≤ radius) :
+    3 + tap < 3 + (radius + 1) := by omega
+end ReaMier
+
+namespace ReaMier
+def gridWords (w h channels : Nat) :=
+  if 2 ≤ w ∧ w ≤ 64 ∧ 2 ≤ h ∧ h ≤ 64 ∧ (channels = 2 ∨ channels = 3)
+  then w*h*channels else 0
+theorem grid_width_rejected (w h c : Nat) (bad : w > 64) :
+    gridWords w h c = 0 := by simp [gridWords,Nat.not_le.mpr bad]
+theorem grid_height_rejected (w h c : Nat) (bad : h < 2) :
+    gridWords w h c = 0 := by simp [gridWords,Nat.not_le.mpr bad]
+end ReaMier
+
+namespace ReaMier
+def stopStride (id : Nat) : Nat := if id = 97 ∨ id = 86 then 8 else 6
+theorem stop_payload_bound (id count index : Nat) (h : index < count) :
+    index * stopStride id + stopStride id ≤ count * stopStride id := by
+  rw [← Nat.succ_mul]
+  exact Nat.mul_le_mul_right _ h
+end ReaMier
+
+namespace ReaMier
+def sampleCount (n : Nat) : Nat := if n ≤ 256 then n else 0
+theorem sample_limit (n : Nat) : sampleCount n ≤ 256 := by
+  unfold sampleCount
+  split <;> omega
+theorem sample_reject (n : Nat) (h : n > 256) : sampleCount n = 0 := by
+  simp [sampleCount,Nat.not_le.mpr h]
+end ReaMier
+
+namespace ReaMier
+def upstreamCut (consumer source : Nat) : Option Nat :=
+  if source < consumer then some (source+1) else none
+theorem upstream_bound (consumer source cut : Nat)
+    (h : upstreamCut consumer source = some cut) : cut ≤ consumer := by
+  unfold upstreamCut at h
+  split at h
+  · simp at h
+    omega
+  · contradiction
+theorem upstream_cycle (c s : Nat) (h : c ≤ s) : upstreamCut c s = none := by
+  simp [upstreamCut,Nat.not_lt.mpr h]
+end ReaMier
+
+namespace ReaMier
+def audioBands (n : Nat) : Bool := decide (n = 8 ∨ n = 16 ∨ n = 32 ∨ n = 64 ∨ n = 128)
+theorem audio_bins_fit (n : Nat) (h : audioBands n = true) : n ≤ 128 := by
+  simp [audioBands] at h
+  omega
+theorem audio_legacy : audioBands 8 = true := by decide
+end ReaMier
+
+namespace ReaMier
+def guideMode (preview selected : Bool) (mode : Nat) :=
+  if preview && selected && decide (mode ≤ 6) then mode else 0
+theorem guide_export_clean (s : Bool) (m : Nat) : guideMode false s m = 0 := by simp [guideMode]
+theorem guide_other_stage (p : Bool) (m : Nat) : guideMode p false m = 0 := by simp [guideMode]
+theorem guide_mode_unknown (p s : Bool) (m : Nat) (h : 6 < m) : guideMode p s m = 0 := by
+  simp [guideMode,Nat.not_le.mpr h]
+end ReaMier
+
+namespace ReaMier
+theorem gradient_wipe_inputs : pointArity 159 = 7 := by decide
+end ReaMier
+
+namespace ReaMier
+def ghostCount (n : Nat) : Bool := decide (n ≤ 64)
+theorem ghost_record_limit (n : Nat) (h : ghostCount n = true) :
+    7 + 6*n ≤ 391 := by
+  simp [ghostCount] at h
+  omega
+end ReaMier
+
+namespace ReaMier
+def interpolateShape (ids dimensions fields : Bool) := ids && dimensions && fields
+theorem shape_hold_ids (d f : Bool) : interpolateShape false d f = false := by rfl
+theorem shape_hold_dimension (i f : Bool) : interpolateShape i false f = false := by simp [interpolateShape]
+theorem shape_matching : interpolateShape true true true = true := by rfl
+end ReaMier
+
+namespace ReaMier
+def validHandles (a b : Nat) := decide (a ≤ b ∧ b ≤ 1000000)
+theorem handles_bounded (a b : Nat) (h : validHandles a b = true) :
+    a ≤ 1000000 ∧ b ≤ 1000000 := by
+  simp [validHandles] at h
+  omega
+end ReaMier
+
+namespace ReaMier
+def guideSlot (n i : Nat) := decide (i < n ∧ n ≤ 64)
+theorem guide_slot_bound (n i : Nat) (h : guideSlot n i = true) : i < 64 := by
+  simp [guideSlot] at h
+  omega
+theorem guide_slot_invalid (n : Nat) : guideSlot n n = false := by simp [guideSlot]
+end ReaMier
+
+namespace ReaMier
+def stabilizationPass (similarity : Bool) (blocks : Nat) :=
+  if similarity && decide (blocks > 1) then 3 else 2
+theorem single_block_translation (s : Bool) : stabilizationPass s 1 = 2 := by simp [stabilizationPass]
+theorem disabled_similarity (n : Nat) : stabilizationPass false n = 2 := by simp [stabilizationPass]
+end ReaMier
+
+namespace ReaMier
+def allowSample (inspect current single covered : Bool) := inspect && current && single && covered
+theorem sample_stale (i s a : Bool) : allowSample i false s a = false := by simp [allowSample]
+theorem sample_transparent (i c s : Bool) : allowSample i c s false = false := by simp [allowSample]
+end ReaMier
+
+namespace ReaMier
+def siblingStage (sameFolder : Bool) (consumer source : Nat) := sameFolder && decide (consumer < source)
+theorem sibling_no_reverse (same : Bool) (a b : Nat) (h : siblingStage same a b = true) :
+    siblingStage same b a = false := by
+  simp [siblingStage] at h
+  simp [siblingStage,Nat.not_lt.mpr (Nat.le_of_lt h.2)]
+theorem sibling_isolation (a b : Nat) : siblingStage false a b = false := by rfl
+end ReaMier
+
+namespace ReaMier
+def handleAxis (position scale shift : Int) := scale * position + shift
+theorem handle_axis_delta (x k t : Int) : handleAxis x k t - t = k*x := by
+  simp [handleAxis]
+theorem handle_axis_identity (x : Int) : handleAxis x 1 0 = x := by simp [handleAxis]
+end ReaMier
+
+namespace ReaMier
+def pathCount (n : Nat) := decide (3 ≤ n ∧ n ≤ 64)
+theorem path_handle_budget (n : Nat) (h : pathCount n = true) : n ≤ 64 ∧ n * 16 ≤ 1024 := by
+  simp [pathCount] at h
+  omega
+theorem path_no_pair : pathCount 2 = false := by rfl
+end ReaMier
+
+namespace ReaMier
+def textMaskSize (w h : Nat) := if 1 ≤ w ∧ w ≤ 1024 ∧ 1 ≤ h ∧ h ≤ 128 then w*h else 0
+theorem text_mask_bound (w h : Nat) : textMaskSize w h ≤ 131072 := by
+  unfold textMaskSize
+  split
+  · rename_i hb
+    exact Nat.mul_le_mul hb.2.1 hb.2.2.2
+  · omega
+theorem empty_text_mask (w : Nat) : textMaskSize w 0 = 0 := by simp [textMaskSize]
+end ReaMier
+
+namespace ReaMier
+def packagePoint (id fields : Nat) :=
+  decide (1024 ≤ id ∧ id ≤ 65535 ∧ 1 ≤ fields ∧ fields ≤ 8)
+theorem package_id_isolated (id n : Nat) (h : packagePoint id n = true) : 183 < id := by
+  simp [packagePoint] at h
+  omega
+theorem package_stream_limit (id n : Nat) (h : packagePoint id n = true) : n ≤ 8 := by
+  simp [packagePoint] at h
+  omega
 end ReaMier

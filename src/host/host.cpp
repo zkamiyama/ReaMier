@@ -350,7 +350,7 @@ void convert_item(MediaItem* item, bool video, Rational fps) {
     }
 }
 
-struct ParameterDefinition { const char* key; double minimum; double maximum; };
+struct ParameterDefinition { const char* key; double minimum; double maximum; bool hold=false; };
 std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& service, bool native=false) {
     if (is_plugin(plugin, REAMIER_PLUGIN_TIME_REMAP)) {
         service = REAMIER_SERVICE_TIME_REMAP;
@@ -370,7 +370,7 @@ std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& 
         parameters.reserve(size);
         for (int i = 0; i < size; ++i) {
             const auto& p = point->parameters[i];
-            parameters.push_back({p.key, p.low, p.high});
+            parameters.push_back({p.key, p.low, p.high, p.hold});
         }
         return parameters;
     }
@@ -393,7 +393,7 @@ std::string append_video(MediaTrack* track,MediaItem_Take* take,const char* plug
 }
 
 std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, PreparedProject& prepared,
-                                    double start, double end, double take_rate = 1.0) {
+                                    const std::vector<std::string>& video_ids, double start, double end, double take_rate = 1.0) {
     std::vector<Effect> effects;
     const auto fps = prepared.scene.frame_rate.to_double();
     const int count = take ? TakeFX_GetCount(take) : TrackFX_GetCount(track);
@@ -501,15 +501,100 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         Effect fx;
         fx.id=(take ? take_text(take,"GUID") : guid(GetTrackGUID(track)))+"|"+entry.id;
         fx.enabled=entry.enabled;
-        const auto defs=schema(entry.plugin,fx.service,true);
+        if(!entry.upstream.empty())
+            fx.properties["upstream"]=(entry.upstream=="@input" || video::external_stage(entry.upstream)) ? entry.upstream :
+                fx.id.substr(0,fx.id.size()-entry.id.size())+entry.upstream;
+        auto defs=schema(entry.plugin,fx.service,true);
+        std::vector<std::string> extra_bands;
+        if(!entry.audio.empty()) {
+            if(fx.service!="reamier.audio_display") throw std::runtime_error("Audio source on non-audio effect");
+            for(int i=8;i<entry.bands;++i) extra_bands.push_back("band_"+std::to_string(i));
+            for(const auto& key:extra_bands) {
+                defs.push_back({key.c_str(),-1,1});
+                fx.parameters[key]=0;
+            }
+        }
         if(defs.empty() || entry.plugin==REAMIER_PLUGIN_TIME_REMAP)
             throw std::runtime_error("Unknown ReaMier video schema: "+entry.plugin);
+        if(!entry.maskHex.empty()) {
+            if(fx.service!="reamier.readout") throw std::runtime_error("Text on non-Readout effect");
+            auto mask=std::make_shared<TextMask>();
+            mask->width=entry.textWidth;
+            mask->height=entry.textHeight;
+            mask->alpha.reserve(entry.maskHex.size()/2);
+            for(std::size_t j=0;j<entry.maskHex.size();j+=2)
+                mask->alpha.push_back(std::uint8_t(16*video::nibble(entry.maskHex[j])+video::nibble(entry.maskHex[j+1])));
+            fx.caption=mask;
+        }
+        auto unpack=[&](const video::Entry& data) {
+            StructuredFrame frame;
+            frame.columns=data.columns;
+            frame.rows=data.rows;
+            for(std::size_t n=0;n<data.path.size();++n) {
+                const auto& v=data.path[n];
+                frame.ids.push_back(v.id);
+                for(int j=0;j<6;++j) frame.values["vertex_"+std::to_string(6*n+j)]=v.components[j];
+            }
+            for(std::size_t n=0;n<data.ghosts.size();++n) {
+                const auto& g=data.ghosts[n];
+                frame.ids.push_back(g.id);
+                auto prefix="ghost_"+std::to_string(n)+"_";
+                frame.values[prefix+"axis"]=g.axis;
+                frame.values[prefix+"radius"]=g.radius;
+                frame.values[prefix+"gain"]=g.gain;
+                frame.values[prefix+"r"]=g.r;
+                frame.values[prefix+"g"]=g.g;
+                frame.values[prefix+"b"]=g.b;
+            }
+            for(std::size_t n=0;n<data.weights.size();++n)
+                frame.values["weight_"+std::to_string(n)]=data.weights[n];
+            if(!data.grid.empty()) {
+                if((fx.service=="reamier.mesh_warp" ? 2 : fx.service=="reamier.gradient_mesh" ? 3 : 0)!=data.channels)
+                    throw std::runtime_error("Invalid effect grid");
+                frame.values["grid_width"]=data.columns;
+                frame.values["grid_height"]=data.rows;
+                for(std::size_t n=0;n<data.grid.size();++n)
+                    frame.values["grid_"+std::to_string(n)]=data.grid[n];
+            }
+            for(std::size_t n=0;n<data.stops.size();++n) {
+                const auto& k=data.stops[n];
+                frame.ids.push_back(k.id);
+                const auto prefix="stop_"+std::to_string(n)+"_";
+                frame.values[prefix+"x"]=k.x/1000000.;
+                if(k.outgoing>=0) {
+                    frame.values[prefix+"outgoing"]=k.outgoing/1000000.;
+                    frame.values[prefix+"incoming"]=k.incoming/1000000.;
+                }
+                frame.values[prefix+"r"]=k.r;
+                frame.values[prefix+"g"]=k.g;
+                frame.values[prefix+"b"]=k.b;
+                if(k.profile) {
+                    frame.values[prefix+"size"]=k.size;
+                    frame.values[prefix+"opacity"]=k.opacity;
+                }
+            }
+            return frame;
+        };
+        if(entry.frames.empty()) {
+            auto fields=unpack(entry);
+            fx.parameters.insert(fields.values.begin(),fields.values.end());
+        } else {
+            auto frames=std::make_shared<StructuredFrames>();
+            for(const auto& key:entry.frames)
+                frames->emplace(start+key.first/take_rate,unpack(key.second));
+            fx.frames=frames;
+        }
         for(const auto& pair:entry.params) {
             const auto& name=pair.first;
             const auto& c=pair.second;
             auto def=std::find_if(defs.begin(),defs.end(),[&](const auto& d){return name==d.key;});
             if(def==defs.end()) throw std::runtime_error("Unknown video parameter: "+name);
             fx.parameters[name]=c.base;
+            if(!c.target.empty() && fx.enabled) {
+                const int resolved=video::slot(video_ids,c.target);
+                if(!resolved) throw std::runtime_error("Missing or ambiguous video map track: "+c.target);
+                fx.parameters[name]=resolved;
+            }
             if(!fx.enabled) continue;
             TrackEnvelope* env=nullptr;
             auto bridge=bridges.find(c.bridge);
@@ -532,7 +617,7 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             const int mode=route==2 ? GetEnvelopeScalingMode(env) : 0;
             for(auto frame=window.first;frame<=window.second;++frame) {
                 double t=video::local_time(frame_time(frame,prepared.scene.frame_rate).to_double(),start,take_rate);
-                double value=c.eval(t);
+                double value=c.eval(t,def->hold);
                 if(route==2) {
                     double v=0;
                     Envelope_Evaluate(env,t,48000,1,&v,nullptr,nullptr,nullptr);
@@ -768,6 +853,11 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         }
         const int local_tracks=CountTracks(project);
         const int shared_tracks=scopes.empty() ? 0 : CountTracks(editor->second.root);
+        std::vector<std::string> video_ids;
+        for(int i=0;i<local_tracks+shared_tracks;++i) {
+            auto* t=i<local_tracks ? GetTrack(project,i) : GetTrack(editor->second.root,i-local_tracks);
+            if(video_track(t)) video_ids.push_back(guid(GetTrackGUID(t)));
+        }
         for (int index = 0; index < local_tracks+shared_tracks; ++index) {
             const bool shared=index>=local_tracks;
             const bool convert=allow_conversion && !shared;
@@ -789,7 +879,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
             track.solo = track_text(native_track, "P_EXT:ReaMier.solo") == "1";
             if (track.enabled) {
                 const auto count = prepared->automation.size();
-                try { track.effects = capture_effects(native_track, nullptr, *prepared, 0, project_end); }
+                try { track.effects = capture_effects(native_track, nullptr, *prepared, video_ids, 0, project_end); }
                 catch (const std::exception& error) {
                     prepared->automation.resize(count);
                     track_errors[track.id] = "Track " + std::to_string(index + 1) + ": " + error.what();
@@ -989,7 +1079,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                 if ((!clip.enabled || !track.enabled) && clip.kind != LayerKind::controller) continue;
                 const auto count = prepared->automation.size();
                 try {
-                    clip.effects = capture_effects(nullptr, take, *prepared, start, start + duration, rate);
+                    clip.effects = capture_effects(nullptr, take, *prepared, video_ids, start, start + duration, rate);
                     const auto plugin=take_text(take,"P_EXT:ReaMier.openfx");
                     if (!plugin.empty()) {
                         if (plugin.rfind("openfx.",0)!=0) throw std::runtime_error("Invalid OpenFX service");
@@ -1501,8 +1591,15 @@ void timer() {
             double t=(GetPlayStateEx(editor)&1)?GetPlayPositionEx(editor):GetCursorPositionEx(editor);
             bool pinned=route && route->editor==editor;
             void* id=pinned?route->viewer:editor;
+            std::string response;
+            const auto* diagnostic=GetExtState("ReaMier.Controls","overlay");
+            const std::string overlay=diagnostic ? diagnostic : "";
+            const auto* request=GetExtState("ReaMier.Controls","guide");
             rv::tick(root,id,worker->snapshot(id),pinned?t*route->scale+route->offset:t,
-                     worker->configuration(),pinned,audio_workspace);
+                     worker->configuration(),pinned,audio_workspace,request ? request : "",&response,
+                     (GetPlayStateEx(editor)&1)!=0,overlay);
+            if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
+            else if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
         } catch(const std::exception& e){worker->error(editor,e.what());}
     }
     for (auto& [tab,edit] : editing) {

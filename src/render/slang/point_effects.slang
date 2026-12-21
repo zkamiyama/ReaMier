@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "point_ids.slang"
+#include "packages.slang"
 
 // Kernels use straight, scene-linear RGB in the working primaries. Transfer
 // functions are applied only at entry and exit; no gamut mapping takes place.
@@ -46,11 +47,6 @@ float4 standalonePoint(float4 v, int id, int space, float4 a, float4 b) {
     } else if (id == RM_POINT_TINT) {
         float3 lo = a.xyz, hi = float3(a.w,b.x,b.y);
         x = x + b.z*(lo+(hi-lo)*y-x);
-    } else if (id == RM_POINT_INVERT) {
-        int channel = int(a.x);
-        float3 delta = (1.f-2.f*x)*a.y;
-        if (channel == 0) x += delta;
-        else x[channel-1] += delta[channel-1];
     } else if (id == RM_POINT_CHANNEL_SWIZZLE) {
         x = float3(swizzleChannel(x,v.a,y,int(a.x)),swizzleChannel(x,v.a,y,int(a.y)),
                    swizzleChannel(x,v.a,y,int(a.z)));
@@ -95,7 +91,7 @@ float4 standalonePoint(float4 v, int id, int space, float4 a, float4 b) {
         x = sign(x)*pow(abs(x),1.f/a.xyz);
     } else if (id == RM_POINT_BLACK_AND_WHITE) {
         x = dot(x,a.xyz);
-    }
+    } else x=packagePoint(id,x,a,b);
     x = float3(encodeChannel(x.r,space),encodeChannel(x.g,space),encodeChannel(x.b,space));
     return float4(x*v.a,v.a);
 }

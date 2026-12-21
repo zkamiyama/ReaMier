@@ -6,6 +6,7 @@ trap 'rm -rf "$tmp"' EXIT
 export LEAN_PATH="$tmp"
 python3 ../tools/generate_point_effects.py --check
 python3 ../tests/parameter_schema.py
+"${CXX:-c++}" -std=c++17 -I../include -I../src/host -I../src/render -fsyntax-only ../src/host/viewer.cpp
 "${CXX:-c++}" -std=c++17 -I../include ../tests/effect_contract.cpp -o "$tmp/effects"
 "$tmp/effects"
 "${CXX:-c++}" -std=c++17 -I../include ../tests/temporal.cpp -o "$tmp/temporal"

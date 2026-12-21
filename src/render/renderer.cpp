@@ -246,7 +246,17 @@ static Affine offset_at(const Clip& clip, Time time) {
     return value;
 }
 
-Affine parent_matrix(const Scene& scene, const Clip& clip, Time time) {
+Affine transform_matrix(const Effect& e) {
+    const auto angle = parameter(e,"rotation_degrees",0,-3600,3600)*3.14159265358979323846/180;
+    const auto x = parameter(e,"translate_x",0,-16384,16384);
+    const auto y = parameter(e,"translate_y",0,-16384,16384);
+    const auto sx = parameter(e,"scale_x",1,.01,16);
+    const auto sy = parameter(e,"scale_y",1,.01,16);
+    const auto c = std::cos(angle), s = std::sin(angle);
+    return {c/sx,s/sx,(-c*x-s*y)/sx,-s/sy,c/sy,(s*x-c*y)/sy};
+}
+
+Affine parent_matrix(const Scene& scene, const Clip& clip, Time time,const ParameterEvaluator& evaluator) {
     auto result = offset_at(clip,time);
     auto id = clip.parent;
     for (int depth=0; !id.empty(); ++depth) {
@@ -259,14 +269,8 @@ Affine parent_matrix(const Scene& scene, const Clip& clip, Time time) {
         const auto sample = std::clamp(time,parent->range.start,parent->range.end);
         for (const auto& fx : parent->effects) {
             if (!fx.enabled || fx.service != "reamier.transform") continue;
-            const auto e = evaluate_effect(fx,sample,scene.animation);
-            const auto angle = parameter(e,"rotation_degrees",0,-3600,3600)*3.14159265358979323846/180;
-            const auto x = parameter(e,"translate_x",0,-16384,16384);
-            const auto y = parameter(e,"translate_y",0,-16384,16384);
-            const auto sx = parameter(e,"scale_x",1,.01,16);
-            const auto sy = parameter(e,"scale_y",1,.01,16);
-            const auto c = std::cos(angle), s = std::sin(angle);
-            result = compose(result,{c/sx,s/sx,(-c*x-s*y)/sx,-s/sy,c/sy,(s*x-c*y)/sy});
+            const auto e = evaluate_effect(fx,sample,evaluator?evaluator:scene.animation);
+            result=compose(result,transform_matrix(e));
         }
         result = compose(result,offset_at(*parent,sample));
         id = parent->parent;
@@ -487,21 +491,25 @@ public:
         std::optional<Surface> state;
         detail::run_time(scene,time,node,fx,[&](Time at,int index) {
             check_current(scene);
+            if(node.clip && !node.clip->range.contains(at)) {
+                images[index]=std::make_shared<Surface>(scene.width,scene.height);
+                return;
+            }
             if(node.take()) {
-                images[index]=pull(scene,*input,at,node.cut,full);
+                images[index]=pull(scene,*node.clip,at,node.cut,full,node.clip!=input);
                 return;
             }
             auto w=scene.profile(node.owner);
             const auto bytes=now.pixels.size()*sizeof(Pixel);
             const auto name=std::to_string(node.owner.size())+":"+node.owner+node.track->id;
             detail::DemandKey key{name,node.cut,at,scene.width,scene.height,w.depth,w.space,
-                                  -1,input?int(input-track->clips.data())+1:0,scene.width,scene.height};
+                                  -1,node.clip?int(node.clip-node.track->clips.data())+1:0,scene.width,scene.height};
             images[index]=demand.pull(key,full,full,bytes,options.buffer_limit/4,[&] {
                 FrameCache cache;
                 cache.isolated=std::make_unique<detail::GraphPool>();
                 cache.isolated->begin_frame(scene);
                 int visits=0;
-                return group(scene,at,node.owner,track->folder,0,visits,cache,&node);
+                return group(scene,at,node.owner,node.track->folder,0,visits,cache,&node);
             });
         },[&](const detail::Constants& k,bool) {
             const auto& aux=images[1]?*images[1]:state?*state:now;
@@ -592,8 +600,8 @@ public:
             } else if((k.operation&15)==3 || k.operation==spatial_dispatch) {
                 Surface transformed(surface.width,surface.height);
                 const auto* map=&surface.pixels;
-                std::optional<Surface> raw;
-                if(int track=detail::map_track(k)) {
+                std::optional<Surface> raw,gradient;
+                auto loadMap=[&](int track,std::optional<Surface>& raw) {
                     const auto* c=detail::map_clip(scene,track,time);
                     if(!c) throw RenderError(RenderErrorCode::invalid_scene,"Missing active map media or solid");
                     if(c->kind==LayerKind::media) raw=clip_image(scene,*c,time);
@@ -604,9 +612,16 @@ public:
                     }
                     if(k.managed && scene.profile(c->owner).space!=profile.space)
                         transfer(*raw,scene,scene.profile(c->owner).space,profile);
+                };
+                if(int track=detail::map_track(k)) {
+                    loadMap(track,raw);
                     map=&raw->pixels;
                 }
-                cpu_dispatch(k,transformed.pixels,surface.pixels,map);
+                if(int index=detail::gradient_track(k)) {
+                    loadMap(index,gradient);
+                    detail::bind_gradient(k);
+                }
+                cpu_dispatch(k,transformed.pixels,surface.pixels,map,gradient?&gradient->pixels:nullptr);
                 surface=std::move(transformed);
             } else cpu_dispatch(k,surface.pixels,surface.pixels);
         },[&](const Effect& effect) {
@@ -1011,7 +1026,7 @@ public:
         return accepted;
     }
     std::shared_ptr<const Surface> pull(const Scene& scene,const Clip& clip,Time at,
-                                        std::size_t count,detail::Region roi) {
+                                        std::size_t count,detail::Region roi,bool sibling=false) {
         auto profile=scene.profile(clip.owner);
         detail::Region actual{0,0,scene.width,scene.height};
         bool local=false;
@@ -1026,7 +1041,7 @@ public:
         const auto key=key_for(scene,clip,at,count,actual);
         if(auto async=demand.consume(key)) return async;
         auto stages=evaluated(scene,clip.effects,at);
-        if(!demand_edge(false,count<stages.size(),false)) throw std::runtime_error("Invalid upstream stage");
+        if(!demand_edge(false,count<stages.size() || (sibling && count==stages.size()),false)) throw std::runtime_error("Invalid upstream stage");
         stages.resize(count);
         const bool terminal=clip.kind!=LayerKind::composition &&
             parallel_prefix(stages,[&](const auto& fx){return independent(scene,fx);})==count;

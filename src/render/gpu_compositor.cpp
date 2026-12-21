@@ -61,6 +61,8 @@ public:
     int width=0,height=0;
     int depth=4;
     int halo=0,needed=0,outputRow=0,outputRows=0;
+    int requestedGuide=0,visibleGuide=0,guideId=0;
+    Time guideTime{};
     // A full-width tile needs bounds only along y. The maximum of an
     // affine displacement on a rectangle occurs at a corner. Sum across
     // passes conservatively, including chained transforms and masks.
@@ -187,7 +189,7 @@ public:
     std::map<TimeKey,unsigned> timeCache;
     // Motion vectors are reusable only when both images, their direction,
     // and the search radius agree. Never share across different prefixes.
-    std::map<std::tuple<TimeKey,Time,int>,unsigned> vectors;
+    std::map<std::tuple<TimeKey,TimeKey,int>,unsigned> vectors;
     void effects(const Scene& scene,const DecodeClip& decode,Time at,Working profile,unsigned& texture,unsigned& scratch,
                  const std::vector<Effect>& values,const Clip* input=nullptr,
                  double opacity=1,unsigned* background=nullptr,const VideoTrack* track=nullptr,
@@ -198,11 +200,10 @@ public:
             k.canvas[0]=float(width); k.canvas[1]=float(height);
             spatial_clock(k,at.to_double(),scene.frame_rate.to_double());
             unsigned map=0;
-            if(int index=map_track(k)) {
+            auto loadMap=[&](int index,unsigned map) {
                 const auto* c=map_clip(scene,index,at);
                 if(!c) throw RenderError(RenderErrorCode::invalid_scene,"Missing active map media or solid");
-                map=156;
-                unsigned temp=157;
+                unsigned temp=map+1;
                 if(c->kind==LayerKind::solid) {
                     p=solid_kernel(width,height,c->rgb,k.managed,profile);
                     pass(p.operation,0,0,map);
@@ -210,6 +211,19 @@ public:
                     fit(*frame,c->fit,map);
                     if(k.managed) convert(map,temp,frame->linear_premultiplied.empty()?1:(profile.space==4?4:2),profile,automatic_view);
                 } else clear(map);
+                return map;
+            };
+            if(int index=map_track(k)) map=loadMap(index,156);
+            if(int index=gradient_track(k)) {
+                const auto gradient=loadMap(index,158);
+                bind_gradient(k);
+                p=k;
+                const unsigned saved=mask_slot;
+                mask_slot=gradient;
+                pass(7,texture,map?map:texture,scratch);
+                mask_slot=saved;
+                std::swap(texture,scratch);
+                return;
             }
             p=k;
             if(k.operation==6 || (k.operation&terminal_over)) {
@@ -220,6 +234,15 @@ public:
                     blur_pass_depth(SpatialAxis(k.bounds[2]),depth) : 0;
                 pass(k.operation,texture,map,scratch,1,format);
                 std::swap(texture,scratch);
+                if(requestedGuide && requestedGuide!=5 && at==guideTime && k.stage_id==scene.preview_overlay_id &&
+                   k.bounds[2]!=int(SpatialAxis::horizontal) &&
+                   can_reserve(vk.used(),std::uint64_t(width)*height*16,vk.limit/2)) {
+                    auto saved=p;
+                    pass(1,texture,0,177,1,4);
+                    visibleGuide=requestedGuide;
+                    guideId=k.depth_code;
+                    p=std::move(saved);
+                }
             }
         },[&](const Effect& effect) {
             const auto* spec=point_effect(effect.service);
@@ -229,19 +252,32 @@ public:
                 const auto saved=p;
                 const auto oldMask=mask_slot;
                 unsigned aux=texture;
+                auto showMotion=[&](unsigned field) {
+                    if(requestedGuide!=5 || at!=guideTime || effect.id!=scene.preview_overlay_id ||
+                       !can_reserve(vk.used(),std::uint64_t(width)*height*16,vk.limit/2)) return;
+                    const auto state=p;
+                    pass(1,field,0,177,1,4);
+                    visibleGuide=5;
+                    p=state;
+                };
                 Time reference;
                 run_time(scene,at,node,effect,[&](Time tick,int index) {
                     check_current(scene);
                     // Caller slots through base+4 stay live. Each recursive
                     // request owns only slots at and above its own base.
                     reference=tick;
-                    auto key=TimeKey{track,input,owner,node.cut,tick};
+                    if(node.clip && !node.clip->range.contains(tick)) {
+                        clear(slot(base+6+index));
+                        if(index) aux=slot(base+7);
+                        return;
+                    }
+                    auto key=TimeKey{node.track,node.clip,node.owner,node.cut,tick};
                     auto found=timeCache.find(key);
                     if(found!=timeCache.end()) {
                         pass(1,found->second,0,slot(base+6+index),1,depth);
                         vk.reused();
                     } else {
-                        group(scene,tick,decode,owner,track->folder,base+8,*visits,&node);
+                        group(scene,tick,decode,node.owner,node.track->folder,base+8,*visits,&node);
                         std::swap(slot(base+6+index),slot(base+8));
                         auto bytes=std::uint64_t(width)*height*pixel_bytes(depth);
                         if(memo && timeCache.size()<6 && can_reserve(vk.used(),bytes,vk.limit/2)) {
@@ -252,11 +288,13 @@ public:
                     }
                     if(index) aux=slot(base+7);
                 },[&](Constants k,bool last) {
-                    auto flowKey=std::make_tuple(TimeKey{track,input,owner,node.cut,at},reference,int(k.color[2]));
+                    auto flowKey=std::make_tuple(TimeKey{track,input,owner,node.consumer,at},
+                                                 TimeKey{node.track,node.clip,node.owner,node.cut,reference},int(k.color[2]));
                     if(k.bounds[2]==1) {
                         auto found=vectors.find(flowKey);
                         if(found!=vectors.end()) {
                             aux=found->second;
+                            showMotion(aux);
                             vk.reused();
                             return;
                         }
@@ -268,6 +306,7 @@ public:
                     std::swap(scratch,slot(base+5));
                     aux=slot(base+5);
                     if(last) std::swap(texture,slot(base+5));
+                    if(k.bounds[2]==1) showMotion(aux);
                     if(k.bounds[2]==1 && memo && vectors.size()<3 &&
                        can_reserve(vk.used(),std::uint64_t(width)*height*16,vk.limit/2)) {
                         auto buffer=174u+unsigned(vectors.size());
@@ -538,7 +577,7 @@ public:
                     }
                     std::memcpy(result.rgba.data(),vk.data(204),cost);
                 } else renderStrip(scene,time,decode,callback,sink,result);
-                if(!nodes.empty() || !timeCache.empty() || !vectors.empty()) vk.releaseNodes();
+                if(!nodes.empty() || !timeCache.empty() || !vectors.empty() || visibleGuide) vk.releaseNodes();
                 if(needed>halo){
                     halo=needed;
                     continue;
@@ -563,6 +602,9 @@ public:
         p.managed=!scene.working.empty();
         int visits = 0;
         graphs.begin_frame(scene);
+        requestedGuide=guide_mode(bool(sink) && !work.capture,!scene.preview_overlay_id.empty(),scene.preview_overlay_mode);
+        visibleGuide=0;
+        guideTime=time;
         group(scene,time,decode,scene.bake_owner,"",0,visits);
         unsigned output = textures[0], scratch = textures[4];
         if(work.capture) {
@@ -586,7 +628,10 @@ public:
         }
         // Explicit half-up byte quantization and canonical transparent pixels.
         p.in_space=space;
-        pass(fused?13:5,output,0,defer?204:201,1,sink?4:1);
+        p.parameter_span[2]=visibleGuide;
+        p.parameter_span[3]=visibleGuide==6?guideId:0;
+        pass(fused?13:5,output,visibleGuide?177:0,defer?204:201,1,sink?4:1);
+        p.parameter_span[2]=p.parameter_span[3]=0;
         if(defer){ vk.submitBatch(); return; }
         vk.flush();
 

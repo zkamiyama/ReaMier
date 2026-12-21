@@ -82,7 +82,7 @@ inline bool set_transform(Constants& k,const Effect& fx) {
 
 inline void set_gaussian_weights(Constants& k,int radius,double sigma) {
     // Normalized taps follow the three public controls in the same record.
-    double weights[9]{};
+    std::vector<double> weights(static_cast<std::size_t>(radius)+1);
     weights[0]=1.;
     double total=1.;
     for(int i=1;i<=radius;++i){
@@ -111,6 +111,21 @@ inline int map_track(const Constants& k) {
     default: return 0;
     }
 }
+inline int gradient_track(const Constants& k) {
+    return k.operation==spatial_dispatch && k.depth_code==int(PointId::gradient_wipe) ? int(k.scalar(6)) : 0;
+}
+// Binding 2 carries the separate gradient. Move the six controls into
+// push constants, just as temporal passes do for three image inputs.
+inline void bind_gradient(Constants& k) {
+    k.operation=7;
+    k.bounds[3]=int(PointId::gradient_wipe);
+    k.color[0]=k.scalar(0);
+    k.color[1]=k.scalar(1);
+    k.color[2]=k.scalar(3);
+    k.color[3]=k.scalar(4);
+    k.inverse_scale[0]=k.scalar(5);
+    k.inverse_scale[1]=k.scalar(2);
+}
 // Maps read raw sources only. A reference cannot recurse into another effect stack.
 inline const Clip* map_clip(const Scene& scene,int track,Time at) {
     if(track<=0 || std::size_t(track)>scene.tracks.size()) return nullptr;
@@ -122,6 +137,7 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
     Constants k{};
     k.operation=point_operation(int(spec.id),spec.count);
     k.depth_code=int(spec.id);
+    k.stage_id=fx.id;
     if(!k.operation) throw RenderError(RenderErrorCode::unsupported_effect,"Invalid point effect manifest");
     std::set<std::string> names;
     bool neutral=spec.neutral;
@@ -133,6 +149,112 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
         neutral=neutral && value==def.initial;
         k.values.push_back(float(value));
         names.emplace(def.key);
+    }
+    if((spec.id==PointId::mesh_warp || spec.id==PointId::gradient_mesh) && fx.parameters.count("grid_width")) {
+        const int channels=spec.id==PointId::mesh_warp ? 2 : 3;
+        int words=channels;
+        for(auto key:{"grid_width","grid_height"}) {
+            double size=parameter(fx,key,0,2,64);
+            if(size!=std::floor(size)) throw RenderError(RenderErrorCode::unsupported_effect,"Fractional mesh size");
+            words*=int(size);
+            k.values.push_back(float(size));
+            names.insert(key);
+        }
+        for(int i=0;i<words;++i) {
+            auto key="grid_"+std::to_string(i);
+            k.values.push_back(float(parameter(fx,key.c_str(),-2,channels==2?-1:0,1)));
+            names.insert(key);
+        }
+    }
+    if(spec.id==PointId::beam || spec.id==PointId::particles || spec.id==PointId::false_color ||
+       spec.id==PointId::curves || spec.id==PointId::gradient_map ||
+       spec.id==PointId::gradient_ramp || spec.id==PointId::radial_ramp) {
+        float previous=-1;
+        for(std::size_t i=0;;++i) {
+            const auto prefix="stop_"+std::to_string(i)+"_";
+            if(!fx.parameters.count(prefix+"x")) break;
+            const char* fields[]={"x","r","g","b","size","opacity"};
+            for(int n=0;n<stop_stride(spec.id)-2;++n) {
+                const auto key=prefix+fields[n];
+                k.values.push_back(float(parameter(fx,key.c_str(),-1,0,1)));
+                names.insert(key);
+            }
+            const auto out=prefix+"outgoing",in=prefix+"incoming";
+            const double u=parameter(fx,out.c_str(),1./3,0,1);
+            const double v=parameter(fx,in.c_str(),2./3,0,1);
+            if(u>v) throw RenderError(RenderErrorCode::unsupported_effect,"Invalid Bezier handles");
+            names.insert(out);
+            names.insert(in);
+            k.values.push_back(float(u));
+            k.values.push_back(float(v));
+            const float x=k.values[k.values.size()-stop_stride(spec.id)];
+            if(i==0 ? x!=0 : x<=previous)
+                throw RenderError(RenderErrorCode::unsupported_effect,"Invalid stop order");
+            previous=x;
+        }
+        if(previous>=0 && previous!=1)
+            throw RenderError(RenderErrorCode::unsupported_effect,"Missing final stop");
+    }
+    if(fx.caption) {
+        const auto& mask=*fx.caption;
+        if(spec.id!=PointId::readout || mask.width<1 || mask.width>1024 || mask.height<1 ||
+           mask.height>128 || mask.alpha.size()!=std::size_t(mask.width*mask.height))
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid text mask");
+        k.values.push_back(float(mask.width));
+        k.values.push_back(float(mask.height));
+        // Three 8-bit samples per exactly representable FP32 integer.
+        for(std::size_t j=0;j<mask.alpha.size();j+=3) {
+            unsigned word=0;
+            for(unsigned n=0;n<3 && j+n<mask.alpha.size();++n) word|=unsigned(mask.alpha[j+n])<<(8*n);
+            k.values.push_back(float(word));
+        }
+    }
+    if(spec.id==PointId::shape_fill || spec.id==PointId::shape_stroke) {
+        std::vector<std::array<double,6>> path;
+        while(path.size()<64 && fx.parameters.count("vertex_"+std::to_string(6*path.size()))) {
+            std::array<double,6> v{};
+            for(int j=0;j<6;++j) {
+                auto key="vertex_"+std::to_string(6*path.size()+j);
+                v[j]=parameter(fx,key.c_str(),-17,-16,16);
+                names.insert(key);
+            }
+            path.push_back(v);
+        }
+        if(!path.empty() && !path_count(path.size()))
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid closed path");
+        // Flatten once per parameter evaluation, outside the per-pixel loop.
+        for(std::size_t n=0;n<path.size();++n) {
+            const auto& a=path[n];
+            const auto& b=path[(n+1)%path.size()];
+            int steps=(a[4] || a[5] || b[2] || b[3])?16:1;
+            for(int j=0;j<steps;++j) {
+                double t=double(j)/steps,u=1-t;
+                for(int c=0;c<2;++c)
+                    k.values.push_back(float(u*u*u*a[c]+3*u*u*t*(a[c]+a[c+4])+
+                                             3*u*t*t*(b[c]+b[c+2])+t*t*t*b[c]));
+            }
+        }
+    }
+    if(spec.id==PointId::lens_flare) {
+        const char* fields[]={"axis","radius","gain","r","g","b"};
+        const double upper[]={8,4,8,1,1,1};
+        for(std::size_t i=0;ghost_count(i+1);++i) {
+            const auto prefix="ghost_"+std::to_string(i)+"_";
+            if(!fx.parameters.count(prefix+"axis")) break;
+            for(int n=0;n<6;++n) {
+                auto key=prefix+fields[n];
+                k.values.push_back(float(parameter(fx,key.c_str(),-9,n==0?-8:0,upper[n])));
+                names.insert(key);
+            }
+        }
+    }
+    if(spec.id==PointId::echo || spec.id==PointId::accumulation || spec.id==PointId::motion_trail) {
+        for(int i=0;i<256;++i) {
+            const auto key="weight_"+std::to_string(i);
+            if(!fx.parameters.count(key)) break;
+            k.values.push_back(float(parameter(fx,key.c_str(),0,0,1)));
+            names.insert(key);
+        }
     }
     if(spec.id==PointId::audio_display) {
         // Dense optional band tail. Unknown or sparse keys still fail validation.
