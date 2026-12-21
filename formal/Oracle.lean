@@ -216,6 +216,11 @@ def main : IO Unit := do
     let a := f.testBit 1
     let l := f.testBit 2
     IO.println s!"workspace {f} {bit (usePinned (f.testBit 0) a l (f.testBit 3))} {workspaceTarget a l 11 22}"
+  for f in [:16] do
+    IO.println s!"viewerMedia {f} {viewerMediaNotice (f.testBit 0) (f.testBit 1) (f.testBit 2) (f.testBit 3)}"
+  for w in [(0 : Int), 1024] do
+    for h in [59, 60, 61, 668] do
+      IO.println s!"dockCanvas {w} {h} {bit (dockCanvasUsable w h)}"
   for x in [(-4 : Int), 0, 2, 9] do
     IO.println s!"viewtime {x} {viewerParent 10 3 x}"
   for m in [:4] do

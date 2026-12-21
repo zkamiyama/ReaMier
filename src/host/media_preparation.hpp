@@ -24,6 +24,11 @@ struct PreparationResult {
     Rational original_time_base{1};
 };
 
+struct PreparationActivity {
+    std::size_t queued=0;
+    std::optional<std::chrono::seconds> running;
+};
+
 // Nonblocking, single-worker Video preparation. The worker never calls REAPER.
 // Sound keeps original_path. Prepared files and these derived states are not RPP
 // authority. A repeated request returns the existing state; failures do not
@@ -48,6 +53,7 @@ public:
     PreparationResult retry(const std::string& original_path, Rational stored_fps,
                             int video_ordinal = 0);
     std::uint64_t generation() const noexcept; // Invalidation or completion.
+    PreparationActivity activity(const std::set<std::string>& project_sources) const;
 
     // Only for explicit blocking preparation/actions/tests. Normal host capture
     // uses request/query and observes generation; it does not wait on the worker.

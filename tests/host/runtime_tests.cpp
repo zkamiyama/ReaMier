@@ -68,6 +68,31 @@ int main() {
 #endif
             std::filesystem::remove_all(b.folder);
         }
+        {
+            PreparedProject project;
+            check(project.viewer_media_notice(0)==rv::MediaNotice::no_video_tracks,"Sound is outside native Viewer");
+            VideoTrack track;track.id="video";
+            MediaAsset media;media.id="media";media.state=MediaState::preparing;
+            Clip clip;clip.id="mp4";clip.source_id=media.id;clip.range={2,3};
+            track.clips={clip};
+            project.scene.media={media};
+            project.scene.tracks={track};
+            auto failed=project,ready=project,disabled=project;
+            failed.scene.media[0].state=MediaState::failed;
+            ready.scene.media[0].state=MediaState::ready;
+            disabled.scene.tracks[0].clips[0].enabled=false;
+            project.isolate_unavailable_media();
+            failed.isolate_unavailable_media();
+            ready.isolate_unavailable_media();
+            disabled.isolate_unavailable_media();
+            check(project.viewer_media_notice(2)==rv::MediaNotice::preparing,"In-range MP4 preparation");
+            check(project.viewer_media_notice(3)==rv::MediaNotice::no_video_item,"End is outside preparation notice");
+            check(failed.viewer_media_notice(2)==rv::MediaNotice::failed,"In-range MP4 preparation failure");
+            check(ready.viewer_media_notice(2)==rv::MediaNotice::picture,"Ready MP4 has no blocking notice");
+            check(disabled.viewer_media_notice(2)==rv::MediaNotice::no_video_item,"Mute is not preparation");
+            failed.scene.viewed_source="other-comp";
+            check(failed.viewer_media_notice(2)==rv::MediaNotice::no_video_item,"Other scope does not inherit failure");
+        }
         SampledParameter envelope{"opacity", "value", -1,
             std::make_shared<const std::vector<double>>(std::initializer_list<double>{0., .5, 1.})};
         check(envelope.sample(-.5) == .25 && envelope.sample(.25) == .625 &&

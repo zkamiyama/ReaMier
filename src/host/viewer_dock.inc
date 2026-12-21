@@ -46,12 +46,14 @@ void Window::release(){
         DockWindowRemove(panel);
     }
     placement=-1;
+    checkDockCanvas=false;
 }
 bool Window::arrange(bool audio,bool enabled,bool flip){
     const auto mode=preference("ReaMier.UI","mode");
     const std::string next=mode=="Compositing"?"ReaMier.Viewer.Comp":"ReaMier.Viewer.Video";
     const auto key=next+".floating";
     bool floating=preference(panelSection,key.c_str())=="1";
+    if(layout!=next) failed=false;
     if(flip){
         floating=placement==2;
         SetExtState(panelSection,key.c_str(),floating?"1":"0",true);
@@ -92,16 +94,30 @@ bool Window::arrange(bool audio,bool enabled,bool flip){
             if(failed) want=1;
         }
         placement=want;
+        checkDockCanvas=want==2;
         place(want);
         dirty=true;
     }
     if(!placement)return false;
+    if(placement==2 && checkDockCanvas && IsWindowVisible(HWND(wrapper))){
+        RECT r{};GetClientRect(HWND(wrapper),&r);
+        // Wait for an actual client rectangle after attachment. A fresh or
+        // collapsed docker can open with room for the bars but no image.
+        if(r.right>0 && r.bottom>0){
+            checkDockCanvas=false;
+            if(!dock_canvas_usable(r.right,r.bottom)){
+                release(); // Remember the user's docker; don't write "floating".
+                failed=true;placement=1;place(1);dirty=true;
+                return true;
+            }
+        }
+    }
 #ifndef _WIN32
     if(placement==2){
         RECT r{};GetClientRect(HWND(wrapper),&r);
-        if(r.right>0 && r.bottom>0 && (r.right!=w || r.bottom!=h+60)){
+        if(r.right>0 && r.bottom>0 && (r.right!=w || r.bottom!=h+2*viewer_toolbar_height)){
             SetWindowPos(HWND(bridge),nullptr,0,0,r.right,r.bottom,SWP_NOZORDER|SWP_NOACTIVATE);
-            w=r.right;h=r.bottom-60;place(2);
+            w=r.right;h=r.bottom-2*viewer_toolbar_height;place(2);
         }
     }
 #endif

@@ -457,6 +457,12 @@ int main() {
             int expected;
             std::cin>>a>>expected;
             ok=video::local_time(a,2,3)==expected;
+        } else if (op=="dockCanvas") {
+            std::cin>>a>>b>>v;
+            ok=rv::dock_canvas_usable(a,b)==bool(v);
+        } else if (op=="viewerMedia") {
+            std::cin>>a>>v;
+            ok=int(rv::media_notice(a&1,a&2,a&4,a&8))==v;
         } else if (op=="present") {
             std::cin>>a>>v;
             ok=direct_preview(a&1,a&2,a&4)==v;
@@ -466,5 +472,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21339;
+    return errors || cases!=21363;
 }

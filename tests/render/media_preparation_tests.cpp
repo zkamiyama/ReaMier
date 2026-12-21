@@ -20,6 +20,9 @@ std::string bytes(const fs::path& path) {
 }
 
 int main(int argc, char** argv) {
+    // Pretend to be a platform launcher that exited successfully without
+    // executing the Python code. Do not assert any vendor-specific behavior.
+    if(argc>1 && std::string(argv[1])=="-X") return 0;
     try {
         if (argc != 4) throw std::runtime_error("usage: media_preparation_tests FIXTURES SCRIPT PYTHON");
         const auto root = fs::u8path(argv[1]);
@@ -37,6 +40,37 @@ int main(int argc, char** argv) {
                     "backend-unavailable diagnostic must remain queryable");
             require(!fs::exists(root / "unavailable cache"), "backend-unavailable must not run a fallback command");
             require(bytes(fs::u8path(source)) == original, "backend-unavailable must preserve original Sound media");
+        }
+        {
+            MediaPreparation no_script((root / "missing-normalizer.py").u8string(),
+                (root / "missing-script cache").u8string(), argv[3]);
+            no_script.request(source, Rational(25));
+            no_script.wait_until_idle();
+            const auto failed=no_script.query(source, Rational(25));
+            require(failed && failed->asset.state==MediaState::failed &&
+                    failed->error.find("normalize_media.py")!=std::string::npos,
+                    "missing preparation script must be actionable");
+        }
+        {
+            MediaPreparation no_python(argv[2], (root / "missing-python cache").u8string(),
+                (root / "missing-python.exe").u8string());
+            no_python.request(source, Rational(25));
+            no_python.wait_until_idle();
+            const auto failed=no_python.query(source, Rational(25));
+            require(failed && failed->asset.state==MediaState::failed &&
+                    failed->error.find("REAMIER_PYTHON")!=std::string::npos,
+                    "missing Python must be actionable before transcode");
+        }
+        {
+            MediaPreparation inert_launcher(argv[2], (root / "inert Python cache").u8string(),
+                fs::absolute(fs::u8path(argv[0])).u8string());
+            inert_launcher.request(source, Rational(25));
+            inert_launcher.wait_until_idle();
+            const auto failed=inert_launcher.query(source, Rational(25));
+            require(failed && failed->asset.state==MediaState::failed &&
+                    failed->error.find("REAMIER_PYTHON")!=std::string::npos,
+                    "zero exit cannot stand in for a functioning Python launcher");
+            require(!fs::exists(root / "inert Python cache"),"invalid launcher must not touch media");
         }
         MediaPreparation queue(argv[2], (root / "prepared cache").u8string(), argv[3]);
         require(!queue.query(source, Rational(25)), "query should not implicitly enqueue");
@@ -137,11 +171,16 @@ int main(int argc, char** argv) {
         const auto slow_cache = root / "slow-cache";
         auto slow = std::make_unique<MediaPreparation>((root / "slow_normalizer.py").u8string(),
             slow_cache.u8string(), argv[3], "ffmpeg", "ffprobe", std::chrono::seconds(60));
-        slow->request(source, Rational(25));
+        const auto slow_source=slow->request(source, Rational(25)).asset.id;
         const auto started_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!fs::exists(slow_cache / "started") && std::chrono::steady_clock::now() < started_deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         require(fs::exists(slow_cache / "started"), "cancellation fixture did not start");
+        const auto waiting_source=slow->request(tail_path, Rational(25)).asset.id;
+        const auto scoped=slow->activity({slow_source,waiting_source});
+        require(scoped.running && scoped.queued==1, "preparation must distinguish active from queued");
+        require(!slow->activity({waiting_source}).running &&
+                slow->activity({waiting_source}).queued==1, "other project's running source leaked into status");
         const auto stopped = std::chrono::steady_clock::now();
         slow.reset();
         require(std::chrono::steady_clock::now() - stopped < std::chrono::seconds(5),

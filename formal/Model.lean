@@ -818,6 +818,20 @@ theorem viewer_nested (a b c d t : Int) :
   omega
 
 -- The viewer has no write path into the render document.
+-- Preview diagnostics never replace an available frame with a different source.
+def viewerMediaNotice (tracks picture pending failed : Bool) : Nat :=
+  if !tracks then 1 else if failed then 4 else if pending then 3 else if picture then 0 else 2
+theorem viewer_notice_no_tracks (picture pending failed : Bool) :
+    viewerMediaNotice false picture pending failed = 1 := rfl
+theorem viewer_notice_failed (picture pending : Bool) :
+    viewerMediaNotice true picture pending true = 4 := rfl
+theorem viewer_notice_ready :
+    viewerMediaNotice true true false false = 0 := rfl
+def dockCanvasUsable (width height : Int) : Bool := decide (0 < width ∧ 60 < height)
+theorem dock_toolbar_only (width : Int) : dockCanvasUsable width 60 = false := by
+  simp [dockCanvasUsable]
+theorem dock_accept_first_image_row : dockCanvasUsable 1024 61 = true := by decide
+
 def viewerSide (mode x cut : Nat) : Nat :=
   if mode = 3 then 2 else if mode = 1 ∨ (mode = 2 ∧ x ≥ cut) then 1 else 0
 def viewerInside (lo hi x : Nat) : Bool := decide (lo ≤ x ∧ x < hi)

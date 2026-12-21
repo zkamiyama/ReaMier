@@ -232,6 +232,15 @@ public:
         idle_.notify_all();
     }
 
+    PreparationActivity activity(const std::set<std::string>& sources) const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        PreparationActivity result;
+        for(const auto& key:jobs_) if(sources.count(key.id())) ++result.queued;
+        if(active_ && sources.count(active_id_))
+            result.running=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-active_since_);
+        return result;
+    }
+
     void wait_until_idle() {
         std::unique_lock<std::mutex> lock(mutex_);
         idle_.wait(lock, [&] { return jobs_.empty() && !active_; });
@@ -249,6 +258,8 @@ public:
                 if (stopping_) return;
                 if (!jobs_.empty()) {
                     key = jobs_.front(); jobs_.pop_front(); active_ = true; have_job = true;
+                    active_id_=key.id();
+                    active_since_=std::chrono::steady_clock::now();
                 } else {
                     for (const auto& stamp : stamps_) {
                         const auto result = results_.find(stamp.first);
@@ -283,6 +294,11 @@ public:
             auto result = pending(key);
             const auto before = source_stamp(key.path);
             try {
+                std::error_code script_error;
+                if(!fs::is_regular_file(fs::u8path(script_),script_error))
+                    throw std::runtime_error("Missing or inaccessible ReaMier media preparation script. "
+                        "Install the complete package, including UserPlugins/ReaMier/normalize_media.py.");
+                verify_python();
                 const auto process = run_process({
                     python_, "-X", "utf8", "-I", script_, key.path, cache_root_,
                     "--fps", rate_string(key.fps), "--video-stream", std::to_string(key.stream),
@@ -316,6 +332,7 @@ public:
                     stamps_[key] = before; // Requeue a source that changed during the conversion.
                 }
                 active_ = false;
+                active_id_.clear();
                 generation_.fetch_add(1, std::memory_order_release);
             }
             idle_.notify_all();
@@ -324,6 +341,26 @@ public:
 
     std::atomic<std::uint64_t> generation_{0};
 private:
+    void verify_python() {
+        if(python_verified_) return;
+        const std::string help = "Video preparation could not run Python 3.10+ from REAPER. "
+            "Set REAMIER_PYTHON to the full Python executable path and restart REAPER.";
+        ProcessResult probe;
+        try {
+            probe=run_process({python_,"-X","utf8","-I","-c",
+                "import sys\nif sys.version_info < (3, 10):\n    sys.exit('Python 3.10 or later required')\n"
+                "print('REAMIER_PYTHON_OK')"},std::chrono::seconds(8),&cancel_);
+        } catch(const std::exception& error) {
+            throw std::runtime_error(help+" "+error.what());
+        }
+        // The exit code alone does not prove that a PATH launcher/alias
+        // executed this program. Require the probe program's marker.
+        if(probe.exit_code!=0 || (probe.output!="REAMIER_PYTHON_OK\n" && probe.output!="REAMIER_PYTHON_OK\r\n")) {
+            const auto details=probe.exit_code==124 ? std::string("Python startup timed out.") : probe.output.substr(0,384);
+            throw std::runtime_error(help+(details.empty()?"":" "+details));
+        }
+        python_verified_=true;
+    }
     std::string script_, cache_root_, python_, ffmpeg_, ffprobe_, backend_unavailable_reason_;
     std::chrono::seconds timeout_;
     mutable std::mutex mutex_;
@@ -333,6 +370,9 @@ private:
     std::deque<RequestKey> jobs_;
     std::atomic<bool> cancel_{false};
     bool active_ = false;
+    std::string active_id_;
+    std::chrono::steady_clock::time_point active_since_{};
+    bool python_verified_=false; // Worker only.
     bool stopping_ = false;
     std::thread worker_;
 };
@@ -353,6 +393,9 @@ PreparationResult MediaPreparation::retry(const std::string& path, Rational fps,
     return impl_->request(make_key(path, fps, ordinal), true);
 }
 std::uint64_t MediaPreparation::generation() const noexcept { return impl_->generation_.load(std::memory_order_acquire); }
+PreparationActivity MediaPreparation::activity(const std::set<std::string>& project_sources) const {
+    return impl_->activity(project_sources);
+}
 void MediaPreparation::retain(const std::set<std::string>& live) { impl_->retain(live); }
 void MediaPreparation::wait_until_idle() { impl_->wait_until_idle(); }
 

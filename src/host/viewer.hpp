@@ -18,7 +18,7 @@ struct Window {
     uintptr_t handle=0,canvas=0;
     uintptr_t wrapper=0,bridge=0,embed=0;
     int placement=-1;
-    bool failed=false;
+    bool failed=false, checkDockCanvas=false;
     std::string layout;
     void place(int mode);
     void release();

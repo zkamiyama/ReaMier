@@ -1,6 +1,7 @@
 #pragma once
 #include "reamier/bridge_api.h"
 #include "reamier/model.hpp"
+#include "viewer_math.hpp"
 #include "reamier/renderer.hpp"
 #include <condition_variable>
 #include <deque>
@@ -36,6 +37,9 @@ struct PreparedProject {
     std::size_t non_visual_items = 0;
     bool pending = false;
     void isolate_unavailable_media();
+    rv::MediaNotice viewer_media_notice(Time at) const;
+    // Only clips disabled by preparation, never user-muted/disabled clips.
+    std::set<std::string> unavailable_preview_clips;
     std::map<std::string,std::string> proxies;
     Scene::FloatBake preview_float{},export_float{};
     Scene::Bake preview_bake{}, export_bake{};
