@@ -313,6 +313,9 @@ int main() {
         } else if (op=="guideSlot") {
             std::cin>>a>>b>>v;
             ok=rv::guide_slot(a,b)==bool(v);
+        } else if (op=="allowSample") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::allow_sample(a,b,c,d)==bool(v);
         } else if (op=="guideEdit") {
             std::cin>>a>>b>>c>>d>>v;
             ok=rv::guide_edit(a,b,c,d)==bool(v);
@@ -348,6 +351,9 @@ int main() {
         } else if (op=="ghostCount") {
             std::cin>>a>>v;
             ok=detail::ghost_count(a)==bool(v);
+        } else if (op=="stabilize") {
+            std::cin>>a>>b>>v;
+            ok=detail::stabilization_pass(a,b)==v;
         } else if (op=="guideMode") {
             std::cin>>a>>b>>c>>v;
             ok=detail::guide_mode(a,b,c)==v;
@@ -445,5 +451,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21207;
+    return errors || cases!=21237;
 }

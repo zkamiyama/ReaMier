@@ -107,13 +107,31 @@ void temporal_pixels(Image& now,PointId id,const std::vector<float>& a,Fetch fet
                 }
                 xs.push_back(dx); ys.push_back(dy);
             }
-            if(id==PointId::stabilization) {
+            const int nx=(w+7)/8,ny=(h+7)/8;
+            const bool fit=id==PointId::stabilization && a.size()>4 && a[4]!=0 && xs.size()>1;
+            double tx=0,ty=0,scale=0,rotation=0;
+            if(fit) {
+                double norm=0;
+                for(int j=0;j<nx*ny;++j) {
+                    double x=8*(j%nx)-4*(nx-1),y=8*(j/nx)-4*(ny-1);
+                    norm+=x*x+y*y;
+                    tx+=xs[j]; ty+=ys[j];
+                    scale+=x*xs[j]+y*ys[j];
+                    rotation+=x*ys[j]-y*xs[j];
+                }
+                tx/=xs.size(); ty/=ys.size(); scale/=norm; rotation/=norm;
+            } else if(id==PointId::stabilization) {
                 std::sort(xs.begin(),xs.end()); std::sort(ys.begin(),ys.end());
             }
             for(int y=0;y<h;++y) for(int x=0;x<w;++x) {
                 int i=y*w+x;
                 auto k=id==PointId::stabilization ? xs.size()/2 : std::size_t(y/block*((w+block-1)/block)+x/block);
                 float dx=float(xs[k]),dy=float(ys[k]);
+                if(fit) {
+                    double u=x+.5-4*nx,v=y+.5-4*ny;
+                    dx=float(tx+scale*u-rotation*v);
+                    dy=float(ty+scale*v+rotation*u);
+                }
                 if(id==PointId::flow_interpolation)
                     result[i]=lerp(sample(src,x-amount*dx,y-amount*dy),
                                    sample(old,x+(1-amount)*dx,y+(1-amount)*dy),amount);

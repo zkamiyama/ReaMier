@@ -1115,6 +1115,7 @@ inline constexpr PointParameter point_fields[] = {
         {"mix", 1, 0, 1, false, false},
         {"search", 3, 1, 8, true, false},
         {"amount", 0.5, 0, 1, false, false},
+        {"similarity", 0, 0, 1, true, true},
         {"step", 1, 1, 16, true, false},
         {"mix", 1, 0, 1, false, false},
         {"search", 3, 1, 8, true, false},
@@ -1307,10 +1308,10 @@ inline constexpr PointEffect point_effects[] = {
     {PointId::flow_interpolation, "reamier.flow_interpolation", "ReaMier/flow_interpolation_v1.jsfx", false, true, 4, 4, point_fields+899},
     {PointId::frame_difference, "reamier.frame_difference", "ReaMier/frame_difference_v1.jsfx", false, true, 2, 2, point_fields+903},
     {PointId::temporal_luma_key, "reamier.temporal_luma_key", "ReaMier/temporal_luma_key_v1.jsfx", false, true, 3, 3, point_fields+905},
-    {PointId::stabilization, "reamier.stabilization", "ReaMier/stabilization_v1.jsfx", false, true, 4, 4, point_fields+908},
-    {PointId::motion_smear, "reamier.motion_smear", "ReaMier/motion_smear_v1.jsfx", false, true, 4, 4, point_fields+912},
-    {PointId::optical_distortion, "reamier.optical_distortion", "ReaMier/optical_distortion_v1.jsfx", false, true, 4, 4, point_fields+916},
-    {PointId::rolling_shutter, "reamier.rolling_shutter", "ReaMier/rolling_shutter_v1.jsfx", false, true, 3, 3, point_fields+920},
+    {PointId::stabilization, "reamier.stabilization", "ReaMier/stabilization_v1.jsfx", false, true, 5, 5, point_fields+908},
+    {PointId::motion_smear, "reamier.motion_smear", "ReaMier/motion_smear_v1.jsfx", false, true, 4, 4, point_fields+913},
+    {PointId::optical_distortion, "reamier.optical_distortion", "ReaMier/optical_distortion_v1.jsfx", false, true, 4, 4, point_fields+917},
+    {PointId::rolling_shutter, "reamier.rolling_shutter", "ReaMier/rolling_shutter_v1.jsfx", false, true, 3, 3, point_fields+921},
 };
 inline constexpr const PointEffect* point_effect(std::string_view service) {
     for (const auto& e : point_effects) if (service == e.service) return &e;

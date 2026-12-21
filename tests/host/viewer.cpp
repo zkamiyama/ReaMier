@@ -13,6 +13,8 @@ int main(){
     expect(rv::side(2,49,50)==0 && rv::side(2,50,50)==1 && rv::side(3,99,50)==2);
     expect(!rv::inside(5,5,5) && !rv::inside(0,4,-1));
     rv::Pixel a{2,-1,.25f,.5f}, b{1,1,.125f,.25f};
+    expect(rv::sample_rgb(a).value()[0]==4 && rv::sample_rgb(a).value()[1]==-2);
+    expect(!rv::sample_rgb({1,1,1,0}) && !rv::sample_rgb({INFINITY,1,1,1}));
     auto delta=rv::select(2,a,b);
     expect(delta[0]==1 && delta[1]==2 && delta[3]==.25f);
     expect(rv::channel(a,4)[0]==.5f && rv::channel(a,1)[2]==2);

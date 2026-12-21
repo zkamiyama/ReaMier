@@ -60,6 +60,18 @@ void smoke(){
             throw std::runtime_error("Histogram peak bin");
         XDestroyImage(screen);
     }
+    scene.frame_rate=25;
+    scene.tracks[0].effects={Effect{"ramp","reamier.gradient_ramp",true,{{"offset",0}},{}},
+                             Effect{"motion","reamier.stabilization",true,{{"similarity",1}}, {}}};
+    project->automation.push_back({"ramp","offset",0,std::make_shared<const std::vector<double>>(std::vector<double>{0,.125})});
+    s.overlayId="motion";s.overlayMode=5;
+    auto motion=engine.draw(project,reamier::Time(1,25),opts,target,s,{});
+    if(!motion.gpu || motion.image || !motion.pixels.empty()) throw std::runtime_error("Motion guide forced readback");
+    XSync(d,False);
+    screen=XGetImage(d,window.canvas,(window.w-span)/2+7*span/32,(window.h-span)/2+7*span/32,1,1,AllPlanes,ZPixmap);
+    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0x00ffff) throw std::runtime_error("Missing motion guide");
+    XDestroyImage(screen);
+    project->automation.clear();
     scene.tracks[0].effects.clear();s.overlayId.clear();s.overlayMode=0;
     s.inspect=true;
     auto a=engine.draw(project,reamier::Time(0),opts,target,s,{});

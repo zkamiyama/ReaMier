@@ -1272,6 +1272,7 @@ return {
     { key="mix", label="Mix", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, choices={} },
     { key="search", label="Search", low=1, high=8, initial=3, discrete=true, kind="integer", hold=false, choices={} },
     { key="amount", label="Amount", low=0, high=1, initial=0.5, discrete=false, kind="float", hold=false, choices={} },
+    { key="similarity", label="Rotation and Scale", low=0, high=1, initial=0, discrete=true, kind="toggle", hold=true, choices={} },
   } },
   { group="Time", name="Motion Smear", plugin="ReaMier/motion_smear_v1.jsfx", values={
     { key="step", label="Step", low=1, high=16, initial=1, discrete=true, kind="integer", hold=false, choices={} },

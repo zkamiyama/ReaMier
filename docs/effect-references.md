@@ -30,7 +30,7 @@ Step はコンポジションのフレーム単位です。対象エフェクト
 - Echo は過去画像の重みを Decay で減らし、Accumulation は等しい重みで平均します。Motion Trail は過去画像を現在の画像の背後に重ねるので、不透明な部分には現れません。
 - Temporal Median と Temporal Denoise は前後と現在の3枚を使います。Frame Difference と Temporal Luma Key は過去画像との差を使います。
 - Time Displacement は輝度、Rolling Shutter は走査行に応じて、過去の整数フレームを選びます。
-- Flow Interpolation は現在と未来の画像を 8×8 画素のブロックごとに照合します。Amount は補間位置です。Adaptive Motion Blur、Motion Smear、Optical Distortion は過去画像との変位を使います。Stabilization はブロックの変位の中央値で並進を補正します。回転、拡大縮小、隠れた領域の復元には対応していません。
+- Flow Interpolation は現在と未来の画像を 8×8 画素のブロックごとに照合します。Amount は補間位置です。Adaptive Motion Blur、Motion Smear、Optical Distortion は過去画像との変位を使います。Stabilization は既定でブロックの変位の中央値から並進を補正します。Rotation and Scale を有効にすると、2 ブロック以上で変位に相似変換を最小二乗で当てはめ、回転と一様な拡大縮小も補正します。大きな前景の動きや探索範囲を超えた動きには弱く、隠れた領域の復元は行いません。
 
 ## 既存の名称との対応
 

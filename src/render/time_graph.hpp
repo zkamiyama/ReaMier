@@ -82,7 +82,11 @@ void run_time(const Scene& scene,Time now,const TimeInput& node,const Effect& fx
         if(id==PointId::temporal_median || id==PointId::temporal_denoise) get(step,1);
         if(motion) {
             k.bounds[2]=1; emit(k,false);
-            if(id==PointId::stabilization){k.bounds[2]=2; emit(k,false);}
+            if(id==PointId::stabilization) {
+                const int blocks=((scene.width+7)/8)*((scene.height+7)/8);
+                k.bounds[2]=stabilization_pass(args.scalar(4)!=0,blocks);
+                emit(k,false);
+            }
             k.bounds[2]=0;
         }
         k.bounds[0]=j; k.bounds[1]=count;

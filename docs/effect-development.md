@@ -76,7 +76,7 @@ Nested timelines are invalid. Interpolate values only if ordered IDs,
 dimensions and field sets agree. Otherwise hold until the next key.
 
 A viewer declaration can request one of `overlay('alpha')`, `overlay('edges')`,
-`overlay('histogram')` or `overlay('clipping')`. On a direct Vulkan preview, the compositor copies
+`overlay('histogram')`, `overlay('motion')` or `overlay('clipping')`. On a direct Vulkan preview, the compositor copies
 the selected catalog stage to transient device buffer 177. The final display
 pass reads it as input B. Capture and export requests never enable the
 diagnostic. The UI receives no pixel data. Keep overlays out of the

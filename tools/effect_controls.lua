@@ -295,6 +295,16 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
     else table.insert(a,index,k) end
   end)
 end
+local function sampledRGB(raw)
+  local space,a,b,c=raw:match("^(%a+%d*) (%S+) (%S+) (%S+)$")
+  if not space or not ({linear=true,srgb=true,rec709=true,acescg=true})[space] then return end
+  local channels={tonumber(a),tonumber(b),tonumber(c)}
+  for j=1,3 do
+    local v=channels[j]
+    if not v or not (math.abs(v)<math.huge) then return end
+  end
+  return channels,space
+end
 local function mapMenu(host,limit)
   local list,ids={"0  Effect input"},{}
   for i=0,host.CountTracks(0)-1 do
@@ -336,7 +346,7 @@ local function rgb(values,index)
   return prefix and values[index+2] and values[index+1].key==prefix.."g"
     and values[index+2].key==prefix.."b"
 end
-if ...=="test" then return {toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+if ...=="test" then return {sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue} end
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
@@ -839,7 +849,7 @@ local function loop()
     if mode and filter=="" and enabled then
       for _,mode in ipairs(mode==2 and {2,4} or {mode}) do
         local selected=overlay and overlay.id==i.id and overlay.mode==mode
-        local label=({"Alpha","Clipping","Alpha edges","Peak RGB histogram (sampled)"})[mode]
+        local label=({"Alpha","Clipping","Alpha edges","Peak RGB histogram (sampled)","Motion vectors"})[mode]
         if y>=76 and row(12,y,w-24,(selected and "Hide " or "Show ")..label.." / Vulkan Viewer",selected) then
           clearOverlay()
           if not selected then
@@ -1183,7 +1193,9 @@ local function loop()
               end
               gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
               local hsv=math.min(value,component(p+1),(component(p+2)))>=0
-              local pick=gfx.showmenu("RGB values|Hex RGB|System picker (8 bit)"..(hsv and "|HSV values" or ""))
+              local sample,space=sampledRGB(r.GetExtState(section,"sample"))
+              local suffix=sample and ("Viewer sample ("..space..")") or "#Viewer sample (I then P)"
+              local pick=gfx.showmenu("RGB values|Hex RGB|System picker (8 bit)|"..(hsv and "HSV values" or "#HSV values").."|"..suffix)
               if pick==1 then
                 local ok,result=r.GetUserInputs("RGB",3,"Red,Green,Blue",
                   table.concat({value,component(p+1),(component(p+2))},","))
@@ -1196,7 +1208,13 @@ local function loop()
                 if ok and s:match("^#?%x%x%x%x%x%x$") then
                   apply({tonumber(s:sub(-6,-5),16)/255,tonumber(s:sub(-4,-3),16)/255,tonumber(s:sub(-2),16)/255})
                 end
-              elseif pick==4 then
+              elseif pick==5 and sample then
+                local ok,raw=r.GetUserInputs("Viewer RGB ("..space..")",3,"Red,Green,Blue",table.concat(sample,","))
+                if ok then
+                  local channels=sampledRGB(space.." "..raw:gsub(","," "))
+                  if channels then apply(channels) end
+                end
+              elseif pick==4 and hsv then
                 local h0,s0,v0=toHSV(value,component(p+1),(component(p+2)))
                 local ok,result=r.GetUserInputs("HSV",3,"Hue (degrees),Saturation (0-1),Value",table.concat({h0,s0,v0},","))
                 if ok then

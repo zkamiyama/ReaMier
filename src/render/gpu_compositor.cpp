@@ -234,7 +234,7 @@ public:
                     blur_pass_depth(SpatialAxis(k.bounds[2]),depth) : 0;
                 pass(k.operation,texture,map,scratch,1,format);
                 std::swap(texture,scratch);
-                if(requestedGuide && at==guideTime && k.stage_id==scene.preview_overlay_id &&
+                if(requestedGuide && requestedGuide!=5 && at==guideTime && k.stage_id==scene.preview_overlay_id &&
                    k.bounds[2]!=int(SpatialAxis::horizontal) &&
                    can_reserve(vk.used(),std::uint64_t(width)*height*16,vk.limit/2)) {
                     auto saved=p;
@@ -251,6 +251,14 @@ public:
                 const auto saved=p;
                 const auto oldMask=mask_slot;
                 unsigned aux=texture;
+                auto showMotion=[&](unsigned field) {
+                    if(requestedGuide!=5 || at!=guideTime || effect.id!=scene.preview_overlay_id ||
+                       !can_reserve(vk.used(),std::uint64_t(width)*height*16,vk.limit/2)) return;
+                    const auto state=p;
+                    pass(1,field,0,177,1,4);
+                    visibleGuide=5;
+                    p=state;
+                };
                 Time reference;
                 run_time(scene,at,node,effect,[&](Time tick,int index) {
                     check_current(scene);
@@ -279,6 +287,7 @@ public:
                         auto found=vectors.find(flowKey);
                         if(found!=vectors.end()) {
                             aux=found->second;
+                            showMotion(aux);
                             vk.reused();
                             return;
                         }
@@ -290,6 +299,7 @@ public:
                     std::swap(scratch,slot(base+5));
                     aux=slot(base+5);
                     if(last) std::swap(texture,slot(base+5));
+                    if(k.bounds[2]==1) showMotion(aux);
                     if(k.bounds[2]==1 && memo && vectors.size()<3 &&
                        can_reserve(vk.used(),std::uint64_t(width)*height*16,vk.limit/2)) {
                         auto buffer=174u+unsigned(vectors.size());

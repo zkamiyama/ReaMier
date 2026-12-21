@@ -366,3 +366,6 @@ assert(editor.sampleStops(bez,250000)==.15625)
 held.stops=bez
 assert(stack.decode(stack.encode({held}),defs)[1].stops[1].incoming==1000000)
 assert(sdk.evaluate("overlay('histogram')",beam,"viewer").overlay==4)
+local picked,space=editor.sampledRGB("acescg -0.5 3 1.25")
+assert(space=="acescg" and picked[1]==-.5 and picked[2]==3 and picked[3]==1.25)
+assert(not editor.sampledRGB("srgb 1 0 1e500") and not editor.sampledRGB("bad 1 1 1"))

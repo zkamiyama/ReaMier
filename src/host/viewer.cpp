@@ -166,7 +166,7 @@ struct Session {
     bool flip=false;
     bool dirty=true,freeze=false,gpu=false,locked=false;
     int oldX=0,oldY=0,buttons=0,anchorX=0,anchorY=0;
-    std::string error,guideRequest;
+    std::string error,guideRequest,sampleStatus;
     Guide guide;
     bool dragging=false;
     int dragIndex=-1;
@@ -175,6 +175,7 @@ struct Session {
         auto& s=settings;auto& w=window;
         for(char key:w.keys){
             switch(std::tolower(static_cast<unsigned char>(key))){
+            case 'p':continue; // Sampling is handled before navigation.
             case 'f':s.zoom=1;s.panX=s.panY=s.overscan=0;break;
             case '1':s.overscan=0;s.zoom=std::max(double(iw)/w.w,double(ih)/w.h);break;
             case '+':case '=':s.zoom=std::min(64.,s.zoom*1.25);break;
@@ -224,6 +225,7 @@ struct Session {
         else if(s.inspect && image){
             View view{w.w,w.h,image->w,image->h,s.zoom,s.panX,s.panY,s.overscan};
             auto [x,y]=view.source(w.mx,w.my);
+            status<<(sampleStatus.empty()?"P: sample RGB":sampleStatus.c_str())<<"   ";
             status<<x<<", "<<y<<"  "<<spaces[image->space]<<" premult  A";
             for(float v:image->at(x,y)) status<<" "<<std::setprecision(9)<<v;
             if(b){status<<"   B";for(float v:b->at(x,y)) status<<" "<<v;}
@@ -277,11 +279,36 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.source=project;v.locked=locked;w.dirty=false;v.dirty=true;
     }
     bool moved=w.mx!=v.oldX || w.my!=v.oldY;
+    if(moved) v.sampleStatus.clear();
+    if(w.keys=="p" || w.keys=="P") {
+        const bool current=!playing && !v.dirty && !v.pending.valid() && v.error.empty() &&
+            v.shown==snap && v.image && v.stamp==frame_time(std::llround(seconds*snap->scene.frame_rate.to_double()),snap->scene.frame_rate);
+        const auto& s=v.settings;
+        std::optional<std::array<float,3>> rgb;
+        if(current) {
+            View view{w.w,w.h,v.image->w,v.image->h,s.zoom,s.panX,s.panY,s.overscan};
+            auto [x,y]=view.source(w.mx,w.my);
+            rgb=sample_rgb(v.image->at(x,y));
+        }
+        if(response && !v.dragging) {
+            *response="@rgb ";
+            v.sampleStatus="Sample unavailable";
+            if(allow_sample(s.inspect,current,!locked && !s.roi && !s.mode,bool(rgb))) {
+                std::ostringstream color;
+                color.imbue(std::locale::classic());
+                color<<spaces[v.image->space]<<std::setprecision(9);
+                for(auto value:*rgb) color<<" "<<value;
+                *response+=color.str();
+                v.sampleStatus="RGB sampled";
+            }
+        }
+        moved=true;
+    }
     auto& settingsRef=v.settings;
     std::string stage;
     int mode=0;
     std::istringstream overlayRequest(overlay);
-    if(locked || !(overlayRequest>>mode>>stage) || mode<1 || mode>4) {
+    if(locked || !(overlayRequest>>mode>>stage) || mode<1 || mode>5) {
         mode=0;
         stage.clear();
     }

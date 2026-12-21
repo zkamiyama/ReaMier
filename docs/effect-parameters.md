@@ -185,7 +185,7 @@
 | 177 | Flow Interpolation | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1) |
 | 178 | Frame Difference | Step 1 (1 … 16)<br>Mix 1 (0 … 1) |
 | 179 | Temporal Luma Key | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Threshold 0.1 (0 … 1) |
-| 180 | Stabilization | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1) |
+| 180 | Stabilization | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1)<br>Rotation and Scale 0 (0 … 1) |
 | 181 | Motion Smear | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1) |
 | 182 | Optical Distortion | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1) |
 | 183 | Rolling Shutter | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Duration 2 (1 … 16) |

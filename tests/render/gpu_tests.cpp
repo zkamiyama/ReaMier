@@ -436,6 +436,10 @@ int main(int argc, char** argv) {
                 compare(cpu,*gpu,trackTime,Time(2,25),spec.service);
                 require(gpu->diagnostics().gpu_frames==frames+1,"temporal GPU fallback");
             }
+            trackTime.tracks[0].effects={effect("reamier.stabilization",{{"similarity",1}})};
+            const auto fitFrames=gpu->diagnostics().gpu_frames;
+            compare(cpu,*gpu,trackTime,Time(2,25),"rotation and scale");
+            require(gpu->diagnostics().gpu_frames==fitFrames+1,"similarity GPU fallback");
             trackTime.tracks[0].effects={effect("reamier.frame_difference",{})};
             uniform(compare(cpu,*gpu,trackTime,Time(2,25),"track prefix"),{0,255,255,255},"track difference");
             auto overlay=value;

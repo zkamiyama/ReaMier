@@ -12,8 +12,11 @@ constexpr bool replay_layer(std::size_t target,std::size_t candidate,bool adjust
 // Compile spatial kernels lazily, once per ID, never per slider value.
 inline constexpr int catalog_first=int(PointId::box_blur);
 inline constexpr int catalog_last=int(PointId::lens_reveal);
+constexpr int stabilization_pass(bool similarity,int blocks) {
+    return similarity && blocks>1 ? 3 : 2;
+}
 constexpr int guide_mode(bool preview,bool selected,int mode) {
-    return preview && selected && mode>=1 && mode<=4 ? mode : 0;
+    return preview && selected && mode>=1 && mode<=5 ? mode : 0;
 }
 constexpr bool ghost_count(std::size_t n) { return n<=64; }
 constexpr int stop_stride(PointId id) {

@@ -22,6 +22,18 @@ static void temporal_reference(const Pixels& source) {
     scene.width=width; scene.height=height;
     auto& track=scene.tracks[0];
     auto& clip=track.clips[0];
+    {
+        auto k=canvas(16,16);
+        k.operation=7; k.bounds[3]=int(PointId::stabilization); k.bounds[2]=3;
+        Pixels image(256),flow(256),result(256);
+        for(int j=0;j<4;++j) {
+            float x=j%2?1.f:-1.f,y=j/2?1.f:-1.f;
+            flow[j]={1+x-y,2+x+y,0,1};
+        }
+        cpu_dispatch(k,result,image,&image,&flow);
+        if(!same(result[0],Pixel{1,2,.25f,.25f}))
+            throw std::runtime_error("Similarity motion fit");
+    }
     constexpr int frame=8;
     auto at=[&](int index){
         auto out=std::make_shared<Image>(Image{width,height,source});
@@ -31,11 +43,12 @@ static void temporal_reference(const Pixels& source) {
     };
     for(bool weighted:{false,true})
     for(const auto& spec:point_effects) if(temporal_effect(spec.id)) {
-        if(weighted && spec.id!=PointId::echo && spec.id!=PointId::motion_trail && spec.id!=PointId::accumulation)
+        if(weighted && spec.id!=PointId::echo && spec.id!=PointId::motion_trail && spec.id!=PointId::accumulation && spec.id!=PointId::stabilization)
             continue;
         clip.effects={point_fixture::effect(spec.service)};
         auto& fx=clip.effects[0];
-        if(weighted) fx.parameters={{"weight_0",.3},{"weight_1",0},{"weight_2",1},{"weight_3",.75}};
+        if(weighted && spec.id==PointId::stabilization) fx.parameters={{"similarity",1}};
+        else if(weighted) fx.parameters={{"weight_0",.3},{"weight_1",0},{"weight_2",1},{"weight_3",.75}};
         auto input=time_input(scene,fx,&clip,&track,"");
         auto oracle=*at(frame);
         temporal_pixels(oracle,spec.id,standalone_point(fx,spec).values,[&](int offset){

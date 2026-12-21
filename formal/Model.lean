@@ -979,7 +979,7 @@ def pointArity (id : Nat) : Nat :=
   | 177 => 4
   | 178 => 2
   | 179 => 3
-  | 180 => 4
+  | 180 => 5
   | 181 => 4
   | 182 => 4
   | 183 => 3
@@ -1355,10 +1355,10 @@ end ReaMier
 
 namespace ReaMier
 def guideMode (preview selected : Bool) (mode : Nat) :=
-  if preview && selected && decide (mode ≤ 4) then mode else 0
+  if preview && selected && decide (mode ≤ 5) then mode else 0
 theorem guide_export_clean (s : Bool) (m : Nat) : guideMode false s m = 0 := by simp [guideMode]
 theorem guide_other_stage (p : Bool) (m : Nat) : guideMode p false m = 0 := by simp [guideMode]
-theorem guide_mode_unknown (p s : Bool) (m : Nat) (h : 4 < m) : guideMode p s m = 0 := by
+theorem guide_mode_unknown (p s : Bool) (m : Nat) (h : 5 < m) : guideMode p s m = 0 := by
   simp [guideMode,Nat.not_le.mpr h]
 end ReaMier
 
@@ -1395,4 +1395,17 @@ theorem guide_slot_bound (n i : Nat) (h : guideSlot n i = true) : i < 64 := by
   simp [guideSlot] at h
   omega
 theorem guide_slot_invalid (n : Nat) : guideSlot n n = false := by simp [guideSlot]
+end ReaMier
+
+namespace ReaMier
+def stabilizationPass (similarity : Bool) (blocks : Nat) :=
+  if similarity && decide (blocks > 1) then 3 else 2
+theorem single_block_translation (s : Bool) : stabilizationPass s 1 = 2 := by simp [stabilizationPass]
+theorem disabled_similarity (n : Nat) : stabilizationPass false n = 2 := by simp [stabilizationPass]
+end ReaMier
+
+namespace ReaMier
+def allowSample (inspect current single opaque : Bool) := inspect && current && single && opaque
+theorem sample_stale (i s a : Bool) : allowSample i false s a = false := by simp [allowSample]
+theorem sample_transparent (i c s : Bool) : allowSample i c s false = false := by simp [allowSample]
 end ReaMier

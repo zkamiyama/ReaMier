@@ -5,6 +5,7 @@
 #include <cmath>
 #include <utility>
 #include <vector>
+#include <optional>
 namespace rv {
 using Pixel=std::array<float,4>;
 constexpr bool inside(int a,int b,int x){return a<=x && x<b;}
@@ -25,6 +26,18 @@ inline Pixel channel(Pixel p,int c){
 }
 inline float grade(float x,float gamma){
     return std::isfinite(x)?std::pow(std::clamp(x,0.f,1.f),1.f/gamma):0.f;
+}
+constexpr bool allow_sample(bool inspect,bool current,bool single,bool covered) {
+    return inspect && current && single && covered;
+}
+inline std::optional<std::array<float,3>> sample_rgb(Pixel p) {
+    if(!(p[3]>0) || !std::isfinite(p[3])) return {};
+    std::array<float,3> rgb{};
+    for(int i=0;i<3;++i) {
+        rgb[i]=p[i]/p[3];
+        if(!std::isfinite(rgb[i])) return {};
+    }
+    return rgb;
 }
 constexpr bool guide_edit(bool active,bool locked,bool playing,bool roi) {
     return active && !locked && !playing && !roi;

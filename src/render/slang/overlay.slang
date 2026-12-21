@@ -3,6 +3,16 @@
 float4 previewOverlay(float4 displayPixel,int2 xy,int i) {
     int mode=p.parameter_span.z;
     if(mode==0) return displayPixel;
+    if(mode==5) {
+        int blocks=(int(p.canvas.x)+7)/8;
+        float2 d=readB((xy.y/8)*blocks+xy.x/8).xy;
+        float2 r=float2(xy%8)-float2(3.f);
+        float2 tip=d*min(1.f,3.f/max(length(d),.001f));
+        float t=saturate(dot(r,tip)/max(dot(tip,tip),.001f));
+        if(length(r-tip*t)<.65f && any(d!=0.f))
+            return t>.8f?float4(1.f,.65f,0.f,1.f):float4(0.f,1.f,1.f,1.f);
+        return displayPixel;
+    }
     float4 v=readB(i);
     if(mode==1) return float4(float3(saturate(v.a)),1.f);
     if(mode==2) {
