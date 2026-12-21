@@ -1236,8 +1236,8 @@ theorem temporal_no_spatial_pipeline (id : Nat) (h : timeStage id = true) :
 
 def timePrefix (stages edge : Nat) : Option Nat :=
   if edge < stages then some edge else none
-theorem temporal_strict_prefix (stages edge prefix : Nat)
-    (h : timePrefix stages edge = some prefix) : prefix < stages := by
+theorem temporal_strict_prefix (stages edge cut : Nat)
+    (h : timePrefix stages edge = some cut) : cut < stages := by
   unfold timePrefix at h
   split at h
   · simp at h
