@@ -50,15 +50,15 @@ Source: "{#PackageDir}\UserPlugins\reaper_reamier.dll"; DestDir: "{app}\UserPlug
 Source: "{#PackageDir}\UserPlugins\FX\ReaMier.clap"; DestDir: "{app}\UserPlugins\FX"; Flags: ignoreversion
 Source: "{#PackageDir}\UserPlugins\ReaMier\*"; DestDir: "{app}\UserPlugins\ReaMier"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PackageDir}\Effects\ReaMier\*"; DestDir: "{app}\Effects\ReaMier"; Flags: ignoreversion recursesubdirs createallsubdirs
-; Keep the full tested distribution's notices and corresponding source alongside
-; the installed runtime without cluttering REAPER's own resource root.
+; Keep notices and exact versioned source download directions alongside the
+; installed runtime. The source archives themselves are separate release assets.
 Source: "{#PackageDir}\LICENSE"; DestDir: "{app}\ReaMier\Distribution"; Flags: ignoreversion
 Source: "{#PackageDir}\README.md"; DestDir: "{app}\ReaMier\Distribution"; Flags: ignoreversion
 Source: "{#PackageDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}\ReaMier\Distribution"; Flags: ignoreversion
 Source: "{#PackageDir}\licenses\*"; DestDir: "{app}\ReaMier\Distribution\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PackageDir}\docs\*"; DestDir: "{app}\ReaMier\Distribution\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PackageDir}\tools\*"; DestDir: "{app}\ReaMier\Distribution\tools"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#PackageDir}\DependencySources\*"; DestDir: "{app}\ReaMier\Distribution\DependencySources"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PackageDir}\DISTRIBUTION-SOURCES.md"; DestDir: "{app}\ReaMier\Distribution"; Flags: ignoreversion
 ; Compiler license from the verified Inno Setup installation.
 Source: "{#InnoLicense}"; DestDir: "{app}\ReaMier\Distribution\licenses\InnoSetup"; DestName: "LICENSE"; Flags: ignoreversion
 

@@ -83,6 +83,17 @@ jobs:
           build/reamier_catalog_tests --software-vulkan
       - name: Stage extension and JSFX
         run: cmake --install build --prefix build/package
+      - name: Verify runtime/source partition tests and split Linux source asset
+        run: |
+          python3 -m unittest discover -s tests/render -p test_distribution_sources.py
+          python3 tools/distribution_sources.py --platform linux --package build/package --output build/source-distribution --commit "$GITHUB_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ReaMier-linux-x64-dependency-sources
+          path: build/source-distribution/ReaMier-linux-x64-dependency-sources.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ReaMier-linux-x64-development
@@ -193,6 +204,16 @@ jobs:
           ./build/reamier_windows_auto.exe installed
           if ($LASTEXITCODE) { throw 'Auto failed' }
           ./build/reamier_point_tests.exe --software-vulkan
+      - name: Split exact Windows source asset from tested runtime package
+        shell: pwsh
+        run: python tools/distribution_sources.py --platform windows --package build/package --output build/source-distribution --commit "$env:GITHUB_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ReaMier-windows-x64-dependency-sources
+          path: build/source-distribution/ReaMier-windows-x64-dependency-sources.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: Build and exercise Windows resource installer from the tested package
         shell: pwsh
         timeout-minutes: 25
@@ -240,12 +261,30 @@ jobs:
         with:
           name: ReaMier-windows-x64-setup
           path: artifacts/windows-installer
-      - name: Archive tested packages and source
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: ReaMier-*-dependency-sources
+          path: artifacts
+      - name: Archive tested runtime packages and separate corresponding source
         run: |
-          python3 tools/archive_release.py --artifacts artifacts --output release
+          tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_REF" = refs/heads/main ]; then tag=v0.21.0; fi
+          python3 tools/archive_release.py --artifacts artifacts --output release --tag "$tag" --commit "$GITHUB_SHA"
           test -s artifacts/windows-installer/ReaMier-windows-x64-setup.exe
           install -m 0644 artifacts/windows-installer/ReaMier-windows-x64-setup.exe release/
+          if git ls-tree -r HEAD | grep '^160000 ' > gitlinks.txt; then
+            echo 'A source archive must not omit tracked submodules.' >&2
+            exit 1
+          fi
           git archive --format=tar.gz --output=release/ReaMier-source.tar.gz HEAD
+          base="https://github.com/zkamiyama/ReaMier/releases/download/$tag"
+          {
+            printf '## Corresponding source for %s\n\n' "$tag"
+            printf '%s\n' "- [ReaMier source]($base/ReaMier-source.tar.gz)"
+            printf '%s\n' "- [Windows dependency sources]($base/ReaMier-windows-x64-dependency-sources.zip), including the corresponding FFmpeg and MLT source, pinned ports and patches."
+            printf '%s\n\n' "- [Linux dependency sources]($base/ReaMier-linux-x64-dependency-sources.zip)."
+            cat docs/release-notes.md
+          } > release-notes-with-sources.md
           cd release
           sha256sum *.zip *.tar.gz ReaMier-windows-x64-setup.exe > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
@@ -254,11 +293,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.21.0 release/* --target "$GITHUB_SHA" --draft --title "ReaMier v0.21.0" --notes-file docs/release-notes.md
+          gh release create v0.21.0 release/* --target "$GITHUB_SHA" --draft --title "ReaMier v0.21.0" --notes-file release-notes-with-sources.md
           gh release edit v0.21.0 --draft=false
       - name: Create a draft for review
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release create "$RELEASE_TAG" release/* --verify-tag --draft --title "ReaMier $RELEASE_TAG" --notes-file docs/release-notes.md
+        run: gh release create "$RELEASE_TAG" release/* --verify-tag --draft --title "ReaMier $RELEASE_TAG" --notes-file release-notes-with-sources.md

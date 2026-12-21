@@ -54,7 +54,15 @@ function Test-Payload([string]$Root) {
     if ($Seen -le 0 -or !(Test-Path -LiteralPath (Join-Path $Root 'ReaMier/Distribution/licenses/InnoSetup/LICENSE'))) {
         throw 'Installed payload or Inno Setup license is missing.'
     }
-    Write-Host "Verified $Seen exact payload files in $Root"
+    $Distribution = Join-Path $Root 'ReaMier/Distribution'
+    if (!(Test-Path -LiteralPath (Join-Path $Distribution 'DISTRIBUTION-SOURCES.md') -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $Distribution 'DependencySources')) -or
+        (Get-ChildItem -LiteralPath $Root -File -Recurse | Where-Object {
+            $_.Name -match '\.(tar(?:\.(gz|xz|bz2|zst))?|tgz|txz|tbz2|zip|7z)$'
+        } | Select-Object -First 1)) {
+        throw 'Installer must deliver source directions, not source archives.'
+    }
+    Write-Host "Verified $Seen exact runtime payload files in $Root, without source archives"
 }
 
 try {
