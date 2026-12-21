@@ -350,7 +350,7 @@ void convert_item(MediaItem* item, bool video, Rational fps) {
     }
 }
 
-struct ParameterDefinition { const char* key; double minimum; double maximum; };
+struct ParameterDefinition { const char* key; double minimum; double maximum; bool hold=false; };
 std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& service, bool native=false) {
     if (is_plugin(plugin, REAMIER_PLUGIN_TIME_REMAP)) {
         service = REAMIER_SERVICE_TIME_REMAP;
@@ -370,7 +370,7 @@ std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& 
         parameters.reserve(size);
         for (int i = 0; i < size; ++i) {
             const auto& p = point->parameters[i];
-            parameters.push_back({p.key, p.low, p.high});
+            parameters.push_back({p.key, p.low, p.high, p.hold});
         }
         return parameters;
     }
@@ -532,7 +532,7 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             const int mode=route==2 ? GetEnvelopeScalingMode(env) : 0;
             for(auto frame=window.first;frame<=window.second;++frame) {
                 double t=video::local_time(frame_time(frame,prepared.scene.frame_rate).to_double(),start,take_rate);
-                double value=c.eval(t);
+                double value=c.eval(t,def->hold);
                 if(route==2) {
                     double v=0;
                     Envelope_Evaluate(env,t,48000,1,&v,nullptr,nullptr,nullptr);

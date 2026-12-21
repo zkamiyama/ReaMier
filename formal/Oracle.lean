@@ -285,3 +285,5 @@ def main : IO Unit := do
     for c in [:5] do
       for adj in [false,true] do
         IO.println s!"replayLayer {t} {c} {bit adj} {bit (replayLayer t c adj)}"
+  for t in [:7] do
+    IO.println s!"heldValue {t} {heldValue 5 1 4 t}"

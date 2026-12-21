@@ -20,12 +20,13 @@ struct Curve {
     double base{};
     std::string bridge;
     std::map<double,double> keys;
-    double eval(double t) const {
+    double eval(double t,bool hold=false) const {
         if(keys.empty()) return base;
         auto right=keys.lower_bound(t);
         if(right==keys.end()) return keys.rbegin()->second;
-        if(right==keys.begin()) return right->second;
+        if(right==keys.begin() || right->first==t) return right->second;
         auto left=std::prev(right);
+        if(hold) return left->second;
         return left->second+(right->second-left->second)*((t-left->first)/(right->first-left->first));
     }
 };

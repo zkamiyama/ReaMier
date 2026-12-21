@@ -56,7 +56,7 @@ def outputs(records):
            "enum class PointId : int {"]
     cpp += [f"    {e['key']} = {e['id']}," for e in records]
     cpp += ["};",
-            "struct PointParameter { const char* key; double initial, low, high; bool discrete; };",
+            "struct PointParameter { const char* key; double initial, low, high; bool discrete; bool hold; };",
             "struct PointEffect {",
             "    PointId id;",
             "    const char* service;",
@@ -91,8 +91,12 @@ def outputs(records):
                   note.rstrip(), "// Video parameter marker only. Does not alter audio samples."]
         for idx, (pkey, label, initial, low, high, step, *choices) in enumerate(params, 1):
             discrete = str(step == 1).lower()
-            cpp += [f"        {{\"{pkey}\", {initial}, {low}, {high}, {discrete}}},"]
-            lua += ["    { key=" + quote(pkey) + ", label=" + quote(label) + ", low=" + str(low) + ", high=" + str(high) + ", initial=" + str(initial) + ", discrete=" + discrete + ", choices={" +
+            kind = ("enum" if choices else "toggle" if step == 1 and (low,high)==(0,1)
+                    else "track" if pkey.endswith("_track") else "integer" if step == 1
+                    else "angle" if pkey.endswith("_deg") else "float")
+            hold = str(kind in ("enum","toggle","track")).lower()
+            cpp += [f"        {{\"{pkey}\", {initial}, {low}, {high}, {discrete}, {hold}}},"]
+            lua += ["    { key=" + quote(pkey) + ", label=" + quote(label) + ", low=" + str(low) + ", high=" + str(high) + ", initial=" + str(initial) + ", discrete=" + discrete + ", kind=" + quote(kind) + ", hold=" + hold + ", choices={" +
                     ",".join(quote(c) for c in (choices[0] if choices else [])) + "} },"]
             if idx > exposed:
                 continue

@@ -301,6 +301,11 @@ int main() {
         } else if (op=="retire") {
             std::cin>>a>>b>>v;
             ok=detail::stream_start(a,b,27)==unsigned(v);
+        } else if (op=="heldValue") {
+            std::cin>>a>>v;
+            video::Curve control;
+            control.keys={{1,5},{4,1}};
+            ok=control.eval(a,true)==v;
         } else if (op=="replayLayer") {
             std::cin>>a>>b>>c>>v;
             ok=detail::replay_layer(a,b,c)==bool(v);
@@ -395,5 +400,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=20944;
+    return errors || cases!=20951;
 }

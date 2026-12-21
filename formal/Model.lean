@@ -1260,3 +1260,13 @@ theorem replay_track_only (t c : Nat) :
 theorem replay_lower (t c : Nat) (h : t < c) :
     replayLayer t c true = true := by simp [replayLayer,h]
 end ReaMier
+
+namespace ReaMier
+def heldValue (left right boundary t : Nat) : Nat :=
+  if t < boundary then left else right
+
+theorem held_before (l r b t : Nat) (h : t < b) :
+    heldValue l r b t = l := by simp [heldValue, h]
+theorem held_at_or_after (l r b t : Nat) (h : b ≤ t) :
+    heldValue l r b t = r := by simp [heldValue, Nat.not_lt.mpr h]
+end ReaMier

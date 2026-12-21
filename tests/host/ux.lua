@@ -176,3 +176,12 @@ local restored=stack.decode(saved,{test=def})
 assert(stack.encode(restored)==saved and stack.eval(restored[1].params.gain,1)==2)
 assert(not pcall(stack.decode,saved.." E guid test 1",{test=def}))
 assert(not pcall(stack.decode,"RM2",{test=def}))
+
+local editor=assert(loadfile("tools/effect_controls.lua"))("test")
+local mode={keys={{1,5},{4,1}}}
+assert(stack.eval(mode,3,true)==5)
+assert(stack.eval(mode,4,true)==1)
+assert(stack.eval(mode,3,false)>1 and stack.eval(mode,3,false)<5)
+assert(editor.curvePoints(.9,.2,.7)[2]==.2)
+assert(editor.rampValue(0,.8,1,.25,.25)==.8)
+assert(editor.rampValue(0,.8,1,.25,.125)==.4)

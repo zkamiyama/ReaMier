@@ -68,7 +68,62 @@ local function analyze(samples,spectrum)
   end
   return values
 end
-if ...=="test" then return {catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+-- Mirror gradeFX's monotone control points and straight RGB map.
+local function curvePoints(a,b,c)
+  return {0,math.min(a,b,c),math.min(b,c),c,1}
+end
+local function rampValue(a,b,c,p,x)
+  if x<p then return a+(b-a)*x/p end
+  return b+(c-b)*(x-p)/(1-p)
+end
+local function graph(name,x,y,width,get,set,click)
+  local height=name=="Curves" and 110 or 32
+  local mx,my=gfx.mouse_x-x,gfx.mouse_y-y
+  local hit=click and mx>=0 and mx<=width and my>=0 and my<=height
+  gfx.set(.09,.1,.13,1)
+  gfx.rect(x,y,width,height)
+  if name=="Curves" then
+    local points=curvePoints(get(0),get(1),get(2))
+    for j=1,3 do
+      gfx.set(.24,.26,.32,1)
+      gfx.line(x+j*width/4,y,x+j*width/4,y+height)
+      gfx.line(x,y+j*height/4,x+width,y+j*height/4)
+    end
+    gfx.set(.6,.85,1,1)
+    for j=1,4 do
+      local xx,yy=x+j*width/4,y+height*(1-points[j+1])
+      gfx.line(xx-width/4,y+height*(1-points[j]),xx,yy)
+      if j<4 then gfx.circle(xx,yy,4,true) end
+    end
+    if hit then set(clamp(math.floor(4*mx/width+.5),1,3)-1,1-my/height) end
+  else
+    local pivot=name=="Gradient Map" and get(9) or .5
+    local channels={}
+    for j=0,2 do
+      if name=="Gradient Map" then channels[j]={get(j),get(j+3),get(j+6)}
+      else
+        local a,b=get(j+4),get(j+7)
+        channels[j]={a,(a+b)/2,b}
+      end
+    end
+    for k=0,width-1 do
+      local function color(j)
+        local c=channels[j]
+        return rampValue(c[1],c[2],c[3],pivot,k/(width-1))
+      end
+      gfx.set(color(0),color(1),color(2),1)
+      gfx.rect(x+k,y,1,height)
+    end
+    if name=="Gradient Map" then
+      gfx.set(0,0,0,1)
+      gfx.rect(x+width*pivot-2,y,5,height)
+      gfx.set(1,1,1,1)
+      gfx.rect(x+width*pivot-1,y,3,height)
+      if hit then set(9,clamp(mx/width,.01,.99)) end
+    end
+  end
+end
+if ...=="test" then return {curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue} end
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
@@ -208,7 +263,7 @@ local function loop()
       r.DeleteEnvelopePointRange(env,-1e12,1e12)
       local keys=#c.keys>0 and c.keys or {{0,c.base}}
       for _,k in ipairs(keys) do
-        assert(r.InsertEnvelopePoint(env,k[1],norm(k[2]),0,0,false,true))
+        assert(r.InsertEnvelopePoint(env,k[1],norm(k[2]),p.hold and 1 or 0,0,false,true))
       end
       r.Envelope_SortPoints(env)
       save()
@@ -228,7 +283,7 @@ local function loop()
     local d=i.def.values[p+1]
     local c=i.params[d.key]
     if op=="GetParamName" then return true,d.label end
-    if op=="GetParam" then return video.eval(c,pos),d.low,d.high end
+    if op=="GetParam" then return video.eval(c,pos,d.hold),d.low,d.high end
     if op=="SetParam" then
       assert(c.bridge=="-","Edit the published envelope in Arrange")
       if #c.keys==0 then c.base=v else video.put(c,pos,v) end
@@ -444,6 +499,29 @@ local function loop()
     end
     y=y+25
     if folded[e.key] and filter=="" then return end
+    local name=e.point and e.point.name
+    local map=name=="Gradient Map"
+    if filter=="" and w>=160 and (map or name=="Curves" or name=="Gradient Ramp" or name=="Radial Ramp") then
+      local height=name=="Curves" and 110 or 32
+      local available=true
+      if e.private then
+        for _,d in ipairs(e.point.values) do
+          if i.params[d.key].bridge~="-" then available=false end
+        end
+      end
+      if available then
+        if y>=76 and y<h then
+          graph(name,16,y,w-32,function(n) return (fx("GetParam",i,n)) end,
+            function(n,v)
+              edit("Edit "..name,function()
+                fx("SetParam",i,n,v)
+                fx("EndParamEdit",i,n)
+              end)
+            end,click)
+        end
+        y=y+height+5
+      end
+    end
     for p=0,math.min(fx("GetNumParams",i),e.params)-1 do
       local _,label=fx("GetParamName",i,p,"")
       if (e.title.." "..label):lower():find(filter,1,true) then
@@ -514,11 +592,13 @@ local function loop()
           end
           local choices=param and param.choices or {}
           local choice=choices[enumValue(param,value)+1] or ("%.5g"):format(value)
+          if param and param.kind=="toggle" then choice=enumValue(param,value)==1 and "[x] On" or "[ ] Off" end
           local reset=row(w-242,y,44,"Reset")
           if reset or row(w-198,y,86,choice,true) then
             local ok,v=true,param and param.initial or defaults(e.title,p)
             if not reset then
-              if #choices>0 then
+              if param and param.kind=="toggle" then v=1-enumValue(param,value)
+              elseif #choices>0 then
                 gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
                 local pick=gfx.showmenu(table.concat(choices,"|"))
                 ok,v=pick>0,pick-1

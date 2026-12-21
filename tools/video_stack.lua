@@ -61,12 +61,12 @@ function M.decode(text,defs)
   end
   return stack
 end
-function M.find(c,t)
+function M.find(c,t,exact)
   local a=c.keys
   local l,h=0,#a+1
   while h-l>1 do
     local m=(l+h)//2
-    if a[m][1]<=t+1e-8 then l=m else h=m end
+    if a[m][1]<=t+(exact and 0 or 1e-8) then l=m else h=m end
   end
   return l,l>0 and math.abs(a[l][1]-t)<1e-7
 end
@@ -74,11 +74,11 @@ function M.put(c,t,v)
   local i,here=M.find(c,t)
   if here then c.keys[i][2]=v else table.insert(c.keys,i+1,{t,v}) end
 end
-function M.eval(c,t)
-  local i=M.find(c,t)
+function M.eval(c,t,hold)
+  local i=M.find(c,t,true)
   local a,b=c.keys[i],c.keys[i+1]
   if not a then return b and b[2] or c.base end
-  if not b then return a[2] end
+  if hold or not b then return a[2] end
   return a[2]+(b[2]-a[2])*(t-a[1])/(b[1]-a[1])
 end
 return M
