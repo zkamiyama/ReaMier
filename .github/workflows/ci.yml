@@ -83,6 +83,17 @@ jobs:
           build/reamier_catalog_tests --software-vulkan
       - name: Stage extension and JSFX
         run: cmake --install build --prefix build/package
+      - name: Build an external spatial package after staging production files
+        run: |
+          cp -R tests/sdk/coverage_shift tools/effects/
+          python3 tools/generate_point_effects.py
+          c++ -std=c++17 -Iinclude tests/effect_contract.cpp -o build/sdk-contract
+          build/sdk-contract
+          cmake --build build --target reamier_catalog_tests
+          build/reamier_catalog_tests
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          build/reamier_catalog_tests --software-vulkan
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ReaMier-linux-x64-development

@@ -35,10 +35,6 @@
     ["white_b","White Blue",1,0,1,0.001],
     ["mix","Mix",1,0,1,0.001]
   ]},
-  {"id":8,"key":"invert","name":"Invert","neutral":false,"parameters":[
-    ["channel","Channel",0,0,3,1,["RGB","Red","Green","Blue"]],
-    ["mix","Mix",1,0,1,0.001]
-  ]},
   {"id":9,"key":"channel_swizzle","name":"Channel Swizzle","neutral":true,"parameters":[
     ["red_source","Red Source",0,0,6,1,["Red","Green","Blue","Alpha","Luminance","Black","White"]],
     ["green_source","Green Source",1,0,6,1,["Red","Green","Blue","Alpha","Luminance","Black","White"]],
@@ -85,10 +81,6 @@
     ["radius","Radius (px)",1,0,8,1],
     ["mode","Mode",0,0,1,1,["Expand","Contract"]],
     ["edges","Edges",1,0,1,1,["Repeat","Transparent"]]
-  ]},
-  {"id":19,"key":"mosaic","name":"Mosaic","neutral":false,"spatial":true,"parameters":[
-    ["block_x","Block Width (px)",8,1,16,1],
-    ["block_y","Block Height (px)",8,1,16,1]
   ]},
   {"id":20,"key":"fill","name":"Fill","neutral":false,"parameters":[
     ["red","Red",1,0,1,0.001],

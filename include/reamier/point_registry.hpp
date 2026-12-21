@@ -1324,8 +1324,15 @@ inline constexpr const PointEffect* point_plugin(std::string_view plugin) {
 inline constexpr bool package_point(int id,int fields) {
     return id>=1024 && id<=65535 && fields>=1 && fields<=8;
 }
+inline constexpr bool spatial_package(int id,int fields,int halo) {
+    return id>=1024 && id<=65535 && fields>=1 && fields<=64 && halo>=0 && halo<=4096;
+}
+inline constexpr int package_halo(int id) {
+    if(id==19) return 8;
+    return -1;
+}
 inline constexpr int point_operation(int id, int count) {
-    if (id>=1024 && !package_point(id,count)) return 0;
+    if (id>=1024 && (package_halo(id)<0 ? !package_point(id,count) : !spatial_package(id,count,package_halo(id)))) return 0;
     if (count <= 0) return 0;
     for (const auto& e : point_effects) if (id == int(e.id) && (count == e.count || (e.id == PointId::audio_display && count > e.count))) return e.spatial ? spatial_dispatch : point_dispatch;
     return 0;

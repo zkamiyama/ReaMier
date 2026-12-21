@@ -85,7 +85,7 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
 }
 
 static void variable_payload(Renderer& renderer,bool gpu) {
-    auto checkPackage=[&](const char* service,unsigned rgb,std::array<double,3> expected) {
+    auto checkPackage=[&](const char* service,unsigned rgb,std::array<double,4> expected) {
         auto scene=point_fixture::source();
         scene.tracks[0].clips[0].rgb=rgb;
         scene.tracks[0].effects={point_fixture::effect(service)};
@@ -93,7 +93,7 @@ static void variable_payload(Renderer& renderer,bool gpu) {
         auto values=point_fixture::capture(renderer,scene);
         if(gpu && renderer.diagnostics().gpu_frames!=frames+1) throw std::runtime_error("Package CPU fallback");
         for(std::size_t i=0;i<values.size();++i) {
-            double target=i%4==3?.5:.5*expected[i%4];
+            double target=expected[i%4];
             if(!std::isfinite(values[i]) || std::abs(values[i]-target)>.0001)
                 throw std::runtime_error(std::string(service)+" package default fixture");
         }

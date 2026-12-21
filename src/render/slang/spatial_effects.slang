@@ -225,6 +225,8 @@ float4 stylize(int2 xy,float4 center,int id,float4 a) {
     return center;
 }
 
+#include "spatial_packages.slang"
+
 float4 spatialEffect(int2 xy,int id) {
     float4 a = control4(0);
     float4 center = spatialLoad(xy,true);
@@ -268,9 +270,6 @@ float4 spatialEffect(int2 xy,int id) {
         if (a.y==0.f) return selected;
         return center.a>0.f ? center*(low/center.a) : center;
     }
-    if (id == RM_POINT_MOSAIC) {
-        int2 block = int2(a.xy);
-        return spatialLoad((xy/block)*block+block/2,true);
-    }
+    if (id == RM_POINT_MOSAIC || id >= 1024) return packageSpatial(id,xy,center);
     return stylize(xy,center,id,a);
 }

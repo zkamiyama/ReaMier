@@ -107,23 +107,45 @@ pass reads it as input B. Capture and export requests never enable the
 diagnostic. The UI receives no pixel data. Keep overlays out of the
 parameter stream and out of cached image data.
 
-## Build a point effect package
+## Build a Slang effect package
 
-Copy `tools/effects/invert/` to `tools/effects/<key>/`. This source SDK
-accepts point operations that preserve alpha. Spatial filters, temporal
-inputs and new variable-size field types still require core integration.
-Only build trusted source. Loading a project never compiles shader code.
+Copy `tools/effects/invert/` for straight linear RGB or
+`tools/effects/mosaic/` for spatial RGBA. Set the directory name and key
+to the same lowercase identifier. Choose a unique ID from 1024 to 65535.
+Build only trusted sources. Loading a project never compiles shader code.
 
 | File | Contract |
 |---|---|
-| effect.lua | Return one Lua long string with a JSON descriptor. Use a unique lowercase key matching the directory and an ID from 1024 to 65535. Invert keeps its original ID 8. |
-| effect.slang | Define `float3 effect_<key>(float3 x,float4 a,float4 b)`. Input and result are straight linear RGB in working primaries. The first four fields are in a and the next four in b. |
-| ui.lua | Place the panel declarations described above here. |
+| effect.lua | Return one Lua long string containing the JSON descriptor. |
+| effect.slang | Implement the entry point below. |
+| ui.lua | Place panel declarations here. |
 | viewer.lua | Declare handles and optionally `overlay('package')`. |
 | overlay.slang | Define `float4 overlay_<key>(float4 shown,float4 stage,int2 xy)` for preview only. Stage contains premultiplied RGBA and shown contains display RGB. |
-| tests/defaults.json | Specify expected linear RGB triples for opaque black and white at default settings. The render test applies 50% coverage and checks premultiplication and unchanged alpha on both backends. |
+| tests/defaults.json | Give expected results for black and white inputs at 50% coverage. Both backends run the fixtures. |
 
-Each of the one to eight parameters uses the catalog order of key, label,
+### Point filters
+
+Define `float3 effect_<key>(float3 x,float4 a,float4 b)`. The first four
+parameters are in a and the next four in b. Supply one to eight parameters.
+Expected values are straight linear RGB triples. The host retains alpha.
+
+### Spatial filters
+
+Set `"spatial":true` and declare `halo`, the maximum number of extra rows
+needed above and below an output strip. Use 0 for same-row access or
+4096 for arbitrary input rows. Underestimating this bound can cause seams.
+
+Define `float4 effect_<key>(int2 xy,float4 center)`. Coordinates are global
+pixels. Read the immutable input with `spatialLoad(xy,true)` for clamped
+edges or `spatialLoad(xy,false)` for transparent edges. Use `spatialBilinear`
+for fractional coordinates. Read one to 64 scalar parameters with zero-based
+`control(i)`. Input, output and expected fixtures are premultiplied RGBA.
+See `tests/sdk/coverage_shift/` for a filter that changes alpha.
+
+Temporal inputs, additional image inputs and new variable-size field types
+still require core integration.
+
+Each parameter uses the catalog order of key, label,
 default, minimum, maximum, step and optional choice array. Use a step of
 one for integers. Keep names and keys stable after shipping. The host
 routes the resulting controls through the same edit, keyframe, publish,

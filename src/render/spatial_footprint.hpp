@@ -40,8 +40,19 @@ constexpr std::optional<std::size_t> upstream_cut(std::size_t consumer,std::size
 constexpr std::int64_t earlier_frame(std::int64_t frame,std::int64_t distance) {
     return frame<distance ? 0 : frame-distance;
 }
+constexpr int catalog_slot(int id) {
+    if(id>=catalog_first && id<=catalog_last) return id-1;
+    if(id>=1024) {
+        int slot=0;
+        for(const auto& effect:point_effects) {
+            if(int(effect.id)==id && effect.spatial) return slot;
+            ++slot;
+        }
+    }
+    return -1;
+}
 constexpr int catalog_key(int op,int id) {
-    return op==spatial_dispatch && id>=catalog_first && id<=catalog_last ? (1<<22)+id : 0;
+    return op==spatial_dispatch && catalog_slot(id)>=0 ? (1<<22)+id : 0;
 }
 constexpr bool needs_warmup(bool first,std::uint64_t completed,std::uint64_t cold) {
     return first || completed<cold;
@@ -78,6 +89,7 @@ constexpr int blur_pass_depth(SpatialAxis axis,int originalDepth) {
 // Call with already-validated, rounded parameters. Input/output strips are
 // full width; only vertical support contributes to the row halo.
 constexpr int spatial_halo(PointId id,int first,int second) {
+    if(int(id)>=1024) return package_halo(int(id));
     // Nonlocal transforms may sample any row. Never publish a trial strip.
     if ((int(id)>=63 && int(id)<=81) || id==PointId::raster_wave || id==PointId::mirror ||
         id==PointId::scatter || id==PointId::surface_lighting || id==PointId::shadow ||

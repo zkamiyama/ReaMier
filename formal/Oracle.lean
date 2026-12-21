@@ -355,3 +355,7 @@ def main : IO Unit := do
   for id in [8,183,1023,1024,65535,65536] do
     for n in [0,1,8,9] do
       IO.println s!"packagePoint {id} {n} {bit (packagePoint id n)}"
+  for id in [183,1023,1024,65535,65536] do
+    for n in [0,1,9,64,65] do
+      for h in [0,4095,4096,4097] do
+        IO.println s!"spatialPackage {id} {n} {h} {bit (spatialPackage id n h)}"

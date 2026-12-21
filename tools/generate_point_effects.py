@@ -54,10 +54,14 @@ def package_metadata(source, key):
         raise ValueError("Expected a literal package descriptor")
     entry = json.loads(source[10:-3])
     validate([entry])
-    if (entry["key"] != key or entry.get("spatial") or len(entry["parameters"]) > 8
-            or not (entry["id"] >= 1024 or (key == "invert" and entry["id"] == 8))
-            or entry.get("group", "Color") != "Color"):
-        raise ValueError(f"Invalid point package {key}")
+    spatial = entry.get("spatial", False)
+    halo = entry.get("halo")
+    if (entry["key"] != key or len(entry["parameters"]) > (64 if spatial else 8)
+            or (spatial and (type(halo) is not int or not 0 <= halo <= 4096))
+            or (not spatial and "halo" in entry)
+            or not (entry["id"] >= 1024 or (key, entry["id"]) in {("invert",8),("mosaic",19)})
+            or not LABEL.fullmatch(entry.get("group", "Color"))):
+        raise ValueError(f"Invalid package {key}")
     return entry
 
 
@@ -73,21 +77,27 @@ def packages(root):
 def catalog_records(root):
     records = json.loads((root / "tools/point_effects.json").read_text(encoding="utf8"))
     for directory, entry in packages(root):
-        if entry["id"] == 8:
-            if entry != records[7]:
-                raise ValueError("Incompatible built-in Invert schema")
-        else:
-            records.append(dict(entry, group="Color"))
+        if entry["id"] >= 1024:
+            entry.setdefault("group", "Stylize" if entry.get("spatial") else "Color")
+        records.append(entry)
+    records.sort(key=lambda e:e["id"])
     return validate(records)
 
 
 def package_outputs(root):
+    spatial_body, spatial_calls = [], []
     kernels, overlays, cases = [], [], []
     body = ["// Generated from tools/effects by generate_point_effects.py"]
     for directory, entry in packages(root):
         key = entry["key"]
-        body.append((directory / "effect.slang").read_text(encoding="utf8").rstrip())
-        kernels.append(f"    if(id=={entry['id']}) return effect_{key}(x,a,b);")
+        source = (directory / "effect.slang").read_text(encoding="utf8").rstrip()
+        spatial = entry.get("spatial", False)
+        if spatial:
+            spatial_body.append(source)
+            spatial_calls.append(f"    if(id=={entry['id']}) return effect_{key}(xy,center);")
+        else:
+            body.append(source)
+            kernels.append(f"    if(id=={entry['id']}) return effect_{key}(x,a,b);")
         overlay = directory / "overlay.slang"
         if overlay.exists():
             body.append(overlay.read_text(encoding="utf8").rstrip())
@@ -95,12 +105,17 @@ def package_outputs(root):
         tests = json.loads((directory / "tests/defaults.json").read_text(encoding="utf8"))
         for color, rgb in (("black",0),("white",16777215)):
             v=tests[color]
-            if len(v)!=3 or any(type(x) not in (int,float) or not math.isfinite(x) for x in v):
+            if len(v)!=(4 if spatial else 3) or any(type(x) not in (int,float) or not math.isfinite(x) for x in v):
                 raise ValueError(f"Invalid {key} fixture")
+            if not spatial:
+                v=[0.5*x for x in v]+[0.5]
             expected=",".join(str(x) for x in v)
             cases.append(f'    checkPackage("reamier.{key}",{rgb},{{{expected}}});')
     body += ["float3 packagePoint(int id,float3 x,float4 a,float4 b) {", *kernels, "    return x;", "}",
              "float4 packageOverlay(int id,float4 shown,float4 stage,int2 xy) {", *overlays, "    return shown;", "}"]
+    spatial_body += ["float4 packageSpatial(int id,int2 xy,float4 center) {", *spatial_calls,
+                     "    return center;", "}"]
+    yield root / "src/render/slang/spatial_packages.slang", "\n".join(spatial_body+[""])
     yield root / "src/render/slang/packages.slang", "\n".join(body+[""])
     yield root / "tests/render/package_cases.inc", "\n".join(cases+[""])
 
@@ -175,8 +190,15 @@ def outputs(records):
             "inline constexpr bool package_point(int id,int fields) {",
             "    return id>=1024 && id<=65535 && fields>=1 && fields<=8;",
             "}",
+            "inline constexpr bool spatial_package(int id,int fields,int halo) {",
+            "    return id>=1024 && id<=65535 && fields>=1 && fields<=64 && halo>=0 && halo<=4096;",
+            "}",
+            "inline constexpr int package_halo(int id) {",
+            *[f"    if(id=={e['id']}) return {e['halo']};" for e in records if "halo" in e],
+            "    return -1;",
+            "}",
             "inline constexpr int point_operation(int id, int count) {",
-            "    if (id>=1024 && !package_point(id,count)) return 0;",
+            "    if (id>=1024 && (package_halo(id)<0 ? !package_point(id,count) : !spatial_package(id,count,package_halo(id)))) return 0;",
             "    if (count <= 0) return 0;",
             "    for (const auto& e : point_effects) if (id == int(e.id) && (count == e.count || (e.id == PointId::audio_display && count > e.count))) return e.spatial ? spatial_dispatch : point_dispatch;",
             "    return 0;",

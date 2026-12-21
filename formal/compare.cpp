@@ -316,6 +316,9 @@ int main() {
         } else if (op=="textMask") {
             std::cin>>a>>b>>v;
             ok=video::text_mask_size(a,b)==v;
+        } else if (op=="spatialPackage") {
+            std::cin>>a>>b>>c>>v;
+            ok=spatial_package(a,b,c)==bool(v);
         } else if (op=="packagePoint") {
             std::cin>>a>>b>>v;
             ok=package_point(a,b)==bool(v);
@@ -466,5 +469,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21339;
+    return errors || cases!=21439;
 }

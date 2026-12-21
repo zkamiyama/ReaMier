@@ -1455,3 +1455,12 @@ theorem package_stream_limit (id n : Nat) (h : packagePoint id n = true) : n ≤
   simp [packagePoint] at h
   omega
 end ReaMier
+
+namespace ReaMier
+def spatialPackage (id fields halo : Nat) :=
+  decide (1024 ≤ id ∧ id ≤ 65535 ∧ 1 ≤ fields ∧ fields ≤ 64 ∧ halo ≤ 4096)
+theorem spatial_package_bounds (id n h : Nat) (ok : spatialPackage id n h = true) :
+    183 < id ∧ n ≤ 64 ∧ h ≤ 4096 := by
+  simp [spatialPackage] at ok
+  omega
+end ReaMier

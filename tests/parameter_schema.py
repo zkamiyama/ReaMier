@@ -29,3 +29,13 @@ for invalid in ["os.execute('bad')",literal(dict(example,id=183)),
     except ValueError:
         continue
     raise AssertionError("Invalid package accepted")
+
+wide=dict(example,spatial=True,halo=4096,parameters=records[0]["parameters"][:64])
+assert package_metadata(literal(wide),"third_party")==wide
+for change in [dict(halo=-1),dict(halo=True),dict(halo=4097),
+               dict(parameters=records[0]["parameters"][:65]),dict(spatial=False)]:
+    try:
+        package_metadata(literal(dict(wide,**change)),"third_party")
+    except ValueError:
+        continue
+    raise AssertionError(change)

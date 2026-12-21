@@ -101,9 +101,9 @@ class Compute {
     VkPipelineLayout pipelineLayout{};
     VkPipeline pipeline{};
     KernelVariants variants;
-    std::array<VkPipeline,catalog_last-catalog_first+1> catalog{};
+    std::array<VkPipeline,sizeof(point_effects)/sizeof(point_effects[0])> catalog{};
     VkPipeline effectPipeline(int key) {
-        auto& cached=catalog[p.depth_code-catalog_first];
+        auto& cached=catalog[catalog_slot(p.depth_code)];
         if(cached) return cached;
         VkSpecializationMapEntry slot{0,0,sizeof(key)};
         VkSpecializationInfo params{1,&slot,sizeof(key),&key};
@@ -496,7 +496,7 @@ public:
     VulkanPreview preview(unsigned id){return {device,buffers.at(id).buffer,instance,physical,queue,family,windowed?&presentation:nullptr};}
     void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target,int depth){
         const int key=catalog_key(p.operation,p.depth_code);
-        const bool cold=key && !catalog[p.depth_code-catalog_first];
+        const bool cold=key && !catalog[catalog_slot(p.depth_code)];
         auto selected=key ? effectPipeline(key) : (p.operation==11 ? viewPipeline : pipeline);
         if(flush_batch(count,capacity,false)) submitBatch();
         // Target reallocation can flush and change the recording bank.
