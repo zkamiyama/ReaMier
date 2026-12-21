@@ -22,6 +22,10 @@ constexpr std::optional<std::size_t> time_prefix(std::size_t stages,std::size_t 
     if(edge>=stages) return std::nullopt;
     return edge;
 }
+constexpr std::optional<std::size_t> upstream_cut(std::size_t consumer,std::size_t source) {
+    if(!time_prefix(consumer,source)) return std::nullopt;
+    return source+1;
+}
 constexpr std::int64_t earlier_frame(std::int64_t frame,std::int64_t distance) {
     return frame<distance ? 0 : frame-distance;
 }

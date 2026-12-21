@@ -1,6 +1,7 @@
 -- @description ReaMier Effect Controls
 local r=reaper
 local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
+local wheels=assert(loadfile(directory.."color_wheel.lua"))()
 local gridEditor=assert(loadfile(directory.."grid_editor.lua"))()
 local pointCatalog=assert(loadfile(directory.."point_effects.lua"))()
 local layouts=assert(loadfile(directory.."effect_ui.lua"))()
@@ -47,30 +48,49 @@ local function catalogMenu(entries,query)
   return table.concat(labels,"|"),index
 end
 
--- Eight signed time-domain peaks or logarithmically spaced DFT measurements.
-local function analyze(samples,spectrum)
+-- A 256-sample Hann window. Preserve the original eight logarithmic bins.
+local function analyze(samples,spectrum,bands)
+  bands=bands or 8
   local values={}
-  for band,bin in ipairs({1,2,4,8,16,32,64,100}) do
-    if spectrum then
-      local re,im=0,0
-      for j=0,255 do
-        local angle=2*math.pi*j*bin/256
-        local v=samples[j+1]*(1-math.cos(2*math.pi*j/256))
-        re=re+v*math.cos(angle)
-        im=im+v*math.sin(angle)
-      end
-      values[band]=math.min(1,math.sqrt(re*re+im*im)/128)
-    else
+  if not spectrum then
+    local span=256//bands
+    for band=1,bands do
       local peak=0
-      for i=(band-1)*32+1,band*32 do
+      for i=(band-1)*span+1,band*span do
         if math.abs(samples[i])>math.abs(peak) then peak=samples[i] end
       end
       values[band]=clamp(peak,-1,1)
     end
+    return values
+  end
+  local re,im={},{}
+  for j=0,255 do
+    local k=0
+    for shift=0,7 do k=(k<<1)|((j>>shift)&1) end
+    re[k],im[k]=samples[j+1]*(1-math.cos(2*math.pi*j/256)),0
+  end
+  for level=1,8 do
+    local half=1<<(level-1)
+    for i=0,half-1 do
+      local a=-math.pi*i/half
+      local c,s=math.cos(a),math.sin(a)
+      for j=i,255,2*half do
+        local k=j+half
+        local u,v=re[k]*c-im[k]*s,re[k]*s+im[k]*c
+        re[j],im[j],re[k],im[k]=re[j]+u,im[j]+v,re[j]-u,im[j]-v
+      end
+    end
+  end
+  local bins={1,2,4,8,16,32,64,100}
+  for band=1,bands do
+    local peak=0
+    local left,right=(band-1)*128//bands+1,band*128//bands
+    if bands==8 then left,right=bins[band],bins[band] end
+    for k=left,right do peak=math.max(peak,re[k]^2+im[k]^2) end
+    values[band]=math.min(1,math.sqrt(peak)/(right==128 and bands==128 and 256 or 128))
   end
   return values
 end
--- Mirror gradeFX's monotone control points and straight RGB map.
 local function curvePoints(a,b,c)
   return {0,math.min(a,b,c),math.min(b,c),c,1}
 end
@@ -494,16 +514,32 @@ local function loop()
     end
   end
   local function bakeAudio(i)
-    local ok,answer=r.GetUserInputs("Bake audio in time selection",1,"Audio track number","1")
-    if not ok then return end
-    local number=tonumber(answer)
-    local source=number and number>=1 and number%1==0 and r.GetTrack(0,number-1)
-    assert(source,"Choose an existing audio track")
+    local internal=type(i)=="table"
+    local options,tracks={},{}
+    for n=0,r.CountTracks(0)-1 do
+      local t=r.GetTrack(0,n)
+      local _,name=r.GetTrackName(t)
+      local mark=internal and i.audio==r.GetTrackGUID(t) and "!" or ""
+      options[#options+1]=mark..(n+1).."  "..name:gsub("[|%c]"," ")
+      tracks[#tracks+1]=t
+    end
+    gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+    local source=tracks[gfx.showmenu(table.concat(options,"|"))]
+    if not source then return end
+    local bands=8
+    if internal then
+      bands=({8,16,32,64,128})[gfx.showmenu("8 bands|16 bands|32 bands|64 bands|128 bands")]
+      if not bands then return end
+      for j=0,(i.bands or 8)-1 do
+        assert(i.params["band_"..j].bridge=="-","Unpublish the audio bands first")
+      end
+      if bands<(i.bands or 8) and r.ShowMessageBox("Remove higher bands and their keys for the entire effect?","Audio Display",4)~=6 then return end
+    end
     local left,right=r.GetSet_LoopTimeRange(false,false,0,0,false)
     if item then left=math.max(left,start) right=math.min(right,start+r.GetMediaItemInfo_Value(item,"D_LENGTH")) end
     assert(right>left and rate>0,"Select a time range within the target")
     local fps=r.TimeMap_curFrameRate(0)
-    assert(fps>0 and (right-left)*fps<=100000,"Choose a shorter time selection")
+    assert(fps>0 and (right-left)*fps<=100000 and math.ceil((right-left)*fps)*bands<=8000000,"Choose a shorter time selection")
     local spectrum=fx("GetParam",i,0)>.5
     local accessor=assert(r.CreateTrackAudioAccessor(source))
     local frames={}
@@ -513,12 +549,13 @@ local function loop()
         local t=left+j/fps
         buffer.clear()
         assert(r.GetAudioAccessorSamples(accessor,24000,1,t,256,buffer)>=0,"Audio read failed")
-        frames[#frames+1]={localTime(t,start,rate),analyze(buffer.table(),spectrum)}
+        frames[#frames+1]={localTime(t,start,rate),analyze(buffer.table(),spectrum,bands)}
       end
     end)
     r.DestroyAudioAccessor(accessor)
     assert(success,msg)
-    for band=1,8 do
+    if internal then video.audio(i,r.GetTrackGUID(source),bands) end
+    for band=1,bands do
       if type(i)=="table" then
         local c=i.params["band_"..(band-1)]
         assert(c.bridge=="-","Unpublish the audio bands first")
@@ -636,7 +673,7 @@ local function loop()
           local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
             (e.title=="Audio Display" and "|Bake audio" or ""))
           if pick==5 then
-            local snapshot=video.decode(video.encode({i}),definitions)[1]
+            local snapshot=video.decode(video.encode(stack),definitions)[n]
             clipboard={kind=e.title,targets={},stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights}
             for j=1,e.params do
               clipboard[j]=fx("GetParam",i,j-1)
@@ -645,7 +682,7 @@ local function loop()
           elseif pick>0 then
             edit("Edit "..e.title,function()
               if pick==1 then
-                local copy=video.decode(video.encode({i}),definitions)[1]
+                local copy=video.decode(video.encode(stack),definitions)[n]
                 copy.id=r.genGuid("")
                 for _,c in pairs(copy.params) do c.bridge="-" end
                 table.insert(stack,n+1,copy)
@@ -656,7 +693,7 @@ local function loop()
               elseif pick==3 and n>1 then stack[n],stack[n-1]=stack[n-1],i
               elseif pick==4 and n<#stack then stack[n],stack[n+1]=stack[n+1],i
               elseif pick==6 then
-                assert(clipboard and clipboard.kind==e.title,"Copy from the same effect type")
+                assert(clipboard and clipboard.kind==e.title and #clipboard==e.params,"Copy from the same effect type and band count")
                 i.stops,i.grid,i.weights=clipboard.stops,clipboard.grid,clipboard.weights
                 for j,v in ipairs(clipboard) do
                   fx("SetParam",i,j-1,v)
@@ -713,7 +750,54 @@ local function loop()
     y=y+25
     if folded[e.key] and filter=="" then return end
     local name=e.point and e.point.name
+    if e.private and i.def.group=="Time" and filter=="" then
+      local options={"Previous stage","Stack input"}
+      local active=i.upstream=="@input" and 2 or 1
+      for j=1,e.order-1 do
+        options[#options+1]=j.."  "..stack[j].def.name
+        if stack[j].id==i.upstream then active=#options end
+      end
+      if y>=76 and row(12,y,w-24,"Time reference  /  "..options[active],true) then
+        gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+        local pick=gfx.showmenu(table.concat(options,"|"))
+        if pick>0 and pick~=active then
+          edit("Choose temporal input",function()
+            i.upstream=pick==2 and "@input" or pick>2 and stack[pick-2].id or nil
+          end)
+          return true
+        end
+      end
+      y=y+25
+    end
     local ui=e.point and e.point.ui
+    if ui and #ui.wheels>0 and filter=="" and w>=270 then
+      local cell=(w-24)/#ui.wheels
+      local radius=math.min(53,math.floor(cell*.4))
+      if y>=76 and y<h then
+        for j,wheel in ipairs(ui.wheels) do
+          local n=wheel.index-1
+          local linked=false
+          for channel=1,3 do
+            if e.private and i.params[e.point.values[n+channel].key].bridge~="-" then linked=true end
+          end
+          local cx=12+cell*(j-.5)
+          row(12+cell*(j-1),y,cell,wheel.label)
+          if not linked then
+            wheels.draw(gfx,cx,y+radius+30,radius,fx("GetParam",i,n),fx("GetParam",i,n+1),
+              fx("GetParam",i,n+2),click,function(red,green,blue)
+                edit("Adjust "..wheel.label,function()
+                  for ch,val in ipairs({red,green,blue}) do
+                    local d=e.point.values[n+ch]
+                    fx("SetParam",i,n+ch-1,clamp(val,d.low,d.high))
+                    fx("EndParamEdit",i,n+ch-1)
+                  end
+                end)
+              end)
+          end
+        end
+      end
+      y=y+2*radius+38
+    end
     local widget=ui and ui.editor
     if e.private and (widget=="warp" or widget=="colors") and filter=="" then
       local g=i.grid
@@ -883,7 +967,17 @@ local function loop()
           local x=curve and 46 or 12
           local handle=curve and e.point.values[p+2] and e.point.viewer and e.point.viewer[param.key]==e.point.values[p+2].key and
             i.params[e.point.values[p+2].key].bridge=="-" and w-x>300
-          local pressed=row(x,y,w-x-242-(handle and 56 or 0),label)
+          local dial=param and (param.kind=="angle" or param.key=="angle" or param.key=="rotation_degrees") and w-x>286
+          local pressed=row(x,y,w-x-242-(handle and 56 or dial and 30 or 0),label)
+          if dial then
+            wheels.dial(gfx,w-258,y+11,value,click,function(v)
+              if v>hi and v-360>=lo then v=v-360 elseif v<lo and v+360<=hi then v=v+360 end
+              edit("Set angle",function()
+                fx("SetParam",i,p,clamp(v,lo,hi))
+                fx("EndParamEdit",i,p)
+              end)
+            end)
+          end
           if handle then
             local showing=guide and guide.id==i.id and guide.index==p
             if row(w-298,y,56,showing and "Hide" or "View",showing) then

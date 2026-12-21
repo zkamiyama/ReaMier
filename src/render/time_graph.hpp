@@ -7,7 +7,7 @@ struct TimeInput {
     const VideoTrack* track=nullptr;
     const Clip* clip=nullptr;
     std::string owner;
-    std::size_t cut=0;
+    std::size_t cut=0,consumer=0;
     bool adjustment() const {return clip && clip->kind==LayerKind::adjustment;}
     bool take() const {return clip && !adjustment();}
     bool includes(const Scene& s,const VideoTrack* candidate) const {
@@ -31,10 +31,21 @@ inline TimeInput time_input(const Scene& scene,const Effect& fx,const Clip* clip
         for(const auto& c:t.clips) if(&c==clip) track=&t;
     if(!track) throw RenderError(RenderErrorCode::invalid_scene,"Unknown temporal owner");
     const auto& stages=clip?clip->effects:track->effects;
+    const auto selection=fx.properties.find("upstream");
+    std::optional<std::size_t> source;
     std::size_t n=0;
     for(const auto& stage:stages) {
         if(stage.service=="reamier.time_remap") continue;
-        if(stage.id==fx.id && stage.service==fx.service) return {track,clip,owner,n};
+        if(stage.id==fx.id && stage.service==fx.service) {
+            if(selection==fx.properties.end()) return {track,clip,owner,n,n};
+            if(selection->second=="@input") return {track,clip,owner,0,n};
+            if(source) if(auto cut=upstream_cut(n,*source)) return {track,clip,owner,*cut,n};
+            throw RenderError(RenderErrorCode::invalid_scene,"Temporal input must precede its consumer");
+        }
+        if(selection!=fx.properties.end() && stage.id==selection->second) {
+            if(source) throw RenderError(RenderErrorCode::invalid_scene,"Ambiguous temporal input");
+            source=n;
+        }
         ++n;
     }
     throw RenderError(RenderErrorCode::invalid_scene,"Missing temporal stage");
@@ -46,7 +57,9 @@ void run_time(const Scene& scene,Time now,const TimeInput& node,const Effect& fx
               Fetch fetch,Emit emit) {
     const auto& spec=*point_effect(fx.service);
     const auto id=spec.id;
-    auto args=standalone_point(fx,spec);
+    auto controls=fx;
+    controls.properties.erase("upstream");
+    auto args=standalone_point(controls,spec);
     if(!args.scalar(1)) return;
     auto k=canvas(scene.width,scene.height);
     k.operation=7;

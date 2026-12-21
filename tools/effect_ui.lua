@@ -10,13 +10,19 @@ function M.evaluate(source,def,kind)
   if #source>16384 then return nil end
   local fields,out={},{}
   for n,d in ipairs(def.values) do fields[d.key]=n end
-  if kind=="ui" then out.groups={} end
+  if kind=="ui" then out.groups={} out.wheels={} end
   for line in source:gmatch("[^\r\n]+") do
     if not line:match("^%s*$") and not line:match("^%s*%-%-") then
       local op,a,b=line:match("^%s*(%a+)%('%s*([%w_ ]+)'%s*,%s*'([%w_]+)'%)%s*$")
       local editor=line:match("^%s*editor%('(%a+)'%)%s*$")
       if kind=="viewer" and op=="point" and fields[a] and fields[b]==fields[a]+1 and not out[a] then
         out[a]=b
+      elseif kind=="ui" and op=="wheel" and fields[b] and #out.wheels<3 then
+        local n=fields[b]
+        local prefix=b:match("^(.*_)r$")
+        if not prefix or not def.values[n+2] or def.values[n+1].key~=prefix.."g" or
+           def.values[n+2].key~=prefix.."b" then return nil end
+        out.wheels[#out.wheels+1]={index=n,label=a}
       elseif kind=="ui" and op=="group" and fields[b] and not out.groups[b] then
         out.groups[b]=a
       elseif kind=="ui" and editor and editors[key(def)]==editor and not out.editor then

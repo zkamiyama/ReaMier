@@ -310,3 +310,8 @@ def main : IO Unit := do
     IO.println s!"stopStride {id} {stopStride id}"
   for n in [0,1,16,17,256,257] do
     IO.println s!"sampleCount {n} {sampleCount n}"
+  for c in [:6] do
+    for s in [:6] do
+      IO.println s!"upstreamCut {c} {s} {(upstreamCut c s).getD 999}"
+  for n in [0,1,7,8,9,16,32,64,127,128,129] do
+    IO.println s!"audioBands {n} {bit (audioBands n)}"

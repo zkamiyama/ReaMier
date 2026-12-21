@@ -187,7 +187,7 @@ public:
     std::map<TimeKey,unsigned> timeCache;
     // Motion vectors are reusable only when both images, their direction,
     // and the search radius agree. Never share across different prefixes.
-    std::map<std::tuple<TimeKey,Time,int>,unsigned> vectors;
+    std::map<std::tuple<TimeKey,std::size_t,Time,int>,unsigned> vectors;
     void effects(const Scene& scene,const DecodeClip& decode,Time at,Working profile,unsigned& texture,unsigned& scratch,
                  const std::vector<Effect>& values,const Clip* input=nullptr,
                  double opacity=1,unsigned* background=nullptr,const VideoTrack* track=nullptr,
@@ -252,7 +252,7 @@ public:
                     }
                     if(index) aux=slot(base+7);
                 },[&](Constants k,bool last) {
-                    auto flowKey=std::make_tuple(TimeKey{track,input,owner,node.cut,at},reference,int(k.color[2]));
+                    auto flowKey=std::make_tuple(TimeKey{track,input,owner,node.cut,at},node.consumer,reference,int(k.color[2]));
                     if(k.bounds[2]==1) {
                         auto found=vectors.find(flowKey);
                         if(found!=vectors.end()) {

@@ -52,6 +52,7 @@ field names against the catalog. It never runs the files as Lua programs.
 An invalid file falls back to the standard controls.
 
 - `group('Endpoints','start_x')` adds a heading before the named field.
+- `wheel('Gain','gain_r')` binds an adjacent RGB triplet to a color wheel.
 - `editor('profile')` selects the registered size, opacity and color editor
   for Beam or Particles. Other editors require matching kernel support.
 - `point('start_x','start_y')` in viewer.lua binds two adjacent normalized

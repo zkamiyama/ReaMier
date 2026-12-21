@@ -417,6 +417,17 @@ int main(int argc, char** argv) {
             const auto prior=gpu->diagnostics().gpu_frames;
             uniform(compare(cpu,*gpu,temporal,Time(2,25),"temporal bridge"),{0,255,255,255},"temporal difference");
             require(gpu->diagnostics().gpu_frames==prior+1,"temporal bridge used fallback");
+            auto& selected=temporal.tracks[0].clips[0].effects;
+            selected={effect("reamier.frame_hold",{{"frame",1}}),
+                      effect("reamier.frame_hold",{{"frame",2}}),
+                      effect("reamier.frame_difference",{})};
+            selected[0].id="hold-green";
+            selected[1].id="hold-blue";
+            selected[1].properties["upstream"]="@input";
+            selected[2].properties["upstream"]="hold-green";
+            uniform(compare(cpu,*gpu,temporal,Time(2,25),"selected upstream stage"),
+                    {0,255,255,255},"named temporal prefix");
+            require(gpu->diagnostics().gpu_frames==prior+2,"selected temporal path used fallback");
             auto trackTime=value;
             for(const auto& spec:point_effects) {
                 if(int(spec.id)<169 || int(spec.id)>183) continue;

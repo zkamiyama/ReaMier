@@ -1330,3 +1330,25 @@ theorem sample_limit (n : Nat) : sampleCount n ≤ 256 := by
 theorem sample_reject (n : Nat) (h : n > 256) : sampleCount n = 0 := by
   simp [sampleCount,Nat.not_le.mpr h]
 end ReaMier
+
+namespace ReaMier
+def upstreamCut (consumer source : Nat) : Option Nat :=
+  if source < consumer then some (source+1) else none
+theorem upstream_bound (consumer source cut : Nat)
+    (h : upstreamCut consumer source = some cut) : cut ≤ consumer := by
+  unfold upstreamCut at h
+  split at h
+  · simp at h
+    omega
+  · contradiction
+theorem upstream_cycle (c s : Nat) (h : c ≤ s) : upstreamCut c s = none := by
+  simp [upstreamCut,Nat.not_lt.mpr h]
+end ReaMier
+
+namespace ReaMier
+def audioBands (n : Nat) : Bool := decide (n = 8 ∨ n = 16 ∨ n = 32 ∨ n = 64 ∨ n = 128)
+theorem audio_bins_fit (n : Nat) (h : audioBands n = true) : n ≤ 128 := by
+  simp [audioBands] at h
+  omega
+theorem audio_legacy : audioBands 8 = true := by decide
+end ReaMier

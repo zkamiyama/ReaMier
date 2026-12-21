@@ -46,12 +46,15 @@ inline int grid_words(int w,int h,int c) {
     return w>=2 && w<=64 && h>=2 && h<=64 && (c==2 || c==3) ? w*h*c : 0;
 }
 constexpr int sample_count(int n) {return n>0 && n<=256 ? n : 0;}
+constexpr bool audio_bands(int n) {return n==8 || n==16 || n==32 || n==64 || n==128;}
 struct Entry {
+    std::string audio;
+    int bands=8;
     std::vector<double> weights;
     int columns=0,rows=0,channels=0;
     std::vector<double> grid;
     std::vector<Stop> stops;
-    std::string id,plugin;
+    std::string id,plugin,upstream;
     bool enabled{};
     std::map<std::string,Curve> params;
 };
@@ -71,6 +74,15 @@ inline std::vector<Entry> parse(const std::string& data) {
             Entry e;
             require(bool(in>>e.id>>e.plugin>>e.enabled) && ids.insert(e.id).second);
             entries.push_back(std::move(e));
+        } else if(token=="A") {
+            require(!entries.empty());
+            auto& e=entries.back();
+            require(e.audio.empty() && bool(in>>e.audio>>e.bands) && audio_bands(e.bands));
+        } else if(token=="U") {
+            require(!entries.empty());
+            auto& e=entries.back();
+            require(e.upstream.empty() && bool(in>>e.upstream) && e.upstream!=e.id &&
+                    (e.upstream=="@input" || ids.count(e.upstream)));
         } else if(token=="W") {
             int count=0;
             require(!entries.empty() && entries.back().weights.empty() && bool(in>>count) && sample_count(count));
@@ -124,6 +136,8 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     out<<std::setprecision(17)<<"RM1";
     for(const auto& e:entries) {
         out<<" E "<<e.id<<" "<<e.plugin<<" "<<e.enabled;
+        if(!e.audio.empty()) out<<" A "<<e.audio<<" "<<e.bands;
+        if(!e.upstream.empty()) out<<" U "<<e.upstream;
         if(!e.weights.empty()) {
             out<<" W "<<e.weights.size();
             for(auto v:e.weights) out<<" "<<v;

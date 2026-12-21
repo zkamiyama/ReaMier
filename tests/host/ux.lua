@@ -281,3 +281,28 @@ local w=stack.decode(weights,echoDefs)
 assert(stack.decode(stack.encode(w),echoDefs)[1].weights[3]==.5)
 assert(not pcall(stack.decode,weights:gsub("W 3","W 257"),echoDefs))
 assert(not pcall(stack.decode,weights:gsub("0.5$","-1"),echoDefs))
+local chain="RM1 E one "..beam.plugin.." 1 E two "..echo.plugin.." 1 U one"
+local defs={[beam.plugin]=beam,[echo.plugin]=echo}
+local stages=stack.decode(chain,defs)
+assert(stages[2].upstream=="one")
+assert(stack.decode(stack.encode(stages),defs)[2].upstream=="one")
+assert(not pcall(stack.encode,{stages[2],stages[1]}))
+assert(not pcall(stack.decode,chain:gsub("U one","U two"),defs))
+local wheels=assert(loadfile("tools/color_wheel.lua"))()
+local dx,dy,lum=wheels.position(.7,.1,.3)
+local r1,g1,b1=wheels.rgb(dx,dy,lum)
+assert(math.abs(r1-.7)<1e-9 and math.abs(g1-.1)<1e-9 and math.abs(b1-.3)<1e-9)
+assert(math.abs(wheels.angle(720,0,-1)-630)<1e-8)
+assert(math.abs(wheels.angle(-350,1,0)+360)<1e-8)
+assert(editor.pointByPlugin["ReaMier/cdl_v1.jsfx"].ui.wheels[2].index==4)
+assert(not sdk.evaluate("wheel('Tint','start_x')",beam,"ui"))
+local audio=editor.pointByPlugin["ReaMier/audio_display_v1.jsfx"]
+local audioDefs={[audio.plugin]=audio}
+local audioText="RM1 E audio "..audio.plugin.." 1 A guid 128 P band_127 0 - 1 0 0.5"
+local audioStack=stack.decode(audioText,audioDefs)
+assert(#audioStack[1].def.values==134 and #audio.values==14)
+assert(stack.decode(stack.encode(audioStack),audioDefs)[1].params.band_127.keys[1][2]==.5)
+assert(not pcall(stack.decode,audioText:gsub("128","129"),audioDefs))
+local spectrum=editor.analyze(samples,true,128)
+assert(#spectrum==128 and spectrum[8]>.99 and spectrum[19]<.01)
+assert(#editor.analyze(samples,false,32)==32)

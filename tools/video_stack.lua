@@ -6,14 +6,34 @@ function M.new(def,id)
   for _,p in ipairs(def.values) do e.params[p.key]={base=p.initial,keys={},bridge="-"} end
   return e
 end
+function M.audio(e,guid,count)
+  assert(e.def.name=="Audio Display" and guid and (count==8 or count==16 or count==32 or count==64 or count==128))
+  local def={}
+  for key,v in pairs(e.def) do def[key]=v end
+  def.values={}
+  for i=1,14 do def.values[i]=e.def.values[i] end
+  for n=8,count-1 do
+    local key="band_"..n
+    def.values[n+7]={key=key,label="Band "..n,initial=0,low=-1,high=1,choices={},kind="float"}
+    if not e.params[key] then e.params[key]={base=0,keys={},bridge="-"} end
+  end
+  e.def,e.audio,e.bands=def,guid,count
+end
 local function num(v)
   assert(v and math.abs(v)<math.huge,"Invalid video curve number")
   return ("%.17g"):format(v)
 end
 function M.encode(stack)
-  local a={"RM1"}
+  local a,prior={"RM1"},{}
   for _,e in ipairs(stack) do
     a[#a+1]=table.concat({"E",e.id,e.def.plugin,e.enabled and 1 or 0}," ")
+    if e.audio then a[#a+1]="A "..e.audio.." "..e.bands end
+    if e.upstream then
+      assert(e.def.group=="Time" and (e.upstream=="@input" or prior[e.upstream]),
+             "Choose another temporal input before moving or removing this effect.")
+      a[#a+1]="U "..e.upstream
+    end
+    prior[e.id]=true
     if e.weights then
       a[#a+1]="W "..#e.weights
       for _,v in ipairs(e.weights) do a[#a+1]=num(v) end
@@ -60,6 +80,13 @@ function M.decode(text,defs)
       e.enabled=on=="1"
       seen,points={},{}
       stack[#stack+1]=e
+    elseif token=="A" then
+      assert(e and not e.audio and not next(seen))
+      M.audio(e,nextWord(),number())
+    elseif token=="U" then
+      local source=nextWord()
+      assert(e and e.def.group=="Time" and not e.upstream and source~=e.id and (source=="@input" or ids[source]))
+      e.upstream=source
     elseif token=="W" then
       assert(e and not e.weights and (e.def.name=="Motion Trail" or e.def.name=="Echo" or e.def.name=="Accumulation"))
       local count=assert(math.tointeger(number()))

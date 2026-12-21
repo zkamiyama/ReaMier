@@ -332,6 +332,12 @@ int main() {
         } else if (op=="timeStage") {
             std::cin>>a>>v;
             ok=detail::temporal_effect(PointId(a))==bool(v);
+        } else if (op=="audioBands") {
+            std::cin>>a>>v;
+            ok=video::audio_bands(a)==bool(v);
+        } else if (op=="upstreamCut") {
+            std::cin>>a>>b>>v;
+            ok=detail::upstream_cut(a,b).value_or(999)==std::size_t(v);
         } else if (op=="timePrefix") {
             std::cin>>a>>b>>v;
             ok=detail::time_prefix(a,b).value_or(999)==std::size_t(v);
@@ -420,5 +426,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21086;
+    return errors || cases!=21133;
 }

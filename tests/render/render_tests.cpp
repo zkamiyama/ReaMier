@@ -170,6 +170,8 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
         fx={effect("hold","reamier.frame_hold",{{"frame",1}}),
             effect("difference","reamier.frame_difference",{})};
         solid(renderer.render_frame(temporal,2),{0,0,0,255},"time effect replays upstream hold");
+        fx.back().properties["upstream"]="@input";
+        solid(renderer.render_frame(temporal,1),{255,255,0,255},"explicit temporal input bypasses hold");
         fx.pop_back();
         solid(renderer.render_frame(temporal,0),{0,255,0,255},"hold can read future");
         fx={effect("average","reamier.accumulation",{{"samples",2}})};

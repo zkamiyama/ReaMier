@@ -501,7 +501,19 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         Effect fx;
         fx.id=(take ? take_text(take,"GUID") : guid(GetTrackGUID(track)))+"|"+entry.id;
         fx.enabled=entry.enabled;
-        const auto defs=schema(entry.plugin,fx.service,true);
+        if(!entry.upstream.empty())
+            fx.properties["upstream"]=entry.upstream=="@input" ? entry.upstream :
+                fx.id.substr(0,fx.id.size()-entry.id.size())+entry.upstream;
+        auto defs=schema(entry.plugin,fx.service,true);
+        std::vector<std::string> extra_bands;
+        if(!entry.audio.empty()) {
+            if(fx.service!="reamier.audio_display") throw std::runtime_error("Audio source on non-audio effect");
+            for(int i=8;i<entry.bands;++i) extra_bands.push_back("band_"+std::to_string(i));
+            for(const auto& key:extra_bands) {
+                defs.push_back({key.c_str(),-1,1});
+                fx.parameters[key]=0;
+            }
+        }
         if(defs.empty() || entry.plugin==REAMIER_PLUGIN_TIME_REMAP)
             throw std::runtime_error("Unknown ReaMier video schema: "+entry.plugin);
         for(std::size_t n=0;n<entry.weights.size();++n)

@@ -19,6 +19,10 @@ int main() {
     assert(video::parse(video::shifted(life,2))[0].stops[1].opacity==0);
     auto timed=video::parse("RM1 E a b 1 W 3 1 0 0.5");
     assert(video::parse(video::shifted(timed,2))[0].weights[2]==.5);
+    auto stages=video::parse("RM1 E a b 1 E c d 1 U a");
+    assert(video::parse(video::shifted(stages,2))[1].upstream=="a");
+    auto audio=video::parse("RM1 E a b 1 A guid 128");
+    assert(video::parse(video::shifted(audio,2))[0].bands==128);
     auto right=video::parse(video::shifted(s,1));
     assert(right.at(0).params.at("gain").eval(0)==2);
     for(auto bad:{"RM2","RM1 E a b 1 E a c 0","RM1 E a b 1 P v 1 - 2 1 0 1 1",
