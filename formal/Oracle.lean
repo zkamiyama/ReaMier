@@ -339,3 +339,7 @@ def main : IO Unit := do
       for s in [false,true] do
         for a in [false,true] do
           IO.println s!"allowSample {bit i} {bit c} {bit s} {bit a} {bit (allowSample i c s a)}"
+  for f in [false,true] do
+    for i in [:4] do
+      for j in [:4] do
+        IO.println s!"siblingStage {bit f} {i} {j} {bit (siblingStage f i j)}"

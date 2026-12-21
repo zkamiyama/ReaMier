@@ -118,13 +118,16 @@ function M.updateShape(e,t)
   e._shape=raw
 end
 
+local function external(source)
+  return source and source:match("^@node:[^|%s]+|[^|%s]+$")
+end
 function M.encode(stack)
   local a,prior={"RM1"},{}
   for _,e in ipairs(stack) do
     a[#a+1]=table.concat({"E",e.id,e.def.plugin,e.enabled and 1 or 0}," ")
     if e.audio then a[#a+1]="A "..e.audio.." "..e.bands end
     if e.upstream then
-      assert(e.def.group=="Time" and (e.upstream=="@input" or prior[e.upstream]),
+      assert(e.def.group=="Time" and (e.upstream=="@input" or external(e.upstream) or prior[e.upstream]),
              "Choose another temporal input before moving or removing this effect.")
       a[#a+1]="U "..e.upstream
     end
@@ -193,7 +196,7 @@ function M.decode(text,defs,pos,nested)
       M.audio(e,nextWord(),number())
     elseif token=="U" then
       local source=nextWord()
-      assert(e and e.def.group=="Time" and not e.upstream and source~=e.id and (source=="@input" or ids[source]))
+      assert(e and e.def.group=="Time" and not e.upstream and source~=e.id and (source=="@input" or external(source) or ids[source]))
       e.upstream=source
     elseif token=="W" then
       assert(e and not e.weights and (e.def.name=="Motion Trail" or e.def.name=="Echo" or e.def.name=="Accumulation"))

@@ -1405,7 +1405,16 @@ theorem disabled_similarity (n : Nat) : stabilizationPass false n = 2 := by simp
 end ReaMier
 
 namespace ReaMier
-def allowSample (inspect current single opaque : Bool) := inspect && current && single && opaque
+def allowSample (inspect current single covered : Bool) := inspect && current && single && covered
 theorem sample_stale (i s a : Bool) : allowSample i false s a = false := by simp [allowSample]
 theorem sample_transparent (i c s : Bool) : allowSample i c s false = false := by simp [allowSample]
+end ReaMier
+
+namespace ReaMier
+def siblingStage (sameFolder : Bool) (consumer source : Nat) := sameFolder && decide (consumer < source)
+theorem sibling_no_reverse (same : Bool) (a b : Nat) (h : siblingStage same a b = true) :
+    siblingStage same b a = false := by
+  simp [siblingStage] at h
+  simp [siblingStage,Nat.not_lt.mpr (Nat.le_of_lt h.2)]
+theorem sibling_isolation (a b : Nat) : siblingStage false a b = false := by rfl
 end ReaMier

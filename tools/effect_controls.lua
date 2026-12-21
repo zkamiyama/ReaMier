@@ -318,6 +318,39 @@ local function mapMenu(host,limit)
   end
   return list,ids
 end
+local function siblingStages(host,current,defs)
+  local labels,refs={},{}
+  local function append(kind,owner,text)
+    if not owner or not text or text=="" then return end
+    local ok,list=pcall(video.decode,text,defs)
+    if not ok then return end
+    for n,e in ipairs(list) do
+      labels[#labels+1]=(kind.." / "..n.."  "..e.def.name):gsub("[|%c]"," ")
+      refs[#refs+1]="@node:"..owner.."|"..e.id
+    end
+  end
+  local below=false
+  for n=0,host.CountTracks(0)-1 do
+    local t=host.GetTrack(0,n)
+    if t==current then below=true
+    elseif below and host.GetParentTrack(t)==host.GetParentTrack(current) and
+           select(2,host.GetSetMediaTrackInfo_String(t,"P_EXT:ReaMier.kind","",false))=="video" and
+           host.GetMediaTrackInfo_Value(t,"B_MUTE")==0 then
+      local label=(n+1).."  "..select(2,host.GetTrackName(t))
+      local field="P_EXT:ReaMier.videoStack"
+      append(label,host.GetTrackGUID(t),select(2,host.GetSetMediaTrackInfo_String(t,field,"",false)))
+      for j=0,host.CountTrackMediaItems(t)-1 do
+        local take=host.GetActiveTake(host.GetTrackMediaItem(t,j))
+        if take then
+          local _,owner=host.GetSetMediaItemTakeInfo_String(take,"GUID","",false)
+          append(label.." / "..(j+1).."  "..host.GetTakeName(take),owner,
+            select(2,host.GetSetMediaItemTakeInfo_String(take,field,"",false)))
+        end
+      end
+    end
+  end
+  return labels,refs
+end
 local function toHSV(red,green,blue)
   local v=math.max(red,green,blue)
   local d=v-math.min(red,green,blue)
@@ -346,7 +379,7 @@ local function rgb(values,index)
   return prefix and values[index+2] and values[index+1].key==prefix.."g"
     and values[index+2].key==prefix.."b"
 end
-if ...=="test" then return {sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+if ...=="test" then return {siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue} end
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
@@ -833,12 +866,20 @@ local function loop()
         options[#options+1]=j.."  "..stack[j].def.name
         if stack[j].id==i.upstream then active=#options end
       end
-      if y>=76 and row(12,y,w-24,"Time reference  /  "..options[active],true) then
+      local cross=i.upstream and i.upstream:match("^@node:")
+      local title=cross and ("Other stage "..i.upstream:sub(7)) or options[active]
+      if y>=76 and row(12,y,w-24,"Time reference  /  "..title,true) then
+        local first=#options+1
+        local names,refs=siblingStages(r,track,definitions)
+        for j,label in ipairs(names) do
+          options[#options+1]=label
+          if refs[j]==i.upstream then options[#options]="!"..label end
+        end
         gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
         local pick=gfx.showmenu(table.concat(options,"|"))
-        if pick>0 and pick~=active then
+        if pick>0 and (cross or pick~=active) then
           edit("Choose temporal input",function()
-            i.upstream=pick==2 and "@input" or pick>2 and stack[pick-2].id or nil
+            i.upstream=pick>=first and refs[pick-first+1] or pick==2 and "@input" or pick>2 and stack[pick-2].id or nil
           end)
           return true
         end

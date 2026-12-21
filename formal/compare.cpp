@@ -335,6 +335,9 @@ int main() {
         } else if (op=="replayLayer") {
             std::cin>>a>>b>>c>>v;
             ok=detail::replay_layer(a,b,c)==bool(v);
+        } else if (op=="siblingStage") {
+            std::cin>>a>>b>>c>>v;
+            ok=detail::sibling_stage(a,b,c)==bool(v);
         } else if (op=="timeStage") {
             std::cin>>a>>v;
             ok=detail::temporal_effect(PointId(a))==bool(v);
@@ -451,5 +454,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21237;
+    return errors || cases!=21269;
 }

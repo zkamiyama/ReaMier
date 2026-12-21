@@ -304,6 +304,8 @@ assert(stages[2].upstream=="one")
 assert(stack.decode(stack.encode(stages),defs)[2].upstream=="one")
 assert(not pcall(stack.encode,{stages[2],stages[1]}))
 assert(not pcall(stack.decode,chain:gsub("U one","U two"),defs))
+local external=stack.decode(chain:gsub("U one","U @node:track|stage"),defs)
+assert(stack.decode(stack.encode(external),defs)[2].upstream=="@node:track|stage")
 local wheels=assert(loadfile("tools/color_wheel.lua"))()
 local dx,dy,lum=wheels.position(.7,.1,.3)
 local r1,g1,b1=wheels.rgb(dx,dy,lum)
@@ -369,3 +371,16 @@ assert(sdk.evaluate("overlay('histogram')",beam,"viewer").overlay==4)
 local picked,space=editor.sampledRGB("acescg -0.5 3 1.25")
 assert(space=="acescg" and picked[1]==-.5 and picked[2]==3 and picked[3]==1.25)
 assert(not editor.sampledRGB("srgb 1 0 1e500") and not editor.sampledRGB("bad 1 1 1"))
+local mock={
+  CountTracks=function() return 4 end, GetTrack=function(_,n)return n end,
+  GetParentTrack=function(t)return t==3 and 10 or 0 end,
+  GetMediaTrackInfo_Value=function()return 0 end,
+  GetTrackName=function(t)return true,"Video "..t end,
+  GetSetMediaTrackInfo_String=function(t,key)
+    if key=="P_EXT:ReaMier.kind" then return true,"video" end
+    return true,chain
+  end,
+  GetTrackGUID=function(n)return "owner"..n end,CountTrackMediaItems=function()return 0 end
+}
+local names,refs=editor.siblingStages(mock,1,{[beam.plugin]=beam,[echo.plugin]=echo})
+assert(#names==2 and refs[1]=="@node:owner2|one" and refs[2]=="@node:owner2|two")

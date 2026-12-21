@@ -6,6 +6,9 @@
 #include <optional>
 
 namespace reamier::detail {
+constexpr bool sibling_stage(bool sameFolder,std::size_t consumer,std::size_t source) {
+    return sameFolder && consumer<source;
+}
 constexpr bool replay_layer(std::size_t target,std::size_t candidate,bool adjustment) {
     return target==candidate || (adjustment && target<candidate);
 }

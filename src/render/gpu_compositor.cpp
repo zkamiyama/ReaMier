@@ -189,7 +189,7 @@ public:
     std::map<TimeKey,unsigned> timeCache;
     // Motion vectors are reusable only when both images, their direction,
     // and the search radius agree. Never share across different prefixes.
-    std::map<std::tuple<TimeKey,std::size_t,Time,int>,unsigned> vectors;
+    std::map<std::tuple<TimeKey,TimeKey,int>,unsigned> vectors;
     void effects(const Scene& scene,const DecodeClip& decode,Time at,Working profile,unsigned& texture,unsigned& scratch,
                  const std::vector<Effect>& values,const Clip* input=nullptr,
                  double opacity=1,unsigned* background=nullptr,const VideoTrack* track=nullptr,
@@ -265,13 +265,18 @@ public:
                     // Caller slots through base+4 stay live. Each recursive
                     // request owns only slots at and above its own base.
                     reference=tick;
-                    auto key=TimeKey{track,input,owner,node.cut,tick};
+                    if(node.clip && !node.clip->range.contains(tick)) {
+                        clear(slot(base+6+index));
+                        if(index) aux=slot(base+7);
+                        return;
+                    }
+                    auto key=TimeKey{node.track,node.clip,node.owner,node.cut,tick};
                     auto found=timeCache.find(key);
                     if(found!=timeCache.end()) {
                         pass(1,found->second,0,slot(base+6+index),1,depth);
                         vk.reused();
                     } else {
-                        group(scene,tick,decode,owner,track->folder,base+8,*visits,&node);
+                        group(scene,tick,decode,node.owner,node.track->folder,base+8,*visits,&node);
                         std::swap(slot(base+6+index),slot(base+8));
                         auto bytes=std::uint64_t(width)*height*pixel_bytes(depth);
                         if(memo && timeCache.size()<6 && can_reserve(vk.used(),bytes,vk.limit/2)) {
@@ -282,7 +287,8 @@ public:
                     }
                     if(index) aux=slot(base+7);
                 },[&](Constants k,bool last) {
-                    auto flowKey=std::make_tuple(TimeKey{track,input,owner,node.cut,at},node.consumer,reference,int(k.color[2]));
+                    auto flowKey=std::make_tuple(TimeKey{track,input,owner,node.consumer,at},
+                                                 TimeKey{node.track,node.clip,node.owner,node.cut,reference},int(k.color[2]));
                     if(k.bounds[2]==1) {
                         auto found=vectors.find(flowKey);
                         if(found!=vectors.end()) {

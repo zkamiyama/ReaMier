@@ -487,21 +487,25 @@ public:
         std::optional<Surface> state;
         detail::run_time(scene,time,node,fx,[&](Time at,int index) {
             check_current(scene);
+            if(node.clip && !node.clip->range.contains(at)) {
+                images[index]=std::make_shared<Surface>(scene.width,scene.height);
+                return;
+            }
             if(node.take()) {
-                images[index]=pull(scene,*input,at,node.cut,full);
+                images[index]=pull(scene,*node.clip,at,node.cut,full,node.clip!=input);
                 return;
             }
             auto w=scene.profile(node.owner);
             const auto bytes=now.pixels.size()*sizeof(Pixel);
             const auto name=std::to_string(node.owner.size())+":"+node.owner+node.track->id;
             detail::DemandKey key{name,node.cut,at,scene.width,scene.height,w.depth,w.space,
-                                  -1,input?int(input-track->clips.data())+1:0,scene.width,scene.height};
+                                  -1,node.clip?int(node.clip-node.track->clips.data())+1:0,scene.width,scene.height};
             images[index]=demand.pull(key,full,full,bytes,options.buffer_limit/4,[&] {
                 FrameCache cache;
                 cache.isolated=std::make_unique<detail::GraphPool>();
                 cache.isolated->begin_frame(scene);
                 int visits=0;
-                return group(scene,at,node.owner,track->folder,0,visits,cache,&node);
+                return group(scene,at,node.owner,node.track->folder,0,visits,cache,&node);
             });
         },[&](const detail::Constants& k,bool) {
             const auto& aux=images[1]?*images[1]:state?*state:now;
@@ -1018,7 +1022,7 @@ public:
         return accepted;
     }
     std::shared_ptr<const Surface> pull(const Scene& scene,const Clip& clip,Time at,
-                                        std::size_t count,detail::Region roi) {
+                                        std::size_t count,detail::Region roi,bool sibling=false) {
         auto profile=scene.profile(clip.owner);
         detail::Region actual{0,0,scene.width,scene.height};
         bool local=false;
@@ -1033,7 +1037,7 @@ public:
         const auto key=key_for(scene,clip,at,count,actual);
         if(auto async=demand.consume(key)) return async;
         auto stages=evaluated(scene,clip.effects,at);
-        if(!demand_edge(false,count<stages.size(),false)) throw std::runtime_error("Invalid upstream stage");
+        if(!demand_edge(false,count<stages.size() || (sibling && count==stages.size()),false)) throw std::runtime_error("Invalid upstream stage");
         stages.resize(count);
         const bool terminal=clip.kind!=LayerKind::composition &&
             parallel_prefix(stages,[&](const auto& fx){return independent(scene,fx);})==count;

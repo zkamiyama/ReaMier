@@ -38,6 +38,30 @@ inline TimeInput time_input(const Scene& scene,const Effect& fx,const Clip* clip
         if(stage.service=="reamier.time_remap") continue;
         if(stage.id==fx.id && stage.service==fx.service) {
             if(selection==fx.properties.end()) return {track,clip,owner,n,n};
+            if(selection->second.rfind("@node:",0)==0) {
+                auto wanted=selection->second.substr(6);
+                std::optional<TimeInput> selected;
+                const auto consumer=std::size_t(track-scene.tracks.data());
+                for(std::size_t i=0;i<scene.tracks.size();++i) {
+                    const auto& other=scene.tracks[i];
+                    if(!other.enabled || !sibling_stage(other.folder==track->folder,consumer,i)) continue;
+                    auto find=[&](const std::vector<Effect>& effects,const Clip* sourceClip) {
+                        std::size_t cut=0;
+                        for(const auto& e:effects) {
+                            if(e.service=="reamier.time_remap") continue;
+                            ++cut;
+                            if(e.id!=wanted) continue;
+                            if(selected) throw RenderError(RenderErrorCode::invalid_scene,"Ambiguous temporal source "+wanted);
+                            selected=TimeInput{&other,sourceClip,owner,cut,n};
+                        }
+                    };
+                    find(other.effects,nullptr);
+                    for(const auto& c:other.clips)
+                        if(c.enabled && c.owner==owner) find(c.effects,&c);
+                }
+                if(!selected) throw RenderError(RenderErrorCode::invalid_scene,"Missing or non-upstream temporal source "+wanted);
+                return *selected;
+            }
             if(selection->second=="@input") return {track,clip,owner,0,n};
             if(source) if(auto cut=upstream_cut(n,*source)) return {track,clip,owner,*cut,n};
             throw RenderError(RenderErrorCode::invalid_scene,"Temporal input must precede its consumer");

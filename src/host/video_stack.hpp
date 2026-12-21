@@ -12,6 +12,11 @@
 #include <vector>
 
 namespace video {
+inline bool external_stage(const std::string& name) {
+    auto pos=name.find('|');
+    return name.rfind("@node:",0)==0 && pos!=std::string::npos && pos>6 && pos+1<name.size()
+        && name.find('|',pos+1)==std::string::npos;
+}
 inline int source(bool bound,bool active,bool keyed) {
     return bound && active ? 2 : keyed ? 1 : 0;
 }
@@ -105,7 +110,7 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             require(!entries.empty());
             auto& e=entries.back();
             require(e.upstream.empty() && bool(in>>e.upstream) && e.upstream!=e.id &&
-                    (e.upstream=="@input" || ids.count(e.upstream)));
+                    (e.upstream=="@input" || external_stage(e.upstream) || ids.count(e.upstream)));
         } else if(token=="W") {
             int count=0;
             require(!entries.empty() && entries.back().weights.empty() && bool(in>>count) && sample_count(count));

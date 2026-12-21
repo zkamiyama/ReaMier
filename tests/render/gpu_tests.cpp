@@ -428,6 +428,26 @@ int main(int argc, char** argv) {
             uniform(compare(cpu,*gpu,temporal,Time(2,25),"selected upstream stage"),
                     {0,255,255,255},"named temporal prefix");
             require(gpu->diagnostics().gpu_frames==prior+2,"selected temporal path used fallback");
+            {
+                auto cross=scene(root);
+                VideoTrack other;
+                other.id="lower";
+                other.clips={clip("blue","source")};
+                auto inv=effect("reamier.invert",{});
+                inv.id="source|first";
+                other.clips[0].effects={inv};
+                inv.id="lower|second";
+                other.effects={inv};
+                cross.tracks.push_back(other);
+                auto hold=effect("reamier.frame_hold",{});
+                hold.properties["upstream"]="@node:source|first";
+                cross.tracks[0].clips[0].effects={hold};
+                const auto before=gpu->diagnostics().gpu_frames;
+                uniform(compare(cpu,*gpu,cross,Time(2,25),"external take stage"),{255,255,0,255},"take prefix");
+                cross.tracks[0].clips[0].effects[0].properties["upstream"]="@node:lower|second";
+                uniform(compare(cpu,*gpu,cross,Time(2,25),"external track stage"),{0,0,255,255},"track endpoint");
+                require(gpu->diagnostics().gpu_frames==before+2,"external input fallback");
+            }
             auto trackTime=value;
             for(const auto& spec:point_effects) {
                 if(int(spec.id)<169 || int(spec.id)>183) continue;

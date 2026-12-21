@@ -502,7 +502,7 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         fx.id=(take ? take_text(take,"GUID") : guid(GetTrackGUID(track)))+"|"+entry.id;
         fx.enabled=entry.enabled;
         if(!entry.upstream.empty())
-            fx.properties["upstream"]=entry.upstream=="@input" ? entry.upstream :
+            fx.properties["upstream"]=(entry.upstream=="@input" || video::external_stage(entry.upstream)) ? entry.upstream :
                 fx.id.substr(0,fx.id.size()-entry.id.size())+entry.upstream;
         auto defs=schema(entry.plugin,fx.service,true);
         std::vector<std::string> extra_bands;

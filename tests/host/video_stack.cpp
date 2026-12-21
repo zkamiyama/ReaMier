@@ -28,6 +28,8 @@ int main() {
     assert(video::parse(video::shifted(wipe,0))[0].params.at("gradient_track").target=="map");
     auto ghosts=video::parse("RM1 E a b 1 F one -1 0.1 0.5 0 1 0");
     assert(video::parse(video::shifted(ghosts,1))[0].ghosts[0].axis==-1);
+    auto external=video::parse("RM1 E fx a 1 U @node:track|stage");
+    assert(video::parse(video::shifted(external,3))[0].upstream=="@node:track|stage");
     auto shapes=video::parse("RM1 E a b 1 T 2 W~2~1~0 T 3 W~2~0~1");
     assert(video::parse(video::shifted(shapes,1))[0].frames.at(1).weights[0]==1);
     auto right=video::parse(video::shifted(s,1));
