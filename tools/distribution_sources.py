@@ -82,8 +82,8 @@ def guide_text(platform: str, tag: str, commit: str) -> str:
 
 
 def validate_identity(tag: str, commit: str) -> None:
-    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag, re.ASCII) or not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise ValueError("Expected an exact vMAJOR.MINOR.PATCH tag and full commit SHA")
+    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", tag, re.ASCII) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Expected a versioned release tag and full commit SHA")
 
 
 def verify_split(package: Path, archive: Path, platform: str, tag: str, commit: str) -> int:
@@ -178,13 +178,18 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--platform", choices=("linux", "windows"), required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--tag", help="Exact release tag for a tagged build; defaults to the project version")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     project_version = re.search(r"^project\(ReaMier VERSION (\d+\.\d+\.\d+) LANGUAGES ", (root / "CMakeLists.txt").read_text(), re.M)
     if not project_version:
         raise SystemExit("Missing ReaMier project version")
     try:
-        path = split(args.package, args.output, args.platform, f"v{project_version[1]}", args.commit)
+        version = f"v{project_version[1]}"
+        tag = args.tag or version
+        if tag.split("-", 1)[0] != version:
+            raise ValueError(f"Release tag {tag} differs from CMake project version {version}")
+        path = split(args.package, args.output, args.platform, tag, args.commit)
     except (OSError, ValueError) as error:
         raise SystemExit(f"Dependency sources could not be separated: {error}") from error
     print(f"Verified separate dependency source archive: {path} | {path.stat().st_size:,} bytes")

@@ -97,6 +97,15 @@ class DistributionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from staging"):
             sources.verify_split(self.package, asset, "linux", TAG, COMMIT)
 
+    def test_prerelease_source_links_keep_the_exact_tag(self):
+        self.fixture("linux")
+        tag = TAG + "-rc.1"
+        asset = sources.split(self.package, self.output, "linux", tag, COMMIT)
+        guide = (self.package / sources.SOURCE_GUIDE).read_text()
+        self.assertIn(f"/download/{tag}/{asset.name}", guide)
+        with self.assertRaisesRegex(ValueError, "not identify"):
+            sources.verify_split(self.package, asset, "linux", TAG, COMMIT)
+
     def test_source_output_cannot_be_inside_runtime(self):
         self.fixture("linux")
         with self.assertRaisesRegex(ValueError, "outside"):

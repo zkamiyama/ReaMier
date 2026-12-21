@@ -86,7 +86,9 @@ jobs:
       - name: Verify runtime/source partition tests and split Linux source asset
         run: |
           python3 -m unittest discover -s tests/render -p test_distribution_sources.py
-          python3 tools/distribution_sources.py --platform linux --package build/package --output build/source-distribution --commit "$GITHUB_SHA"
+          tag_args=()
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag_args+=(--tag "$GITHUB_REF_NAME"); fi
+          python3 tools/distribution_sources.py --platform linux --package build/package --output build/source-distribution --commit "$GITHUB_SHA" "${tag_args[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ReaMier-linux-x64-dependency-sources
@@ -206,7 +208,11 @@ jobs:
           ./build/reamier_point_tests.exe --software-vulkan
       - name: Split exact Windows source asset from tested runtime package
         shell: pwsh
-        run: python tools/distribution_sources.py --platform windows --package build/package --output build/source-distribution --commit "$env:GITHUB_SHA"
+        run: |
+          $TagArguments = @()
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $TagArguments = @('--tag', $env:GITHUB_REF_NAME) }
+          python tools/distribution_sources.py --platform windows --package build/package --output build/source-distribution --commit "$env:GITHUB_SHA" @TagArguments
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ReaMier-windows-x64-dependency-sources
@@ -300,4 +306,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release create "$RELEASE_TAG" release/* --verify-tag --draft --title "ReaMier $RELEASE_TAG" --notes-file release-notes-with-sources.md
+        run: |
+          flags=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" release/* --verify-tag --draft "${flags[@]}" --title "ReaMier $RELEASE_TAG" --notes-file release-notes-with-sources.md
