@@ -123,7 +123,25 @@ local function graph(name,x,y,width,get,set,click)
     end
   end
 end
-if ...=="test" then return {curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+local function mapMenu(host,limit)
+  local list,ids={"0  Effect input"},{}
+  for i=0,host.CountTracks(0)-1 do
+    local t=host.GetTrack(0,i)
+    if select(2,host.GetSetMediaTrackInfo_String(t,"P_EXT:ReaMier.kind","",false))=="video" then
+      local _,name=host.GetTrackName(t)
+      if host.GetTrackGUID then ids[#list]=host.GetTrackGUID(t) end
+      list[#list+1]=#list.."  "..name:gsub("[|%c]"," ")
+      if #list>limit then break end
+    end
+  end
+  return list,ids
+end
+local function rgb(values,index)
+  local prefix=values[index].key:match("^(.*_)r$")
+  return prefix and values[index+2] and values[index+1].key==prefix.."g"
+    and values[index+2].key==prefix.."b"
+end
+if ...=="test" then return {mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue} end
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
@@ -211,6 +229,18 @@ local function loop()
   local function read() return select(2,ext(target,field,"",false)) or "" end
   local original=read()
   local stack=video.decode(original,definitions)
+  local trackIds
+  local function resolve(c)
+    if not trackIds then trackIds=select(2,mapMenu(r,512)) end
+    local found
+    for n,id in ipairs(trackIds) do
+      if id==c.target then
+        if found then return nil end
+        found=n
+      end
+    end
+    return found
+  end
   local function save()
     assert(read()==original,"Video effects changed. Retry the edit.")
     local text=video.encode(stack)
@@ -283,9 +313,11 @@ local function loop()
     local d=i.def.values[p+1]
     local c=i.params[d.key]
     if op=="GetParamName" then return true,d.label end
+    if op=="GetParam" and c.target then return resolve(c) or c.base,d.low,d.high end
     if op=="GetParam" then return video.eval(c,pos,d.hold),d.low,d.high end
     if op=="SetParam" then
       assert(c.bridge=="-","Edit the published envelope in Arrange")
+      c.target=nil
       if #c.keys==0 then c.base=v else video.put(c,pos,v) end
     elseif op~="EndParamEdit" then error("Unknown effect operation "..op) end
   end
@@ -432,8 +464,11 @@ local function loop()
           local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
             (e.title=="Audio Display" and "|Bake audio" or ""))
           if pick==5 then
-            clipboard={kind=e.title}
-            for j=1,e.params do clipboard[j]=fx("GetParam",i,j-1) end
+            clipboard={kind=e.title,targets={}}
+            for j=1,e.params do
+              clipboard[j]=fx("GetParam",i,j-1)
+              clipboard.targets[j]=i.params[i.def.values[j].key].target
+            end
           elseif pick>0 then
             edit("Edit "..e.title,function()
               if pick==1 then
@@ -449,7 +484,11 @@ local function loop()
               elseif pick==4 and n<#stack then stack[n],stack[n+1]=stack[n+1],i
               elseif pick==6 then
                 assert(clipboard and clipboard.kind==e.title,"Copy from the same effect type")
-                for j,v in ipairs(clipboard) do fx("SetParam",i,j-1,v) end
+                for j,v in ipairs(clipboard) do
+                  fx("SetParam",i,j-1,v)
+                  local c=i.params[i.def.values[j].key]
+                  if #c.keys==0 and clipboard.targets then c.target=clipboard.targets[j] end
+                end
               elseif pick==7 then bakeAudio(i) end
             end)
             return true
@@ -543,7 +582,8 @@ local function loop()
           if curve then
             local bound=curve.bridge~="-"
             if row(0,y,46,bound and (link(curve) and "EXT" or "Lost") or "Pub") then
-              if not bound then edit("Publish envelope",function() publish(i,d,curve) end)
+              if curve.target then r.ShowMessageBox("Select a numeric index before publishing","Map Track",0)
+              elseif not bound then edit("Publish envelope",function() publish(i,d,curve) end)
               elseif r.ShowMessageBox("Remove external envelope and restore internal keys?","ReaMier",4)==6 then
                 edit("Unpublish envelope",function()
                   local old={bridge=curve.bridge}
@@ -565,19 +605,61 @@ local function loop()
             row(46,y,w-46,label.." / Arrange envelope (internal fallback "..("%.5g"):format(value)..")")
           else
           local param=e.point and e.point.values[p+1]
-          if row(curve and 46 or 12,y,w-(curve and 288 or 254),label) and param then
+          local colorGroup=param and rgb(e.point.values,p+1)
+          local x=curve and 46 or 12
+          local pressed=row(x,y,w-x-242,label)
+          if colorGroup and w-x>=286 then
+            gfx.set(clamp(value,0,1),clamp(fx("GetParam",i,p+1),0,1),clamp(fx("GetParam",i,p+2),0,1),1)
+            gfx.rect(w-278,y+4,30,15)
+          end
+          if pressed and param then
             local function put(n,v)
               fx("SetParam",i,n,v)
               fx("EndParamEdit",i,n)
             end
             local key=param.key
             local values=e.point.values
-            if key:match("_r$") and values[p+3] and values[p+3].key==key:gsub("_r$","_b") then
-              local function byte(n) return math.floor(fx("GetParam",i,n)*255+.5) end
-              local ok,color=r.GR_SelectColor(0,r.ColorToNative(byte(p),byte(p+1),byte(p+2)))
-              if ok==1 then
-                local red,green,blue=r.ColorFromNative(color)
-                edit("Set color",function() put(p,red/255) put(p+1,green/255) put(p+2,blue/255) end)
+            if colorGroup then
+              local function component(n)
+                local v,low,high=fx("GetParam",i,n)
+                return v,low,high
+              end
+              local function byte(n) return math.floor(clamp(component(n),0,1)*255+.5) end
+              local function apply(channels)
+                for j=1,3 do
+                  local n=p+j-1
+                  local _,low,high=component(n)
+                  local c=e.private and i.params[values[n+1].key]
+                  if c and c.bridge~="-" then
+                    r.ShowMessageBox("Edit published channels in Arrange","Color",0)
+                    return
+                  end
+                  channels[j]=clamp(channels[j],low,high)
+                end
+                edit("Set color",function()
+                  for j=1,3 do put(p+j-1,channels[j]) end
+                end)
+              end
+              gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+              local pick=gfx.showmenu("RGB values|Hex RGB|System picker (8 bit)")
+              if pick==1 then
+                local ok,result=r.GetUserInputs("RGB",3,"Red,Green,Blue",
+                  table.concat({value,component(p+1),(component(p+2))},","))
+                if ok then
+                  local a,b,c=result:match("^([^,]+),([^,]+),([^,]+)$")
+                  if tonumber(a) and tonumber(b) and tonumber(c) then apply({tonumber(a),tonumber(b),tonumber(c)}) end
+                end
+              elseif pick==2 then
+                local ok,s=r.GetUserInputs("Hex RGB",1,"RRGGBB",("%02X%02X%02X"):format(byte(p),byte(p+1),byte(p+2)))
+                if ok and s:match("^#?%x%x%x%x%x%x$") then
+                  apply({tonumber(s:sub(-6,-5),16)/255,tonumber(s:sub(-4,-3),16)/255,tonumber(s:sub(-2),16)/255})
+                end
+              elseif pick==3 then
+                local ok,color=r.GR_SelectColor(0,r.ColorToNative(byte(p),byte(p+1),byte(p+2)))
+                if ok==1 then
+                  local red,green,blue=r.ColorFromNative(color)
+                  apply({red/255,green/255,blue/255})
+                end
               end
             elseif key:match("_x$") and values[p+2] and values[p+2].key==key:gsub("_x$","_y") then
               local ok,result=r.GetUserInputs("Point",2,"X,Y",value..","..fx("GetParam",i,p+1))
@@ -593,11 +675,22 @@ local function loop()
           local choices=param and param.choices or {}
           local choice=choices[enumValue(param,value)+1] or ("%.5g"):format(value)
           if param and param.kind=="toggle" then choice=enumValue(param,value)==1 and "[x] On" or "[ ] Off" end
+          if curve and curve.target then choice=resolve(curve) and ("ID "..value) or "Missing" end
           local reset=row(w-242,y,44,"Reset")
           if reset or row(w-198,y,86,choice,true) then
+            local selectedId
             local ok,v=true,param and param.initial or defaults(e.title,p)
             if not reset then
               if param and param.kind=="toggle" then v=1-enumValue(param,value)
+              elseif param and param.kind=="track" then
+                gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+                local options,ids=mapMenu(r,hi)
+                local pick=gfx.showmenu(table.concat(options,"|").."|Enter video index...")
+                if pick>#options then ok,v=r.GetUserInputs(label,1,"Video index",tostring(value))
+                else
+                  ok,v=pick>0,pick-1
+                  if curve and #curve.keys==0 then selectedId=ids[v] end
+                end
               elseif #choices>0 then
                 gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
                 local pick=gfx.showmenu(table.concat(choices,"|"))
@@ -606,6 +699,7 @@ local function loop()
             end
             if ok and tonumber(v) then edit("Set "..label,function()
               fx("SetParam",i,p,clamp(enumValue(param,tonumber(v)),lo,hi)) fx("EndParamEdit",i,p)
+              if curve then curve.target=selectedId end
             end) end
           end
           local prev=row(w-112,y,32,"<")
@@ -618,6 +712,7 @@ local function loop()
             edit("Toggle key",function()
               assert(not item or (pos>=0 and pos<=r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate),"Cursor outside item")
               if curve then
+                assert(not curve.target,"Select a numeric index before animating")
                 if here then
                   table.remove(curve.keys,idx)
                   if #curve.keys==0 then curve.base=value end

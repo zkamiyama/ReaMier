@@ -16,7 +16,17 @@ inline int source(bool bound,bool active,bool keyed) {
     return bound && active ? 2 : keyed ? 1 : 0;
 }
 inline double local_time(double cursor,double start,double rate) { return (cursor-start)*rate; }
+inline int slot(const std::vector<std::string>& tracks,const std::string& id) {
+    int index=0;
+    for(std::size_t i=0;i<tracks.size();++i) {
+        if(tracks[i]!=id) continue;
+        if(index || i>=512) return 0;
+        index=static_cast<int>(i+1);
+    }
+    return index;
+}
 struct Curve {
+    std::string target;
     double base{};
     std::string bridge;
     std::map<double,double> keys;
@@ -50,6 +60,10 @@ inline std::vector<Entry> parse(const std::string& data) {
             Entry e;
             require(bool(in>>e.id>>e.plugin>>e.enabled) && ids.insert(e.id).second);
             entries.push_back(std::move(e));
+        } else if(token=="R") {
+            require(!entries.empty() && entries.back().params.count("map_track"));
+            auto& c=entries.back().params.at("map_track");
+            require(c.keys.empty() && c.bridge=="-" && c.target.empty() && bool(in>>c.target));
         } else {
             std::string name;
             Curve c;
@@ -76,6 +90,7 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
         for(const auto& pair:e.params) {
             const auto& c=pair.second;
             out<<" P "<<pair.first<<" "<<c.base<<" "<<c.bridge<<" "<<c.keys.size();
+            if(!c.target.empty()) out<<" R "<<c.target;
             for(auto k:c.keys) out<<" "<<k.first-delta<<" "<<k.second;
         }
     }

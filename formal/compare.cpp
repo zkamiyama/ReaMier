@@ -301,6 +301,11 @@ int main() {
         } else if (op=="retire") {
             std::cin>>a>>b>>v;
             ok=detail::stream_start(a,b,27)==unsigned(v);
+        } else if (op=="videoSlot") {
+            std::cin>>a>>b>>v;
+            std::vector<std::string> ids(a-1,"other");
+            ids.insert(ids.end(),b,"selected");
+            ok=video::slot(ids,"selected")==v;
         } else if (op=="heldValue") {
             std::cin>>a>>v;
             video::Curve control;
@@ -400,5 +405,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=20951;
+    return errors || cases!=20963;
 }

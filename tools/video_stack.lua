@@ -17,6 +17,10 @@ function M.encode(stack)
     for _,p in ipairs(e.def.values) do
       local c=e.params[p.key]
       a[#a+1]=table.concat({"P",p.key,num(c.base),c.bridge,#c.keys}," ")
+      if c.target then
+        assert(p.key=="map_track" and #c.keys==0 and c.bridge=="-" and c.target:match("^%S+$"))
+        a[#a+1]="R "..c.target
+      end
       for _,k in ipairs(c.keys) do a[#a+1]=num(k[1]).." "..num(k[2]) end
     end
   end
@@ -42,6 +46,11 @@ function M.decode(text,defs)
       e.enabled=on=="1"
       seen={}
       stack[#stack+1]=e
+    elseif token=="R" then
+      assert(e and seen.map_track)
+      local c=e.params.map_track
+      assert(not c.target and c.bridge=="-" and #c.keys==0)
+      c.target=assert(nextWord())
     else
       local name=nextWord()
       assert(token=="P" and e and not seen[name])

@@ -287,3 +287,6 @@ def main : IO Unit := do
         IO.println s!"replayLayer {t} {c} {bit adj} {bit (replayLayer t c adj)}"
   for t in [:7] do
     IO.println s!"heldValue {t} {heldValue 5 1 4 t}"
+  for n in [1,2,512,513] do
+    for k in [:3] do
+      IO.println s!"videoSlot {n} {k} {videoSlot (List.replicate k n)}"

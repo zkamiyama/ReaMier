@@ -393,7 +393,7 @@ std::string append_video(MediaTrack* track,MediaItem_Take* take,const char* plug
 }
 
 std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, PreparedProject& prepared,
-                                    double start, double end, double take_rate = 1.0) {
+                                    const std::vector<std::string>& video_ids, double start, double end, double take_rate = 1.0) {
     std::vector<Effect> effects;
     const auto fps = prepared.scene.frame_rate.to_double();
     const int count = take ? TakeFX_GetCount(take) : TrackFX_GetCount(track);
@@ -510,6 +510,11 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             auto def=std::find_if(defs.begin(),defs.end(),[&](const auto& d){return name==d.key;});
             if(def==defs.end()) throw std::runtime_error("Unknown video parameter: "+name);
             fx.parameters[name]=c.base;
+            if(!c.target.empty() && fx.enabled) {
+                const int resolved=video::slot(video_ids,c.target);
+                if(!resolved) throw std::runtime_error("Missing or ambiguous video map track: "+c.target);
+                fx.parameters[name]=resolved;
+            }
             if(!fx.enabled) continue;
             TrackEnvelope* env=nullptr;
             auto bridge=bridges.find(c.bridge);
@@ -768,6 +773,11 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         }
         const int local_tracks=CountTracks(project);
         const int shared_tracks=scopes.empty() ? 0 : CountTracks(editor->second.root);
+        std::vector<std::string> video_ids;
+        for(int i=0;i<local_tracks+shared_tracks;++i) {
+            auto* t=i<local_tracks ? GetTrack(project,i) : GetTrack(editor->second.root,i-local_tracks);
+            if(video_track(t)) video_ids.push_back(guid(GetTrackGUID(t)));
+        }
         for (int index = 0; index < local_tracks+shared_tracks; ++index) {
             const bool shared=index>=local_tracks;
             const bool convert=allow_conversion && !shared;
@@ -789,7 +799,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
             track.solo = track_text(native_track, "P_EXT:ReaMier.solo") == "1";
             if (track.enabled) {
                 const auto count = prepared->automation.size();
-                try { track.effects = capture_effects(native_track, nullptr, *prepared, 0, project_end); }
+                try { track.effects = capture_effects(native_track, nullptr, *prepared, video_ids, 0, project_end); }
                 catch (const std::exception& error) {
                     prepared->automation.resize(count);
                     track_errors[track.id] = "Track " + std::to_string(index + 1) + ": " + error.what();
@@ -989,7 +999,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                 if ((!clip.enabled || !track.enabled) && clip.kind != LayerKind::controller) continue;
                 const auto count = prepared->automation.size();
                 try {
-                    clip.effects = capture_effects(nullptr, take, *prepared, start, start + duration, rate);
+                    clip.effects = capture_effects(nullptr, take, *prepared, video_ids, start, start + duration, rate);
                     const auto plugin=take_text(take,"P_EXT:ReaMier.openfx");
                     if (!plugin.empty()) {
                         if (plugin.rfind("openfx.",0)!=0) throw std::runtime_error("Invalid OpenFX service");

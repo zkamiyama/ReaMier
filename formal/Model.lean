@@ -1270,3 +1270,15 @@ theorem held_before (l r b t : Nat) (h : t < b) :
 theorem held_at_or_after (l r b t : Nat) (h : b ≤ t) :
     heldValue l r b t = r := by simp [heldValue, Nat.not_lt.mpr h]
 end ReaMier
+
+namespace ReaMier
+def videoSlot (matches : List Nat) : Nat :=
+  match matches with
+  | [n] => if n ≤ 512 then n else 0
+  | _ => 0
+theorem slot_unique (n : Nat) (h : n ≤ 512) : videoSlot [n] = n := by
+  simp [videoSlot,h]
+theorem slot_missing : videoSlot [] = 0 := rfl
+theorem slot_ambiguous (a b : Nat) (rest : List Nat) :
+    videoSlot (a::b::rest) = 0 := rfl
+end ReaMier

@@ -185,3 +185,24 @@ assert(stack.eval(mode,3,false)>1 and stack.eval(mode,3,false)<5)
 assert(editor.curvePoints(.9,.2,.7)[2]==.2)
 assert(editor.rampValue(0,.8,1,.25,.25)==.8)
 assert(editor.rampValue(0,.8,1,.25,.125)==.4)
+local host={
+  CountTracks=function()return 4 end,
+  GetTrack=function(_,i)return i end,
+  GetSetMediaTrackInfo_String=function(i)return true,i%2==0 and "audio" or "video" end,
+  GetTrackName=function(i)return true,i==1 and ">A|B" or "Sky" end
+}
+local maps=editor.mapMenu(host,512)
+assert(#maps==3 and maps[2]=="1  >A B" and maps[3]=="2  Sky")
+assert(#editor.mapMenu(host,1)==2)
+assert(editor.rgb({{key="a_r"},{key="a_g"},{key="a_b"}},1))
+assert(not editor.rgb({{key="a_r"},{key="b_g"},{key="a_b"}},1))
+for _,def in ipairs(catalog) do
+  for _,d in ipairs(def.values) do
+    assert(d.kind and d.hold==(d.kind=="toggle" or d.kind=="enum" or d.kind=="track"))
+  end
+end
+local md={plugin="test",values={{key="map_track",kind="track",initial=0}}}
+local ms=stack.decode("RM1 E a test 1 P map_track 1 - 0 R chosen",{test=md})
+assert(ms[1].params.map_track.target=="chosen")
+assert(stack.encode(ms)=="RM1 E a test 1 P map_track 1 - 0 R chosen")
+assert(not pcall(stack.decode,"RM1 E a test 1 P map_track 1 - 0 R chosen R b",{test=md}))

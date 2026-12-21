@@ -5,6 +5,11 @@ int main() {
     auto& c=s.at(0).params.at("gain");
     assert(c.eval(-1)==1 && c.eval(1)==2 && c.eval(3)==3);
     assert(c.eval(1,true)==1 && c.eval(2,true)==3);
+    auto m=video::parse("RM1 E a b 1 P map_track 1 - 0 R chosen");
+    assert(video::parse(video::shifted(m,3))[0].params.at("map_track").target=="chosen");
+    assert(video::slot({"new","chosen"},"chosen")==2);
+    assert(!video::slot({"new"},"chosen"));
+    assert(!video::slot({"chosen","chosen"},"chosen"));
     auto right=video::parse(video::shifted(s,1));
     assert(right.at(0).params.at("gain").eval(0)==2);
     for(auto bad:{"RM2","RM1 E a b 1 E a c 0","RM1 E a b 1 P v 1 - 2 1 0 1 1",
