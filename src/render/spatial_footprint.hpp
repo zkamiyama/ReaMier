@@ -7,7 +7,13 @@
 namespace reamier::detail {
 // Compile spatial kernels lazily, once per ID, never per slider value.
 inline constexpr int catalog_first=int(PointId::box_blur);
-inline constexpr int catalog_last=int(PointId::readout);
+inline constexpr int catalog_last=int(PointId::lens_reveal);
+constexpr bool temporal_effect(PointId id) {
+    return id>=PointId::echo && id<=PointId::rolling_shutter;
+}
+constexpr std::int64_t earlier_frame(std::int64_t frame,std::int64_t distance) {
+    return frame<distance ? 0 : frame-distance;
+}
 constexpr int catalog_key(int op,int id) {
     return op==spatial_dispatch && id>=catalog_first && id<=catalog_last ? (1<<22)+id : 0;
 }
@@ -52,6 +58,16 @@ constexpr int spatial_halo(PointId id,int first,int second) {
         id==PointId::edge_light || id==PointId::light_rays || id==PointId::raindrops ||
         id==PointId::image_tiles || id==PointId::hair) return 4096;
     switch(id) {
+    case PointId::radial_blur: case PointId::zoom_blur:
+    case PointId::pinch: case PointId::mesh_warp: case PointId::vector_warp:
+    case PointId::chromatic_aberration: case PointId::fisheye: case PointId::film_gate_weave:
+    case PointId::directional_slide: case PointId::push: case PointId::lens_reveal: return 4096;
+    case PointId::laplacian: return 1;
+    case PointId::matte_open_close: return 2*first;
+    case PointId::bilateral_blur: case PointId::bokeh_blur: case PointId::chroma_smoothing:
+    case PointId::outline: case PointId::gradient_edge: case PointId::high_pass:
+    case PointId::local_contrast: case PointId::oil_paint: case PointId::kuwahara:
+    case PointId::edge_color_extend: case PointId::feather_matte:
     case PointId::dust_removal:
     case PointId::rough_edges:
     case PointId::color_smooth:

@@ -85,6 +85,7 @@ def outputs(records):
                  "Blur and detail" if 12 <= ident <= 19 or 44 <= ident <= 47 else
                  "Transform" if 40 <= ident <= 43 or 63 <= ident <= 81 else
                  "Generate" if 35 <= ident <= 38 or ident >= 82 else "Stylize")
+        group = e.get("group", group)
         lua += [f'  {{ group={quote(group)}, name={quote(name)}, plugin={quote(plugin)}, values={{']
         marker = [f"desc:ReaMier {name}", "// SPDX-License-Identifier: GPL-3.0-or-later",
                   note.rstrip(), "// Video parameter marker only. Does not alter audio samples."]

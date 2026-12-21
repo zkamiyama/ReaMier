@@ -31,7 +31,7 @@ local function defaults(kind,p)
 end
 local function catalogMenu(entries,query)
   local labels,index={},{}
-  for _,group in ipairs({"Color","Blur and detail","Transform","Generate","Stylize"}) do
+  for _,group in ipairs({"Color","Blur and detail","Transform","Generate","Stylize","Matte and transition","Time"}) do
     local first=true
     for _,entry in ipairs(entries) do
       if entry.group==group and (group.." "..entry.name):lower():find(query,1,true) then

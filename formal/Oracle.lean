@@ -228,7 +228,7 @@ def main : IO Unit := do
     for op in [:16] do
       IO.println s!"kernel {s} {op} {bit (kernelAppend s op)} {kernelCode 3 s op}"
   for op in [0,15,2097151,spatialDispatch] do
-    for id in [:104] do
+    for id in [:185] do
       IO.println s!"catalogKey {op} {id} {catalogKey op id}"
   for first in [true,false] do
     for finished in [:3] do
@@ -240,7 +240,7 @@ def main : IO Unit := do
   for issued in [:4] do
     for completed in [:4] do
       IO.println s!"retire {issued} {completed} {(streamStart issued completed 27).getD 99}"
-  for id in [:104] do
+  for id in [:185] do
     for argc in [:20] do
       IO.println s!"pointProgram {id} {argc} {pointOperation id argc}"
     for stage in [:3] do
@@ -270,3 +270,9 @@ def main : IO Unit := do
       for h in [false,true] do
         for s in [false,true] do
           IO.println s!"privateLoader {bit a} {bit b} {bit h} {bit s} {loaderRoute a b h s}"
+
+  for frame in [0,1,7,64,1000] do
+    for distance in [0,1,7,16,256] do
+      IO.println s!"earlier {frame} {distance} {earlierFrame frame distance}"
+  for argc in [26,27,28,29] do
+    IO.println s!"pointProgram 146 {argc} {pointOperation 146 argc}"

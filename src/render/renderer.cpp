@@ -2,6 +2,7 @@
 
 #include "reamier/renderer.hpp"
 #include "kernel_plan.hpp"
+#include "temporal.hpp"
 #include "slang_cpu.hpp"
 #include "backend_retry.hpp"
 #include "private_mlt.hpp"
@@ -477,6 +478,29 @@ public:
         if (temporal.failed)
             throw RenderError(RenderErrorCode::unsupported_effect,"Cannot resolve OpenFX source time");
     }
+    void temporal(Surface& now,const Scene& scene,Time time,const Effect& fx,const Clip* input) {
+        if(!input) throw RenderError(RenderErrorCode::unsupported_effect,"Time effects require a video take");
+        const auto& spec=*point_effect(fx.service);
+        const auto values=detail::standalone_point(fx,spec).values;
+        const auto stages=evaluated(scene,input->effects,time);
+        auto edge=std::find_if(stages.begin(),stages.end(),[&](const auto& e){return e.id==fx.id;});
+        if(edge==stages.end()) throw RenderError(RenderErrorCode::invalid_scene,"Missing time effect");
+        const auto prefix=std::size_t(edge-stages.begin());
+        const auto n=((time-input->range.start)*scene.frame_rate).floor();
+        const detail::Region full{0,0,scene.width,scene.height};
+        detail::temporal_pixels(now,spec.id,values,[&](int offset) {
+            check_current(scene);
+            Time at;
+            if(spec.id==PointId::frame_hold) {
+                at=frame_time(offset,scene.frame_rate,input->range.start);
+            } else {
+                const auto delta=offset<0 ? detail::earlier_frame(n,-offset)-n : offset;
+                at=time+frame_time(delta,scene.frame_rate);
+            }
+            if(!input->range.contains(at)) at=time;
+            return pull(scene,*input,at,prefix,full);
+        });
+    }
     void feedback(Surface& now,const Scene& scene,Time time,const Effect& fx,const Clip* input,bool gpu_sample=false) {
         if(!input) throw std::runtime_error("Feedback requires a clip");
         check_parameters(fx,{"decay"});
@@ -576,7 +600,9 @@ public:
                 surface=std::move(transformed);
             } else cpu_dispatch(k,surface.pixels,surface.pixels);
         },[&](const Effect& effect) {
-            if(effect.service=="reamier.feedback") {
+            if(auto spec=point_effect(effect.service);spec && detail::temporal_effect(spec->id)) {
+                temporal(surface,scene,time,effect,input);
+            } else if(effect.service=="reamier.feedback") {
                 feedback(surface,scene,time,effect,input);
             } else if(effect.service.rfind("openfx.",0)==0) {
                 if(gpu_route(!scene.working.empty(),false,false,true,profile.depth>1)==incompatible_fx)
@@ -914,7 +940,9 @@ public:
         if(!fx.enabled) return true;
         if(fx.service=="reamier.parent" || fx.service=="reamier.transform" ||
            fx.service=="reamier.time_remap") return true;
-        return fx.service=="reamier.brightness" || fx.service=="reamier.opacity" || point_effect(fx.service);
+        const auto* spec=point_effect(fx.service);
+        return fx.service=="reamier.brightness" || fx.service=="reamier.opacity" ||
+               (spec && !detail::temporal_effect(spec->id));
     }
     bool prefetch(const Scene& scene,const Clip& clip,Time at,std::size_t count,int depth,
                   bool temporal=false) {
@@ -1280,7 +1308,9 @@ public:
                     Surface temp(scene.width,scene.height);
                     for (std::size_t i=0;i<temp.pixels.size();++i)
                         temp.pixels[i]={data[4*i],data[4*i+1],data[4*i+2],data[4*i+3]};
-                    if(fx && fx->service=="reamier.feedback") {
+                    if(auto spec=fx?point_effect(fx->service):nullptr;spec && detail::temporal_effect(spec->id)) {
+                        temporal(temp,scene,at,*fx,input);
+                    } else if(fx && fx->service=="reamier.feedback") {
                         feedback(temp,scene,at,*fx,input,true);
                     } else if (fx) {
                         if (gpu_route(!scene.working.empty(),false,false,true,dst.depth>1)==incompatible_fx)

@@ -214,7 +214,8 @@ public:
                 std::swap(texture,scratch);
             }
         },[&](const Effect& effect) {
-            if(effect.service=="reamier.feedback" || effect.service.rfind("openfx.",0)==0)
+            const auto* spec=point_effect(effect.service);
+            if((spec && temporal_effect(spec->id)) || effect.service=="reamier.feedback" || effect.service.rfind("openfx.",0)==0)
                 bridge_pass(texture,at,&effect,profile.space,profile,input);
             else throw RenderError(RenderErrorCode::unsupported_effect,
                                    "Unsupported enabled effect: "+effect.service);
@@ -388,7 +389,8 @@ public:
         bool local=!sink && !scene.placebo_finish && scene.ocio_config.empty();
         auto bounded=[](const auto& effects){
             return std::all_of(effects.begin(),effects.end(),[](const auto& fx){
-                return !fx.enabled || point_effect(fx.service) || fx.service=="reamier.brightness" ||
+                const auto* spec=point_effect(fx.service);
+                return !fx.enabled || (spec && !temporal_effect(spec->id)) || fx.service=="reamier.brightness" ||
                     fx.service=="reamier.opacity" || fx.service=="reamier.time_remap" ||
                     fx.service=="reamier.transform" || fx.service=="reamier.parent";
             });

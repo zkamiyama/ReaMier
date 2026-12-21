@@ -100,6 +100,11 @@ inline void spatial_clock(Constants& k,double seconds,double fps) {
 inline int map_track(const Constants& k) {
     if(k.operation!=spatial_dispatch) return 0;
     switch(PointId(k.depth_code)) {
+    case PointId::vector_warp: case PointId::difference_matte: case PointId::blend_modes:
+        return int(k.scalar(0));
+    case PointId::gradient_wipe: case PointId::linear_wipe: case PointId::radial_wipe:
+    case PointId::iris: case PointId::block_dissolve: case PointId::directional_slide:
+    case PointId::push: case PointId::luma_fade: case PointId::color_dip: case PointId::lens_reveal:
     case PointId::displacement_map: return int(k.scalar(2));
     case PointId::surface_lighting: return int(k.scalar(6));
     case PointId::texturize: return int(k.scalar(4));
@@ -182,6 +187,7 @@ void plan_effects(const std::vector<Effect>& effects,double opacity,bool composi
             Constants next{};
             if(set_transform(next,fx)) { flush(); plan=next; }
         } else if(const auto* spec=point_effect(fx.service)) {
+            if(temporal_effect(spec->id)) { flush(); external(fx); continue; }
             if(auto next=standalone_point(fx,*spec); next.operation) {
                 flush();
                 const int count=blur_pass_count(spec->id);
