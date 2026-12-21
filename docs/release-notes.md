@@ -1,3 +1,9 @@
+# ReaMier v0.20.0
+
+Effect Controls に色補正、空間フィルター、変形、生成、マット、トランジション、時間参照の計81項目を追加しました。Displacement Map では変位に使うチャンネルを軸ごとに選べます。
+
+[設定値の一覧](effect-parameters.md)と[入力と制約](effect-references.md)を参照してください。時間系15項目はテイク専用です。GPU 描画中もこの段階では CPU を使います。
+
 # ReaMier v0.19.0
 
 Effect Controls で追加した映像エフェクトの順序、値、キーフレームをトラックまたはテイクごとに RPP に保存します。通常の編集では JSFX は追加されません。
