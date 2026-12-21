@@ -51,10 +51,10 @@ try {
         throw 'The pinned Inno Setup compiler or its license was not installed into the requested directory.'
     }
     $Defines = @(
-        "--define=PackageDir=$Package", "--define=SetupOutput=$OutputDirectory",
-        "--define=ReleaseVersion=$Version", "--define=InnoLicense=$License"
+        "/DPackageDir=$Package", "/DSetupOutput=$OutputDirectory",
+        "/DReleaseVersion=$Version", "/DInnoLicense=$License"
     )
-    & $Iscc @Defines (Join-Path $PSScriptRoot 'reamier_installer.iss')
+    & $Iscc @Defines (Join-Path $PSScriptRoot 'reamier_installer.iss') 2>&1 | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $Asset -PathType Leaf)) {
         throw 'Building the Windows resource installer failed.'
     }
