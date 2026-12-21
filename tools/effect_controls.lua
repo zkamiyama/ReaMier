@@ -24,7 +24,7 @@ local function field(key,label,initial,low,high)
   return {key=key,label=label,initial=initial,low=low,high=high,choices={}}
 end
 local function basic(name,values)
-  local plugin="ReaMier/"..name:lower().."_v1.jsfx"
+  local plugin="reamier."..name:lower()
   definitions[plugin]={plugin=plugin,name=name,values=values}
 end
 basic("Transform",{field("translate_x","Position X",0,-16384,16384),field("translate_y","Position Y",0,-16384,16384),
@@ -614,10 +614,14 @@ local function loop()
     end)
     if not ok then fx("Delete",j) c.bridge="-" error(msg) end
   end
+  local remap=take and select(2,ext(target,"P_EXT:ReaMier.timeRemap","",false))
+  local timeIndex
+  local secondsOps={GetParam=true,GetParamName=true,SetParam=true,EndParamEdit=true,GetEnvelope=true}
   local hostFX=fx
   fx=function(op,i,p,v,...)
     if type(i)~="table" then
       if i==nil then return hostFX(op) end
+      if i==timeIndex and p==0 and secondsOps[op] then p=1 end
       if p==nil then return hostFX(op,i) end
       if v==nil then return hostFX(op,i,p) end
       return hostFX(op,i,p,v,...)
@@ -751,20 +755,10 @@ local function loop()
   local count=fx("GetCount")
   local entries,found={},{}
   for i=0,count-1 do
-    local _,label=fx("GetFXName",i,"")
-    local kind=label:match("ReaMier%s+(%a+)")
-    if take and label:find("ReaMier Time Remap",1,true) then kind="Time Remap" end
-    local point
-    if r[prefix.."GetNamedConfigParm"] then
-      local ok,id=fx("GetNamedConfigParm",i,"fx_ident")
-      if ok then point=pointByPlugin[id] end
-    end
-    if point or kind=="Time Remap" or kind=="Transform" or kind=="Opacity" or kind=="Brightness" then
-      kind=point and point.name or kind
-      found[kind]=true
-      local guid=fx("GetFXGUID",i)
-      entries[#entries+1]={index=i,key=guid,title=kind,point=point,
-        params=point and #point.values or kind=="Transform" and 5 or 1}
+    if remap and remap~="" and fx("GetFXGUID",i)==remap and
+        select(2,fx("GetNamedConfigParm",i,"fx_ident"))=="ReaMier/video_control_v1.jsfx" then
+      timeIndex=i
+      entries[#entries+1]={index=i,key=remap,title="Time Remap",params=1}
     end
   end
   for n,e in ipairs(stack) do
@@ -815,7 +809,7 @@ local function loop()
               local ok,value=r.GetUserInputs(label,1,"Value",tostring(initial))
               if ok and tonumber(value) and tonumber(value)~=initial then
                 change("Set "..label,function()
-                  local i=addEffect(definitions["ReaMier/"..kind:lower().."_v1.jsfx"])
+                  local i=addEffect(definitions["reamier."..kind:lower()])
                   local _,lo,hi=fx("GetParam",i,n-1)
                   fx("SetParam",i,n-1,clamp(tonumber(value),lo,hi))
                   fx("EndParamEdit",i,n-1)
@@ -840,7 +834,7 @@ local function loop()
         if row(w-72,y,72,"Options") then
           gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
           local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
-            (e.title=="Audio Display" and "|Bake audio" or ""))
+            (e.point and e.point.editor=="audio" and "|Bake audio" or ""))
           if pick==5 then
             local snapshot=video.decode(video.encode(stack),definitions,pos)[n]
             clipboard={kind=e.title,targets={},caption=snapshot.caption,path=snapshot.path,stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
@@ -892,7 +886,7 @@ local function loop()
       if row(w-130,y,58,enabled and "On" or "Off") then edit("Toggle FX",function() fx("SetEnabled",i,not enabled) end) end
       if row(w-72,y,72,"Options") then
         gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-        local audio=e.title=="Audio Display"
+        local audio=e.point and e.point.editor=="audio"
         local pick=gfx.showmenu("Open|Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
           (audio and "|Bake audio (replace bands in time selection)" or ""))
         if audio and pick==8 then edit("Bake audio bands",function() bakeAudio(i) end) end
@@ -908,7 +902,7 @@ local function loop()
         end
         if pick==2 and e.title=="Time Remap" then return end
         if pick==1 then fx("Show",i,3)
-        elseif pick==3 then edit("Remove FX",function() fx("Delete",i) end) return true
+        elseif pick==3 then edit("Remove FX",function() if fx("Delete",i) then ext(target,"P_EXT:ReaMier.timeRemap","",true) end end) return true
         elseif pick==2 or pick==4 or pick==5 then
           local dest=pick==2 and i+1 or pick==4 and i-1 or i+1
           if dest>=0 and (pick==2 or dest<count) then
@@ -1259,10 +1253,12 @@ local function loop()
       end
       y=y+25
     end
+    local graphKind=({curve="Curves",map="Gradient Map",palette="False Color",
+                     profile=e.point and #e.point.values==9 and "Beam" or "Particles"})[widget] or "Ramp"
     local map=widget=="map"
     local extra=e.private and (widget=="profile" or widget=="palette")
     if filter=="" and w>=160 and (map or widget=="curve" or widget=="ramp" or extra) then
-      local height=name=="Curves" and 110 or 32
+      local height=widget=="curve" and 110 or 32
       local available=true
       if e.private then
         for _,d in ipairs(e.point.values) do
@@ -1274,16 +1270,16 @@ local function loop()
           if y>=76 and row(12,y,w-24,i.stops and "Restore original controls" or "Edit variable stops from current values") then
             edit("Change curve controls",function()
               if i.stops then i.stops=nil
-              else i.stops=makeStops(name,function(n) return (fx("GetParam",i,n)) end,r.genGuid) end
+              else i.stops=makeStops(graphKind,function(n) return (fx("GetParam",i,n)) end,r.genGuid) end
             end)
             return true
           end
           y=y+25
         end
         if y>=76 and y<h and e.private and i.stops then
-          customGraph(i.stops,name=="Curves",16,y,w-32,height,click,edit)
+          customGraph(i.stops,widget=="curve",16,y,w-32,height,click,edit)
         elseif not extra and y>=76 and y<h then
-          graph(name,16,y,w-32,function(n) return (fx("GetParam",i,n)) end,
+          graph(graphKind,16,y,w-32,function(n) return (fx("GetParam",i,n)) end,
             function(n,v)
               edit("Edit "..name,function()
                 fx("SetParam",i,n,v)
@@ -1296,8 +1292,8 @@ local function loop()
     end
     for p=0,math.min(fx("GetNumParams",i),e.params)-1 do
       local _,label=fx("GetParamName",i,p,"")
-      local inactive=e.private and i.stops and ((name=="Curves" and p<3) or
-        (map and p<10) or ((name=="Gradient Ramp" or name=="Radial Ramp") and p>=4 and p<=9))
+      local inactive=e.private and i.stops and ((widget=="curve" and p<3) or
+        (map and p<10) or (widget=="ramp" and p>=4 and p<=9))
       if e.private and i.stops and widget=="profile" and e.point.values[p+1].key:match("^color_") then inactive=true end
       if e.private and i.caption and p<2 then inactive=true end
       if e.private and i.path and p==4 then inactive=true end
@@ -1479,7 +1475,7 @@ local function loop()
               elseif param and param.kind=="track" then
                 gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
                 local options,ids=mapMenu(r,hi)
-                if name=="Gradient Wipe" then
+                if e.point and e.point.gradient then
                   options[1]=param.key=="map_track" and "0  Transparent" or "0  Destination or input"
                 end
                 local pick=gfx.showmenu(table.concat(options,"|").."|Enter video index...")

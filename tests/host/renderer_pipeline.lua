@@ -170,7 +170,7 @@ local function test()
     return select(2,reaper.GetSetMediaTrackInfo_String(reaper.GetTrack(0,1),"P_EXT:ReaMier.videoStack","",false)) or ""
   end
   local stored=video_stack()
-  check(reaper.TrackFX_GetCount(selected_video)==before and stored:find("opacity_v1.jsfx",1,true),
+  check(reaper.TrackFX_GetCount(selected_video)==before and stored:find("reamier.opacity",1,true),
     "Video action writes a private stack without adding an audio FX")
   reaper.Undo_DoUndo2(0)
   check(video_stack()~=stored,"Undo private stack")
@@ -180,7 +180,7 @@ local function test()
   item=find_item(id)
   reaper.SelectAllMediaItems(0,false)
   local take = reaper.GetActiveTake(item)
-  local fx = reaper.TakeFX_AddByName(take, "JS: ReaMier Opacity", -1)
+  local fx = reaper.TakeFX_AddByName(take, "JS: ReaMier Video Control", -1)
   check(fx >= 0, "Video Take parameter bridge loads")
   local envelope = reaper.TakeFX_GetEnvelope(take, fx, 0, true)
   reaper.DeleteEnvelopePointRange(envelope, -1000, 1000)
@@ -193,8 +193,11 @@ local function test()
     end
   end
   reaper.Envelope_SortPoints(envelope)
-  local brightness=reaper.TakeFX_AddByName(take,"JS: ReaMier Brightness",-1)
-  check(brightness>=0 and reaper.TakeFX_SetParam(take,brightness,0,.5), "Static Video FX exists independently of a curve")
+  local brightness=reaper.TakeFX_AddByName(take,"JS: ReaMier Video Control",-1)
+  check(brightness>=0 and reaper.TakeFX_SetParam(take,brightness,0,.125), "Second control has an independent value")
+  local bindings="RM1 E alpha reamier.opacity 1 P value 1 "..reaper.TakeFX_GetFXGUID(take,fx)..
+    " 0 E gain reamier.brightness 1 P gain 0.5 "..reaper.TakeFX_GetFXGUID(take,brightness).." 0"
+  check(reaper.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.videoStack",bindings,true),"Bind shared controls")
   prepare()
   local subframe = frame(.517)
   check(#subframe > 0, "Subframe scrubbing keeps automated video visible")

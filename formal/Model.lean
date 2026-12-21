@@ -1455,3 +1455,50 @@ theorem package_stream_limit (id n : Nat) (h : packagePoint id n = true) : n ≤
   simp [packagePoint] at h
   omega
 end ReaMier
+
+namespace ReaMier
+def spatialPackage (id fields halo : Nat) :=
+  decide (1024 ≤ id ∧ id ≤ 65535 ∧ 1 ≤ fields ∧ fields ≤ 64 ∧ halo ≤ 4096)
+theorem spatial_package_bounds (id n h : Nat) (ok : spatialPackage id n h = true) :
+    183 < id ∧ n ≤ 64 ∧ h ≤ 4096 := by
+  simp [spatialPackage] at ok
+  omega
+end ReaMier
+
+namespace ReaMier
+def referenceDelta (future : Bool) (step iteration : Nat) : Int :=
+  if future then Int.ofNat step else -(Int.ofNat (iteration * step))
+theorem reference_past_bounded (s i : Nat) (hs : s ≤ 16) (hi : i ≤ 256) :
+    -4096 ≤ referenceDelta false s i ∧ referenceDelta false s i ≤ 0 := by
+  have h : i * s ≤ 256 * 16 := Nat.mul_le_mul hi hs
+  simp [referenceDelta]
+  <;> omega
+theorem reference_future_one_step (s i : Nat) :
+    referenceDelta true s i = Int.ofNat s := by simp [referenceDelta]
+end ReaMier
+
+namespace ReaMier
+def remapBinding (take shared matched : Bool) := take && shared && matched
+theorem remap_requires_owned_control (t s m : Bool) (h : remapBinding t s m = true) :
+    t = true ∧ s = true ∧ m = true := by
+  cases t <;> cases s <;> cases m <;> simp_all [remapBinding]
+end ReaMier
+
+namespace ReaMier
+def packageInput (spatial : Bool) (slot count : Nat) :=
+  if spatial && decide (slot < count) then some slot else none
+theorem package_input_in_bounds (s : Bool) (slot count n : Nat)
+    (h : packageInput s slot count = some n) : n < count := by
+  unfold packageInput at h
+  split at h
+  · simp_all
+  · contradiction
+end ReaMier
+
+namespace ReaMier
+def splitControl (old : Nat) (copies : List (Nat × Nat)) : Nat :=
+  (copies.lookup old).getD old
+theorem split_control_unmodified (old : Nat) : splitControl old [] = old := by rfl
+theorem split_control_rebound (old fresh : Nat) :
+    splitControl old [(old,fresh)] = fresh := by simp [splitControl, List.lookup]
+end ReaMier

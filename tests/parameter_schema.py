@@ -11,8 +11,7 @@ records = [dict(key="wide", id=1, name="Wide", neutral=False,
                 parameters=[[f"value_{i}", f"Value {i}", 0, 0, 1, 1] for i in range(257)])]
 files = {path.name: content for path, content in outputs(validate(records))}
 header = files["point_registry.hpp"]
-assert "257, 64, point_fields+0" in header and '"value_256"' in header
-assert "slider64:" in files["wide_v1.jsfx"] and "slider65:" not in files["wide_v1.jsfx"]
+assert "257, point_fields+0" in header and '"value_256"' in header
 assert '"value_63"' in files["point_effects.lua"] and '"value_256"' in files["point_effects.lua"]
 
 from generate_point_effects import package_metadata
@@ -29,3 +28,39 @@ for invalid in ["os.execute('bad')",literal(dict(example,id=183)),
     except ValueError:
         continue
     raise AssertionError("Invalid package accepted")
+
+wide=dict(example,spatial=True,halo=4096,parameters=records[0]["parameters"][:64])
+assert package_metadata(literal(wide),"third_party")==wide
+for change in [dict(halo=-1),dict(halo=True),dict(halo=4097),
+               dict(parameters=records[0]["parameters"][:65]),dict(spatial=False)]:
+    try:
+        package_metadata(literal(dict(wide,**change)),"third_party")
+    except ValueError:
+        continue
+    raise AssertionError(change)
+
+time=dict(example,group="Time",temporal="past",parameters=[
+    ["step","Step",1,1,16,1],["mix","Mix",1,0,1,0.001]])
+assert package_metadata(literal(time),"third_party")==time
+for change in [dict(temporal="unknown"),dict(temporal="motion"),dict(halo=0),
+               dict(parameters=time["parameters"][::-1]),dict(group="Color")]:
+    try:
+        package_metadata(literal(dict(time,**change)),"third_party")
+    except ValueError:
+        continue
+    raise AssertionError(change)
+
+from generate_point_effects import catalog_records, ROOT
+catalog=catalog_records(ROOT)
+assert not any(p.suffix==".jsfx" for p,_ in outputs(catalog))
+assert [p.name for p in (ROOT/"tools/jsfx").glob("*.jsfx")]==["video_control_v1.jsfx"]
+assert ".jsfx" not in header and ".jsfx" not in files["point_effects.lua"]
+
+# All catalog parameters have one editable descriptor.
+assert {p.parent.name for p in (ROOT/"tools/effects").glob("*/effect.lua")}=={e["key"] for e in catalog}
+for effect in catalog:
+    key=effect["key"]
+    source=ROOT/"tools/effects"/key/"effect.slang"
+    assert source.is_file(),key
+    assert f"effect_{key}(" in source.read_text(encoding="utf8"),key
+    assert "kernel" not in effect

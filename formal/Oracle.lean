@@ -355,3 +355,21 @@ def main : IO Unit := do
   for id in [8,183,1023,1024,65535,65536] do
     for n in [0,1,8,9] do
       IO.println s!"packagePoint {id} {n} {bit (packagePoint id n)}"
+  for id in [183,1023,1024,65535,65536] do
+    for n in [0,1,9,64,65] do
+      for h in [0,4095,4096,4097] do
+        IO.println s!"spatialPackage {id} {n} {h} {bit (spatialPackage id n h)}"
+  for f in [false,true] do
+    for s in [1,16] do
+      for i in [1,16,256] do
+        IO.println s!"referenceDelta {bit f} {s} {i} {referenceDelta f s i}"
+  for t in [false,true] do
+    for s in [false,true] do
+      for m in [false,true] do
+        IO.println s!"remapBinding {bit t} {bit s} {bit m} {bit (remapBinding t s m)}"
+  for s in [false,true] do
+    for slot in [0,1,63,64] do
+      for n in [0,1,64] do
+        IO.println s!"packageInput {bit s} {slot} {n} {(packageInput s slot n).getD 999}"
+  for old in [1,2,3] do
+    IO.println s!"splitControl {old} {splitControl old [(1,2),(2,4)]}"

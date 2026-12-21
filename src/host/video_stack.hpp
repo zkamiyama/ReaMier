@@ -12,6 +12,14 @@
 #include <vector>
 
 namespace video {
+inline std::string split_control(const std::string& original,
+                                 const std::map<std::string,std::string>& copies) {
+    auto found=copies.find(original);
+    return found==copies.end() ? original : found->second;
+}
+constexpr bool remap_binding(bool take,bool shared,bool matched) {
+    return take && shared && matched;
+}
 inline bool external_stage(const std::string& name) {
     auto pos=name.find('|');
     return name.rfind("@node:",0)==0 && pos!=std::string::npos && pos>6 && pos+1<name.size()

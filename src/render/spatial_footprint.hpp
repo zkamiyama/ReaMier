@@ -24,10 +24,20 @@ constexpr int guide_mode(bool preview,bool selected,int mode) {
 }
 constexpr bool ghost_count(std::size_t n) { return n<=64; }
 constexpr int stop_stride(PointId id) {
-    return id==PointId::beam || id==PointId::particles ? 8 : 6;
+    return payload(id)==Payload::profile ? 8 : 6;
+}
+constexpr std::optional<std::size_t> package_input_slot(bool spatial,int slot,std::size_t count) {
+    if(!spatial || slot<0 || std::size_t(slot)>=count) return std::nullopt;
+    return std::size_t(slot);
+}
+constexpr int reference_delta(bool future,int step,int iteration) {
+    return future ? step : -iteration*step;
+}
+constexpr bool weighted_time(TimeMode mode) {
+    return mode==TimeMode::decay || mode==TimeMode::average || mode==TimeMode::trail;
 }
 constexpr bool temporal_effect(PointId id) {
-    return id>=PointId::echo && id<=PointId::rolling_shutter;
+    return time_mode(id)!=TimeMode::none;
 }
 constexpr std::optional<std::size_t> time_prefix(std::size_t stages,std::size_t edge) {
     if(edge>=stages) return std::nullopt;
@@ -40,8 +50,19 @@ constexpr std::optional<std::size_t> upstream_cut(std::size_t consumer,std::size
 constexpr std::int64_t earlier_frame(std::int64_t frame,std::int64_t distance) {
     return frame<distance ? 0 : frame-distance;
 }
+constexpr int catalog_slot(int id) {
+    if(id>=catalog_first && id<=catalog_last) return id-1;
+    if(id>=1024) {
+        int slot=0;
+        for(const auto& effect:point_effects) {
+            if(int(effect.id)==id && effect.spatial && !temporal_effect(effect.id)) return slot;
+            ++slot;
+        }
+    }
+    return -1;
+}
 constexpr int catalog_key(int op,int id) {
-    return op==spatial_dispatch && id>=catalog_first && id<=catalog_last ? (1<<22)+id : 0;
+    return op==spatial_dispatch && catalog_slot(id)>=0 ? (1<<22)+id : 0;
 }
 constexpr bool needs_warmup(bool first,std::uint64_t completed,std::uint64_t cold) {
     return first || completed<cold;
@@ -55,7 +76,7 @@ constexpr std::size_t stream_start(std::uint64_t issued,std::uint64_t completed,
 
 enum class SpatialAxis { whole=0, horizontal=1, vertical=2 };
 constexpr int blur_pass_count(PointId id) {
-    return id==PointId::box_blur || id==PointId::gaussian_blur ? 2 : 1;
+    return package_passes(int(id))>0 ? 2 : 1;
 }
 constexpr SpatialAxis blur_pass_axis(PointId id,int index) {
     if(blur_pass_count(id)==2) {
@@ -78,43 +99,7 @@ constexpr int blur_pass_depth(SpatialAxis axis,int originalDepth) {
 // Call with already-validated, rounded parameters. Input/output strips are
 // full width; only vertical support contributes to the row halo.
 constexpr int spatial_halo(PointId id,int first,int second) {
-    // Nonlocal transforms may sample any row. Never publish a trial strip.
-    if ((int(id)>=63 && int(id)<=81) || id==PointId::raster_wave || id==PointId::mirror ||
-        id==PointId::scatter || id==PointId::surface_lighting || id==PointId::shadow ||
-        id==PointId::edge_light || id==PointId::light_rays || id==PointId::raindrops ||
-        id==PointId::image_tiles || id==PointId::hair) return 4096;
-    switch(id) {
-    case PointId::radial_blur: case PointId::zoom_blur:
-    case PointId::pinch: case PointId::mesh_warp: case PointId::vector_warp:
-    case PointId::chromatic_aberration: case PointId::fisheye: case PointId::film_gate_weave:
-    case PointId::directional_slide: case PointId::push: case PointId::lens_reveal: return 4096;
-    case PointId::laplacian: return 1;
-    case PointId::matte_open_close: return 2*first;
-    case PointId::bilateral_blur: case PointId::bokeh_blur: case PointId::chroma_smoothing:
-    case PointId::outline: case PointId::gradient_edge: case PointId::high_pass:
-    case PointId::local_contrast: case PointId::oil_paint: case PointId::kuwahara:
-    case PointId::edge_color_extend: case PointId::feather_matte:
-    case PointId::dust_removal:
-    case PointId::rough_edges:
-    case PointId::color_smooth:
-    case PointId::cartoon:
-    case PointId::brush_strokes:
-    case PointId::texturize:
-    case PointId::bevel: return first;
-    case PointId::box_blur: return second;
-    case PointId::cross_blur:
-    case PointId::emboss:
-    case PointId::sharpen:
-    case PointId::glow:
-    case PointId::gaussian_blur:
-    case PointId::unsharp_mask:
-    case PointId::matte_morphology: return first;
-    case PointId::directional_blur: return first ? first+1 : 0;
-    case PointId::median_filter:
-    case PointId::sobel_edges: return 1;
-    case PointId::mosaic: return second/2;
-    default: return 0;
-    }
+    return std::max(0,package_halo(int(id),first,second));
 }
 constexpr int blur_pass_halo(PointId id,int first,int second,SpatialAxis axis) {
     return axis==SpatialAxis::horizontal ? 0 : spatial_halo(id,first,second);

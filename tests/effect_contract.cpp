@@ -3,11 +3,23 @@
 #include <cassert>
 using namespace reamier;
 int main(){
+    static_assert(!detail::package_input_slot(true,1,1));
+    static_assert(detail::package_input_slot(true,0,1).value()==0);
     assert(detail::replay_layer(1,2,true) && !detail::replay_layer(1,2,false));
     int builtins=0;
     for(const auto& fx:point_effects) {
         if(int(fx.id)<=183) ++builtins;
-        else assert(package_point(int(fx.id),fx.count) && point_operation(int(fx.id),fx.count)==point_dispatch);
+        else if(detail::temporal_effect(fx.id)) {
+            assert(!detail::catalog_key(spatial_dispatch,int(fx.id)));
+            assert(point_operation(int(fx.id),fx.count)==spatial_dispatch);
+        } else if(fx.spatial) {
+            int id=int(fx.id);
+            assert(spatial_package(id,fx.count,package_halo(id)));
+            assert(point_operation(id,fx.count)==spatial_dispatch);
+            assert(detail::catalog_key(spatial_dispatch,id)==(1<<22)+id);
+            assert(&point_effects[detail::catalog_slot(id)]==&fx);
+            assert(detail::spatial_halo(fx.id,0,0)==package_halo(id));
+        } else assert(package_point(int(fx.id),fx.count) && point_operation(int(fx.id),fx.count)==point_dispatch);
     }
     assert(builtins==183);
     assert(point_effects[158].count==7);

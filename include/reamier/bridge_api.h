@@ -11,13 +11,8 @@ extern "C" {
 #define REAMIER_BRIDGE_ABI_VERSION 1u
 #define REAMIER_BRIDGE_API_NAME "ReaMier_GetBridgeApi"
 #define REAMIER_PLUGIN_VIDEO "org.reamier.video-bridge.v1"
-/* REAPER-native JSFX identifiers. Their sliders persist even when a Take has no
-   active audio processing; CLAP parameter shells did not meet that host gate. */
-#define REAMIER_PLUGIN_OPACITY "ReaMier/opacity_v1.jsfx"
-#define REAMIER_PLUGIN_TRANSFORM "ReaMier/transform_v1.jsfx"
-#define REAMIER_PLUGIN_TIME_REMAP "ReaMier/time_remap_v1.jsfx"
+#define REAMIER_PLUGIN_CONTROL "ReaMier/video_control_v1.jsfx"
 #define REAMIER_SERVICE_TIME_REMAP "reamier.time_remap"
-#define REAMIER_PLUGIN_BRIGHTNESS "ReaMier/brightness_v1.jsfx"
 #define REAMIER_PLUGIN_AUDIO_GATE "org.reamier.audio-gate.v1"
 #define REAMIER_SERVICE_OPACITY "reamier.opacity"
 #define REAMIER_SERVICE_TRANSFORM "reamier.transform"

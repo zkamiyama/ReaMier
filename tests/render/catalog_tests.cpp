@@ -51,6 +51,11 @@ static void temporal_reference(const Pixels& source) {
         else if(weighted) fx.parameters={{"weight_0",.3},{"weight_1",0},{"weight_2",1},{"weight_3",.75}};
         auto input=time_input(scene,fx,&clip,&track,"");
         auto oracle=*at(frame);
+        if(int(spec.id)>=1024) {
+            // External shaders have package-specific expected RGBA vectors.
+            // This independent C++ oracle implements only the original 15.
+            continue;
+        }
         temporal_pixels(oracle,spec.id,standalone_point(fx,spec).values,[&](int offset){
             return at(spec.id==PointId::frame_hold?offset:frame+offset);
         });
@@ -85,7 +90,7 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
 }
 
 static void variable_payload(Renderer& renderer,bool gpu) {
-    auto checkPackage=[&](const char* service,unsigned rgb,std::array<double,3> expected) {
+    auto checkPackage=[&](const char* service,unsigned rgb,std::array<double,4> expected) {
         auto scene=point_fixture::source();
         scene.tracks[0].clips[0].rgb=rgb;
         scene.tracks[0].effects={point_fixture::effect(service)};
@@ -93,7 +98,7 @@ static void variable_payload(Renderer& renderer,bool gpu) {
         auto values=point_fixture::capture(renderer,scene);
         if(gpu && renderer.diagnostics().gpu_frames!=frames+1) throw std::runtime_error("Package CPU fallback");
         for(std::size_t i=0;i<values.size();++i) {
-            double target=i%4==3?.5:.5*expected[i%4];
+            double target=expected[i%4];
             if(!std::isfinite(values[i]) || std::abs(values[i]-target)>.0001)
                 throw std::runtime_error(std::string(service)+" package default fixture");
         }

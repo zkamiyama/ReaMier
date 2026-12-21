@@ -97,28 +97,21 @@ inline void spatial_clock(Constants& k,double seconds,double fps) {
     k.source_size[0]=int(std::clamp(std::round(seconds*1000.),-2147483647.,2147483647.));
     k.source_size[1]=int(std::clamp(std::round(fps*1000.),1.,1000000.));
 }
+inline int selected_track(const Constants& k,int index) {
+    auto slot=package_input_slot(k.operation==spatial_dispatch,index,k.values.size());
+    return slot ? int(k.scalar(*slot)) : 0;
+}
 inline int map_track(const Constants& k) {
-    if(k.operation!=spatial_dispatch) return 0;
-    switch(PointId(k.depth_code)) {
-    case PointId::vector_warp: case PointId::difference_matte: case PointId::blend_modes:
-        return int(k.scalar(0));
-    case PointId::gradient_wipe: case PointId::linear_wipe: case PointId::radial_wipe:
-    case PointId::iris: case PointId::block_dissolve: case PointId::directional_slide:
-    case PointId::push: case PointId::luma_fade: case PointId::color_dip: case PointId::lens_reveal:
-    case PointId::displacement_map: return int(k.scalar(2));
-    case PointId::surface_lighting: return int(k.scalar(6));
-    case PointId::texturize: return int(k.scalar(4));
-    default: return 0;
-    }
+    return selected_track(k,package_input(k.depth_code));
 }
 inline int gradient_track(const Constants& k) {
-    return k.operation==spatial_dispatch && k.depth_code==int(PointId::gradient_wipe) ? int(k.scalar(6)) : 0;
+    return selected_track(k,package_gradient(k.depth_code));
 }
 // Binding 2 carries the separate gradient. Move the six controls into
 // push constants, just as temporal passes do for three image inputs.
 inline void bind_gradient(Constants& k) {
     k.operation=7;
-    k.bounds[3]=int(PointId::gradient_wipe);
+    k.bounds[3]=-k.depth_code;
     k.color[0]=k.scalar(0);
     k.color[1]=k.scalar(1);
     k.color[2]=k.scalar(3);
@@ -150,8 +143,9 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
         k.values.push_back(float(value));
         names.emplace(def.key);
     }
-    if((spec.id==PointId::mesh_warp || spec.id==PointId::gradient_mesh) && fx.parameters.count("grid_width")) {
-        const int channels=spec.id==PointId::mesh_warp ? 2 : 3;
+    const auto format=payload(spec.id);
+    if((format==Payload::warp || format==Payload::colors) && fx.parameters.count("grid_width")) {
+        const int channels=format==Payload::warp ? 2 : 3;
         int words=channels;
         for(auto key:{"grid_width","grid_height"}) {
             double size=parameter(fx,key,0,2,64);
@@ -166,9 +160,8 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             names.insert(key);
         }
     }
-    if(spec.id==PointId::beam || spec.id==PointId::particles || spec.id==PointId::false_color ||
-       spec.id==PointId::curves || spec.id==PointId::gradient_map ||
-       spec.id==PointId::gradient_ramp || spec.id==PointId::radial_ramp) {
+    if(format==Payload::profile || format==Payload::palette || format==Payload::curve ||
+       format==Payload::map || format==Payload::ramp) {
         float previous=-1;
         for(std::size_t i=0;;++i) {
             const auto prefix="stop_"+std::to_string(i)+"_";
@@ -197,7 +190,7 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
     }
     if(fx.caption) {
         const auto& mask=*fx.caption;
-        if(spec.id!=PointId::readout || mask.width<1 || mask.width>1024 || mask.height<1 ||
+        if(format!=Payload::caption || mask.width<1 || mask.width>1024 || mask.height<1 ||
            mask.height>128 || mask.alpha.size()!=std::size_t(mask.width*mask.height))
             throw RenderError(RenderErrorCode::unsupported_effect,"Invalid text mask");
         k.values.push_back(float(mask.width));
@@ -209,7 +202,7 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             k.values.push_back(float(word));
         }
     }
-    if(spec.id==PointId::shape_fill || spec.id==PointId::shape_stroke) {
+    if(format==Payload::path) {
         std::vector<std::array<double,6>> path;
         while(path.size()<64 && fx.parameters.count("vertex_"+std::to_string(6*path.size()))) {
             std::array<double,6> v{};
@@ -235,7 +228,7 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             }
         }
     }
-    if(spec.id==PointId::lens_flare) {
+    if(format==Payload::ghosts) {
         const char* fields[]={"axis","radius","gain","r","g","b"};
         const double upper[]={8,4,8,1,1,1};
         for(std::size_t i=0;ghost_count(i+1);++i) {
@@ -248,7 +241,7 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             }
         }
     }
-    if(spec.id==PointId::echo || spec.id==PointId::accumulation || spec.id==PointId::motion_trail) {
+    if(weighted_time(time_mode(spec.id))) {
         for(int i=0;i<256;++i) {
             const auto key="weight_"+std::to_string(i);
             if(!fx.parameters.count(key)) break;
@@ -256,7 +249,7 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             names.insert(key);
         }
     }
-    if(spec.id==PointId::audio_display) {
+    if(format==Payload::audio) {
         // Dense optional band tail. Unknown or sparse keys still fail validation.
         for(std::size_t i=8;;++i) {
             const auto key="band_"+std::to_string(i);
@@ -266,9 +259,9 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
         }
     }
     check_parameters(fx,names);
-    if(spec.id==PointId::levels && !(k.values[1]>k.values[0]))
+    if(package_ordered_pair(int(spec.id))>0 && !(k.values[1]>k.values[0]))
         throw RenderError(RenderErrorCode::unsupported_effect,"Levels Input White must exceed Input Black");
-    if(spec.id==PointId::gaussian_blur)
+    if(package_passes(int(spec.id))==2)
         set_gaussian_weights(k,int(k.values[0]),double(k.values[1]));
     if(k.values.size()>INT32_MAX) throw RenderError(RenderErrorCode::unsupported_effect,"Effect payload exceeds address space");
     k.parameter_span[1]=int(k.values.size());

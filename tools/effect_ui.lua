@@ -2,10 +2,8 @@
 -- Parse only literal declarations. No Lua chunk or project text is executed.
 local M={}
 local overlays={alpha=1,clipping=2,edges=3,histogram=4,motion=5,package=6}
-local editors={readout="caption",shape_fill="path",shape_stroke="path",channel_mixer="matrix",lens_flare="ghosts",echo="weights",motion_trail="weights",accumulation="weights",particles="profile",beam="profile",false_color="palette",curves="curve",gradient_map="map",gradient_ramp="ramp",radial_ramp="ramp",
-               gradient_mesh="colors",mesh_warp="warp"}
 local function key(def)
-  return assert(def.plugin:match("^ReaMier/([a-z][a-z0-9_]*)_v1%.jsfx$"))
+  return assert(def.plugin:match("^reamier%.([a-z][a-z0-9_]*)$"))
 end
 function M.evaluate(source,def,kind)
   if #source>16384 or not utf8.len(source) then return nil end
@@ -32,7 +30,7 @@ function M.evaluate(source,def,kind)
         out.wheels[#out.wheels+1]={index=n,label=a}
       elseif kind=="ui" and op=="group" and fields[b] and not out.groups[b] then
         out.groups[b]=a
-      elseif kind=="ui" and editor and editors[key(def)]==editor and not out.editor then
+      elseif kind=="ui" and editor and def.editor==editor and not out.editor then
         out.editor=editor
       else return nil end
     end

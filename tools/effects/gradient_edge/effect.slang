@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+float4 effect_gradient_edge(int2 xy,float4 src) {
+    float4 a=control4(0);
+    int r=int(a.x);
+    float lo=1e30f,hi=-1e30f;
+    for(int j=-r;j<=r;j++) for(int i=-r;i<=r;i++) {
+        int2 q=xy+int2(i,j);
+        float4 tap=spatialLoad(q,true);
+        float g=grayFX(tap);
+        lo=min(lo,g); hi=max(hi,g);
+    }
+    return blend(src,patternFX(float3(hi-lo),src.a),a.y);
+}

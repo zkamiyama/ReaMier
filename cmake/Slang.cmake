@@ -25,16 +25,17 @@ string(STRIP "${ver}${err}" version)
 if(NOT version STREQUAL slang_version)
   message(FATAL_ERROR "Expected Slang ${slang_version}, got ${version}")
 endif()
+file(GLOB package_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/effects/*/*.slang")
 set(kernels "${CMAKE_CURRENT_SOURCE_DIR}/src/render/slang")
 set(generated "${CMAKE_CURRENT_BINARY_DIR}/kernels")
 set(outputs "${generated}/compute_spv.h" "${generated}/kernel_layout.hpp" "${generated}/host.cpp")
 add_custom_command(OUTPUT ${outputs}
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_kernels.py"
           "${REAMIER_SLANGC}" "${kernels}/composite.slang" "${generated}"
-  DEPENDS tools/compile_kernels.py "${REAMIER_SLANGC}" "${kernels}/composite.slang"
+  DEPENDS ${package_sources} tools/compile_kernels.py "${REAMIER_SLANGC}" "${kernels}/composite.slang"
           "${kernels}/pixel.slang" "${kernels}/storage.slang" "${kernels}/overlay.slang"
-          "${kernels}/packages.slang" "${kernels}/point_effects.slang" "${kernels}/point_ids.slang" "${kernels}/spatial_effects.slang"
-          "${kernels}/procedural.slang" "${kernels}/warp.slang" "${kernels}/generate.slang" "${kernels}/extended.slang" "${kernels}/temporal.slang"
+          "${kernels}/packages.slang" "${kernels}/spatial_packages.slang" "${kernels}/point_effects.slang" "${kernels}/point_ids.slang" "${kernels}/spatial_effects.slang"
+          "${kernels}/procedural.slang" "${kernels}/warp.slang" "${kernels}/generate.slang" "${kernels}/extended.slang" "${kernels}/temporal.slang" "${kernels}/time_packages.slang"
   BYPRODUCTS "${generated}/device.slang-module" "${generated}/host.slang-module"
              "${generated}/device.spv" "${generated}/reflection.json"
   VERBATIM)

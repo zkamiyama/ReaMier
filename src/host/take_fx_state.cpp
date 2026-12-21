@@ -49,7 +49,7 @@ std::string effect_identifier(MediaItem_Take* take, int index) {
     return text;
 }
 bool parameter_effect(const std::string& id) {
-    return id == "ReaMier/video_control_v1.jsfx" || id == REAMIER_PLUGIN_OPACITY || id == REAMIER_PLUGIN_TRANSFORM || id == REAMIER_PLUGIN_BRIGHTNESS || id == REAMIER_PLUGIN_TIME_REMAP;
+    return id == REAMIER_PLUGIN_CONTROL;
 }
 struct NativeEffect { int index; std::string id; std::string identifier; };
 std::vector<NativeEffect> effects(MediaItem_Take* take) {
@@ -200,7 +200,9 @@ const Json* find_saved_effect(const Json& state, const std::string& id) {
 } // namespace
 
 bool repair_split_take_fx(const std::vector<SplitInheritance>& splits,
-                         const std::map<std::string, MediaItem*>& native_items) {
+                         const std::map<std::string, MediaItem*>& native_items,
+                         SplitControls* copied) {
+    SplitControls controls;
     if (splits.empty()) return false;
     const bool may_create_missing = split_copy_is_explicitly_disabled();
     std::vector<EffectRepair> repairs;
@@ -277,6 +279,9 @@ bool repair_split_take_fx(const std::vector<SplitInheritance>& splits,
                 TakeFX_CopyToTake(repair.parent, repair.source.index, repair.target, index, false);
                 require(TakeFX_GetCount(repair.target) == index + 1, "Native Take FX copy failed");
                 inserted.emplace_back(repair.target, index);
+                const auto fresh=guid_string(TakeFX_GetFXGUID(repair.target,index));
+                require(!fresh.empty(),"Missing copied control GUID");
+                controls[take_guid(repair.target)].emplace(repair.source.id,fresh);
                 require(effect_identifier(repair.target, index) == repair.source.identifier,
                         "Native Take FX copy produced a different effect");
                 changed = true;
@@ -301,6 +306,7 @@ bool repair_split_take_fx(const std::vector<SplitInheritance>& splits,
         if (rollback_failed) throw std::runtime_error("Native Take FX repair failed and could not fully roll back. Undo the edit before continuing");
         std::rethrow_exception(failure);
     }
+    if(copied) *copied=std::move(controls);
     return changed;
 }
 
