@@ -104,6 +104,7 @@ float grain(uint n) {
 #include "procedural.slang"
 #include "warp.slang"
 #include "generate.slang"
+#include "extended.slang"
 
 float4 stylize(int2 xy,float4 center,int id,float4 a) {
     float2 size = float2(p.canvas.x,p.bounds.y);
@@ -112,6 +113,7 @@ float4 stylize(int2 xy,float4 center,int id,float4 a) {
     float tau = 6.28318530718f;
     float4 b=control4(4), c=control4(8);
     float2 e=float2(control(12),control(13));
+    if(id>=RM_POINT_CURVES) return extendedFX(xy,center,id,a,b,c);
     if(id>=RM_POINT_FOUR_COLOR_GRADIENT) return generateFX(xy,center,id,a,b,c,e);
     if(id>=RM_POINT_CORNER_PIN) return warpFX(xy,center,id,a,b,c);
     if(id>=RM_POINT_FRACTAL_NOISE) return shadeFX(xy,center,id,a,b,c);

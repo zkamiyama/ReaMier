@@ -1,4 +1,35 @@
-# Effect references and planned work
+# エフェクトの入力と制約
+
+[全項目の初期値と範囲](effect-parameters.md) · [操作方法](effects.md)
+
+## エフェクトを選ぶ
+
+| ID | 主な処理 | 設定上の注意 |
+|---|---|---|
+| 1–102 | 従来の色補正、空間変形、生成など | Displacement Map は水平と垂直の参照先に R、G、B、アルファ、輝度を選べます。初期値は R と G です。 |
+| 103–116 | Curves、CDL、Gradient Map、色順応など | Curves は入力の 25%、50%、75% の出力値を直線で結びます。逆転する点は後の点の値に制限します。Alpha Convert は RGB にアルファを掛けるか、アルファで割ります。ゼロのときは入力を保持します。 |
+| 117–132 | ブラー、輪郭、油彩、Kuwahara など | Matte Open Close は収縮と膨張の順を切り替えます。Pixel Sort は横方向のブロック内で輝度順に並べます。 |
+| 133–139 | Crop、Mesh Warp、Vector Warp など | Mesh Warp は 3×3 の格子で出力から入力への変位を指定します。Vector Warp は符号付き RG を使います。Edges の順は Clamp、Transparent、Wrap、Mirror です。 |
+| 140–150 | パターン、図形、光線 | Blue Noise は乱数から近傍平均を引く近似です。Gradient Mesh は 3×3 の色を補間します。図形は正多角形です。 |
+| 151–158 | キー、マット、合成 | Black と White を入れ替えると階調が反転します。同値ならしきい値で二分します。Blend Modes は乗算、スクリーン、オーバーレイ、加算、差の絶対値、比較暗を選べます。 |
+| 159–168 | ワイプ、スライド、ディップなど | Completion を 0 から 1 へ動かすと入力から切り替え先へ移ります。Push の Vertical で縦に移動します。 |
+| 169–183 | 時間参照 | テイク専用です。Vulkan 描画時もこの段階で CPU に読み戻します。 |
+
+Map Track は 1 から始まるトラック番号です。その時刻に有効な最初の映像または単色素材を、エフェクト適用前の状態で読みます。該当する素材がない場合はエラーになります。0 では現在の入力を使います。トランジションでは 0 の切り替え先は透明です。Gradient Wipe は切り替え先の輝度を使い、0 の場合は元画像の輝度を使います。
+
+## 時間を参照する処理
+
+Step はコンポジションのフレーム単位です。対象エフェクトより前の処理を参照時刻で評価します。先頭より前の要求には同じサブフレーム位相の最初の画像を使います。末尾を超えた要求には現在のフレームを使います。Frame Hold の Frame はテイク先頭からのフレーム番号です。範囲外では現在の画像に戻ります。
+
+- Echo は過去画像の重みを Decay で減らし、Accumulation は等しい重みで平均します。Motion Trail は過去画像を現在の画像の背後に重ねるので、不透明な部分には現れません。
+- Temporal Median と Temporal Denoise は前後と現在の3枚を使います。Frame Difference と Temporal Luma Key は過去画像との差を使います。
+- Time Displacement は輝度、Rolling Shutter は走査行に応じて、過去の整数フレームを選びます。
+- Flow Interpolation は現在と未来の画像を 8×8 画素のブロックごとに照合します。Amount は補間位置です。Adaptive Motion Blur、Motion Smear、Optical Distortion は過去画像との変位を使います。Stabilization はブロックの変位の中央値で並進を補正します。回転、拡大縮小、隠れた領域の復元には対応していません。
+
+## 既存の名称との対応
+
+Tritone は Three Tone、Drop Shadow は Shadow、Lens Distortion は Lens、Wave は Raster Wave、Grain は Noise、Cell Noise は Cell Pattern、Fractal Texture は Fractal で調整します。Flow と Smear は同一フレーム内の変形です。Strobe は指定した周期で色を重ねます。
+
 
 ## Evidence from the reference tools
 
@@ -16,8 +47,8 @@
   [nonofficial mirror](https://docs.aviutl2.jp/usage). It informed the separation
   of color-space/clipping controls, gradient color interpolation, blur extent,
   masks and grayscale-image wipes. Exact native slider bounds/defaults were not
-  verified there, and none are attributed to AviUtl2 in this table.
-- For later work, Adobe's [blur/sharpen](https://helpx.adobe.com/ca/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/blur-sharpen-effects.html),
+  verified there, and none are attributed to AviUtl2 in this catalog.
+- Adobe's [blur/sharpen](https://helpx.adobe.com/ca/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/blur-sharpen-effects.html),
   [generate](https://helpx.adobe.com/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/generate-effects.html),
   [distort](https://helpx.adobe.com/uk/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/distort-effects.html),
   [matte](https://helpx.adobe.com/after-effects/desktop/apply-effects-and-animation-presets/list-of-effects/matte-effects.html)
@@ -25,20 +56,3 @@
   document candidate controls such as radius, repeated edge pixels, radial
   center, directional angle, gradient endpoint positions, corner pins, mask
   softness, transition completion, direction and feather.
-
-## Separate implementation batches
-
-This list is exploration and implementation order, **not** a list of shipped
-effects or a target count padded with variants. Pair the references with small
-ReaMier-first controls, and combine synonymous features as modes where
-appropriate. Count only distinct dispatches or graph operations with usable
-controls, docs and passing reference tests.
-
-| Batch | Candidate work (not shipped) | Representative controls and new contracts |
-|---|---|---|
-| More color and channels | Curves, Gradient Map, Tritone, Color Balance, Lift/Gamma/Gain, White Balance, CDL, Channel Mixer, False Color, Color Replace, Luma Roll-off, Gamut Compression, Selective Color, Color Adaptation, Chroma Smoothing, Split Toning, Luma-to-Alpha, Unpremultiply/Premultiply utility | Monotonic curves and bounded LUT interpolation; lift/gamma/gain triplets; target color, similarity, softness; explicit alpha conventions. Grayscale remains a Saturation setting. |
-| Spatial filters | Radial, Zoom, Bilateral and Bokeh blur; Sharpen, Emboss, Laplacian, Morphological Open/Close, Outline, Glow, Drop Shadow, Gradient Edge, High Pass, Local Contrast, Pixel Sort, Halftone, Dither, Oil Paint, Kuwahara | Radius, angle, sigma, threshold, iterations, edge mode, horizontal/vertical blocks, glow threshold/radius/intensity. Explicit halo bounds; tiled reference for asymmetric input and insufficient halos. Some filters may share an implementation without being offered twice. |
-| Coordinates and warp | Mirror, Tile, Crop, Lens Distortion, Pinch, Twirl, Wave, Ripple, Corner Pin, Mesh Warp, Polar Transform, Displacement Map, Vector Warp, Chromatic Aberration, Offset, Rolling Shutter, Fisheye, Page Curl | Global pixel center and normalized anchor; explicit second image and channel; amount, edge policy, mesh/inverse validity; immutable input IDs with cycle rejection. |
-| Generators and textures | Gradient Ramp, Checker/Grid, Color Bars, Blue Noise, Fractal Noise, Voronoi, Cell Noise, Turbulence, Stripes, Scanlines, Dot Matrix, Grain, Vignette, Gradient Mesh, Lens Flare, Starfield, Shape Fill, Shape Stroke, Fractal Texture, Radial Rays | Seed, scale, octave count, phase and time; angle, radius, endpoints, blend; deterministic global coordinates across tiles; no browser- or hardware-random seed. |
-| Mattes, compositing and transitions | Chroma Key, Luma Key, Difference Matte, Despill, Matte Cleanup, Edge Color Extend, Feather Matte, Blend Modes, Gradient/Image Wipe, Linear Wipe, Radial Wipe, Iris, Block Dissolve, Directional Slide, Push, Venetian Blinds, Luma Fade, Color Dip, Lens Reveal | Threshold, clip/soften, spill color/strength, masks, completion, feather and direction. Define straight versus premultiplied inputs, representative background controls, ROI and black/white-point inversion behavior. Existing dissolve is not a new effect. |
-| Time and advanced input | Echo, Temporal Median, Motion Trail, Accumulation, Strobe, Frame Hold, Temporal Denoise, Time Displacement, Adaptive Motion Blur, Flow-based Interpolation, Film Gate Weave, Frame Difference, Temporal Luma Key, Stabilization, Motion Smear, Optical Distortion with Motion Vectors | Explicit requested offsets, frame selection and duration, flow diagnostics, history reset, reverse/random access and incomplete-source fallback. No time approximation substituted for exact source times. |

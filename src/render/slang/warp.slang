@@ -62,7 +62,12 @@ float4 warpFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c) {
         q+=(n*2.f-1.f)*b.y/size; edge=int(b.z);
     } else if(id==RM_POINT_DISPLACEMENT_MAP) {
         float4 map=mapFX(xy,a.z>0.f);
-        if(map.a>0.f) q+=(map.rg/map.a*2.f-1.f)*a.xy/size;
+        if(map.a>0.f) {
+            float3 rgb=map.rgb/map.a;
+            float y=dot(rgb,lumaWeights(p.in_space));
+            float2 channels=float2(swizzleChannel(rgb,map.a,y,int(b.x)),swizzleChannel(rgb,map.a,y,int(b.y)));
+            q+=(channels*2.f-1.f)*a.xy/size;
+        }
         edge=int(a.w);
     } else if(id==RM_POINT_FLOW) {
         float2 rel=uv-a.zw;

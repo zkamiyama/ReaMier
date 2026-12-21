@@ -1,5 +1,6 @@
 #include "runtime.hpp"
 #include "reamier/point_registry.hpp"
+#include "../render/spatial_footprint.hpp"
 #include "../render/checkpoints.hpp"
 #include "preview_archive.hpp"
 #include "edit_policy.hpp"
@@ -288,9 +289,12 @@ RendererDiagnostics RenderWorker::diagnostics() {
 static bool predictable(const Scene& scene) {
     if(scene.placebo_finish || !scene.ocio_config.empty()) return false;
     auto known=[](const auto& effects){
-        for(const auto& fx:effects)
-            if(fx.enabled && !point_effect(fx.service) && fx.service!="reamier.brightness" && fx.service!="reamier.opacity" &&
+        for(const auto& fx:effects) {
+            auto spec=point_effect(fx.service);
+            if(fx.enabled && spec && reamier::detail::temporal_effect(spec->id)) return false;
+            if(fx.enabled && !spec && fx.service!="reamier.brightness" && fx.service!="reamier.opacity" &&
                fx.service!="reamier.transform" && fx.service!="reamier.time_remap") return false;
+        }
         return true;
     };
     for(const auto& track:scene.tracks){

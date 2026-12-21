@@ -6,6 +6,8 @@ slider1:15<-512,512,0.001>X Px
 slider2:10<-512,512,0.001>Y Px
 slider3:0<0,512,1>Map Track
 slider4:0<0,3,1{Clamp,Transparent,Wrap,Mirror}>Edges
+slider5:0<0,4,1{Red,Green,Blue,Alpha,Luma}>Channel X
+slider6:1<0,4,1{Red,Green,Blue,Alpha,Luma}>Channel Y
 options:no_meter
 
 @init

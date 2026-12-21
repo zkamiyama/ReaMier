@@ -895,13 +895,94 @@ def pointArity (id : Nat) : Nat :=
   | 56 => 4 | 57 => 4 | 58 => 4 | 59 => 5 | 60 => 4
   | 61 => 10 | 62 => 7 | 63 => 10 | 64 => 7 | 65 => 2
   | 66 => 6 | 67 => 5 | 68 => 4 | 69 => 6 | 70 => 6
-  | 71 => 9 | 72 => 7 | 73 => 4 | 74 => 7 | 75 => 6
+  | 71 => 9 | 72 => 7 | 73 => 6 | 74 => 7 | 75 => 6
   | 76 => 6 | 77 => 5 | 78 => 5 | 79 => 9 | 80 => 3
   | 81 => 8 | 82 => 15 | 83 => 5 | 84 => 7 | 85 => 9
   | 86 => 9 | 87 => 10 | 88 => 8 | 89 => 7 | 90 => 7
   | 91 => 8 | 92 => 6 | 93 => 8 | 94 => 12 | 95 => 8
   | 96 => 4 | 97 => 13 | 98 => 9 | 99 => 5 | 100 => 5
   | 101 => 14 | 102 => 8
+  | 103 => 4
+  | 104 => 11
+  | 105 => 9
+  | 106 => 2
+  | 107 => 10
+  | 108 => 9
+  | 109 => 3
+  | 110 => 2
+  | 111 => 2
+  | 112 => 7
+  | 113 => 6
+  | 114 => 7
+  | 115 => 3
+  | 116 => 1
+  | 117 => 5
+  | 118 => 5
+  | 119 => 3
+  | 120 => 2
+  | 121 => 2
+  | 122 => 1
+  | 123 => 2
+  | 124 => 5
+  | 125 => 2
+  | 126 => 2
+  | 127 => 2
+  | 128 => 2
+  | 129 => 2
+  | 130 => 2
+  | 131 => 2
+  | 132 => 2
+  | 133 => 4
+  | 134 => 5
+  | 135 => 19
+  | 136 => 3
+  | 137 => 4
+  | 138 => 4
+  | 139 => 4
+  | 140 => 1
+  | 141 => 2
+  | 142 => 3
+  | 143 => 5
+  | 144 => 4
+  | 145 => 3
+  | 146 => 28
+  | 147 => 4
+  | 148 => 8
+  | 149 => 9
+  | 150 => 5
+  | 151 => 5
+  | 152 => 3
+  | 153 => 3
+  | 154 => 4
+  | 155 => 2
+  | 156 => 2
+  | 157 => 2
+  | 158 => 3
+  | 159 => 6
+  | 160 => 4
+  | 161 => 6
+  | 162 => 5
+  | 163 => 5
+  | 164 => 4
+  | 165 => 4
+  | 166 => 3
+  | 167 => 6
+  | 168 => 5
+  | 169 => 4
+  | 170 => 2
+  | 171 => 3
+  | 172 => 3
+  | 173 => 3
+  | 174 => 3
+  | 175 => 3
+  | 176 => 4
+  | 177 => 4
+  | 178 => 2
+  | 179 => 3
+  | 180 => 4
+  | 181 => 4
+  | 182 => 4
+  | 183 => 3
   | _ => 0
 def spatialDispatch : Nat := 2^21 + 15
 def pointOperation (id argc : Nat) : Nat :=
@@ -923,10 +1004,13 @@ theorem point_not_fused (id argc slots : Nat) :
 -- Strips are full width. Horizontal taps do not enlarge the vertical halo.
 -- For a fractional-direction sample count one more row for bilinear support.
 def fullSource (id : Nat) : Bool :=
-  [40,42,51,52,61,89,92,96,99,100].contains id || (63 ≤ id && id ≤ 81)
+  [40,42,51,52,61,89,92,96,99,100,117,118,134,135,136,137,138,139,164,165,168].contains id || (63 ≤ id && id ≤ 81)
 def spatialHalo (id x y : Nat) : Nat :=
   if fullSource id then 4096 else
   match id with
+  | 123 => 2*x
+  | 119 | 120 | 121 | 124 | 125 | 126 | 127 | 131 | 132 | 156 | 157 => x
+  | 122 => 1
   | 12 => y
   | 13 | 16 | 18 => x
   | 14 => if x = 0 then 0 else x+1
@@ -942,15 +1026,15 @@ theorem global_source_covered (id x y h : Nat) (g : fullSource id = true) (bound
   simp [spatialHalo, g, Nat.min_eq_left bound]
 -- Bit 22 is outside both the fused operation and strip dispatch encodings.
 def catalogKey (op id : Nat) : Nat :=
-  if op = spatialDispatch ∧ 12 ≤ id ∧ id ≤ 102 then 4194304 + id else 0
-theorem catalog_roundtrip (id : Nat) (lo : 12 ≤ id) (hi : id ≤ 102) :
+  if op = spatialDispatch ∧ 12 ≤ id ∧ id ≤ 168 then 4194304 + id else 0
+theorem catalog_roundtrip (id : Nat) (lo : 12 ≤ id) (hi : id ≤ 168) :
     catalogKey spatialDispatch id - 4194304 = id := by
   simp [catalogKey, lo, hi] <;> omega
 theorem catalog_generic (op id : Nat) (other : op ≠ spatialDispatch) :
     catalogKey op id = 0 := by simp [catalogKey, other]
 theorem catalog_outside_chain (op id : Nat) (live : catalogKey op id ≠ 0) :
     4194304 < catalogKey op id := by
-  by_cases h : op = spatialDispatch ∧ 12 ≤ id ∧ id ≤ 102
+  by_cases h : op = spatialDispatch ∧ 12 ≤ id ∧ id ≤ 168
   · rw [catalogKey, if_pos h]; omega
   · simp [catalogKey, h] at live
 def fitsStream (used count limit : Nat) : Bool := decide (used + count ≤ limit)
@@ -1126,4 +1210,40 @@ theorem video_moved (cursor start rate delta : Int) :
     videoTime (cursor+delta) (start+delta) rate = videoTime cursor start rate := by
   unfold videoTime
   rw [show cursor+delta-(start+delta) = cursor-start by omega]
+theorem opening_support (r y : Nat) : spatialHalo 123 r y = 2*r := by
+  simp [spatialHalo, fullSource]
+def earlierFrame (current distance : Nat) := current - distance
+theorem earlier_in_range (current distance : Nat) : earlierFrame current distance ≤ current := by
+  unfold earlierFrame
+  omega
+theorem earlier_exact (current distance : Nat) (h : distance ≤ current) :
+    earlierFrame current distance + distance = current := by
+  unfold earlierFrame
+  omega
+theorem earlier_boundary (current distance : Nat) (h : current < distance) :
+    earlierFrame current distance = 0 := by
+  unfold earlierFrame
+  omega
+end ReaMier
+
+namespace ReaMier
+def timeStage (id : Nat) : Bool := decide (169 ≤ id ∧ id ≤ 183)
+theorem temporal_no_spatial_pipeline (id : Nat) (h : timeStage id = true) :
+    catalogKey spatialDispatch id = 0 := by
+  simp [timeStage] at h
+  have outside : ¬ id ≤ 168 := by omega
+  simp [catalogKey, outside]
+
+def timePrefix (stages edge : Nat) : Option Nat :=
+  if edge < stages then some edge else none
+theorem temporal_strict_prefix (stages edge cut : Nat)
+    (h : timePrefix stages edge = some cut) : cut < stages := by
+  unfold timePrefix at h
+  split at h
+  · simp at h
+    omega
+  · contradiction
+theorem temporal_missing (stages edge : Nat) (h : stages ≤ edge) :
+    timePrefix stages edge = none := by
+  simp [timePrefix, Nat.not_lt.mpr h]
 end ReaMier

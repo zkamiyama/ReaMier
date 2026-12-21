@@ -85,6 +85,7 @@ def outputs(records):
                  "Blur and detail" if 12 <= ident <= 19 or 44 <= ident <= 47 else
                  "Transform" if 40 <= ident <= 43 or 63 <= ident <= 81 else
                  "Generate" if 35 <= ident <= 38 or ident >= 82 else "Stylize")
+        group = e.get("group", group)
         lua += [f'  {{ group={quote(group)}, name={quote(name)}, plugin={quote(plugin)}, values={{']
         marker = [f"desc:ReaMier {name}", "// SPDX-License-Identifier: GPL-3.0-or-later",
                   note.rstrip(), "// Video parameter marker only. Does not alter audio samples."]
@@ -115,6 +116,17 @@ def outputs(records):
             "    return 0;",
             "}",
             "}", ""]
+    inventory = ["# エフェクトの設定値", "",
+                 "[操作と制約](effect-references.md) · [計算方法](slang-effects.md)", "",
+                 "各行に初期値と範囲を示します。選択肢の番号は左から 0、1、2 の順です。", "",
+                 "| ID | エフェクト | 初期値と範囲 |", "|---:|---|---|"]
+    for e in records:
+        fields = []
+        for _, label, initial, low, high, _, *choices in e["parameters"]:
+            options = " / ".join(choices[0]) if choices else f"{low} … {high}"
+            fields.append(f"{label} {initial} ({options})")
+        inventory.append(f"| {e['id']} | {e['name']} | " + "<br>".join(fields) + " |")
+    yield ROOT / "docs/effect-parameters.md", "\n".join(inventory + [""])
     yield ROOT / "include/reamier/point_registry.hpp", "\n".join(cpp)
     yield ROOT / "src/render/slang/point_ids.slang", "\n".join(slang+[""])
     yield ROOT / "tools/point_effects.lua", "\n".join(lua+["}", ""])

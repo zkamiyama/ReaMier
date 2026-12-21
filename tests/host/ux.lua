@@ -151,8 +151,10 @@ local controls=assert(loadfile("tools/effect_controls.lua"))("test")
 local catalog=assert(loadfile("tools/point_effects.lua"))()
 local menu,index=controls.catalogMenu(catalog,"")
 assert(#index==#catalog and menu:find(">Transform",1,true))
+local _,trackIndex=controls.catalogMenu(catalog,"",true)
+assert(#trackIndex==168)
 local _,filtered=controls.catalogMenu(catalog,"lens")
-assert(#filtered==2 and filtered[1].name=="Lens" and filtered[2].name=="Lens Flare")
+assert(#filtered==3 and filtered[3].name=="Lens Reveal" and filtered[1].name=="Lens" and filtered[2].name=="Lens Flare")
 local samples={}
 for i=1,256 do samples[i]=math.sin(2*math.pi*8*(i-1)/256) end
 local bands=controls.analyze(samples,true)

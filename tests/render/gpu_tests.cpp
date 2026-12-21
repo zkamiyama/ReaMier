@@ -403,6 +403,11 @@ int main(int argc, char** argv) {
         value = scene(root); value.tracks[0].clips[0].source_id = "sequence";
         uniform(compare(cpu, *gpu, value, Time(1, 25), "exact frame selection"), {0, 255, 0, 255}, "sequence green");
         if(initial.gpu_frames){
+            auto temporal=value;
+            temporal.tracks[0].clips[0].effects={effect("reamier.frame_difference",{})};
+            const auto prior=gpu->diagnostics().gpu_frames;
+            uniform(compare(cpu,*gpu,temporal,Time(2,25),"temporal bridge"),{0,255,255,255},"temporal difference");
+            require(gpu->diagnostics().gpu_frames==prior+1,"temporal bridge used fallback");
             auto history=value;
             history.snapshot=std::make_shared<int>(1);
             history.tracks[0].clips[0].effects={effect("reamier.feedback",{{"decay",.5}})};

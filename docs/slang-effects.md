@@ -1,10 +1,10 @@
-# Slang effect catalog
+# 内蔵エフェクト
 
-Select a Video take or track and choose **More FX...** in Effect Controls.
-ReaMier saves the effect stack in the project. Use **Pub** to expose a parameter
-to REAPER. Legacy JSFX run before the internal stack.
+[183項目の初期値と範囲](effect-parameters.md) · [入力と制約](effect-references.md) · [開発手順](effect-development.md)
 
-[Adding an effect](effect-development.md) · [References and planned effects](effect-references.md)
+Video トラックまたはテイクを選び、Effect Controls の **More FX...** から追加します。Time はテイクを選んだときに表示します。**Pub** で指定した項目だけを REAPER の Envelope に公開できます。既存の JSFX は内部スタックより先に評価します。
+
+以下は最初の19項目の計算方法です。
 
 ## Color and channel batch: 11
 
