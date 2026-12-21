@@ -1247,3 +1247,16 @@ theorem temporal_missing (stages edge : Nat) (h : stages ≤ edge) :
     timePrefix stages edge = none := by
   simp [timePrefix, Nat.not_lt.mpr h]
 end ReaMier
+
+namespace ReaMier
+-- Stack indexes increase from the front towards the background.
+def replayLayer (target candidate : Nat) (adjustment : Bool) : Bool :=
+  decide (candidate = target ∨ (adjustment = true ∧ target < candidate))
+theorem replay_no_front (t c : Nat) (a : Bool) (h : c < t) :
+    replayLayer t c a = false := by
+  simp [replayLayer, Nat.ne_of_lt h, Nat.not_lt.mpr (Nat.le_of_lt h)]
+theorem replay_track_only (t c : Nat) :
+    replayLayer t c false = decide (c = t) := by simp [replayLayer]
+theorem replay_lower (t c : Nat) (h : t < c) :
+    replayLayer t c true = true := by simp [replayLayer,h]
+end ReaMier

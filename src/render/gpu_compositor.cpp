@@ -2,7 +2,7 @@
 #include "windows_loader.hpp"
 #include "gpu_compositor.hpp"
 #include "vulkan_compute.hpp"
-#include "kernel_plan.hpp"
+#include "time_graph.hpp"
 #include "spatial_footprint.hpp"
 #include "mlt_scene.hpp"
 #include "jobs.hpp"
@@ -181,9 +181,14 @@ public:
         pass(8,target,0,scratch);
         std::swap(target,scratch);
     }
+    // Immutable for one render strip. A different prefix, owner, or time
+    // must never borrow the result of an adjacent temporal operation.
+    using TimeKey=std::tuple<const VideoTrack*,const Clip*,std::string,std::size_t,Time>;
+    std::map<TimeKey,unsigned> timeCache;
     void effects(const Scene& scene,const DecodeClip& decode,Time at,Working profile,unsigned& texture,unsigned& scratch,
                  const std::vector<Effect>& values,const Clip* input=nullptr,
-                 double opacity=1,unsigned* background=nullptr) {
+                 double opacity=1,unsigned* background=nullptr,const VideoTrack* track=nullptr,
+                 const std::string& owner={},std::size_t base=0,int* visits=nullptr) {
         plan_effects(values,opacity,background!=nullptr,[&](Constants k) {
             k.managed=p.managed;
             if(k.operation==point_dispatch || k.operation==spatial_dispatch) k.in_space=k.managed?profile.space:1;
@@ -215,7 +220,44 @@ public:
             }
         },[&](const Effect& effect) {
             const auto* spec=point_effect(effect.service);
-            if((spec && temporal_effect(spec->id)) || effect.service=="reamier.feedback" || effect.service.rfind("openfx.",0)==0)
+            if(spec && temporal_effect(spec->id)) {
+                if(!visits || base>136 || height!=fullHeight) throw GpuCapacity("Temporal graph exceeds GPU stack");
+                auto node=time_input(scene,effect,input,track,owner);
+                const auto saved=p;
+                const auto oldMask=mask_slot;
+                unsigned aux=texture;
+                run_time(scene,at,node,effect,[&](Time tick,int index) {
+                    check_current(scene);
+                    // Caller slots through base+4 stay live. Each recursive
+                    // request owns only slots at and above its own base.
+                    auto key=TimeKey{track,input,owner,node.cut,tick};
+                    auto found=timeCache.find(key);
+                    if(found!=timeCache.end()) {
+                        pass(1,found->second,0,slot(base+6+index),1,depth);
+                        vk.reused();
+                    } else {
+                        group(scene,tick,decode,owner,track->folder,base+8,*visits,&node);
+                        std::swap(slot(base+6+index),slot(base+8));
+                        auto bytes=std::uint64_t(width)*height*pixel_bytes(depth);
+                        if(memo && timeCache.size()<6 && can_reserve(vk.used(),bytes,vk.limit/2)) {
+                            auto id=168u+unsigned(timeCache.size());
+                            pass(1,slot(base+6+index),0,id,1,depth);
+                            timeCache.emplace(key,id);
+                        }
+                    }
+                    if(index) aux=slot(base+7);
+                },[&](Constants k,bool last) {
+                    k.managed=saved.managed;
+                    p=k;
+                    mask_slot=aux;
+                    pass(7,texture,slot(base+6),scratch,k.amount,last?depth:4);
+                    std::swap(scratch,slot(base+5));
+                    aux=slot(base+5);
+                    if(last) std::swap(texture,slot(base+5));
+                    p=saved;
+                    mask_slot=oldMask;
+                });
+            } else if(effect.service=="reamier.feedback" || effect.service.rfind("openfx.",0)==0)
                 bridge_pass(texture,at,&effect,profile.space,profile,input);
             else throw RenderError(RenderErrorCode::unsupported_effect,
                                    "Unsupported enabled effect: "+effect.service);
@@ -266,7 +308,7 @@ public:
         }
     }
     void group(const Scene& scene, Time time, const DecodeClip& decode,
-               const std::string& owner, const std::string& folder, std::size_t base, int& visits) {
+               const std::string& owner, const std::string& folder, std::size_t base, int& visits,const TimeInput* stop=nullptr) {
         if (base > 144 || ++visits > 4096) throw GpuError("Excessive group nesting");
         auto& output = slot(base);
         auto& track = slot(base+1);
@@ -278,17 +320,28 @@ public:
         depth=p.managed?work.depth:4;
         clear(output);
         pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
+            if(stop && !stop->includes(scene,node.track)) {
+                node.layers.clear(); node.begin=[]{}; node.finish=[]{}; return;
+            }
+            bool targetNode=stop && stop->track==node.track;
+            if(targetNode && stop->take()) node.layers={Layer{stop->clip}};
             prepare_sources(scene,decode,node,time);
             const auto& item=*node.track;
-            node.begin=[&,children] {
+            node.begin=[&,children,targetNode] {
+                if(targetNode && stop->take()) return;
                 if (children) group(scene,time,decode,owner,item.id,base+1,visits);
                 else clear(track);
             };
-            const auto flush = [&] {
-                effects(scene,decode,time,work,track,scratch,evaluated(scene,item.effects,time),
-                        nullptr,item.opacity,&output);
+            const auto flush = [&,targetNode] {
+                auto fx=evaluated(scene,item.effects,time);
+                if(targetNode && !stop->clip) {
+                    stop->truncate(fx);
+                    effects(scene,decode,time,work,track,scratch,fx,nullptr,1,nullptr,&item,owner,base,&visits);
+                    std::swap(output,track);
+                } else effects(scene,decode,time,work,track,scratch,fx,
+                        nullptr,item.opacity,&output,&item,owner,base,&visits);
             };
-            const auto image = [&](const Clip& c, std::size_t offset) {
+            const auto image = [&,targetNode](const Clip& c, std::size_t offset) {
                 auto& target = slot(base+offset);
                 int input_space=1;
                 if (c.kind == LayerKind::media) {
@@ -316,12 +369,27 @@ public:
                     convert(target,scratch,child ? scene.profile(c.source_id).space : input_space,work,
                             child ? c.boundary : automatic_view);
                 }
-                effects(scene,decode,time,work,target,scratch,evaluated(scene,c.effects,time),&c,clip_opacity_at(c,time));
+                auto fx=evaluated(scene,c.effects,time);
+                if(targetNode && stop->take()) {
+                    stop->truncate(fx);
+                    effects(scene,decode,time,work,target,scratch,fx,&c,1,nullptr,&item,owner,base,&visits);
+                    return;
+                }
+                effects(scene,decode,time,work,target,scratch,fx,&c,clip_opacity_at(c,time),nullptr,&item,owner,base,&visits);
                 effects(scene,decode,time,work,target,scratch,inherited(scene,c,time));
             };
-            node.draw=[&,image,flush](const Layer& layer) {
+            node.draw=[&,image,flush,targetNode,&nodeRef=node](const Layer& layer) {
                 auto& c = *(layer.outgoing ? layer.outgoing : layer.incoming);
                 if (c.kind == LayerKind::adjustment) {
+                    if(targetNode && stop->clip==&c) {
+                        flush();
+                        auto fx=evaluated(scene,c.effects,time);
+                        stop->truncate(fx);
+                        if(c.mask_transform && !fx.empty() && fx.front().service=="reamier.transform") fx.erase(fx.begin());
+                        effects(scene,decode,time,work,output,scratch,fx,&c,1,nullptr,&item,owner,base,&visits);
+                        nodeRef.cursor=nodeRef.layers.size();
+                        return;
+                    }
                     const auto weight = static_cast<float>(clip_opacity_at(c,time));
                     if (!weight || c.bypass || c.effects.empty()) return;
                     flush();
@@ -332,7 +400,7 @@ public:
                         fx.erase(fx.begin());
                     }
                     pass(1,output,0,first);
-                    effects(scene,decode,time,work,first,scratch,fx);
+                    effects(scene,decode,time,work,first,scratch,fx,&c,1,nullptr,&item,owner,base,&visits);
                     if (!mask.empty()) {
 
                         clear(second,0,0,0,1);
@@ -345,6 +413,7 @@ public:
                     return;
                 }
                 image(c,2);
+                if(targetNode && stop->take()) { std::swap(first,output); return; }
                 if (layer.outgoing && layer.incoming && layer.dissolve) {
                     image(*layer.incoming,3);
                     transition(first,second,static_cast<float>(layer.dissolve->progress(time)),
@@ -356,9 +425,10 @@ public:
                 pass(6,first,track,scratch);
                 std::swap(track,scratch);
             };
-            node.finish=flush;
+            if(targetNode && stop->clip) node.finish=[]{};
+            else node.finish=flush;
         });
-        if (folder.empty() && !scene.working.empty()) convert(output,scratch,work.space,work);
+        if (!stop && folder.empty() && !scene.working.empty()) convert(output,scratch,work.space,work);
     }
 
     Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next,GpuWork dispatch) {
@@ -424,7 +494,7 @@ public:
             row=roi_start(outputRow,halo);
             const int rows=roi_end(outputRow,outputRows,halo,fullHeight)-row;
             try {
-                nodes.clear();
+                nodes.clear(); timeCache.clear();
                 prepare_canvas(scene.width,rows);
                 const auto cost=std::uint64_t(width)*height*4;
                 if(pair_frames(next && !work.capture,local && memo,rows==fullHeight,
@@ -433,7 +503,7 @@ public:
                     // Submit A and immediately prepare B. A and B share one
                     // ordered queue and have separate host-visible outputs.
                     renderStrip(scene,time,decode,callback,sink,result,true);
-                    nodes.clear();
+                    nodes.clear(); timeCache.clear();
                     try {
                         Frame other{width,height,std::vector<std::uint8_t>(cost)};
                         renderStrip(scene,following,decode,callback,sink,other);

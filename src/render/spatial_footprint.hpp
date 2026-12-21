@@ -6,6 +6,9 @@
 #include <optional>
 
 namespace reamier::detail {
+constexpr bool replay_layer(std::size_t target,std::size_t candidate,bool adjustment) {
+    return target==candidate || (adjustment && target<candidate);
+}
 // Compile spatial kernels lazily, once per ID, never per slider value.
 inline constexpr int catalog_first=int(PointId::box_blur);
 inline constexpr int catalog_last=int(PointId::lens_reveal);

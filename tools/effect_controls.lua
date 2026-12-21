@@ -29,12 +29,12 @@ local function defaults(kind,p)
   if kind=="Time Remap" then return 0 end
   return (kind=="Transform" and p~=2 and p~=3) and 0 or 1
 end
-local function catalogMenu(entries,query,trackOnly)
+local function catalogMenu(entries,query)
   local labels,index={},{}
   for _,group in ipairs({"Color","Blur and detail","Transform","Generate","Stylize","Matte and transition","Time"}) do
     local first=true
     for _,entry in ipairs(entries) do
-      if (not trackOnly or group~="Time") and entry.group==group and (group.." "..entry.name):lower():find(query,1,true) then
+      if entry.group==group and (group.." "..entry.name):lower():find(query,1,true) then
         if first then labels[#labels+1]=">"..group first=false end
         labels[#labels+1]=entry.name
         index[#index+1]=entry
@@ -315,14 +315,14 @@ local function loop()
     if row((j-1)*width,50,width,"+ "..tag) then
       if cmd~="POINT" then action("ADD_"..cmd)
       else
-        local labels,index=catalogMenu(pointCatalog,"",not take)
+        local labels,index=catalogMenu(pointCatalog,"")
         gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
         local pick=gfx.showmenu("Search...|"..labels)
         local selected=index[pick-1]
         if pick==1 then
           local ok,q=r.GetUserInputs("Find effect",1,"Effect or category","")
           if ok then
-            labels,index=catalogMenu(pointCatalog,q:lower(),not take)
+            labels,index=catalogMenu(pointCatalog,q:lower())
             if #index>0 then selected=index[gfx.showmenu(labels)]
             else r.ShowMessageBox("No matching effect","Effect Controls",0) end
           end

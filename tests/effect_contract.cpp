@@ -3,6 +3,7 @@
 #include <cassert>
 using namespace reamier;
 int main(){
+    assert(detail::replay_layer(1,2,true) && !detail::replay_layer(1,2,false));
     assert(std::size(point_effects)==183);
     for(int i=1;i<=183;++i){
         const auto& e=point_effects[i-1];
