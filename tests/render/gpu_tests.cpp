@@ -218,6 +218,14 @@ int main(int argc, char** argv) {
             });
             require(bridges==1,"CPU island repeated");
             uniform(result,{0,128,0,128},"GPU resumed after CPU filter");
+            // No bridge is supplied. Any CPU round trip fails the render.
+            layer.effects.clear();
+            for(const auto& spec:point_effects) {
+                if(int(spec.id)<169 || int(spec.id)>183) continue;
+                input.tracks.front().effects={effect(spec.service,{})};
+                auto resident=mixed.render(input,Time(2,25),{});
+                require(resident.rgba.size()==16*16*4,"Missing device temporal result");
+            }
         }
         {
             int calls=0;

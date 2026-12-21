@@ -185,6 +185,9 @@ public:
     // must never borrow the result of an adjacent temporal operation.
     using TimeKey=std::tuple<const VideoTrack*,const Clip*,std::string,std::size_t,Time>;
     std::map<TimeKey,unsigned> timeCache;
+    // Motion vectors are reusable only when both images, their direction,
+    // and the search radius agree. Never share across different prefixes.
+    std::map<std::tuple<TimeKey,Time,int>,unsigned> vectors;
     void effects(const Scene& scene,const DecodeClip& decode,Time at,Working profile,unsigned& texture,unsigned& scratch,
                  const std::vector<Effect>& values,const Clip* input=nullptr,
                  double opacity=1,unsigned* background=nullptr,const VideoTrack* track=nullptr,
@@ -226,10 +229,12 @@ public:
                 const auto saved=p;
                 const auto oldMask=mask_slot;
                 unsigned aux=texture;
+                Time reference;
                 run_time(scene,at,node,effect,[&](Time tick,int index) {
                     check_current(scene);
                     // Caller slots through base+4 stay live. Each recursive
                     // request owns only slots at and above its own base.
+                    reference=tick;
                     auto key=TimeKey{track,input,owner,node.cut,tick};
                     auto found=timeCache.find(key);
                     if(found!=timeCache.end()) {
@@ -247,6 +252,15 @@ public:
                     }
                     if(index) aux=slot(base+7);
                 },[&](Constants k,bool last) {
+                    auto flowKey=std::make_tuple(TimeKey{track,input,owner,node.cut,at},reference,int(k.color[2]));
+                    if(k.bounds[2]==1) {
+                        auto found=vectors.find(flowKey);
+                        if(found!=vectors.end()) {
+                            aux=found->second;
+                            vk.reused();
+                            return;
+                        }
+                    }
                     k.managed=saved.managed;
                     p=k;
                     mask_slot=aux;
@@ -254,6 +268,12 @@ public:
                     std::swap(scratch,slot(base+5));
                     aux=slot(base+5);
                     if(last) std::swap(texture,slot(base+5));
+                    if(k.bounds[2]==1 && memo && vectors.size()<3 &&
+                       can_reserve(vk.used(),std::uint64_t(width)*height*16,vk.limit/2)) {
+                        auto buffer=174u+unsigned(vectors.size());
+                        pass(1,aux,0,buffer,1,4);
+                        vectors.emplace(flowKey,buffer);
+                    }
                     p=saved;
                     mask_slot=oldMask;
                 });
@@ -494,7 +514,7 @@ public:
             row=roi_start(outputRow,halo);
             const int rows=roi_end(outputRow,outputRows,halo,fullHeight)-row;
             try {
-                nodes.clear(); timeCache.clear();
+                nodes.clear(); timeCache.clear(); vectors.clear();
                 prepare_canvas(scene.width,rows);
                 const auto cost=std::uint64_t(width)*height*4;
                 if(pair_frames(next && !work.capture,local && memo,rows==fullHeight,
@@ -503,7 +523,7 @@ public:
                     // Submit A and immediately prepare B. A and B share one
                     // ordered queue and have separate host-visible outputs.
                     renderStrip(scene,time,decode,callback,sink,result,true);
-                    nodes.clear(); timeCache.clear();
+                    nodes.clear(); timeCache.clear(); vectors.clear();
                     try {
                         Frame other{width,height,std::vector<std::uint8_t>(cost)};
                         renderStrip(scene,following,decode,callback,sink,other);
@@ -518,7 +538,7 @@ public:
                     }
                     std::memcpy(result.rgba.data(),vk.data(204),cost);
                 } else renderStrip(scene,time,decode,callback,sink,result);
-                if(!nodes.empty()) vk.releaseNodes();
+                if(!nodes.empty() || !timeCache.empty() || !vectors.empty()) vk.releaseNodes();
                 if(needed>halo){
                     halo=needed;
                     continue;

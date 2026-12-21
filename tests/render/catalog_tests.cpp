@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "point_effects.hpp"
-#include "kernel_plan.hpp"
+#include "time_graph.hpp"
+#include "temporal.hpp"
 #include "slang_cpu.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -12,6 +13,41 @@ constexpr int width=47, height=35;
 static bool same(Pixel a,Pixel b) {
     return std::abs(a.x-b.x)<1e-5f && std::abs(a.y-b.y)<1e-5f &&
            std::abs(a.z-b.z)<1e-5f && std::abs(a.w-b.w)<1e-5f;
+}
+
+// The former scalar implementation remains an independent numerical oracle.
+static void temporal_reference(const Pixels& source) {
+    struct Image { int width,height; Pixels pixels; };
+    auto scene=point_fixture::source();
+    scene.width=width; scene.height=height;
+    auto& track=scene.tracks[0];
+    auto& clip=track.clips[0];
+    constexpr int frame=8;
+    auto at=[&](int index){
+        auto out=std::make_shared<Image>(Image{width,height,source});
+        for(int y=0;y<height;++y) for(int x=0;x<width;++x)
+            out->pixels[y*width+x]=source[y*width+(x+index+width-frame)%width];
+        return out;
+    };
+    for(const auto& spec:point_effects) if(temporal_effect(spec.id)) {
+        clip.effects={point_fixture::effect(spec.service)};
+        auto& fx=clip.effects[0];
+        auto input=time_input(scene,fx,&clip,&track,"");
+        auto oracle=*at(frame);
+        temporal_pixels(oracle,spec.id,standalone_point(fx,spec).values,[&](int offset){
+            return at(spec.id==PointId::frame_hold?offset:frame+offset);
+        });
+        Pixels b,aux=source,tmp(source.size());
+        run_time(scene,Time(frame,25),input,fx,[&](Time tick,int index){
+            (index?aux:b)=at(int((tick*Time(25)).floor()))->pixels;
+        },[&](const Constants& k,bool){
+            cpu_dispatch(k,tmp,source,&b,&aux);
+            tmp.swap(aux);
+        });
+        for(std::size_t i=0;i<source.size();++i)
+            if(!same(oracle.pixels[i],aux[i]))
+                throw std::runtime_error(fx.service+" temporal oracle at "+std::to_string(i));
+    }
 }
 
 static Pixels draw(Constants k,const Pixels& image,int rows) {
@@ -125,6 +161,7 @@ int main(int argc,char** argv) {
         float a=i%9==0 ? 0.f : (i%11==0 ? .8f : .5f);
         image.push_back({a*(i%17)/13.f,a*(i%11)/10.f,a*(i%7)/8.f,a});
     }
+    temporal_reference(image);
     // Independent samples in a linear working space.
     auto sample=[](const char* name,Pixel rgba,std::map<std::string,double> args={}) {
         auto fx=point_fixture::effect(name,args);

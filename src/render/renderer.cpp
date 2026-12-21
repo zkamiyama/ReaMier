@@ -1184,7 +1184,14 @@ public:
                 return surface;
             };
             const auto flush = [&,it,target]() {
-                if (!local) return;
+                if (!local) {
+                    const bool timeDependent=std::any_of(it->effects.begin(),it->effects.end(),[](const Effect& e) {
+                        auto spec=point_effect(e.service);
+                        return e.enabled && spec && detail::temporal_effect(spec->id);
+                    });
+                    if(!timeDependent) return;
+                    local.emplace(scene.width,scene.height);
+                }
                 auto fx=evaluated(scene,it->effects,time);
                 if(target && !stop->clip) {
                     stop->truncate(fx);
@@ -1221,7 +1228,8 @@ public:
                 if (!local) local.emplace(std::move(foreground));
                 else composite(*local,foreground);
             };
-            node.finish=flush;
+            if(target && stop->adjustment()) node.finish=[]{};
+            else node.finish=flush;
         });
         if (!stop && folder.empty() && !scene.working.empty())
             transfer(output,scene,scene.profile(owner).space,scene.profile(owner));
