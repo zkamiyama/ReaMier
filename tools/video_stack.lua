@@ -14,6 +14,11 @@ function M.encode(stack)
   local a={"RM1"}
   for _,e in ipairs(stack) do
     a[#a+1]=table.concat({"E",e.id,e.def.plugin,e.enabled and 1 or 0}," ")
+    if e.grid then
+      local g=e.grid
+      a[#a+1]=table.concat({"M",g.w,g.h,g.channels}," ")
+      for _,value in ipairs(g) do a[#a+1]=num(value) end
+    end
     for _,k in ipairs(e.stops or {}) do
       a[#a+1]=table.concat({"K",k.id,k.x,num(k.r),num(k.g),num(k.b)}," ")
     end
@@ -49,6 +54,16 @@ function M.decode(text,defs)
       e.enabled=on=="1"
       seen,points={},{}
       stack[#stack+1]=e
+    elseif token=="M" then
+      assert(e and not e.grid)
+      local g={w=math.tointeger(number()),h=math.tointeger(number()),channels=math.tointeger(number())}
+      assert(g.w>=2 and g.w<=64 and g.h>=2 and g.h<=64)
+      assert(e.def.name=="Mesh Warp" and g.channels==2 or e.def.name=="Gradient Mesh" and g.channels==3)
+      for n=1,g.w*g.h*g.channels do
+        g[n]=number()
+        assert(g[n]>=(g.channels==2 and -1 or 0) and g[n]<=1)
+      end
+      e.grid=g
     elseif token=="K" then
       assert(e and (e.def.name=="Curves" or e.def.name=="Gradient Map" or
              e.def.name=="Gradient Ramp" or e.def.name=="Radial Ramp"))

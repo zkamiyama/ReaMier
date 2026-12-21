@@ -1,6 +1,7 @@
 -- @description ReaMier Effect Controls
 local r=reaper
 local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
+local gridEditor=assert(loadfile(directory.."grid_editor.lua"))()
 local pointCatalog=assert(loadfile(directory.."point_effects.lua"))()
 local pointByPlugin={}
 for _,e in ipairs(pointCatalog) do pointByPlugin[e.plugin]=e end
@@ -226,12 +227,36 @@ local function mapMenu(host,limit)
   end
   return list,ids
 end
+local handles={center=true,first=true,second=true,start=true,["end"]=true,light=true,origin=true,
+               top_left=true,top_right=true,bottom_left=true,bottom_right=true}
+local function pointPair(x,y)
+  local prefix=x:match("^(.+)_x$")
+  return handles[prefix] and y==prefix.."_y"
+end
+local function toHSV(red,green,blue)
+  local v=math.max(red,green,blue)
+  local d=v-math.min(red,green,blue)
+  if d==0 then return 0,0,v end
+  local h
+  if v==red then h=((green-blue)/d)%6
+  elseif v==green then h=(blue-red)/d+2
+  else h=(red-green)/d+4 end
+  return h*60,d/v,v
+end
+local function fromHSV(h,s,v)
+  local h6=(h%360)/60
+  local c=v*s
+  local x=c*(1-math.abs(h6%2-1))
+  local m=v-c
+  local a=({{c,x,0},{x,c,0},{0,c,x},{0,x,c},{x,0,c},{c,0,x}})[math.floor(h6)+1]
+  return a[1]+m,a[2]+m,a[3]+m
+end
 local function rgb(values,index)
   local prefix=values[index].key:match("^(.*_)r$")
   return prefix and values[index+2] and values[index+1].key==prefix.."g"
     and values[index+2].key==prefix.."b"
 end
-if ...=="test" then return {makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+if ...=="test" then return {pointPair=pointPair,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue} end
 local clipboard,drag
 local folded,scroll,filter,wasDown,last={},0,"",false
@@ -434,7 +459,7 @@ local function loop()
             if entry.id==guide.id then
               local p=guide.index
               local dx,dy=entry.def.values[p+1],entry.def.values[p+2]
-              change("Move center",function()
+              change("Move control point",function()
                 fx("SetParam",entry,p,clamp(tonumber(a),dx.low,dx.high))
                 fx("SetParam",entry,p+1,clamp(tonumber(b),dy.low,dy.high))
               end)
@@ -591,7 +616,8 @@ local function loop()
           local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
             (e.title=="Audio Display" and "|Bake audio" or ""))
           if pick==5 then
-            clipboard={kind=e.title,targets={},stops=video.decode(video.encode({i}),definitions)[1].stops}
+            local snapshot=video.decode(video.encode({i}),definitions)[1]
+            clipboard={kind=e.title,targets={},stops=snapshot.stops,grid=snapshot.grid}
             for j=1,e.params do
               clipboard[j]=fx("GetParam",i,j-1)
               clipboard.targets[j]=i.params[i.def.values[j].key].target
@@ -611,7 +637,7 @@ local function loop()
               elseif pick==4 and n<#stack then stack[n],stack[n+1]=stack[n+1],i
               elseif pick==6 then
                 assert(clipboard and clipboard.kind==e.title,"Copy from the same effect type")
-                i.stops=clipboard.stops
+                i.stops,i.grid=clipboard.stops,clipboard.grid
                 for j,v in ipairs(clipboard) do
                   fx("SetParam",i,j-1,v)
                   local c=i.params[i.def.values[j].key]
@@ -667,6 +693,58 @@ local function loop()
     y=y+25
     if folded[e.key] and filter=="" then return end
     local name=e.point and e.point.name
+    if e.private and (name=="Mesh Warp" or name=="Gradient Mesh") and filter=="" then
+      local g=i.grid
+      local channels=name=="Mesh Warp" and 2 or 3
+      local available=true
+      for n=1,9*channels do
+        if i.params[e.point.values[n].key].bridge~="-" then available=false end
+      end
+      if available or g then
+        if y>=76 and row(12,y,w-24,g and ("Grid "..g.w.." x "..g.h.." / Options") or "Edit variable grid") then
+          gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+          local pick=g and gfx.showmenu("Resize grid|Restore original grid") or 1
+          if pick==2 then edit("Restore grid",function() i.grid=nil end)
+          elseif pick==1 then
+            local ok,s=r.GetUserInputs("Grid size (2 to 64)",2,"Columns,Rows",g and g.w..","..g.h or "3,3")
+            if ok then
+              local nw,nh=s:match("^(%d+),(%d+)$")
+              nw,nh=tonumber(nw),tonumber(nh)
+              if nw and nh and nw>=2 and nh>=2 and nw<=64 and nh<=64 then
+                if not g then
+                  g={w=3,h=3,channels=channels}
+                  for n=1,9*channels do g[n]=fx("GetParam",i,n-1) end
+                end
+                edit("Resize grid",function() i.grid=gridEditor.resize(g,nw,nh) end)
+              else r.ShowMessageBox("Choose 2 to 64 columns and rows.","Grid",0) end
+            end
+          end
+          return true
+        end
+        y=y+25
+        if g and w>=100 then
+          local height=math.max(120,math.min(320,g.h*30))
+          if y>=76 and y<h then
+            gridEditor.draw(gfx,g,16,y,w-32,height,click,function(n)
+              local ok,s=r.GetUserInputs(name,channels,channels==2 and "Offset X,Offset Y" or "Red,Green,Blue",table.concat(g,",",n,n+channels-1))
+              if not ok then return end
+              local values={}
+              for word in (s..","):gmatch("(.-),") do
+                local v=tonumber(word)
+                if not v or v<(channels==2 and -1 or 0) or v>1 then return end
+                values[#values+1]=v
+              end
+              if #values==channels then
+                edit("Set grid vertex",function()
+                  for j,v in ipairs(values) do g[n+j-1]=v end
+                end)
+              end
+            end)
+          end
+          y=y+height+5
+        end
+      end
+    end
     local map=name=="Gradient Map"
     if filter=="" and w>=160 and (map or name=="Curves" or name=="Gradient Ramp" or name=="Radial Ramp") then
       local height=name=="Curves" and 110 or 32
@@ -705,6 +783,7 @@ local function loop()
       local _,label=fx("GetParamName",i,p,"")
       local inactive=e.private and i.stops and ((name=="Curves" and p<3) or
         (map and p<10) or ((name=="Gradient Ramp" or name=="Radial Ramp") and p>=4 and p<=9))
+      if e.private and i.grid and p<9*i.grid.channels then inactive=true end
       if not inactive and (e.title.." "..label):lower():find(filter,1,true) then
         if y>=76 and y<h then
           local value,lo,hi=fx("GetParam",i,p)
@@ -749,11 +828,11 @@ local function loop()
           local param=e.point and e.point.values[p+1]
           local colorGroup=param and rgb(e.point.values,p+1)
           local x=curve and 46 or 12
-          local handle=curve and param.key=="center_x" and e.point.values[p+2] and
-            e.point.values[p+2].key=="center_y" and i.params.center_y.bridge=="-" and w-x>300
+          local handle=curve and e.point.values[p+2] and pointPair(param.key,e.point.values[p+2].key) and
+            i.params[e.point.values[p+2].key].bridge=="-" and w-x>300
           local pressed=row(x,y,w-x-242-(handle and 56 or 0),label)
           if handle then
-            local showing=guide and guide.id==i.id
+            local showing=guide and guide.id==i.id and guide.index==p
             if row(w-298,y,56,showing and "Hide" or "View",showing) then
               clearGuide()
               if not showing then
@@ -795,7 +874,8 @@ local function loop()
                 end)
               end
               gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-              local pick=gfx.showmenu("RGB values|Hex RGB|System picker (8 bit)")
+              local hsv=math.min(value,component(p+1),(component(p+2)))>=0
+              local pick=gfx.showmenu("RGB values|Hex RGB|System picker (8 bit)"..(hsv and "|HSV values" or ""))
               if pick==1 then
                 local ok,result=r.GetUserInputs("RGB",3,"Red,Green,Blue",
                   table.concat({value,component(p+1),(component(p+2))},","))
@@ -807,6 +887,16 @@ local function loop()
                 local ok,s=r.GetUserInputs("Hex RGB",1,"RRGGBB",("%02X%02X%02X"):format(byte(p),byte(p+1),byte(p+2)))
                 if ok and s:match("^#?%x%x%x%x%x%x$") then
                   apply({tonumber(s:sub(-6,-5),16)/255,tonumber(s:sub(-4,-3),16)/255,tonumber(s:sub(-2),16)/255})
+                end
+              elseif pick==4 then
+                local h0,s0,v0=toHSV(value,component(p+1),(component(p+2)))
+                local ok,result=r.GetUserInputs("HSV",3,"Hue (degrees),Saturation (0-1),Value",table.concat({h0,s0,v0},","))
+                if ok then
+                  local h1,s1,v1=result:match("^([^,]+),([^,]+),([^,]+)$")
+                  h1,s1,v1=tonumber(h1),tonumber(s1),tonumber(v1)
+                  if h1 and math.abs(h1)<math.huge and s1 and s1>=0 and s1<=1 and v1 and v1>=0 and v1<math.huge then
+                    apply({fromHSV(h1,s1,v1)})
+                  end
                 end
               elseif pick==3 then
                 local ok,color=r.GR_SelectColor(0,r.ColorToNative(byte(p),byte(p+1),byte(p+2)))

@@ -82,7 +82,7 @@ inline bool set_transform(Constants& k,const Effect& fx) {
 
 inline void set_gaussian_weights(Constants& k,int radius,double sigma) {
     // Normalized taps follow the three public controls in the same record.
-    double weights[9]{};
+    std::vector<double> weights(static_cast<std::size_t>(radius)+1);
     weights[0]=1.;
     double total=1.;
     for(int i=1;i<=radius;++i){
@@ -133,6 +133,22 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
         neutral=neutral && value==def.initial;
         k.values.push_back(float(value));
         names.emplace(def.key);
+    }
+    if((spec.id==PointId::mesh_warp || spec.id==PointId::gradient_mesh) && fx.parameters.count("grid_width")) {
+        const int channels=spec.id==PointId::mesh_warp ? 2 : 3;
+        int words=channels;
+        for(auto key:{"grid_width","grid_height"}) {
+            double size=parameter(fx,key,0,2,64);
+            if(size!=std::floor(size)) throw RenderError(RenderErrorCode::unsupported_effect,"Fractional mesh size");
+            words*=int(size);
+            k.values.push_back(float(size));
+            names.insert(key);
+        }
+        for(int i=0;i<words;++i) {
+            auto key="grid_"+std::to_string(i);
+            k.values.push_back(float(parameter(fx,key.c_str(),-2,channels==2?-1:0,1)));
+            names.insert(key);
+        }
     }
     if(spec.id==PointId::curves || spec.id==PointId::gradient_map ||
        spec.id==PointId::gradient_ramp || spec.id==PointId::radial_ramp) {

@@ -123,12 +123,12 @@ inline int check(Renderer& renderer,bool vulkan=false,int tiles=0) {
     }
     {
         auto s=base;
-        s.tracks.front().effects={effect("reamier.box_blur",{{"radius_x",8},{"radius_y",3},{"edges",1}})};
-        verify(s,mapped(image,[](const Image& im,int x,int y){return convolution(im,x,y,8,3,false);}),
-               "maximum asymmetric box against original direct convolution");
-        s.tracks.front().effects={effect("reamier.gaussian_blur",{{"radius",8},{"sigma",2.3}})};
-        verify(s,mapped(image,[](const Image& im,int x,int y){return convolution(im,x,y,8,8,true,2.3);}),
-               "maximum gaussian against original direct convolution");
+        s.tracks.front().effects={effect("reamier.box_blur",{{"radius_x",32},{"radius_y",3},{"edges",1}})};
+        verify(s,mapped(image,[](const Image& im,int x,int y){return convolution(im,x,y,32,3,false);}),
+               "wide asymmetric box against original direct convolution");
+        s.tracks.front().effects={effect("reamier.gaussian_blur",{{"radius",19},{"sigma",9.3}})};
+        verify(s,mapped(image,[](const Image& im,int x,int y){return convolution(im,x,y,19,19,true,9.3);}),
+               "wide gaussian against original direct convolution");
     }
     const Kernel box=[](const Image& im,int x,int y){return convolution(im,x,y,1,2,true);};
     const Kernel gaussian=[](const Image& im,int x,int y){return convolution(im,x,y,2,2,false,1.35);};
@@ -245,7 +245,7 @@ inline int check(Renderer& renderer,bool vulkan=false,int tiles=0) {
     {
         auto s=base;
         for(const auto& fx:{
-                effect("reamier.gaussian_blur",{{"radius",9}}),
+                effect("reamier.gaussian_blur",{{"radius",257}}),
                 effect("reamier.directional_blur",{{"edges",2}}),
                 effect("reamier.mosaic",{{"block_x",0}}),
                 effect("reamier.box_blur",{{"radius_y",-1}})}) {

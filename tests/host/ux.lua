@@ -238,3 +238,25 @@ local points=editor.makeStops("Curves",function(n)return ({.1,.5,.75})[n+1] end,
 assert(#points==5 and points[5].x==1000000)
 assert(editor.sampleStops(points,125000)==.05)
 assert(editor.sampleStops(points,1000000)==1)
+for _,key in ipairs({"center_x","first_x","second_x","start_x","end_x","light_x","origin_x","top_left_x","bottom_right_x"}) do
+  assert(editor.pointPair(key,key:gsub("_x","_y")))
+end
+assert(not editor.pointPair("channel_x","channel_y"))
+assert(not editor.pointPair("radius_x","radius_y"))
+assert(not editor.pointPair("start_x","end_y"))
+for _,rgb in ipairs({{1,0,0},{0,0,0},{1,1,1},{.2,.8,.4},{.8,.25,.4},{.3,.1,3}}) do
+  local result={editor.fromHSV(editor.toHSV(table.unpack(rgb)))}
+  for i=1,3 do assert(math.abs(rgb[i]-result[i])<1e-8) end
+end
+local meshDef=editor.pointByPlugin["ReaMier/mesh_warp_v1.jsfx"]
+local meshDefs={[meshDef.plugin]=meshDef}
+local record="RM1 E grid "..meshDef.plugin.." 1 M 2 2 2 0 0 0 0 0 0 1 -1"
+local mesh=stack.decode(record,meshDefs)
+assert(stack.decode(stack.encode(mesh),meshDefs)[1].grid[8]==-1)
+assert(not pcall(stack.decode,record:gsub("M 2","M 65"),meshDefs))
+assert(not pcall(stack.decode,record:gsub("1 %-1","1 -2"),meshDefs))
+local gridUI=assert(loadfile("tools/grid_editor.lua"))()
+local resized=gridUI.resize(mesh[1].grid,5,3)
+assert(#resized==30 and resized[29]==1 and resized[30]==-1)
+assert(resized[15]==.25 and resized[16]==-.25)
+assert(not pcall(gridUI.resize,resized,1,2))

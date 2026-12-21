@@ -54,17 +54,17 @@ return {
     { key="levels", label="Levels", low=2, high=255, initial=8, discrete=true, kind="integer", hold=false, choices={} },
   } },
   { group="Blur and detail", name="Box Blur", plugin="ReaMier/box_blur_v1.jsfx", values={
-    { key="radius_x", label="Horizontal Radius (px)", low=0, high=8, initial=2, discrete=true, kind="integer", hold=false, choices={} },
-    { key="radius_y", label="Vertical Radius (px)", low=0, high=8, initial=2, discrete=true, kind="integer", hold=false, choices={} },
+    { key="radius_x", label="Horizontal Radius (px)", low=0, high=256, initial=2, discrete=true, kind="integer", hold=false, choices={} },
+    { key="radius_y", label="Vertical Radius (px)", low=0, high=256, initial=2, discrete=true, kind="integer", hold=false, choices={} },
     { key="edges", label="Edges", low=0, high=1, initial=0, discrete=true, kind="enum", hold=true, choices={"Repeat","Transparent"} },
   } },
   { group="Blur and detail", name="Gaussian Blur", plugin="ReaMier/gaussian_blur_v1.jsfx", values={
-    { key="radius", label="Radius (px)", low=0, high=8, initial=3, discrete=true, kind="integer", hold=false, choices={} },
-    { key="sigma", label="Sigma (px)", low=0.25, high=8, initial=1.2, discrete=false, kind="float", hold=false, choices={} },
+    { key="radius", label="Radius (px)", low=0, high=256, initial=3, discrete=true, kind="integer", hold=false, choices={} },
+    { key="sigma", label="Sigma (px)", low=0.25, high=128, initial=1.2, discrete=false, kind="float", hold=false, choices={} },
     { key="edges", label="Edges", low=0, high=1, initial=0, discrete=true, kind="enum", hold=true, choices={"Repeat","Transparent"} },
   } },
   { group="Blur and detail", name="Directional Blur", plugin="ReaMier/directional_blur_v1.jsfx", values={
-    { key="radius", label="Half Length (px)", low=0, high=8, initial=3, discrete=true, kind="integer", hold=false, choices={} },
+    { key="radius", label="Half Length (px)", low=0, high=256, initial=3, discrete=true, kind="integer", hold=false, choices={} },
     { key="angle", label="Direction (deg)", low=-180, high=180, initial=0, discrete=false, kind="float", hold=false, choices={} },
     { key="edges", label="Edges", low=0, high=1, initial=0, discrete=true, kind="enum", hold=true, choices={"Repeat","Transparent"} },
   } },

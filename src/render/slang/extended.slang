@@ -182,7 +182,18 @@ float4 filterFX(int2 xy,float4 src,int id,float4 a,float4 b) {
     return sum;
 }
 
-float2 meshNode(int i) { return control4(2*i).xy; }
+float3 meshValue(float2 uv,int fixedCount,int components) {
+    bool custom=p.parameter_span.y>fixedCount;
+    int2 dims=custom ? int2(control4(fixedCount).xy) : int2(3,3);
+    float2 pos=saturate(uv)*float2(dims-1);
+    int2 cell=min(int2(pos),dims-2);
+    float2 t=pos-float2(cell);
+    int base=(custom ? fixedCount+2 : 0)+(cell.y*dims.x+cell.x)*components;
+    int below=base+dims.x*components;
+    float3 top=lerp(control4(base).xyz,control4(base+components).xyz,t.x);
+    float3 bottom=lerp(control4(below).xyz,control4(below+components).xyz,t.x);
+    return lerp(top,bottom,t.y);
+}
 float4 geometryFX(int2 xy,float4 src,int id,float4 a,float4 b) {
     float2 size=dimensions(),uv=(float2(xy)+.5f)/size;
     float2 d=uv-a.xy;
@@ -191,10 +202,7 @@ float4 geometryFX(int2 xy,float4 src,int id,float4 a,float4 b) {
     if(id==RM_POINT_PINCH) return sampleFX(uv+d*a.w*(1.f-smoothstep(0.f,a.z,r)),int(b.x));
     if(id==RM_POINT_MESH_WARP) {
         // Inverse displacement grid: no root finding or forward splat holes.
-        int2 cell=int2(uv*2.f);
-        int k=cell.y*3+cell.x;
-        float2 t=frac(uv*2.f);
-        float2 q=lerp(lerp(meshNode(k),meshNode(k+1),t.x),lerp(meshNode(k+3),meshNode(k+4),t.x),t.y);
+        float2 q=meshValue(uv,19,2).xy;
         return sampleFX(uv+q,int(control(18)));
     }
     if(id==RM_POINT_VECTOR_WARP) {
@@ -227,10 +235,7 @@ float4 textureFX(int2 xy,float4 src,int id,float4 a,float4 b,float4 c) {
         return blend(src,float4(v,v,v,1.f),a.y);
     }
     if(id==RM_POINT_GRADIENT_MESH) {
-        int2 cell=int2(uv*2.f);
-        float2 t=frac(uv*2.f);
-        int k=cell.y*3+cell.x;
-        float3 v=lerp(lerp(gridColor(k),gridColor(k+1),t.x),lerp(gridColor(k+3),gridColor(k+4),t.x),t.y);
+        float3 v=meshValue(uv,28,3);
         return blend(src,float4(v,1.f),control(27));
     }
     if(id==RM_POINT_SHAPE_FILL || id==RM_POINT_SHAPE_STROKE) {

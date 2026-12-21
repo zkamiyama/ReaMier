@@ -298,3 +298,11 @@ def main : IO Unit := do
       for p in [false,true] do
         for r in [false,true] do
           IO.println s!"guideEdit {bit a} {bit l} {bit p} {bit r} {bit (guideEdit a l p r)}"
+  for id in [12,13,14] do
+    for radius in [9,32,255,256] do
+      let n := spatialHalo id radius radius
+      IO.println s!"spatialHalo {id} {radius} {radius} {n} {accumulateHalo 11 5 n}"
+  for w in [1,2,64,65] do
+    for h in [1,2,64,65] do
+      for c in [1,2,3,4] do
+        IO.println s!"gridWords {w} {h} {c} {gridWords w h c}"

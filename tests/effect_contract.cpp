@@ -5,6 +5,8 @@ using namespace reamier;
 int main(){
     assert(detail::replay_layer(1,2,true) && !detail::replay_layer(1,2,false));
     assert(std::size(point_effects)==183);
+    for(auto id:{PointId::box_blur,PointId::gaussian_blur,PointId::directional_blur})
+        assert(point_effects[int(id)-1].parameters[0].high==256);
     for(int i=1;i<=183;++i){
         const auto& e=point_effects[i-1];
         assert(int(e.id)==i && point_operation(i,e.count));

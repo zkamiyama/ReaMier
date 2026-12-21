@@ -1298,3 +1298,18 @@ theorem guide_locked (a p r : Bool) : guideEdit a true p r = false := by simp [g
 theorem guide_playing (a l r : Bool) : guideEdit a l true r = false := by simp [guideEdit]
 theorem guide_roi (a l p : Bool) : guideEdit a l p true = false := by simp [guideEdit]
 end ReaMier
+
+namespace ReaMier
+theorem gaussian_tap_in_record (radius tap : Nat) (h : tap ≤ radius) :
+    3 + tap < 3 + (radius + 1) := by omega
+end ReaMier
+
+namespace ReaMier
+def gridWords (w h channels : Nat) :=
+  if 2 ≤ w ∧ w ≤ 64 ∧ 2 ≤ h ∧ h ≤ 64 ∧ (channels = 2 ∨ channels = 3)
+  then w*h*channels else 0
+theorem grid_width_rejected (w h c : Nat) (bad : w > 64) :
+    gridWords w h c = 0 := by simp [gridWords,Nat.not_le.mpr bad]
+theorem grid_height_rejected (w h c : Nat) (bad : h < 2) :
+    gridWords w h c = 0 := by simp [gridWords,Nat.not_le.mpr bad]
+end ReaMier

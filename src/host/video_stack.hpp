@@ -42,7 +42,12 @@ struct Curve {
 };
 inline bool valid_stop(int previous,int x) { return previous<x && x<=1000000; }
 struct Stop { std::string id; int x; double r,g,b; };
+inline int grid_words(int w,int h,int c) {
+    return w>=2 && w<=64 && h>=2 && h<=64 && (c==2 || c==3) ? w*h*c : 0;
+}
 struct Entry {
+    int columns=0,rows=0,channels=0;
+    std::vector<double> grid;
     std::vector<Stop> stops;
     std::string id,plugin;
     bool enabled{};
@@ -64,6 +69,14 @@ inline std::vector<Entry> parse(const std::string& data) {
             Entry e;
             require(bool(in>>e.id>>e.plugin>>e.enabled) && ids.insert(e.id).second);
             entries.push_back(std::move(e));
+        } else if(token=="M") {
+            require(!entries.empty());
+            auto& e=entries.back();
+            require(e.grid.empty() && bool(in>>e.columns>>e.rows>>e.channels));
+            int count=grid_words(e.columns,e.rows,e.channels);
+            require(count>0);
+            e.grid.resize(count);
+            for(auto& v:e.grid) require(bool(in>>v) && v>=(e.channels==2?-1:0) && v<=1);
         } else if(token=="K") {
             require(!entries.empty());
             auto& stops=entries.back().stops;
@@ -100,6 +113,10 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     out<<std::setprecision(17)<<"RM1";
     for(const auto& e:entries) {
         out<<" E "<<e.id<<" "<<e.plugin<<" "<<e.enabled;
+        if(!e.grid.empty()) {
+            out<<" M "<<e.columns<<" "<<e.rows<<" "<<e.channels;
+            for(auto v:e.grid) out<<" "<<v;
+        }
         for(const auto& k:e.stops)
             out<<" K "<<k.id<<" "<<k.x<<" "<<k.r<<" "<<k.g<<" "<<k.b;
         for(const auto& pair:e.params) {

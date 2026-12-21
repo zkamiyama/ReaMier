@@ -22,7 +22,7 @@ def main() -> None:
                     f'UserPlugins/{extension}', 'Effects/ReaMier/opacity_v1.jsfx', 'Effects/ReaMier/time_remap_v1.jsfx',
                     'Effects/ReaMier/brightness_v1.jsfx', 'Effects/ReaMier/transform_v1.jsfx',
                     'UserPlugins/FX/ReaMier.clap', 'UserPlugins/ReaMier/normalize_media.py',
-                    'UserPlugins/ReaMier/project_panel.lua', 'UserPlugins/ReaMier/effect_controls.lua',
+                    'UserPlugins/ReaMier/project_panel.lua', 'UserPlugins/ReaMier/effect_controls.lua', 'UserPlugins/ReaMier/grid_editor.lua',
                     'licenses/REAPER_SDK/LICENSE', 'licenses/CLAP/LICENSE',
                     'licenses/JSON/LICENSE.MIT', 'licenses/WDL/swell.h',
                     'docs/architecture.md', 'docs/testing.md', 'docs/ci-cd.md']

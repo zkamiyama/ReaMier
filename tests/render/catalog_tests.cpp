@@ -68,6 +68,24 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
 }
 
 static void variable_payload(Renderer& renderer,bool gpu) {
+    for(auto channels:{2,3}) {
+        auto scene=point_fixture::source();
+        const auto before=point_fixture::capture(renderer,scene);
+        auto grid=point_fixture::effect(channels==2?"reamier.mesh_warp":"reamier.gradient_mesh",
+                                        {{"grid_width",5},{"grid_height",4}});
+        for(int i=0;i<20*channels;++i)
+            grid.parameters["grid_"+std::to_string(i)]=channels==3 && i%3==1?1:0;
+        scene.tracks.front().effects={grid};
+        const auto count=renderer.diagnostics().gpu_frames;
+        auto result=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=count+1)
+            throw std::runtime_error("Grid fallback");
+        for(std::size_t i=0;i<result.size();++i) {
+            float expected=channels==2 ? before[i] : i%4==1 || i%4==3 ? 1.f : 0.f;
+            if(!std::isfinite(result[i]) || std::abs(result[i]-expected)>.0001f)
+                throw std::runtime_error("Grid interpolation");
+        }
+    }
     for(auto name:{"reamier.curves","reamier.gradient_map","reamier.gradient_ramp","reamier.radial_ramp"}) {
         auto scene=point_fixture::source();
         auto transfer=point_fixture::effect(name);

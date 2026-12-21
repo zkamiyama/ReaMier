@@ -17,9 +17,9 @@
 | 9 | Channel Swizzle | Red Source 0 (Red / Green / Blue / Alpha / Luminance / Black / White)<br>Green Source 1 (Red / Green / Blue / Alpha / Luminance / Black / White)<br>Blue Source 2 (Red / Green / Blue / Alpha / Luminance / Black / White) |
 | 10 | Threshold | Level 0.5 (0 … 1)<br>Softness 0 (0 … 1) |
 | 11 | Posterize | Levels 8 (2 … 255) |
-| 12 | Box Blur | Horizontal Radius (px) 2 (0 … 8)<br>Vertical Radius (px) 2 (0 … 8)<br>Edges 0 (Repeat / Transparent) |
-| 13 | Gaussian Blur | Radius (px) 3 (0 … 8)<br>Sigma (px) 1.2 (0.25 … 8)<br>Edges 0 (Repeat / Transparent) |
-| 14 | Directional Blur | Half Length (px) 3 (0 … 8)<br>Direction (deg) 0 (-180 … 180)<br>Edges 0 (Repeat / Transparent) |
+| 12 | Box Blur | Horizontal Radius (px) 2 (0 … 256)<br>Vertical Radius (px) 2 (0 … 256)<br>Edges 0 (Repeat / Transparent) |
+| 13 | Gaussian Blur | Radius (px) 3 (0 … 256)<br>Sigma (px) 1.2 (0.25 … 128)<br>Edges 0 (Repeat / Transparent) |
+| 14 | Directional Blur | Half Length (px) 3 (0 … 256)<br>Direction (deg) 0 (-180 … 180)<br>Edges 0 (Repeat / Transparent) |
 | 15 | Median Filter | Mix 1 (0 … 1)<br>Edges 0 (Repeat / Transparent) |
 | 16 | Unsharp Mask | Radius (px) 2 (0 … 8)<br>Amount 0.8 (0 … 4)<br>Threshold 0.02 (0 … 1)<br>Edges 0 (Repeat / Transparent) |
 | 17 | Sobel Edges | Strength 1 (0 … 4)<br>Mix 1 (0 … 1)<br>Edges 0 (Repeat / Transparent) |

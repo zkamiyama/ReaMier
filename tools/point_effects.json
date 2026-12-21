@@ -52,17 +52,17 @@
     ["levels","Levels",8,2,255,1]
   ]},
   {"id":12,"key":"box_blur","name":"Box Blur","neutral":false,"spatial":true,"parameters":[
-    ["radius_x","Horizontal Radius (px)",2,0,8,1],
-    ["radius_y","Vertical Radius (px)",2,0,8,1],
+    ["radius_x","Horizontal Radius (px)",2,0,256,1],
+    ["radius_y","Vertical Radius (px)",2,0,256,1],
     ["edges","Edges",0,0,1,1,["Repeat","Transparent"]]
   ]},
   {"id":13,"key":"gaussian_blur","name":"Gaussian Blur","neutral":false,"spatial":true,"parameters":[
-    ["radius","Radius (px)",3,0,8,1],
-    ["sigma","Sigma (px)",1.2,0.25,8,0.01],
+    ["radius","Radius (px)",3,0,256,1],
+    ["sigma","Sigma (px)",1.2,0.25,128,0.01],
     ["edges","Edges",0,0,1,1,["Repeat","Transparent"]]
   ]},
   {"id":14,"key":"directional_blur","name":"Directional Blur","neutral":false,"spatial":true,"parameters":[
-    ["radius","Half Length (px)",3,0,8,1],
+    ["radius","Half Length (px)",3,0,256,1],
     ["angle","Direction (deg)",0,-180,180,0.1],
     ["edges","Edges",0,0,1,1,["Repeat","Transparent"]]
   ]},
