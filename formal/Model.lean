@@ -1469,3 +1469,18 @@ theorem package_stream_limit (id n : Nat) (h : packagePoint id n = true) : n ≤
   simp [packagePoint] at h
   omega
 end ReaMier
+
+namespace ReaMier
+def toolbarHit (x y left top width height : Int) :=
+  decide (left ≤ x ∧ x < left + width ∧ top ≤ y ∧ y < top + height)
+theorem toolbar_excludes_canvas (x left top width height canvas : Int) (h : top + height ≤ canvas) :
+    toolbarHit x canvas left top width height = false := by
+  unfold toolbarHit
+  simp [show ¬ canvas < top + height by omega]
+theorem toolbar_disjoint (x y left top w h next top2 w2 h2 : Int)
+    (gap : left + w ≤ next) (first : toolbarHit x y left top w h = true) :
+    toolbarHit x y next top2 w2 h2 = false := by
+  simp [toolbarHit] at first
+  unfold toolbarHit
+  simp [show ¬ next ≤ x by omega]
+end ReaMier

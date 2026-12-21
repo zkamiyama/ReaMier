@@ -2,6 +2,7 @@
 #pragma once
 #include "runtime.hpp"
 #include "viewer_math.hpp"
+#include "viewer_chrome.hpp"
 namespace rv {
 struct Settings {
     std::string overlayId;
@@ -24,11 +25,17 @@ struct Window {
     void release();
     bool arrange(bool audio,bool enabled,bool flip);
     int w=0,h=0,mx=0,my=0,buttons=0;
+    int dpi=100,hover=-1,page=0,pointerMask=0;
+    bool chromeDirty=true;
+    int bar() const {return chrome::scaled(viewer_toolbar_height,dpi);}
+    void resize(int width,int height);
+    void pointer(int x,int y,int mask);
     bool close=false,dirty=true;
-    std::string keys;
+    std::string keys,caption;
+    void* font=nullptr;
     void open();
     void poll();
-    void paint(const std::vector<unsigned>&,const std::string&,const std::string&);
+    void paint(const std::vector<unsigned>&,const std::string&,const chrome::State&);
     ~Window();
 };
 struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{};};
