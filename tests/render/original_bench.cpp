@@ -14,11 +14,38 @@ using C=std::chrono::steady_clock;
 RenderError::RenderError(RenderErrorCode c,std::string e):std::runtime_error(std::move(e)),code_(c){}
 double ns(C::time_point t) {return std::chrono::duration<double,std::milli>(C::now()-t).count();}
 int main(int argc,char** argv){
-  if(argc!=3){std::cerr<<"Usage: original-bench ABSOLUTE-CFR-720p.mp4 sequential|reverse|jog|random\n";return 1;}
+  if(argc!=3){std::cerr<<"Usage: original-bench ABSOLUTE-CFR-720p.mp4 sequential|reverse|jog|random|distant\n";return 1;}
   const std::string mode=argv[2];
-  if(mode!="sequential" && mode!="reverse" && mode!="jog" && mode!="random") return 1;
+  if(mode!="sequential" && mode!="reverse" && mode!="jog" && mode!="random" && mode!="distant") return 1;
   const auto start=C::now();
   const auto a=original::inspect(argv[1]).asset;
+  if(mode=="distant") {
+    std::uint64_t reference=0;
+    for(bool use_cursors:{false,true}) {
+      original::Pool pool({use_cursors,true});
+      std::vector<double> duration;
+      std::uint64_t signature=0xcbf29ce484222325ULL;
+      auto sample=[&](int frame) {
+        const auto started=C::now();
+        const auto f=pool.sample(a,Time(frame,30));
+        duration.push_back(ns(started));
+        if(!f) throw std::runtime_error("Distant fixture must be at least nine seconds at 30 fps");
+        for(auto v:f->rgba) signature=(signature^v)*1099511628211ULL;
+      };
+      for(int i=0;i<48;++i){sample(20+i);sample(210+i);}
+      for(int i=47;i>=0;--i){sample(210+i);sample(20+i);}
+      std::sort(duration.begin(),duration.end());
+      const auto stats=pool.work();
+      std::cout<<(use_cursors?"distant-opt-in":"default")<<" n="<<duration.size()
+               <<" p50_ms="<<duration[duration.size()/2]<<" p95_ms="<<duration[duration.size()*95/100]
+               <<" decoded="<<stats.decoded<<" seeks="<<stats.seeks<<" packets="<<stats.demuxed
+               <<" demanded_demux_ms="<<double(stats.demux_wall_ns)/1e6
+               <<" peak_cursors="<<stats.peak<<" rgba_signature="<<signature<<"\n";
+      if(use_cursors && signature!=reference) return 3;
+      reference=signature;
+    }
+    return 0;
+  }
   const auto probed=ns(start);
   original::Reader reader(a);
   const auto open=ns(start);

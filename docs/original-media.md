@@ -119,3 +119,46 @@ c++ -O2 -std=c++17 -Iinclude $(pkg-config --cflags libavformat libavcodec libavu
   -ldl -o /tmp/ReaMier-bench
 /tmp/ReaMier-bench /tmp/ReaMier-bench.mp4 jog
 ```
+
+## Opt-in distant source cursors (Phase 4a)
+
+Launch REAPER or the renderer with `REAMIER_ORIGINAL_DISTANT_CURSORS=1` to use this experimental original-file policy. It is off by default. For the same current file identity, absolute path and selected stream, a foreground request far from the most recent cursor position (at least 2 seconds) can start a second cursor. Once two exist, the nearest is used. The seconds-based hint only chooses a cursor; the existing rational seek, decoded PTS interval, color, rotation and alpha checks still select the output frame. Nearby reads and still images do not open a second cursor.
+
+There are at most two cursors per current file/stream and eight total, within the existing 64M source-pixel budget. Closing contexts count until they actually close. This is a source-pixel cap, not a total resident-memory guarantee: each retained cursor may also use up to 12 MiB of recent native frames, a converted frame, and libav internal buffers. An optional cursor cannot evict another source. A needed slot evicts only an unreserved cursor; an independent source does not wait behind someone else's decoder lease under the registry mutex. Waiters can cancel every approximately five milliseconds. This is a wait-to-acquire policy, **not** a promise to interrupt a filesystem syscall already in libav.
+
+The original reader has a separate **demanded packet** step for `av_read_frame`: one packet at a time, no queued compressed bytes, speculative reads, auxiliary handles, or disk writes. The local benchmark records packet count and optional host-wall time around that call only. It does not count packet wait as decode, and does not time scan-out. Existing audio, stream selection and packet/frame alpha rejection remain unchanged.
+
+### Why asynchronous read-ahead is deferred (Phase 4b)
+
+Libav's format context also owns the seek and keyframe index state. A second thread must not share it concurrently with a foreground read/seek. The interrupt callback is cooperative and cannot guarantee preemption of a file protocol blocked in a filesystem syscall. Synchronously reading ahead in the foreground would add that latency to the frame we are trying to show. The tested benefit here is avoiding distant cursor thrash, not prefetching bytes.
+
+A further experiment should first demonstrate an I/O stall not explained by decoder work or cursor churn. It needs a single explicit demux owner, generation-bound packet handoff, a byte/packet/duration budget including the in-flight packet, foreground command priority, and a provider contract for bounded read/cancel that is verified across supported filesystems. Slow/unsupported providers must disable prefetch without changing fallback decode behavior. Do not add a speculative worker just by sharing the existing AVFormatContext.
+
+For a Linux developer repro, compile the benchmark as above, then generate a finite H.264 B-frame clip and run the fixed 192-request alternating/reverse case:
+
+```sh
+ffmpeg -f lavfi -i "testsrc2=s=640x360:r=30" -frames:v 360 -c:v libx264 -preset ultrafast -g 30 -bf 2 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -threads 1 -an /tmp/ReaMier-distant.mp4
+/tmp/ReaMier-bench /tmp/ReaMier-distant.mp4 distant
+```
+
+The fixture changes source positions between two far-apart windows in one file. Compare decoded frames, seeks, demanded packet work and RGBA signature before comparing timing. The native codec fixture also tests byte-for-byte output and a two-layer renderer with opt-in on/off. These are synthetic CPU/FFmpeg results, not Windows desktop, physical GPU, or arbitrary filesystem performance claims.
+
+One Linux FFmpeg 7.1.6 run of the above 192 requests returned the same RGBA signature for both policies (`11977228329031464941`). Decoded frames went from 2,223 to 258, seeks from 134 to 9, and demanded packets from 2,493 to 278. Total demand-read host wall time was 24.35→3.36 ms; per-request p50 was 5.71→1.54 ms and p95 11.98→3.49 ms. Peak reader count rose from one to two, so this trades bounded memory for less seek/decode work; only counts and output correctness are CI requirements.
+
+### Existing MPEG-4 distant seek limit
+
+On Linux FFmpeg 7.1.6, original reader `6a5fb887` (the untouched parent) returned a frame at `9/30 s`, then rejected `155/30 s` with `Original video had no frame at or before this presentation time` in a single reader. The file was the synthetic B-frame MPEG-4 MP4 below. This phase does not change how seeks resolve presentation predecessors, and does not claim to fix this known input. The distant alternating regression uses the fixed synthetic H.264 B-frame fixture; the separate MPEG-4 VFR test at known PTS boundaries remains active.
+
+```sh
+python3 - <<'PY'
+with open('/tmp/ReaMier-seek-limit.rgb', 'wb') as raw:
+    for n in range(234):
+        raw.write(bytes((13*n % 256, (29*n+11) % 256, (7*n+3) % 256)) * 96 * 64)
+PY
+ffmpeg -f rawvideo -pixel_format rgb24 -video_size 96x64 -framerate 30 \
+  -i /tmp/ReaMier-seek-limit.rgb -c:v mpeg4 -bf 2 -g 15 -q:v 2 -threads 1 \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -pix_fmt yuv420p \
+  -movflags +write_colr /tmp/ReaMier-seek-limit.mp4
+```
+
+With the file inspected via `original::inspect`, call `Reader::sample(Time(9,30))` then `Reader::sample(Time(155,30))` on the same `Reader` to check this behavior, independently of the new cursor policy.

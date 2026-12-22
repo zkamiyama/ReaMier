@@ -85,3 +85,8 @@ lean -DwarningAsError=true --run CommandLogOracle.lean > "$tmp/command-log"
 
 "${CXX:-c++}" -std=c++17 ../tests/host/media_log_policy.cpp -o "$tmp/media-log-policy"
 "$tmp/media-log-policy"
+
+# Isolated source-side policy. This does not alter the Viewer oracle.
+lean -DwarningAsError=true --run OriginalAheadPolicy.lean > "$tmp/original-ahead"
+"${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/original_ahead_policy.cpp -o "$tmp/original-ahead-test"
+"$tmp/original-ahead-test" < "$tmp/original-ahead"
