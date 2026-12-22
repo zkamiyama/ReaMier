@@ -4,6 +4,9 @@
 #include "viewer_decode_trace.hpp"
 #include "viewer_perf_export.hpp"
 #include "viewer_requests.hpp"
+#include "viewer_resident_sources.hpp"
+#include <cstdlib>
+#include <limits>
 #include <fstream>
 #include <filesystem>
 #include <chrono>
@@ -152,6 +155,9 @@ struct Work {
     perf::Row trace;
     bool force_readback=false;
     decode_trace::Work previous_decode;
+    void* root=nullptr;
+    void* project=nullptr;
+    bool locked=false;
 };
 struct Done {
     Snapshot snap;
@@ -173,7 +179,59 @@ bool same_options(const RendererOptions& a,const RendererOptions& b) {
 }
 struct ViewerCancelled {};
 struct ViewerLeaseBusy {};
+bool history_enabled() {
+    const auto* value=std::getenv("REAMIER_VIEWER_GPU_HISTORY");
+    return value && std::string_view(value)=="1";
+}
+struct ResidentContext {
+    std::weak_ptr<const host::PreparedProject> snapshot;
+    std::optional<std::vector<resident::Source>> stamps;
+    bool unsafe=false,reopen=false;
+    std::uint64_t epoch=0,revision=0;
+    bool active=false;
+    void* root=nullptr;
+    void* project=nullptr;
+    void* platform=nullptr;
+    uintptr_t canvas=0;
+    int width=0,height=0;
+    unsigned color=0;
+    bool locked=false;
+    bool validate(const Snapshot& snap) {
+        try {
+            auto now=resident::sources(*snap);
+            if(!now || (stamps && *stamps!=*now)) {
+                unsafe=true;
+                // If a previously certified stand-in changed (including an
+                // inode replacement with the same mtime), drop the old
+                // decoder too before asking the normal renderer to retry.
+                reopen=bool(stamps);
+            } else if(!stamps)stamps=std::move(now);
+        } catch(...) {unsafe=true;} // optional result, not a render error
+        if(unsafe)active=false;
+        return !unsafe;
+    }
+    std::uint64_t scope(const Work& w,bool eligible) {
+        if(!eligible) {active=false;return 0;}
+        if(snapshot.lock()!=w.snap || revision!=w.snap->revision) {
+            snapshot=w.snap;revision=w.snap->revision;
+            stamps.reset();unsafe=false;active=false;reopen=false;
+            if(!resident::predictable(*w.snap))unsafe=true;
+        }
+        if(unsafe || !validate(w.snap) || epoch==std::numeric_limits<std::uint64_t>::max())return 0;
+        if(!active || w.root!=root || w.project!=project || w.target.platform!=platform ||
+           w.target.canvas!=canvas || w.target.w!=width || w.target.h!=height ||
+           w.settings.colorRevision!=color || w.locked!=locked) {
+            ++epoch;active=true;
+            root=w.root;project=w.project;platform=w.target.platform;canvas=w.target.canvas;
+            width=w.target.w;height=w.target.h;color=w.settings.colorRevision;locked=w.locked;
+        }
+        return epoch;
+    }
+};
 struct Engine {
+    explicit Engine(bool enabled=history_enabled()):enable_history(enabled){}
+    bool enable_history=false;
+    ResidentContext resident;
     std::unique_ptr<Renderer> renderer;
     std::shared_ptr<Image> cache;
     Snapshot previous;
@@ -181,6 +239,10 @@ struct Engine {
     std::shared_ptr<const ColorDisplay> display;
     Settings last;
     RendererOptions rendererOptions;
+    static bool wsi_cacheable(const Work& w) {
+        return w.root && w.project && w.target.canvas && w.target.w>0 && w.target.h>0 &&
+            w.target.guide.points.empty() && !w.settings.overlayMode && w.settings.overlayId.empty();
+    }
     Result draw(const Work& work,requests::Admission& admission){
         const auto& snap=work.snap;
         const auto& target=work.target;
@@ -200,13 +262,17 @@ struct Engine {
             snap->scene.profile(snap->scene.bake_owner).space!=4;
         const bool surface=!work.force_readback && direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
         if(renderer && renderer->preview_busy()) throw ViewerLeaseBusy{};
-        if(!renderer || !same_options(opts,rendererOptions)){
+        const auto init=[&] {
             perf::Scope setup(perf::Stage::renderer_init);
-            rendererOptions=opts;opts.viewer_surface=true;
-            opts.checkpoint_directory.clear();
-            renderer=std::make_unique<Renderer>(opts);
+            auto live=opts;live.viewer_surface=true;
+            live.checkpoint_directory.clear();
+            renderer=std::make_unique<Renderer>(live);
+            rendererOptions=opts;resident.active=false;
             cache.reset();
-        }
+        };
+        if(!renderer || !same_options(opts,rendererOptions))init();
+        auto history=resident.scope(work,enable_history && surface && wsi_cacheable(work));
+        if(std::exchange(resident.reopen,false)) {init();history=0;}
         // Establish a fresh baseline on the actual renderer selected for
         // this request. Its cached pixels and lifetime counters outlive tabs.
         result.diagnostic=renderer->diagnostics();
@@ -242,7 +308,18 @@ struct Engine {
             result.surface_attempt=true;
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
-            result.completed=renderer->complete_preview(scene,time);
+            result.completed=renderer->complete_preview(scene,time,history);
+            if(history && !resident.validate(snap) && std::exchange(resident.reopen,false)){
+                // Retire scratch/resident lease before a device/decoder
+                // change. One normal retry; the unsafe snapshot won't
+                // retain history again, even if the path still resolves.
+                result.completed={};
+                stop();
+                observe();
+                init();
+                result.diagnostic=renderer->diagnostics();
+                result.completed=renderer->complete_preview(scene,time);
+            }
             observe();
             if(result.completed) {
                 cache.reset();previous.reset();
@@ -317,7 +394,11 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
         catch(const RenderError& e) {done.cancelled=e.code()==RenderErrorCode::cancelled;done.error=std::current_exception();}
         catch(...) {done.error=std::current_exception();}
     }
-    if(measured){done.trace.finished=perf::ns();add_phases(done.trace,sample->read());}
+    if(measured){
+        done.trace.finished=perf::ns();
+        done.trace.resident_viewer_hit=done.result.completed.replayed();
+        add_phases(done.trace,sample->read());
+    }
     if(req.force_readback && !done.busy){
         done.result.decode.cpu=decode_trace::sum(req.previous_decode.cpu,done.result.decode.cpu);
         done.result.decode.gpu=decode_trace::sum(req.previous_decode.gpu,done.result.decode.gpu);
@@ -898,6 +979,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         if(v.freeze){settings.inspect=true;settings.mode=0;}
         Work ordinary{snap,time,options,Target{w.platform,w.canvas,w.w,w.h,v.guide},
                       std::move(settings),v.b,v.wanted,row};
+        ordinary.root=root;ordinary.project=project;ordinary.locked=locked;
         const bool retry=v.fallback && v.fallback->stamp.id==v.wanted.id;
         if(!retry)v.fallback.reset();
         std::optional<Work> replaced;

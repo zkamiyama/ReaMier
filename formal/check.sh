@@ -97,3 +97,7 @@ lean -DwarningAsError=true --run ViewerRequestOracle.lean > "$tmp/viewer-request
 lean -DwarningAsError=true --run ViewerLeaseOracle.lean > "$tmp/viewer-lease"
 "${CXX:-c++}" -std=c++17 -I../include ../tests/render/preview_lease_policy.cpp -o "$tmp/viewer-lease-test"
 "$tmp/viewer-lease-test" < "$tmp/viewer-lease"
+
+lean -DwarningAsError=true --run ViewerResidentOracle.lean > "$tmp/viewer-resident"
+"${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/viewer_resident_policy.cpp -o "$tmp/viewer-resident-test"
+"$tmp/viewer-resident-test" < "$tmp/viewer-resident"

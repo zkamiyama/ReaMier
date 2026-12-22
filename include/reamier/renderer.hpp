@@ -36,10 +36,11 @@ class CompletedPreview {
     unsigned family_{};
     std::shared_ptr<void>* presentation_{};
     int width_{},height_{};
-    CompletedPreview(std::shared_ptr<void> anchor,VulkanPreview handles,int w,int h):
+    bool history_hit_=false;
+    CompletedPreview(std::shared_ptr<void> anchor,VulkanPreview handles,int w,int h,bool history_hit=false):
         anchor_(std::move(anchor)),device_(handles.device),buffer_(handles.buffer),
         instance_(handles.instance),physical_(handles.physical),queue_(handles.queue),
-        family_(handles.family),presentation_(handles.presentation),width_(w),height_(h) {}
+        family_(handles.family),presentation_(handles.presentation),width_(w),height_(h),history_hit_(history_hit) {}
 public:
     CompletedPreview()=default;
     CompletedPreview(CompletedPreview&&) noexcept=default;
@@ -47,6 +48,7 @@ public:
     CompletedPreview(const CompletedPreview&)=delete;
     CompletedPreview& operator=(const CompletedPreview&)=delete;
     explicit operator bool() const noexcept {return bool(anchor_);}
+    bool replayed() const noexcept {return bool(anchor_) && history_hit_;}
     // The caller must finish all native reads of the buffer before returning.
     // Unused, rejected and exceptional paths release the same one-slot lease.
     bool consume(const std::function<bool(VulkanPreview,int,int)>& present) && {
@@ -129,6 +131,7 @@ struct RendererDiagnostics {
     std::uint64_t gpu_fused=0, gpu_specialized=0;
     std::uint64_t gpu_frames = 0, cpu_frames = 0, gpu_attempts = 0;
     std::uint64_t direct_presentations = 0;
+    std::uint64_t resident_viewer_hits=0,resident_viewer_copies=0,resident_viewer_bytes=0,resident_viewer_evictions=0;
 };
 
 enum class RenderErrorCode {
@@ -189,7 +192,9 @@ public:
     // False requests the normal host frame path. No CPU image is allocated for presentation.
     bool present(const Scene&,Time,const PreviewSink&);
     bool preview_busy() const noexcept;
-    CompletedPreview complete_preview(const Scene&,Time);
+    // History scope zero disables residency. Viewer supplies a stable nonzero
+    // scope only for independently verified, immutable display inputs.
+    CompletedPreview complete_preview(const Scene&,Time,std::uint64_t history_scope=0);
     // A preview may omit unavailable sources. The supplied scene is a private
     // per-frame copy. Export and callers of render() remain strict.
     Frame preview(Scene& scene, Time time, std::string& warning);

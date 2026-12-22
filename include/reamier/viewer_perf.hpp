@@ -90,7 +90,7 @@ struct Row {
     int width=0,height=0,viewer_w=0,viewer_h=0;
     Route route=Route::unreported;
     bool playing=false,direct_api_ok=false,surface_attempt=false,frame_to_paint=false;
-    bool newer_frame_requested=false,result_observed=false;
+    bool newer_frame_requested=false,result_observed=false,resident_viewer_hit=false;
     Values phases{};
 };
 class Capture {

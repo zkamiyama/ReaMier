@@ -16,6 +16,7 @@ struct GpuInfo {
     bool timeline = false;
     std::uint64_t timeline_completed=0; // last successful wait, across frames
     std::uint64_t decode_jobs=0;
+    std::uint64_t resident_copies=0,resident_bytes=0,resident_evictions=0;
     bool shared = false, available = false, hardware = false, software = false;
     std::string vendor, renderer, version, error;
 };
@@ -26,6 +27,7 @@ struct GpuWork {
     unsigned workers=0;
     std::uint64_t budget=0;
     std::vector<float>* capture=nullptr;
+    std::uint64_t history_scope=0;
 };
 // nullptr means a transparent source-time gap. Source timing is resolved once
 // in Renderer, shared by both composition backends.
@@ -45,6 +47,7 @@ public:
     GpuCompositor(const GpuCompositor&) = delete;
     GpuCompositor& operator=(const GpuCompositor&) = delete;
     const GpuInfo& info() const noexcept;
+    VulkanPreview replay(std::uint64_t scope,Time,int w,int h);
     Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& bridge={},const PreviewSink& sink={},Time following={},Frame* next=nullptr,GpuWork work={});
 private:
     class Impl;
