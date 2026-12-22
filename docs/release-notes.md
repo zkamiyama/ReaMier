@@ -1,7 +1,7 @@
-# ReaMier v0.23.0
+# ReaMier v0.24.0
 
-- メニューバーの ReaMier からワークスペースの切り替え、パネルの表示、トラックの作成ができます。
-- Video と Compositing では「+ Video Track」から映像トラックを追加できます。トラックの右クリックメニューにも作成コマンドを追加しました。
-- Effect Controls の数値欄をクリックすると直接入力できます。左右にドラッグして調整し、Esc で取り消せます。ドラッグ中の仮の値は編集中のタブの Viewer にだけ反映します。公開済みの Envelope は Arrange で編集してください。
+**ReaMier → Workspace → Video** または **Compositing** を選ぶと、Project、Effect Controls、Viewer、Timeline を自動でドッキングします。初回は以前のバージョンで保存した配置を引き継ぎません。
 
-v0.21 以前の保存形式には対応していません。v0.22 以前からの更新時はインストール手順を確認してください。
+パネルの移動先とドッキングの状態はワークスペースごとに保存します。初期配置に戻すには **ReaMier → Workspace → Reset Workspace** を選んでください。もう一方の配置やプロジェクトの内容は変わりません。
+
+利用できる Docker が少ない場合、複数のパネルが同じ Docker のタブに入ります。Docker の幅と高さは REAPER の設定に従います。

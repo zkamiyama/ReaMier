@@ -566,32 +566,13 @@ function UI:draw()
 end
 function Panel.start(run)
   local self=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0},UI)
-  local lastMode=r.GetExtState("ReaMier.UI","mode")
-  local function defaultDock(mode)
-    local stored=tonumber(r.GetExtState(section,"dock."..mode))
-    if stored then return stored end
-    local legacy=tonumber(r.GetExtState(section,"dock"))
-    if legacy and mode~="Compositing" then return legacy end
-    if not r.DockGetPosition then return 0 end
-    local side=mode=="Compositing" and 3 or 1
-    for i=0,15 do if r.DockGetPosition(i)==side then return i*256+1 end end
-    return 0
-  end
-  local function panelVisible()
-    local mode=r.GetExtState("ReaMier.UI","mode")
-    if mode=="Audio" then return false end
-    if mode~=lastMode then
-      r.SetExtState(section,"dock."..lastMode,tostring(gfx.dock(-1)),true)
-      lastMode=mode
-      gfx.dock(defaultDock(mode))
-    end
-    return true
-  end
-  gfx.init("ReaMier Project",408,480,defaultDock(lastMode))
+  local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
+  local openPanel=assert(loadfile(directory.."workspace.lua"))("layout")
+  local panelVisible,savePanel=openPanel("project","ReaMier Project",408,480)
   gfx.setfont(1,"Arial",15)
   if run then
     r.SetExtState("ReaMier.UI","project","1",false)
-  r.atexit(function() r.SetExtState("ReaMier.UI","project","",false) r.SetExtState(section,"dock."..lastMode,tostring(gfx.dock(-1)),true) gfx.quit() end)
+  r.atexit(function() r.SetExtState("ReaMier.UI","project","",false) savePanel() gfx.quit() end)
     local function loop() if not panelVisible() then return end if self:draw() then r.defer(loop) end end
     loop()
   end

@@ -454,31 +454,11 @@ local function clearGuide()
     guide=nil
   end
 end
-local lastMode=r.GetExtState("ReaMier.UI","mode")
-  local function defaultDock(mode)
-    local stored=tonumber(r.GetExtState(section,"dock."..mode))
-    if stored then return stored end
-    local legacy=tonumber(r.GetExtState(section,"dock"))
-    if legacy and mode~="Compositing" then return legacy end
-    if not r.DockGetPosition then return 0 end
-    local side=mode=="Compositing" and 1 or 3
-    for i=0,15 do if r.DockGetPosition(i)==side then return i*256+1 end end
-    return 0
-  end
-  local function panelVisible()
-    local mode=r.GetExtState("ReaMier.UI","mode")
-    if mode=="Audio" then return false end
-    if mode~=lastMode then
-      r.SetExtState(section,"dock."..lastMode,tostring(gfx.dock(-1)),true)
-      lastMode=mode
-      gfx.dock(defaultDock(mode))
-    end
-    return true
-  end
-  gfx.init("ReaMier Effect Controls",490,520,defaultDock(lastMode))
-gfx.setfont(1,"Arial",15)
+local openPanel=assert(loadfile(directory.."workspace.lua"))("layout")
+  local panelVisible,savePanel=openPanel("controls","ReaMier Effect Controls",490,520)
+  gfx.setfont(1,"Arial",15)
 r.SetExtState("ReaMier.UI","controls","1",false)
-  r.atexit(function() scrub("") clearOverlay() clearGuide() r.SetExtState("ReaMier.UI","controls","",false) r.SetExtState(section,"dock."..lastMode,tostring(gfx.dock(-1)),true) gfx.quit() end)
+  r.atexit(function() scrub("") clearOverlay() clearGuide() r.SetExtState("ReaMier.UI","controls","",false) savePanel() gfx.quit() end)
 local function action(name)
   local cmd=r.NamedCommandLookup("_REAMIER_"..name)
   if cmd>0 then r.Main_OnCommand(cmd,0) end

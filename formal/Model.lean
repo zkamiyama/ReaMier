@@ -1524,4 +1524,36 @@ def showScrub (same current moving : Bool) := same && current && moving
 theorem scrub_stale (s m : Bool) : showScrub s false m = false := by simp [showScrub]
 theorem scrub_other (c m : Bool) : showScrub false c m = false := by rfl
 theorem scrub_end (s c : Bool) : showScrub s c false = false := by simp [showScrub]
+
+-- Encode missing/floating positions as 4. A used slot remains preferable
+-- to detaching a panel, but any free attached slot wins.
+def slotCost (wanted side : Nat) (used : Bool) : Nat :=
+  if side ≥ 4 then 32 else
+    (if used then 8 else 0) + (if wanted = side then 0 else 1 + side)
+
+theorem slot_attached (w s : Nat) (u : Bool) (h : s < 4) :
+    slotCost w s u < 32 := by
+  unfold slotCost
+  split
+  · omega
+  · split <;> split <;> omega
+
+theorem slot_shared_last (w a b : Nat) (h : a < 4) :
+    slotCost w a false < slotCost w b true := by
+  have low : slotCost w a false < 8 := by
+    simp [slotCost, Nat.not_le.mpr h]
+    split <;> omega
+  have high : 8 ≤ slotCost w b true := by
+    unfold slotCost
+    split
+    · omega
+    · simp
+  exact Nat.lt_of_lt_of_le low high
+theorem slot_preferred (w : Nat) (h : w < 4) : slotCost w w false = 0 := by
+  simp [slotCost, Nat.not_le.mpr h]
+
+def keepLayout (sameEpoch resetting valid : Bool) := sameEpoch && !resetting && valid
+theorem reset_discards (s v : Bool) : keepLayout s true v = false := by simp [keepLayout]
+theorem stale_layout (r v : Bool) : keepLayout false r v = false := by rfl
+theorem layout_restored : keepLayout true false true = true := by rfl
 end ReaMier
