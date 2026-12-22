@@ -4,7 +4,9 @@
 #include "../render/spatial_footprint.hpp"
 #include "../render/checkpoints.hpp"
 #include "preview_archive.hpp"
+#include "preview_coverage.hpp"
 #include "edit_policy.hpp"
+#include "system_memory.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -43,19 +45,7 @@ public:
 #endif
     }
 };
-std::uint64_t available_memory(){
-#ifdef _WIN32
-    MEMORYSTATUSEX info{};
-    info.dwLength=sizeof(info);
-    if(GlobalMemoryStatusEx(&info)) return info.ullAvailPhys;
-#elif defined(__linux__)
-    std::ifstream mem("/proc/meminfo");
-    std::string key,unit;
-    std::uint64_t kb;
-    while(mem>>key>>kb>>unit) if(key=="MemAvailable:") return kb*1024;
-#endif
-    return UINT64_MAX;
-}
+
 }
 
 namespace reamier::host {
@@ -146,6 +136,33 @@ std::uint64_t RenderWorker::preview_size(){
     std::lock_guard<std::mutex> lock(mutex_);
     return bytes_;
 }
+std::vector<std::pair<int,int>> RenderWorker::preview_coverage(void* id,double left,double right,int width) {
+    if(!std::isfinite(left) || !std::isfinite(right) || !(left<right) ||
+       !std::isfinite(right-left) || width<1 || width>coverage::max_width) return {};
+    std::vector<std::pair<int,int>> spans;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto project=projects_.find(id);
+    if(project==projects_.end() || stopping_ || !active_ ||
+       !coverage::visible(project->second.get()==active_,project->second->ready(),true,true)) return {};
+    const double fps=active_->scene.frame_rate.to_double();
+    if(!(fps>0) || !std::isfinite(fps)) return {};
+    // Start just before the left edge to include the partial first cell.
+    // Work is bounded independently of the history budget and does not touch
+    // LRU, reconstruct images, read disk or queue a render.
+    int scanned=0;
+    for(auto i=hot_.lower_bound(left-1/fps);i!=hot_.end() && i->first<right &&
+         scanned<coverage::scan_limit;++i,++scanned) {
+        if(!i->second.complete) continue;
+        const auto frame=coverage::grid_index(i->first,fps);
+        if(!frame || static_cast<double>(*frame)/fps!=i->first) continue;
+        auto px=coverage::frame_pixels(i->first,static_cast<double>(*frame+1)/fps,left,right,width);
+        if(!px) continue;
+        if(!spans.empty() && px->first<=spans.back().second)
+            spans.back().second=std::max(spans.back().second,px->second);
+        else spans.push_back(*px);
+    }
+    return spans;
+}
 std::shared_ptr<const Frame> RenderWorker::preview_now(void* id,
         const std::shared_ptr<const PreparedProject>& snapshot,double time){
     if(!snapshot || !std::isfinite(time)) return {};
@@ -156,6 +173,7 @@ std::shared_ptr<const Frame> RenderWorker::preview_now(void* id,
         invalidate_preview();
         active_=snapshot.get();
     }
+    time=coverage::sample_key(time,snapshot->scene.frame_rate.to_double());
     requested_=time;
     auto exact=hot_.find(time);
     auto prior=hot_.upper_bound(time);
@@ -184,7 +202,8 @@ std::shared_ptr<const Frame> RenderWorker::preview_now(void* id,
     }
     return recent?std::prev(prior)->second.frame:nullptr;
 }
-void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> frame,const std::string& warning){
+void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> frame,const std::string& warning,
+                                  bool completed_render){
     std::lock_guard<std::mutex> lock(mutex_);
     running_=0;
     if(stopping_ || job.epoch!=epoch_ || job.configuration_generation!=configuration_generation_) return;
@@ -206,7 +225,8 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
         evicted_.emplace_back(victim->first,std::move(victim->second.frame));
         hot_.erase(victim);
     }
-    if(hot_.emplace(job.time,Entry{std::move(frame),++tick_}).second) bytes_+=cost;
+    const bool complete=completed_render && warning.empty() && job.project->ready();
+    if(hot_.emplace(job.time,Entry{std::move(frame),++tick_,complete}).second) bytes_+=cost;
     if(current) refresh_=true;
 }
 
@@ -310,7 +330,9 @@ void RenderWorker::configure(RendererOptions options) {
         options_.software_only==options.software_only && options_.tile_rows==options.tile_rows && options_.buffer_limit==options.buffer_limit && options_.preview_bytes==options.preview_bytes &&
         options_.disk_bytes==options.disk_bytes && options_.compress_preview==options.compress_preview &&
         options_.preview_divisor==options.preview_divisor && options_.workers==options.workers &&
-        options_.parallel_bytes==options.parallel_bytes && options_.checkpoint_directory==options.checkpoint_directory) return;
+        options_.parallel_bytes==options.parallel_bytes && options_.checkpoint_directory==options.checkpoint_directory &&
+        options_.preview_directory==options.preview_directory && options_.auto_gpu_budget==options.auto_gpu_budget &&
+        options_.auto_preview_budget==options.auto_preview_budget) return;
     options_ = options;
     invalidate_preview();
     ++configuration_generation_;
@@ -400,8 +422,8 @@ void RenderWorker::run() {
         const auto started=std::chrono::steady_clock::now();
         try {
             PreviewPriority priority(job->epoch!=0);
+            const auto available=system_memory().available;
             if(job->epoch){
-                const auto available=available_memory();
                 // Disable history under pressure, with hysteresis before resuming.
                 auto keep=trim_bytes(job->options.preview_bytes,available,pressure?3ULL<<30:2ULL<<30);
                 bool low=keep<job->options.preview_bytes;
@@ -409,7 +431,7 @@ void RenderWorker::run() {
                 if(archive.epoch()!=job->epoch || pressure!=low)
                     archive.reset(job->epoch,cache_share(job->options.preview_bytes),
                                   job->options.checkpoint_directory.empty()?job->options.disk_bytes:cache_share(job->options.disk_bytes),
-                                  job->options.compress_preview);
+                                  job->options.compress_preview,job->options.preview_directory);
                 if(pressure!=low) render_event(Level::trace,"preview-cache-policy","%s",
                     low?"history-disabled-memory-pressure":"history-resumed");
                 pressure=low;
@@ -419,7 +441,9 @@ void RenderWorker::run() {
                         render_event(Level::trace,"frame-reused","preview-archive");
                     }
                     {std::lock_guard<std::mutex> guard(mutex_); ++archive_hits_;}
-                    finish_preview(*job,std::move(cached),{});
+                    // The old archive does not retain an omission bit. Its
+                    // result is still reusable, but is not certified for the bar.
+                    finish_preview(*job,std::move(cached),{},false);
                     evicted_.clear();
                     continue;
                 }
@@ -431,7 +455,7 @@ void RenderWorker::run() {
             scene.snapshot=job->project;
             scene.preview_history=job->preview;
             scene.speculative=job->speculative;
-            scene.available_bytes=trim_bytes(UINT64_MAX,available_memory(),2ULL<<30);
+            scene.available_bytes=trim_bytes(UINT64_MAX,available,2ULL<<30);
             if(job->epoch || job->speculative) {
                 bool admitted=false;
                 if(job->epoch) {
