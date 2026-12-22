@@ -28,11 +28,13 @@ struct Swap {
     VkImage src{};
     VkDeviceMemory memory{};
     VkSemaphore ready{};
+    VkFence transfer{};
     std::vector<VkImage> images;
     ~Swap(){
         if(d){
             vkQueueWaitIdle(queue);
             vkDestroySemaphore(d,ready,nullptr);
+            vkDestroyFence(d,transfer,nullptr);
             vkDestroyCommandPool(d,pool,nullptr);
             vkDestroyImage(d,src,nullptr);
             vkFreeMemory(d,memory,nullptr);
@@ -103,6 +105,8 @@ struct Swap {
         check(vkAllocateCommandBuffers(d,&ac,&cmd));
         VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         check(vkCreateSemaphore(d,&sem,nullptr,&ready));
+        VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        check(vkCreateFence(d,&fence,nullptr,&transfer));
     }
     bool draw(VkBuffer pixels,const Guide& guide,const PresentAdmission& admission){
         uint32_t index=0;
@@ -157,28 +161,29 @@ struct Swap {
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.waitSemaphoreCount=1;submit.pWaitSemaphores=&ready;submit.pWaitDstStageMask=&stage;
         submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;
+        check(vkResetFences(d,1,&transfer));
         {
             reamier::perf::Scope submit_cpu(reamier::perf::Stage::gpu_submit_api);
-            check(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));
+            check(vkQueueSubmit(queue,1,&submit,transfer));
         }
         VkPresentInfoKHR p{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         p.swapchainCount=1;p.pSwapchains=&chain;p.pImageIndices=&index;
-        // Acquisition and transfer can finish after a newer request.
-        // Linearize admission just before the native queue call. For a
-        // rejected acquired image, finish the submitted transfer before the
-        // caller retires this swapchain; don't send it to the display.
-        const bool commit=!admission || admission();
-        if(commit) check(vkQueuePresentKHR(queue,&p));
         {
             reamier::perf::Scope wait_cpu(reamier::perf::Stage::gpu_wait_cpu);
-            check(vkQueueWaitIdle(queue));
+            // This CPU wait is on the independent WSI worker. The copy and
+            // image transition (and the buffer's final use) are complete
+            // before presentation; no present semaphore needs retirement.
+            check(vkWaitForFences(d,1,&transfer,VK_TRUE,UINT64_MAX));
         }
+        // This is deliberately after both potentially blocking operations.
+        const bool commit=!admission || admission();
+        if(commit) check(vkQueuePresentKHR(queue,&p));
         return commit;
     }
 };
 }
 bool present(const Target& t,reamier::VulkanPreview v,int w,int h,const PresentAdmission& admission){
-    if(!v.presentation) return false;
+    if(!v.presentation || !t.canvas || t.w<=0 || t.h<=0) return false;
     try{
         auto swap=std::static_pointer_cast<Swap>(*v.presentation);
         if(!swap || swap->w!=w || swap->h!=h || swap->t.w!=t.w || swap->t.h!=t.h || swap->t.canvas!=t.canvas){

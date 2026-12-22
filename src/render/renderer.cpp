@@ -356,6 +356,11 @@ public:
         }
     };
     std::mutex frame_mutex,decoder_mutex;
+    std::atomic<bool> preview_reserved{false};
+    void require_preview_slot() const {
+        if(!preview_ownership::reusable(preview_reserved.load(std::memory_order_acquire)))
+            throw RenderError(RenderErrorCode::media_not_ready,"Viewer output still leased to presentation");
+    }
     unsigned worker_count=0;
     std::uint64_t parallel_limit=0,decode_limit=0;
     std::atomic<std::uint64_t> sample_hits{0};
@@ -1303,6 +1308,7 @@ public:
 
     Frame render(const Scene& scene, Time time,Time following={},Frame* next=nullptr) {
         std::lock_guard<std::mutex> guard(frame_mutex);
+        require_preview_slot();
         const bool use_gpu=options.backend!=RenderBackend::cpu && !gpu_disabled;
         if(!canvas_fits(scene.width,scene.height,use_gpu))
             throw RenderError(RenderErrorCode::invalid_scene,"Unsupported render size");
@@ -1337,6 +1343,10 @@ public:
     bool present(const Scene& scene,Time time,const PreviewSink& sink) {
         if (!sink || options.backend==RenderBackend::cpu) return false;
         std::lock_guard<std::mutex> guard(frame_mutex);
+        require_preview_slot();
+        return preview_frame(scene,time,sink);
+    }
+    bool preview_frame(const Scene& scene,Time time,const PreviewSink& sink) {
         const auto size=checked_canvas_pixels(scene.width,scene.height);
         validate_scene(scene);
         Generation frame(*this,scene);
@@ -1510,7 +1520,7 @@ public:
     std::uint64_t evicted_decoders = 0;
 };
 
-Renderer::Renderer(std::string repository, RendererOptions options) : impl_(std::make_unique<Impl>(repository, options)) {}
+Renderer::Renderer(std::string repository, RendererOptions options) : impl_(std::make_shared<Impl>(repository, options)) {}
 Renderer::Renderer(RendererOptions options, std::string repository) : Renderer(std::move(repository), options) {}
 Renderer::~Renderer() = default;
 std::vector<std::string> Renderer::openfx_filters() const {
@@ -1527,6 +1537,31 @@ std::vector<std::string> Renderer::openfx_filters() const {
 bool Renderer::present(const Scene& scene,Time time,const PreviewSink& sink) {
     return impl_->present(scene,time,sink);
 }
+bool Renderer::preview_busy() const noexcept {
+    return impl_->preview_reserved.load(std::memory_order_acquire);
+}
+CompletedPreview Renderer::complete_preview(const Scene& scene,Time time) {
+    auto impl=impl_;
+    if(!impl->options.viewer_surface || impl->options.backend==RenderBackend::cpu) return {};
+    std::lock_guard<std::mutex> guard(impl->frame_mutex);
+    impl->require_preview_slot();
+    struct Pin {
+        std::shared_ptr<Impl> impl;
+        bool owns=false;
+        ~Pin(){if(owns) impl->preview_reserved.store(false,std::memory_order_release);}
+    };
+    auto pin=std::make_shared<Pin>();pin->impl=impl;
+    impl->preview_reserved.store(true,std::memory_order_release);
+    pin->owns=true;
+    CompletedPreview out;
+    // Compute::flush has completed this exact buffer before the callback.
+    // Surface configurations use a private queue, not MLT's borrowed device.
+    impl->preview_frame(scene,time,[&](VulkanPreview handles,int w,int h){
+        if(handles.presentation) out=CompletedPreview(pin,handles,w,h);
+    });
+    return out;
+}
+
 Frame Renderer::render(const Scene& scene, Time time) {
     try { return impl_->render(scene, time); }
     catch (const RenderError&) { throw; }

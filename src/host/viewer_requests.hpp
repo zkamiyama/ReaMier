@@ -55,14 +55,21 @@ public:
             std::unique_lock<std::mutex> lock(mutex_);
             for(;;) {
                 changed_.wait(lock,[this]{return stop_ || (queued_ && !finished_);});
-                if(stop_) return;
+                if(stop_){
+                    auto queued=std::exchange(queued_,std::nullopt);
+                    auto finished=std::exchange(finished_,std::nullopt);
+                    lock.unlock();return; // drain resource-bearing messages on the worker
+                }
                 auto next=std::move(*queued_); queued_.reset();running_=true;
                 lock.unlock();
-                auto answer=fn(std::move(next));
+                {
+                    auto answer=fn(std::move(next));
+                    lock.lock();
+                    running_=false;
+                    if(!stop_) finished_=std::move(answer);
+                    lock.unlock(); // release an undelivered lease without holding mailbox lock
+                }
                 lock.lock();
-                running_=false;
-                if(stop_) return;
-                finished_=std::move(answer);
             }
         };
         {auto execute=std::move(run);execute();}
