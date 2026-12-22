@@ -19,7 +19,7 @@ terminal_progress bounded_fanout expanding_needs_fuel suffix_preserved canonical
 fx_envelope_visibility_absent fx_envelope_visibility_roundtrip
 scalar_curve_bound_exclusive scalar_curve_missing_blocked scalar_curve_static_no_bridge scalar_curve_first_key scalar_curve_legacy_edit
 effect_label_bad_metadata effect_label_out_of_palette effect_label_unrelated effect_label_selected
-color_pick_requires_arm color_pick_rejects_stale color_pick_rejects_outside color_pick_requires_image""".split())
+swatch_cancel_preserves swatch_untouched_preserves swatch_stale_preserves color_pick_requires_arm color_pick_rejects_stale color_pick_rejects_outside color_pick_requires_image""".split())
 if not required.issubset(names):
     sys.exit(f"Missing proofs: {required.difference(names)}")
 for file in pathlib.Path(".").glob("*.lean"):

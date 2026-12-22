@@ -617,7 +617,7 @@ if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
   ownedScalarCurves=ownedScalarCurves,parameterOffset=parameterOffset} end
-local clipboard,drag,numeric,colorPick
+local clipboard,drag,numeric,colorPick,colorEditor
 local colorExpanded={}
 local tipLabel,tipTime,tipShown
 local function hoverTip(label)
@@ -684,14 +684,14 @@ local function edit(name,f)
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
 end
 local function loop()
-  if not panelVisible() then cancelColorPick() searchFocus=false hoverTip(nil) scrub("") return end
+  if not panelVisible() then cancelColorPick() colorEditor=nil searchFocus=false hoverTip(nil) scrub("") return end
   local key,unicode=gfx.getchar()
   if key<0 then
     cancelColorPick()
     if numeric and numeric.phase=="ladder" then numeric=nil scrub("") end
     hoverTip(nil) return
   end
-  if key==27 then cancelColorPick() end
+  if key==27 then cancelColorPick() colorEditor=nil end
   local cap=gfx.mouse_cap
   local leftDown,middle=cap&1~=0,cap&64~=0
   local middleClick=middle and not wasMiddle and cap&3==0 and key~=27
@@ -969,7 +969,10 @@ local function loop()
   end
   if numeric and not currentNumeric(numeric) then numeric=nil end
   if colorPick and not currentNumeric(colorPick) then cancelColorPick() end
-  local pickedSeen=false
+  if colorEditor and (not currentNumeric(colorEditor) or colorEditor.cursor~=r.GetCursorPosition()) then
+    colorEditor=nil
+  end
+  local pickedSeen,editorSeen=false,false
   local function numericField(left,y,width,id,value,lo,hi,param,commit,definition,instance,suffix,prefix,height)
     height=height or 24
     local active=numeric and numeric.id==id and numeric
@@ -1682,6 +1685,117 @@ local function loop()
     local project,revision=editScope()
     return {target=target,project=project,revision=revision,original=original,pos=pos,cursor=r.GetCursorPosition()}
   end
+  -- Portable, explicitly seeded swatch editor. The display-space gamut is
+  -- only the editing surface, never a substitute for the exact stored RGB.
+  local function editorRGB(hue,saturation,value)
+    local k=(hue%1)*6
+    local m=value*(1-saturation)
+    local n=value*(1-saturation*(k%1))
+    local q=value*(1-saturation*(1-k%1))
+    local sector=math.floor(k)
+    if sector==0 then return value,q,m elseif sector==1 then return n,value,m
+    elseif sector==2 then return m,value,q elseif sector==3 then return m,n,value
+    elseif sector==4 then return q,m,value else return value,m,n end
+  end
+  local function seedEditor(editor,values)
+    local a,b,c=clamp(values[1],0,1),clamp(values[2],0,1),clamp(values[3],0,1)
+    local value=math.max(a,b,c)
+    local delta=value-math.min(a,b,c)
+    editor.s,editor.v=value>0 and delta/value or 0,value
+    if delta==0 then return end
+    if value==a then editor.h=((b-c)/delta%6)/6
+    elseif value==b then editor.h=((c-a)/delta+2)/6
+    else editor.h=((a-b)/delta+4)/6 end
+  end
+  local colorEditorHeight=134
+  local function drawColorEditor(y,title,editor,values,apply)
+    if y<76 or y>=h then return end
+    editorSeen=true
+    local x,top,svWidth,svHeight=10,y+6,w-56,79
+    if svWidth<42 then return end
+    local hx,hw=x+svWidth+8,26
+    local function inside(left,width)
+      return gfx.mouse_x>=left and gfx.mouse_x<left+width and gfx.mouse_y>=top
+        and gfx.mouse_y<math.min(top+svHeight,h)
+    end
+    if click and inside(x,svWidth) then editor.drag="sv"
+    elseif click and inside(hx,hw) then editor.drag="h" end
+    if not down then editor.drag=nil end
+    if editor.drag then
+      local yy=clamp((gfx.mouse_y-top)/(svHeight-1),0,1)
+      if editor.drag=="h" then editor.h=yy
+      else
+        editor.s=clamp((gfx.mouse_x-x)/(svWidth-1),0,1)
+        editor.v=1-yy
+      end
+      local draft={editorRGB(editor.h,editor.s,editor.v)}
+      local changed=false
+      for j=1,3 do changed=changed or math.abs(draft[j]-clamp(values[j],0,1))>1e-12 end
+      if changed then editor.draft=draft else editor.draft=nil end
+    end
+    gfx.set(.11,.124,.146,1)
+    gfx.rect(0,y,w,colorEditorHeight-2)
+    if gfx.gradrect then
+      -- Each one-pixel line is an exact constant-value gradient, avoiding
+      -- quantized HSV cells while retaining the same pointer coordinates.
+      local red,green,blue=editorRGB(editor.h,1,1)
+      for j=0,svHeight-1 do
+        local value=1-j/(svHeight-1)
+        local scale=value/(svWidth-1)
+        gfx.gradrect(x,top+j,svWidth,1,value,value,value,1,
+          (red-1)*scale,(green-1)*scale,(blue-1)*scale,0,0,0,0,0)
+      end
+    else
+      for j=0,11 do
+        for k=0,19 do
+          local r,g,b=editorRGB(editor.h,k/19,1-j/11)
+          gfx.set(r,g,b,1)
+          gfx.rect(x+k*svWidth/20,top+j*svHeight/12,svWidth/20+1,svHeight/12+1)
+        end
+      end
+    end
+    for j=0,svHeight-1 do
+      local red,green,blue=editorRGB(j/(svHeight-1),1,1)
+      gfx.set(red,green,blue,1)
+      gfx.rect(hx,top+j,hw,1)
+    end
+    local cx=x+editor.s*(svWidth-1)
+    local cy=top+(1-editor.v)*(svHeight-1)
+    gfx.set(0,0,0,1) gfx.circle(cx,cy,4,false)
+    gfx.set(1,1,1,1) gfx.circle(cx,cy,3,false)
+    local hy=top+(editor.h%1)*(svHeight-1)
+    gfx.line(hx-2,hy,hx+hw+2,hy)
+    local btnY=top+svHeight+24
+    local slot=(w-12)/3
+    local rgbEdit=row(6,btnY,slot,"RGB...",false,"field",20,nil,"Enter precise RGB values")
+    local accept=row(6+slot,btnY,slot,"Apply",editor.draft~=nil,"field",20,nil,"Apply color once")
+    local cancel=row(6+2*slot,btnY,slot,"Cancel",false,"field",20,nil,"Discard color draft")
+    if rgbEdit and r.GetUserInputs then
+      local displayed=editor.draft or values
+      local seed=("%.17g,%.17g,%.17g"):format(displayed[1],displayed[2],displayed[3])
+      local ok,raw=r.GetUserInputs(title.." RGB",3,"Red,Green,Blue,extrawidth=78",seed)
+      if ok then
+        local a,b,c=raw:match("^([^,]+),([^,]+),([^,]+)$")
+        local draft={tonumber(a),tonumber(b),tonumber(c)}
+        if draft[1] and draft[2] and draft[3] and math.abs(draft[1])<math.huge and
+            math.abs(draft[2])<math.huge and math.abs(draft[3])<math.huge then
+          if draft[1]==values[1] and draft[2]==values[2] and draft[3]==values[3] then
+            editor.draft=nil
+          else editor.draft=draft end
+          seedEditor(editor,draft)
+        end
+      end
+    end
+    for j,rgb in ipairs({values,editor.draft or values}) do
+      gfx.set(clamp(rgb[1],0,1),clamp(rgb[2],0,1),clamp(rgb[3],0,1),1)
+      gfx.rect(x+(j-1)*(w-20)/2,top+svHeight+6,(w-24)/2,13)
+    end
+    if cancel then colorEditor=nil
+    elseif accept or key==13 then
+      colorEditor=nil
+      if editor.draft then apply(editor.draft,editor) end
+    end
+  end
   local function drawColor(e,p,title,key,expanded,color)
     local i=e.index
     local values,minimum,maximum={},{},{}
@@ -1709,7 +1823,7 @@ local function loop()
       for j=1,3 do
         local v=channels[j]
         if not v or not (math.abs(v)<math.huge) then return end
-        channels[j]=clamp(v,minimum[j],maximum[j])
+        if v~=values[j] then channels[j]=clamp(v,minimum[j],maximum[j]) end
         changed=changed or channels[j]~=values[j]
       end
       if changed then
@@ -1744,35 +1858,29 @@ local function loop()
     local expandTip=animated and "Expand RGB components and their existing keyframes" or "Expand RGB components"
     local fold=row(0,y,22,"",false,nil,paramHeight,expanded and "down" or "right",expandTip)
     local name=row(22,y,swatch-22,title..(animated and "  [Keys]" or ""),false,nil,paramHeight,nil,expandTip)
-    if fold or name then colorExpanded[key]=not expanded return not expanded end
-    local swatchPress=row(swatch,y,39,"",false,"field",paramHeight,nil,
-      animated and expandTip or "Choose a color (8-bit picker); expand for exact RGB")
+    if fold or name then colorEditor=nil colorExpanded[key]=not expanded return not expanded,0 end
+    local editing=colorEditor and colorEditor.key==key
+    local swatchPress=row(swatch,y,39,"",editing,"field",paramHeight,nil,
+      animated and expandTip or "Open the seeded color editor")
     gfx.set(.46,.52,.58,1) gfx.rect(swatch+3,y+2,33,paramHeight-4)
     gfx.set(clamp(values[1],0,1),clamp(values[2],0,1),clamp(values[3],0,1),1)
     gfx.rect(swatch+4,y+3,31,paramHeight-6)
     if swatchPress then
-      if animated then colorExpanded[key]=not expanded return not expanded end
+      if animated then colorEditor=nil colorExpanded[key]=not expanded return not expanded,0 end
       cancelColorPick()
-      local context=colorContext()
-      if r.GR_SelectColor and r.ColorToNative and r.ColorFromNative then
-        local function byte(j) return math.floor(clamp(values[j],0,1)*255+.5) end
-        local ok,rgb=r.GR_SelectColor(0,r.ColorToNative(byte(1),byte(2),byte(3)))
-        if ok==1 then
-          local a,b,c=r.ColorFromNative(rgb)
-          apply({a/255,b/255,c/255},context)
-        end
-      elseif r.GetUserInputs then
-        local ok,raw=r.GetUserInputs(title,3,"Red,Green,Blue",table.concat(values,","))
-        if ok then
-          local a,b,c=raw:match("^([^,]+),([^,]+),([^,]+)$")
-          apply({tonumber(a),tonumber(b),tonumber(c)},context)
-        end
+      if editing then colorEditor=nil
+      else
+        local context=colorContext()
+        context.key,context.h=key,0
+        seedEditor(context,values)
+        colorEditor=context
       end
     end
     local canPick=not animated and r.ReaMier_BeginViewerPick and r.genGuid
     local tip=animated and "Use each animated RGB channel separately" or
       (picking and "Click a pixel in the ReaMier Viewer, or click again to cancel" or "Sample from the active ReaMier Viewer")
     if row(eye,y,32,"",picking,not canPick and "disabled" or nil,paramHeight,"pipette",tip) then
+      colorEditor=nil
       cancelColorPick()
       if not picking then
         local context=colorContext()
@@ -1785,7 +1893,11 @@ local function loop()
         end
       end
     end
-    return expanded
+    if colorEditor and colorEditor.key==key then
+      drawColorEditor(y+paramHeight,title,colorEditor,values,apply)
+      return expanded,colorEditorHeight
+    end
+    return expanded,0
   end
   local editorUndo=edit
   local function draw(e)
@@ -2279,8 +2391,9 @@ local function loop()
       if colorTitle and p+2<parameters and visibleColor(e,p,widget) and (filter=="" or labelMatches(colorTitle)) then
         local key=e.key..":"..e.point.values[p+1].key
         local expanded=colorExpanded[key]
-        if y>=76 and y<h then expanded=drawColor(e,p,colorTitle,key,expanded,color) end
-        y=y+paramHeight
+        local extra=0
+        if y>=76 and y<h then expanded,extra=drawColor(e,p,colorTitle,key,expanded,color) end
+        y=y+paramHeight+extra
         matches=matches+1
         if not expanded then suppressedUntil=p+2 end
       end
@@ -2527,6 +2640,7 @@ local function loop()
   if filter~="" and matches==0 then row(12,80,w-24,"No matching parameters",false,"context") end
   if not numericSeen then numeric=nil end
   if colorPick and not pickedSeen then cancelColorPick() end
+  if colorEditor and not editorSeen then colorEditor=nil end
   scrub(request)
   if not down then drag=nil end
   if numeric and numeric.phase=="ladder" then

@@ -23,15 +23,16 @@ local transform={plugin="reamier.transform",values={
   {key="scale_x",initial=1},{key="scale_y",initial=1},{key="rotation_degrees",initial=0}}}
 defs[opacity.plugin],defs[transform.plugin]=opacity,transform
 
-local function fixture(width,effect,animated)
+local function fixture(width,effect,animated,seed)
   local colored=video.new(effect,"fixture-1")
+  if seed then colored.params.low_r.base, colored.params.low_g.base, colored.params.low_b.base=table.unpack(seed) end
   if animated then video.put(colored.params.low_g,0,.15) video.put(colored.params.low_g,2,.35) end
   local raw=video.encode({colored,video.new(opacity,"opacity"),video.new(transform,"transform")})
   local original=raw
   local track,project,cursor,rev=1,101,1,100
   local writes,begins,ends,picks,menus=0,0,0,0,0
   local state,boxes,key,queued={}, {},0
-  local modal=1
+  local inputResult,inputEdit
   reaper={
     GetSelectedMediaItem=function() return nil end,
     GetSelectedTrack=function() return track end,
@@ -65,12 +66,18 @@ local function fixture(width,effect,animated)
     end,
     ColorToNative=function(r,g,b) return (r<<16)|(g<<8)|b end,
     ColorFromNative=function(v) return v>>16,(v>>8)&255,v&255 end,
-    GR_SelectColor=function() menus=menus+1 return modal,0x4080c0 end,
+    GR_SelectColor=function() error("Unscoped system picker must not be invoked by a swatch") end,
+    GetUserInputs=function(title,n,labels,seeded)
+      assert(title=="Low RGB" and n==3 and labels:match("^Red,Green,Blue"))
+      menus=menus+1
+      if inputEdit then inputEdit() end
+      return true,inputResult or seeded
+    end,
     ShowMessageBox=function(msg) error(msg) end,
   }
   local function nop() end
   gfx={w=width,h=620,texth=14,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,setfont=nop,
-    set=nop,rect=nop,line=nop,triangle=nop,circle=nop,update=nop,
+    set=nop,rect=nop,gradrect=nop,line=nop,triangle=nop,circle=nop,update=nop,
     drawstr=function(s,_,right,bottom) boxes[s]={gfx.x,gfx.y,right,bottom} end,
     getchar=function(q) if q then return 7 end return key end,
     showmenu=function() error("Unexpected menu") end}
@@ -106,7 +113,7 @@ local function fixture(width,effect,animated)
   function f.cursor() cursor=cursor+.5 end
   function f.target() track=2 end
   function f.project() project=102 end
-  function f.cancelDialog() modal=0 end
+  function f.input(value,onOpen) inputResult,inputEdit=value,onOpen end
   function f.check(n,count,s)
     assert(writes==n and begins==n and ends==n and picks==count,("got %d writes, %d Undo starts, %d Undo ends, %d picks"):format(writes,begins,ends,picks))
     if s then assert(menus==s) end
@@ -126,21 +133,22 @@ for _,width in ipairs({255,530}) do
   assert(f.row("Low R") and f.row("Low G") and f.row("Low B") and not f.row("Middle R"))
   f.check(0,0,0)
   f.press("Low",15)
-  f.cancelDialog()
   f.press("Low",width-60)
-  f.check(0,0,1)
+  assert(f.row("Apply") and f.row("Cancel") and f.row("RGB..."))
+  f.press("Cancel",width-36)
+  f.check(0,0,0)
 
   f.press("Middle",width-22)
-  f.check(0,1,1)
+  f.check(0,1,0)
   f.reply("{wrong-token} linear 0.1 0.2 0.3")
   assert(f.payload()==f.original())
   f.replyOwn("linear 0.25 0.5 0.75")
-  f.check(1,1,1)
+  f.check(1,1,0)
   local curves=f.curves()
   assert(curves.middle_r.base==.25 and curves.middle_g.base==.5 and curves.middle_b.base==.75)
   assert(curves.low_r.base==0 and curves.high_r.base==1 and curves.mix.base==1)
   f.reply("{pick-1} linear 0.9 0.9 0.9")
-  f.check(1,1,1) -- consume exactly one result
+  f.check(1,1,0) -- consume exactly one result
 end
 
 for _,name in ipairs({"change","cursor","target","project","escape"}) do
@@ -165,3 +173,67 @@ assert(#animated.curves().low_g.keys==2 and animated.payload()==animated.origina
 local matrix=fixture(530,mixer)
 assert(not matrix.row("Red  [Keys]") and not matrix.row("Low") and matrix.row("Channel Mixer"))
 print("Grouped Color rows and separate Pivot/Mix at 255/530 px; RGB expansion, animation retention, scoped one-Undo RGB pick and stale rejection passed")
+
+local seed={.0312345678901234,.0612345678901234,.0912345678901234}
+for _,width in ipairs({220,255,530}) do
+  local f=fixture(width,map,nil,seed)
+  local function open() f.press("Low",width-60) end
+  local function click(label)
+    local b=assert(f.row(label),label)
+    f.press(label,b[1]+3)
+  end
+  open()
+  click("Apply")
+  f.check(0,0,0)
+  assert(f.payload()==f.original(), "untouched apply must be byte-identical")
+  open()
+  click("RGB...")
+  f.check(0,0,1)
+  click("Apply")
+  f.check(0,0,1)
+  assert(f.payload()==f.original(), "untouched exact entry must be byte-identical")
+  open()
+  f.input("0.2,0.4,0.6")
+  click("RGB...")
+  f.check(0,0,2)
+  click("Cancel")
+  f.check(0,0,2)
+  assert(f.payload()==f.original())
+  open()
+  f.input("0.2,0.4,0.6")
+  click("RGB...")
+  click("Apply")
+  f.check(1,0,3)
+  local c=f.curves()
+  assert(c.low_r.base==.2 and c.low_g.base==.4 and c.low_b.base==.6 and c.middle_r.base==.9)
+  open()
+  local y=f.row("Low")[2]+47
+  f.frame(52,y,1)
+  f.frame(85,y+14,1)
+  f.frame(85,y+14,0)
+  f.check(1,0,3)
+  assert(f.curves().low_r.base==.2, "drag is draft-only")
+  click("Apply")
+  f.check(2,0,3)
+  assert(f.curves().low_r.base~=.2)
+  open()
+  f.input("0.6,0.7,0.8")
+  click("RGB...")
+  f.frame(0,0,0,27)
+  assert(not f.row("Apply"))
+  f.check(2,0,4)
+end
+local hdr=fixture(255,map,nil,{1.75,.0625,-.025})
+hdr.press("Low",195)
+hdr.press("Apply",111)
+hdr.check(0,0,0)
+assert(hdr.payload()==hdr.original(), "untouched visual picker cannot clip stored HDR/out-of-range values")
+local stale=fixture(255,map)
+stale.press("Low",195)
+stale.input("0.2,0.4,0.6",stale.cursor)
+stale.press("RGB...",21)
+stale.frame(0,0)
+assert(not stale.row("Apply"))
+stale.check(0,0,1)
+assert(stale.payload()==stale.original())
+print("Seeded visual color draft: no-op Apply and exact entry, cancel/escape, unchanged HDR, one write for explicit apply, no stale retargeting")

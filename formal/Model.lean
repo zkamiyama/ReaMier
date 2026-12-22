@@ -1742,6 +1742,21 @@ namespace ReaMier
 def allowColorPick (armed current single onCanvas covered : Bool) : Bool :=
   armed && current && single && onCanvas && covered
 
+-- The inline color editor owns only a draft. In particular, accepting the
+-- current visual display must not normalize the stored working-space color.
+def swatchColor (confirmed current : Bool) (original : α) (draft : Option α) : α :=
+  if confirmed && current then draft.getD original else original
+
+theorem swatch_cancel_preserves (current : Bool) (old : α) (draft : Option α) :
+    swatchColor false current old draft = old := by simp [swatchColor]
+
+theorem swatch_untouched_preserves (confirmed current : Bool) (old : α) :
+    swatchColor confirmed current old none = old := by
+  cases confirmed <;> cases current <;> rfl
+
+theorem swatch_stale_preserves (confirmed : Bool) (old : α) (draft : Option α) :
+    swatchColor confirmed false old draft = old := by simp [swatchColor]
+
 theorem color_pick_requires_arm (c s x a : Bool) :
     allowColorPick false c s x a = false := by rfl
 
