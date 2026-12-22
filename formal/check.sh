@@ -31,3 +31,18 @@ lean -DwarningAsError=true --run NumericOracle.lean > "$tmp/numeric"
 
 lean -DwarningAsError=true --run EffectLabelOracle.lean > "$tmp/effect-labels"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/effect_labels.lua "$tmp/effect-labels"
+
+"${REAMIER_LUA:-lua5.4}" ../tests/host/grouped_color_interaction.lua
+
+lean -DwarningAsError=true --run ToneOracle.lean > "$tmp/tone"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/tone_oracle.lua "$tmp/tone"
+
+lean -DwarningAsError=true --run ToneChannelsOracle.lean > "$tmp/tone-channels"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/tone_channels.lua "$tmp/tone-channels"
+
+lean -DwarningAsError=true --run ToneAlphaOracle.lean > "$tmp/tone-alpha"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/tone_alpha.lua "$tmp/tone-alpha"
+
+# Project presentation decisions use Lua in the host, not a parallel C++ implementation.
+lean -DwarningAsError=true --run ProjectPanel.lean > "$tmp/project-panel"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/project_panel.lua "$tmp/project-panel")

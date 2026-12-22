@@ -160,7 +160,45 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             names.insert(key);
         }
     }
-    if(format==Payload::profile || format==Payload::palette || format==Payload::curve ||
+    if(format==Payload::curve && fx.parameters.count("tone_mode")) {
+        if(fx.parameters.at("tone_mode")!=1)
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid tone curve mode");
+        names.insert("tone_mode");
+        const int channels=fx.parameters.count("tone_4_0_x") ? 5 : 4;
+        const auto tag=k.values.size();
+        k.values.push_back(channels==5 ? -2.f : -1.f); // 4-channel packets retain the prior Mix path.
+        const auto offsets=k.values.size();
+        k.values.resize(offsets+channels);
+        bool linearIdentity=true;
+        for(int c=0;c<channels;++c) {
+            k.values[offsets+c]=float(k.values.size());
+            const auto start=k.values.size();
+            k.values.push_back(0.f);
+            float previous=-1;
+            int n=0;
+            for(;n<64;++n) {
+                const auto prefix="tone_"+std::to_string(c)+"_"+std::to_string(n)+"_";
+                const auto x=prefix+"x",y=prefix+"y";
+                if(!fx.parameters.count(x)) break;
+                if(!fx.parameters.count(y))
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Missing tone curve ordinate");
+                const float px=float(parameter(fx,x.c_str(),0,0,1));
+                if(n==0 ? px!=0 : px<=previous)
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Invalid tone curve order");
+                previous=px;
+                const float py=float(parameter(fx,y.c_str(),0,0,1));
+                linearIdentity=linearIdentity && px==py;
+                k.values.push_back(px);
+                k.values.push_back(py);
+                names.insert(x);
+                names.insert(y);
+            }
+            if(n<2 || previous!=1)
+                throw RenderError(RenderErrorCode::unsupported_effect,"Tone curve requires fixed input endpoints");
+            k.values[start]=float(n);
+        }
+        if(channels==5 && linearIdentity) k.values[tag]=-3.f; // Exact identity, including transparent black.
+    } else if(format==Payload::profile || format==Payload::palette || format==Payload::curve ||
        format==Payload::map || format==Payload::ramp) {
         float previous=-1;
         for(std::size_t i=0;;++i) {
@@ -172,15 +210,23 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
                 k.values.push_back(float(parameter(fx,key.c_str(),-1,0,1)));
                 names.insert(key);
             }
+            const float x=k.values[k.values.size()-(stop_stride(spec.id)-2)];
             const auto out=prefix+"outgoing",in=prefix+"incoming";
-            const double u=parameter(fx,out.c_str(),1./3,0,1);
-            const double v=parameter(fx,in.c_str(),2./3,0,1);
+            const auto automatic=prefix+"auto";
+            double u=parameter(fx,out.c_str(),1./3,0,1);
+            double v=parameter(fx,in.c_str(),2./3,0,1);
+            if(fx.parameters.count(automatic)) {
+                if(format!=Payload::curve || fx.parameters.at(automatic)!=1 || fx.parameters.count(out) ||
+                   fx.parameters.count(in) || x==1.f)
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Invalid Auto curve segment");
+                names.insert(automatic);
+                u=v=-1; // Auto tag in the already validated handle slots; no layout change.
+            }
             if(u>v) throw RenderError(RenderErrorCode::unsupported_effect,"Invalid Bezier handles");
             names.insert(out);
             names.insert(in);
             k.values.push_back(float(u));
             k.values.push_back(float(v));
-            const float x=k.values[k.values.size()-stop_stride(spec.id)];
             if(i==0 ? x!=0 : x<=previous)
                 throw RenderError(RenderErrorCode::unsupported_effect,"Invalid stop order");
             previous=x;

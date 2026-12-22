@@ -4,7 +4,7 @@ local realLoad=loadfile
 local video=assert(realLoad("../tools/video_stack.lua"))()
 local field="P_EXT:ReaMier.videoStack"
 local envelopeChunk="<PARMENV 0 0 1 0.5\nACT 1 -1\nVIS 0 1 1\nARM 0\nPT 0 0.5 0\n>\n"
-local trackEnvelope,takeEnvelope={},{}
+local trackEnvelope,takeEnvelope={fixture=true},{fixture=true}
 local opacity={plugin="reamier.opacity",values={{key="value",initial=.5}}}
 local transform={plugin="reamier.transform",values={
   {key="translate_x",initial=0},{key="translate_y",initial=0},
@@ -17,12 +17,20 @@ local withKeys=video.encode({animated,video.new(transform,"transform-1")})
 
 local japanese=string.rep("外部エンベロープの長い値名",8)
 local published={name="External Value Fixture",plugin="reamier.fixture_long_value",values={
-  {key="value",label=japanese,initial=.35,low=0,high=1,choices={"Legacy grouping fixture"}}}}
+  {key="value",label=japanese,initial=.35,low=0,high=1,choices={},native_curve=true}}}
+local obsoleteDef={name=published.name,plugin=published.plugin,values={
+  {key="value",label=japanese,initial=.35,low=0,high=1,choices={},native_curve=false}}}
 local linkedValue=video.new(published,"published-1")
 local bridge="{fixture-bridge}"
 linkedValue.params.value.bridge=bridge
 local withEnvelope=video.encode({linkedValue,video.new(opacity,"opacity-1"),video.new(transform,"transform-1")})
-local defs={[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published}
+local toneModule=assert(realLoad("../tools/tone_curve.lua"))()
+local curveDef
+for _,d in ipairs(assert(realLoad("../tools/point_effects.lua"))()) do
+  if d.plugin=="reamier.curves" then curveDef=d break end
+end
+assert(curveDef)
+local defs={[curveDef.plugin]=curveDef,[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published}
 
 local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate)
   local selected,revision,writes,begins,ends=1,200,0,0,0
@@ -33,11 +41,16 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
   local queued,drawn,boxes,lines,fills,rects={},{},{},{},{},{}
   local color
   local key,menu,deletes,command,guidSerial=0,0,0,7,0
+  local chooseTone
   local chunk,nativeWrites,queries=envelopeChunk,0,{}
-  local legacyBridge=binding=="linked"
+  local legacyBridge=binding=="linked" or binding=="obsolete"
   local proxies,serial,fail,lastError,refuseStorage={},0,nil,nil,nil
   local snapshots={}
-  if legacyBridge then proxies[1]={guid=bridge,legacy=true,env=takeMetadata and takeEnvelope or trackEnvelope,active=true} end
+  if legacyBridge then
+    local env=takeMetadata and takeEnvelope or trackEnvelope
+    env.points,env.items,env.active={{0,.62,0,0,false}},0,true
+    proxies[1]={guid=bridge,legacy=true,env=env,active=true}
+  end
   local function getProxy(index) return assert(proxies[index+1],"Unknown FX") end
   local function snapshot(env)
     local copy={}
@@ -95,7 +108,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     end,
     GetEnvelopeStateChunk=function(env,_,undo)
       assert(undo==false)
-      if env.points then
+      if not env.fixture then
         local id=tostring(#snapshots+1)
         snapshots[#snapshots+1]=snapshot(env)
         return true,id
@@ -105,7 +118,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     end,
     SetEnvelopeStateChunk=function(env,updated,undo)
       assert(undo==true)
-      if env.points then
+      if not env.fixture then
         env.points=assert(snapshots[tonumber(updated)])
       else
         assert(env==(takeMetadata and takeEnvelope or trackEnvelope))
@@ -233,9 +246,19 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     circle=function() end,
     line=function(x1,y1,x2,y2,aa) lines[#lines+1]={x1,y1,x2,y2,aa} end,
     triangle=function(...) fills[#fills+1]={coords={...},color=color} end,
-    drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom} end,
+    drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom,_} end,
     getchar=function() local k=key key=0 return k end,
     showmenu=function(text)
+      if chooseTone and text:find("More effects...",1,true) and not text:find("Search...",1,true) then return takeMetadata and 5 or 4 end
+      if chooseTone and text:find("Search...",1,true) then
+        local index=0
+        for option in text:gmatch("[^|]+") do
+          if option:sub(1,1)~=">" then
+            index=index+1
+            if option:gsub("^<","")=="Curves" then chooseTone=nil return index end
+          end
+        end
+      end
       if text:match("^Reset parameter to default") then return confirmReset and 1 or 0 end
       if text:find("Label color...",1,true) then return command end
       if text:find("Sea Foam",1,true) then return labelChoice end
@@ -247,7 +270,9 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       assert(mode=="layout")
       return function() return function() return true end,function() end end
     end end
-    if binding and path:match("point_effects%.lua$") then return function() return {published} end end
+    if binding and path:match("point_effects%.lua$") then
+      return function() return {binding=="obsolete" and obsoleteDef or published} end
+    end
     return realLoad(path,...)
   end
   local ok,err=pcall(assert(realLoad("../tools/effect_controls.lua")))
@@ -266,6 +291,9 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     end,
     select=function(track) selected=track end,
     width=function(px) gfx.w=px end,
+    height=function(px) gfx.h=px end,
+    wheel=function(ticks) gfx.mouse_wheel=120*ticks end,
+    wantTone=function() chooseTone=true end,
     check=function(w,b,e)
       assert(writes==w and begins==b and ends==e,("writes %d undo begin %d end %d"):format(writes,begins,ends))
     end,
@@ -464,44 +492,28 @@ assert(wide.state(1).params.value.base==.2)
 wide.check(1,1,1)
 print("Effect Controls narrow/wide pointer paths: preview, commit, cancel, stale target, key, menu and inline typing passed")
 
--- Each cue has independent geometry and remains visible across the 359/360 threshold.
+-- Missing supported receivers remain read-only; stale ineligible references
+-- are invisible to the panel and do not claim the native host FX.
 for _,width in ipairs({240,255,280,359,360}) do
-  local external=fixture(width,"linked")
-  assert(external.drawn.Unlink and not external.drawn.EXT and not external.drawn.Pub)
-  external.frame(10,105,false)
-  external.frame(10,105,false)
-  assert(external.tip()=="Unlink: restore stored internal keys")
-  local label=assert(external.boxes[japanese],"long label has its own clipped row")
-  local route=assert(external.boxes["Edit in Arrange"],"missing independent Arrange route")
-  local fallback=assert(external.boxes[width<280 and "Fallback: 0.35" or "Internal fallback: 0.35"],"missing read-only fallback")
+  local missing=fixture(width,"missing")
+  assert(missing.drawn.Lost and not missing.drawn.Unlink and not missing.drawn.Link and not missing.drawn.Pub)
+  local label=assert(missing.boxes[japanese],"long label has its own clipped row")
+  local route=assert(missing.boxes[width<280 and "Missing env." or "Envelope missing"])
+  local fallback=assert(missing.boxes[width<280 and "Fallback: 0.35" or "Internal fallback: 0.35"])
   assert(label[3]<=width and utf8.len(japanese)*10>label[3]-label[1])
   assert(route[2]>label[2] and route[3]<fallback[1] and route[2]==fallback[2] and fallback[3]<=width)
-  external.frame(route[1]+1,route[2]+1,true)
-  external.frame(fallback[1]+1,fallback[2]+1,true)
-  external.frame(fallback[1]+1,fallback[2]+1,false)
-  external.frame(fallback[1]+1,fallback[2]+1,false,string.byte("1"))
-  external.frame(fallback[1]+1,fallback[2]+1,false,13)
-  external.check(0,0,0)
-  assert(external.scrub()=="" and external.state(1).params.value.base==.35)
-  external.frame(5,108,true) -- Reject confirmation first.
-  external.frame(5,108,false)
-  external.check(0,0,0)
-  assert(external.deletes()==0 and external.state(1).params.value.bridge==bridge)
-  external.approve()
-  external.frame(5,108,true)
-  external.frame(5,108,false)
-  external.check(1,1,1)
-  local restored=external.state(1).params.value
-  assert(external.deletes()==1 and restored.bridge=="-" and restored.base==.35)
+  missing.frame(fallback[1]+1,fallback[2]+1,true)
+  missing.frame(fallback[1]+1,fallback[2]+1,false)
+  missing.frame(fallback[1]+1,fallback[2]+1,false,string.byte("1"))
+  missing.frame(fallback[1]+1,fallback[2]+1,false,13)
+  missing.check(0,0,0)
+  assert(missing.scrub()=="" and missing.state(1).params.value.bridge==bridge)
+  local old=fixture(width,"obsolete")
+  assert(old.drawn["0.35"] and not old.drawn["0.31"] and not old.drawn.Lost and not old.drawn.Unlink)
+  assert(old.state(1).params.value.bridge==bridge and old.fxCount()==1 and select(3,old.native())==nil)
+  old.check(0,0,0)
 end
-local lost=fixture(280,"missing")
-lost.frame(10,105,false)
-lost.frame(10,105,false)
-assert(lost.drawn.Lost and lost.tip()=="Envelope missing. Unlink to restore stored internal keys.")
-assert(lost.drawn["Envelope missing"] and not lost.drawn["Edit in Arrange"] and lost.drawn["Internal fallback: 0.35"])
-lost.check(0,0,0)
-print("Published-envelope route remains readable at 280, 359 and 360 px; read-only and unpublish checks passed")
-
+print("Obsolete controls ignore native FX without writing on display; missing eligible curves stay read-only")
 -- Check all three separate key targets including exact shared x boundaries.
 -- The same assertions catch a reintroduction of font glyphs via the draw call log.
 for _,width in ipairs({220,240,255,280,300,359,360,490}) do
@@ -618,17 +630,17 @@ end
 for _,isTake in ipairs({false,true}) do
   local graph=fixture(280,"linked",false,isTake and "" or nil)
   local original=graph.native()
-  graph.frame(259,107,true)
+  graph.frame(130,107,true)
   local change,writes,scope=graph.native()
   assert(change==original:gsub("VIS 0","VIS 1") and writes==1 and scope==(isTake and "take" or "track"))
   graph.check(0,1,1)
-  graph.frame(259,107,false)
-  graph.frame(259,107,true)
+  graph.frame(130,107,false)
+  graph.frame(130,107,true)
   assert(graph.native()==original and select(2,graph.native())==2)
   graph.check(0,2,2)
-  graph.frame(259,107,false)
+  graph.frame(130,107,false)
   graph.loadChunk(original:gsub("VIS 0", "VIS 4"))
-  graph.frame(259,107,true)
+  graph.frame(130,107,true)
   assert(select(2,graph.native())==2)
   graph.check(0,2,2)
 end
@@ -820,17 +832,163 @@ do
   panel.check(1,3,3)
 end
 
--- A long normal Japanese parameter label still shares a row with the value and
--- key cluster, clipped independently with full text available on hover.
+-- An ineligible historical binding never replaces the value of its local
+-- parameter. Normal compact labels expose full text even if clipped.
 for _,width in ipairs({240,255,300}) do
-  local panel=fixture(width,"missing")
-  -- Release the explicit bridge on the old fixture to exercise its unlinked label.
-  panel.approve()
-  tap(panel,10,108)
+  local panel=fixture(width,"obsolete")
   local label=assert(panel.boxes[japanese],"normal long label missing")
   local value=assert(panel.boxes["0.35"],"normal value missing")
   assert(label[2]==value[2] and label[3]<value[1] and utf8.len(japanese)*10>label[3]-label[1])
   panel.frame(label[1]+1,label[2],false) panel.frame(label[1]+1,label[2],false)
   assert(panel.tip()==japanese)
+  panel.frame(value[1]+1,value[2],true) panel.frame(value[1]+1,value[2],false)
+  panel.frame(value[1]+1,value[2],false,string.byte("."))
+  panel.frame(value[1]+1,value[2],false,string.byte("4"))
+  panel.frame(value[1]+1,value[2],false,13)
+  assert(panel.state(1).params.value.base==.4 and panel.state(1).params.value.bridge=="-")
+  assert(panel.fxCount()==1 and panel.proxy().guid==bridge and panel.proxy().env.points[1][2]==.62)
+  panel.check(1,1,1)
 end
 print("Single-row compact values, independent controls, checkbox/chrome and owner-local label UI passed")
+
+do
+  local editor=assert(realLoad("../tools/effect_controls.lua"))("test")
+  local cases={
+    {"rgb_gain","red",false}, {"corner_pin","top_left_x",false},
+    {"shape_fill","width",false}, {"gradient_wipe","map_track",false},
+    {"levels","input_black",false}, {"levels","gamma",true},
+    {"posterize","levels",true}, {"invert","channel",false},
+  }
+  for _,c in ipairs(cases) do
+    local def=assert(editor.pointByPlugin["reamier."..c[1]])
+    local e=video.new(def,"obsolete-gate")
+    local curve=assert(e.params[c[2]], c[1].." / "..c[2])
+    curve.bridge="{historical-binding}"
+    editor.ownedScalarCurves({e})
+    assert((curve.bridge~="-")==c[3],c[1].." / "..c[2])
+  end
+  local def=editor.pointByPlugin["reamier.exposure"]
+  local e=video.new(def,"later-profile-change")
+  local curve=e.params.ev
+  curve.bridge="{existing-automatic}"
+  local ui=def.ui
+  def.ui={pads={{x=1,y=2}}}
+  assert(not editor.scalarNative(def,def.values[1]))
+  editor.ownedScalarCurves({e})
+  assert(curve.bridge=="{existing-automatic}")
+  curve.target="override-ref" -- even malformed metadata cannot steal a track reference
+  editor.ownedScalarCurves({e})
+  assert(curve.bridge=="-" and curve.target=="override-ref")
+  def.ui=ui
+  local obsolete=fixture(280,"obsolete")
+  obsolete.command(2) -- Removing its ReaMier effect must never delete the obsolete FX.
+  assert(obsolete.fxCount()==1 and obsolete.proxy().guid==bridge and obsolete.deletes()==0)
+  assert(not obsolete.raw():find("published-1",1,true))
+end
+print("Canonical native eligibility preserves integer and existing profile-bound curves, with no obsolete FX deletion")
+
+-- Actual Effect Controls frame loop, including the catalog add operation.
+do
+  local p=fixture(530,nil,false,nil,false)
+  p.height(850)
+  p.wantTone()
+  p.frame(500,55,true)
+  p.frame(500,55,false)
+  p.check(1,1,1)
+  local curve=p.state(1,3)
+  assert(curve.def.plugin=="reamier.curves" and #curve.tones==4)
+  for _,a in ipairs(curve.tones) do assert(#a==2 and a[1].y==0 and a[2].y==1) end
+  local function box()
+    local channel=assert(p.boxes["RGB"],"RGB channel tab missing")
+    -- Text rows are inset within the 22 px tabs; locate the actual plot rectangle.
+    for _,r in ipairs(p.rects) do if r.color[1]==.078 then
+      return {x=r[1],y=r[2],size=r[3]-1},channel
+    end end
+    error("Curves canvas missing")
+  end
+  local b=box()
+  assert(b.size==360)
+  local red=assert(p.boxes.Red)
+  p.frame(red[1]+1,red[2]+1,true)
+  p.frame(red[1]+1,red[2]+1,false)
+  local activeTab
+  for _,r in ipairs(p.rects) do
+    if r.color[1]==.19 and r.color[2]==.285 and r[1]<red[1] and r[1]+r[3]>red[1] and r[2]<red[2] then activeTab=true end
+  end
+  assert(activeTab,"Selected Red channel must be visually distinct")
+  assert(p.boxes.Red[5]==1 and p.boxes.Green[5]==1,"Tabs must remain centered regardless of selection")
+  p.check(1,1,1)
+  b=box()
+  local ax,ay=b.x+90,b.y+90
+  p.frame(ax,ay,true)
+  p.check(1,1,1)
+  p.frame(ax,ay,false)
+  p.check(2,2,2)
+  curve=p.state(1,3)
+  local knot=curve.tones[2][2]
+  assert(knot.x==250000 and knot.y==.75)
+  for _,ch in ipairs({1,3,4}) do assert(#curve.tones[ch]==2) end
+  p.frame(ax+3,ay+2,true) -- near-handle grab must not snap its center to the pointer
+  p.frame(ax+93,ay+38,true)
+  p.check(2,2,2)
+  p.frame(ax+102,ay+38,false) -- release may carry a final coordinate not seen in the held frame
+  p.check(3,3,3)
+  local moved=p.state(1,3).tones[2][2]
+  assert(moved.id==knot.id and moved.x==525000 and math.abs(moved.y-.65)<1e-9)
+  p.frame(ax+99,ay+36,true)
+  p.frame(ax+100,ay+54,true)
+  p.revision()
+  p.frame(ax+100,ay+54,false)
+  p.check(3,3,3)
+  p.frame(ax+99,ay+36,true)
+  p.frame(ax+100,ay+54,true)
+  p.frame(ax+100,ay+54,false,27)
+  p.check(3,3,3)
+  local remove=assert(p.boxes.Remove)
+  p.frame(remove[1]+1,remove[2]+1,true)
+  p.frame(remove[1]+1,remove[2]+1,false)
+  p.check(4,4,4)
+  assert(#p.state(1,3).tones[2]==2)
+  b=box()
+  p.frame(b.x,b.y+b.size,true)
+  p.frame(b.x+28,b.y+b.size-36,true)
+  p.frame(b.x+28,b.y+b.size-36,false)
+  p.check(5,5,5)
+  local bottom=p.state(1,3).tones[2][1]
+  assert(bottom.x==0 and math.abs(bottom.y-.1)<1e-9)
+  local reset=assert(p.boxes.Reset)
+  p.frame(reset[1]+1,reset[2]+1,true)
+  p.frame(reset[1]+1,reset[2]+1,false)
+  p.check(6,6,6)
+  local clean=p.state(1,3).tones[2]
+  assert(clean[1].id==bottom.id and clean[1].y==0 and clean[2].y==1)
+  local old=p.raw()
+  local alpha=assert(p.boxes.Alpha)
+  p.frame(alpha[1]+1,alpha[2]+1,true)
+  p.frame(alpha[1]+1,alpha[2]+1,false)
+  p.check(6,6,6)
+  assert(p.raw()==old and #p.state(1,3).tones==4,"Selecting identity Alpha must not migrate an RGB project")
+  b=box()
+  p.frame(b.x+90,b.y+180,true)
+  p.check(6,6,6)
+  p.frame(b.x+90,b.y+180,false)
+  p.check(7,7,7)
+  local all=p.state(1,3).tones
+  assert(#all==5 and all[5][2].x==250000 and all[5][2].y==.5)
+  for c=1,4 do assert(#all[c]==2 and all[c][1].y==0 and all[c][2].y==1) end
+
+  p.width(220)
+  p.height(280)
+  p.frame(0,0,false)
+  assert(toneModule.box(220,0).size==178)
+  p.wheel(-4)
+  p.frame(0,0,false)
+  local visible
+  for _,r in ipairs(p.rects) do if r.color[1]==.078 then
+    visible=true
+    assert(r[3]==179 and r[2]>=76 and r[2]+r[4]<=280,"square plot must scroll without overlaying header")
+  end end
+  assert(visible,"Curves canvas must be reachable while scrolling")
+  p.check(7,7,7)
+end
+print("Curves editor: new identity, RGB/Alpha isolation, lazily persisted alpha, add/drag/remove/reset, stale/Esc and one Undo, square dock clipping")

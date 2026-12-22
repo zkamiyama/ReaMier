@@ -1,10 +1,75 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "workspace.hpp"
 #include "viewer_math.hpp"
+#include "viewer_chrome.hpp"
+#include "viewer_icons.hpp"
 #include <cmath>
+#include <iostream>
 #include <stdexcept>
 static void expect(bool b){if(!b) throw std::runtime_error("Viewer contract failed");}
+static void chromeContract(){
+    using namespace rv::chrome;
+    for(int dpi:{100,125,150,175,200,250,300}) {
+        const int bar=scaled(30,dpi);
+        for(int width=0;width<=1300;++width){
+            const auto first=layout(width,bar,dpi,0);
+            if(width<scaled(85,dpi)-3){ // Very narrow: chrome remains in one row.
+                expect(first.hit(-1,0)<0);
+                if(!first.count)continue;
+            }
+            int seen[more]{};
+            for(int p=0;p<first.pages;++p){
+                auto l=layout(width,bar,dpi,p);
+                expect(l.page==p && l.pages==first.pages);
+                int end=0;
+                for(int i=0;i<l.count;++i){
+                    auto b=l.buttons[i];
+                    expect(b.x>=end && b.x+b.w<=width && b.y>=0 && b.y+b.h<=bar && b.w>0 && b.h>0);
+                    expect(l.hit(b.x,b.y)==b.id && l.hit(b.x+b.w-1,b.y+b.h-1)==b.id);
+                    expect(l.hit(b.x,b.y-1)==-1 && l.hit(b.x,b.y+b.h)==-1);
+                    expect(l.hit(b.x-1,b.y)==-1);
+                    end=b.x+b.w;
+                    if(b.id!=more)++seen[b.id];
+                    else expect(i+1==l.count && l.pages>1);
+                }
+            }
+            for(int n:seen)expect(n==1);
+            expect(layout(width,bar,dpi,-1).page==0 && layout(width,bar,dpi,999).page==first.pages-1);
+        }
+    }
+    const auto full=layout(1080,30,100,0), compact=layout(235,30,100,0);
+    expect(full.pages==1 && full.count==more && full.buttons[0].id==0);
+    expect(compact.pages>1 && compact.buttons[compact.count-1].id==more);
+    State s;
+    expect(active('a',s) && !active('b',s) && !active('r',s) && !active('l',s));
+    s.mode=3;s.channel=4;s.stored=s.roi=s.inspect=s.locked=true;
+    expect(!active('a',s) && active('d',s) && active('v',s) && active('i',s) &&
+           active('r',s) && active('l',s) && label(controls[5],s)=="Alpha");
+}
 int main(){
+    // Verify every generated integral DPI raster, not just scaled copies
+    // of the default. In particular, inspect intermediate edge coverage.
+    rv::icons::Cache masks;
+    std::size_t bytes=0;
+    for(int id=1;id<=int(rv::chrome::Icon::more);++id){
+        for(int size=16;size<=48;++size){
+            const auto& alpha=masks.get(rv::chrome::Icon(id),size);
+            if(alpha.size()!=std::size_t(size)*size ||
+               std::find(alpha.begin(),alpha.end(),0)==alpha.end() ||
+               *std::max_element(alpha.begin(),alpha.end())<200 ||
+               std::none_of(alpha.begin(),alpha.end(),[](auto a){return a>0 && a<255;}))
+                return 9;
+            if(&alpha!=&masks.get(rv::chrome::Icon(id),size))return 10;
+            bytes+=alpha.size();
+        }
+    }
+    std::cout<<"SVG alpha: 330 masks, "<<bytes<<" decoded bytes, "
+             <<std::size(rv::icons::data::bytes)<<" RLE bytes\n";
+    if(rv::chrome::blend(0xe7ebf0,0x262a2f,0)!=0x262a2f ||
+       rv::chrome::blend(0xe7ebf0,0x262a2f,255)!=0xe7ebf0 ||
+       rv::chrome::blend(0xff0000,0x0000ff,128)!=0x80007f)return 11;
+
+    chromeContract();
     for(int i=0;i<16;i++) expect(rm_workspace::panel_mode(i&1,i&2,i&4,i&8)==((i&3)!=2?0:(i==10?2:1)));
     expect(rm_workspace::dock_rank(2,3,3)>rm_workspace::dock_rank(0,1,3));
     expect(rm_workspace::dock_rank(2,1,3)<rm_workspace::dock_rank(0,2,3));

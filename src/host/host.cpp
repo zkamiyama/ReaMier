@@ -351,18 +351,21 @@ void convert_item(MediaItem* item, bool video, Rational fps) {
     }
 }
 
-struct ParameterDefinition { const char* key; double minimum; double maximum; bool hold=false; };
+struct ParameterDefinition {
+    const char* key; double minimum; double maximum; bool hold=false; bool native_curve=false;
+};
 std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& service) {
     if (is_plugin(plugin, REAMIER_SERVICE_TIME_REMAP)) {
         service = REAMIER_SERVICE_TIME_REMAP;
         return {{"source_time", 0, time_remap_max_seconds}};
     }
-    if (is_plugin(plugin, REAMIER_SERVICE_OPACITY)) { service = REAMIER_SERVICE_OPACITY; return {{"value", 0, 1}}; }
-    if (is_plugin(plugin, REAMIER_SERVICE_BRIGHTNESS)) { service = REAMIER_SERVICE_BRIGHTNESS; return {{"gain", 0, 4}}; }
+    if (is_plugin(plugin, REAMIER_SERVICE_OPACITY)) { service = REAMIER_SERVICE_OPACITY; return {{"value", 0, 1, false, true}}; }
+    if (is_plugin(plugin, REAMIER_SERVICE_BRIGHTNESS)) { service = REAMIER_SERVICE_BRIGHTNESS; return {{"gain", 0, 4, false, true}}; }
     if (is_plugin(plugin, REAMIER_SERVICE_TRANSFORM)) {
         service = REAMIER_SERVICE_TRANSFORM;
-        return {{"translate_x", -16384, 16384}, {"translate_y", -16384, 16384},
-                {"scale_x", .01, 16}, {"scale_y", .01, 16}, {"rotation_degrees", -3600, 3600}};
+        return {{"translate_x", -16384, 16384, false, true}, {"translate_y", -16384, 16384, false, true},
+                {"scale_x", .01, 16, false, true}, {"scale_y", .01, 16, false, true},
+                {"rotation_degrees", -3600, 3600, false, true}};
     }
     if (const auto* point = point_effect(plugin)) {
         service = point->service;
@@ -371,7 +374,7 @@ std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& 
         parameters.reserve(size);
         for (int i = 0; i < size; ++i) {
             const auto& p = point->parameters[i];
-            parameters.push_back({p.key, p.low, p.high, p.hold});
+            parameters.push_back({p.key, p.low, p.high, p.hold, p.native_curve});
         }
         return parameters;
     }
@@ -502,9 +505,13 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
     const auto stack=video::parse(take ? take_text(take,stack_key) : track_text(track,stack_key));
     if(stack.empty()) return effects;
     std::map<std::string,int> bridges;
-    for(int i=0;i<count;++i)
-        if(fx_id(track,take,i)==REAMIER_PLUGIN_CONTROL && !remap_control(take,i))
-            bridges.emplace(guid(take ? TakeFX_GetFXGUID(take,i) : TrackFX_GetFXGUID(track,i)),i);
+    for(int i=0;i<count;++i) {
+        const auto id=guid(take ? TakeFX_GetFXGUID(take,i) : TrackFX_GetFXGUID(track,i));
+        if(id.empty()) continue;
+        const bool control=fx_id(track,take,i)==REAMIER_PLUGIN_CONTROL && !remap_control(take,i);
+        auto result=bridges.emplace(id,control ? i : -1);
+        if(!result.second) result.first->second=-1; // Ambiguous native ownership never resolves.
+    }
     std::size_t samples=0;
     for(const auto& existing:prepared.automation) if(existing.values) samples+=existing.values->size();
     for(const auto& entry:stack) {
@@ -573,7 +580,8 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
                 frame.ids.push_back(k.id);
                 const auto prefix="stop_"+std::to_string(n)+"_";
                 frame.values[prefix+"x"]=k.x/1000000.;
-                if(k.outgoing>=0) {
+                if(k.automatic) frame.values[prefix+"auto"]=1;
+                else if(k.outgoing>=0) {
                     frame.values[prefix+"outgoing"]=k.outgoing/1000000.;
                     frame.values[prefix+"incoming"]=k.incoming/1000000.;
                 }
@@ -584,6 +592,17 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
                     frame.values[prefix+"size"]=k.size;
                     frame.values[prefix+"opacity"]=k.opacity;
                 }
+            }
+            if(data.has_tones()) {
+                frame.values["tone_mode"]=1;
+                for(std::size_t c=0;c<data.tones.size();++c)
+                    for(std::size_t n=0;n<data.tones[c].size();++n) {
+                        const auto& k=data.tones[c][n];
+                        const auto prefix="tone_"+std::to_string(c)+"_"+std::to_string(n)+"_";
+                        frame.ids.push_back(std::to_string(c)+":"+k.id);
+                        frame.values[prefix+"x"]=k.x/1000000.;
+                        frame.values[prefix+"y"]=k.y;
+                    }
             }
             return frame;
         };
@@ -609,14 +628,15 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             }
             if(!fx.enabled) continue;
             TrackEnvelope* env=nullptr;
-            auto bridge=bridges.find(c.bridge);
-            if(bridge!=bridges.end()) {
+            const bool bound=video::native_curve_binding(def->native_curve,!c.target.empty(),c.bridge!="-");
+            auto bridge=bound ? bridges.find(c.bridge) : bridges.end();
+            if(bridge!=bridges.end() && bridge->second>=0) {
                 int i=bridge->second;
                 if(take ? TakeFX_GetEnabled(take,i) && !TakeFX_GetOffline(take,i)
                         : TrackFX_GetEnabled(track,i) && !TrackFX_GetOffline(track,i))
                     env=take ? TakeFX_GetEnvelope(take,i,0,false) : GetFXEnvelope(track,i,0,false);
             }
-            const auto route=video::source(c.bridge!="-",active_envelope(env),!c.keys.empty());
+            const auto route=video::source(bound,active_envelope(env),!c.keys.empty());
             if(!route) continue;
             const auto window=automation_window(start,end,fps);
             SampledParameter curve;
@@ -1662,6 +1682,31 @@ reamier::update::Updater& release_updater() {
     return updater;
 }
 #endif
+struct ViewerPick { ReaProject* project; int revision; double cursor; std::string token; };
+std::optional<ViewerPick> viewer_pick;
+bool begin_viewer_pick(ReaProject* project,const char* token) {
+    if(!project || project!=EnumProjects(-1,nullptr,0) || !rv::active() || audio_workspace ||
+       (GetPlayStateEx(project)&5) || !token) return false;
+    const std::string value(token);
+    if(value.empty() || value.size()>64 || !std::all_of(value.begin(),value.end(),[](char c) {
+        return (c>='0' && c<='9') || (c>='A' && c<='Z') || (c>='a' && c<='z') || c=='{' || c=='}' || c=='-' || c=='_';
+    })) return false;
+    const auto route=std::atomic_load(&preview_route);
+    if(route && route->editor==project) return false;
+    const double cursor=GetCursorPositionEx(project);
+    if(!std::isfinite(cursor)) return false;
+    viewer_pick=ViewerPick{project,GetProjectStateChangeCount(project),cursor,value};
+    SetExtState("ReaMier.Controls","viewerPickReply","",false);
+    SetExtState("ReaMier.Controls","viewerPick",value.c_str(),false);
+    return true;
+}
+void finish_viewer_pick(const std::string& result) {
+    if(!viewer_pick) return;
+    const auto reply=viewer_pick->token+" "+result;
+    SetExtState("ReaMier.Controls","viewerPickReply",reply.c_str(),false);
+    SetExtState("ReaMier.Controls","viewerPick","",false);
+    viewer_pick.reset();
+}
 void timer() {
     if (in_update || !worker || !preparation) return;
     in_update = true;
@@ -1694,6 +1739,14 @@ void timer() {
         else ++it;
     }
     clean_workspaces(live);
+    if(viewer_pick) {
+        auto* editor=EnumProjects(-1,nullptr,0);
+        const auto* token=GetExtState("ReaMier.Controls","viewerPick");
+        if(!token || viewer_pick->token!=token) viewer_pick.reset();
+        else if(!rv::active() || audio_workspace || !editor || editor!=viewer_pick->project ||
+                (GetPlayStateEx(editor)&5) || GetProjectStateChangeCount(editor)!=viewer_pick->revision ||
+                GetCursorPositionEx(editor)!=viewer_pick->cursor) finish_viewer_pick("cancel");
+    }
     if(rv::active()) {
         auto* editor=EnumProjects(-1,nullptr,0);
         try {
@@ -1705,12 +1758,16 @@ void timer() {
             std::string response;
             const auto* diagnostic=GetExtState("ReaMier.Controls","overlay");
             const std::string overlay=diagnostic ? diagnostic : "";
-            auto view=scrub_view(editor,id,worker->snapshot(id));
-            const auto* request=GetExtState("ReaMier.Controls","guide");
+            auto snapshot=worker->snapshot(id);
+            auto view=viewer_pick ? snapshot : scrub_view(editor,id,std::move(snapshot));
+            const auto* rawGuide=GetExtState("ReaMier.Controls","guide");
+            const std::string guide=rawGuide ? rawGuide : "";
+            if(pinned || !root || !view) finish_viewer_pick("cancel");
             rv::tick(root,id,view,pinned?t*route->scale+route->offset:t,
-                     worker->configuration(),pinned,audio_workspace,request ? request : "",&response,
-                     (GetPlayStateEx(editor)&1)!=0,overlay);
-            if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
+                     worker->configuration(),pinned,audio_workspace,guide,&response,
+                     (GetPlayStateEx(editor)&1)!=0,overlay,viewer_pick ? viewer_pick->token : "");
+            if(response.rfind("@pick ",0)==0) finish_viewer_pick(response.substr(6));
+            else if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
             else if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
         } catch(const std::exception& e){worker->error(editor,e.what());}
     }
@@ -2809,10 +2866,15 @@ void* render_vararg(void** args, int count) {
     if (count != 3 || !args[1]) return nullptr;
     return reinterpret_cast<void*>(static_cast<intptr_t>(render_frame_file(static_cast<ReaProject*>(args[0]), *static_cast<double*>(args[1]), static_cast<const char*>(args[2]))));
 }
+void* viewer_pick_vararg(void** args,int count) {
+    return reinterpret_cast<void*>(static_cast<intptr_t>(count==2 &&
+        begin_viewer_pick(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]))));
+}
 struct ApiRegistration { const char* name; void* pointer; void* wrapper; const char* definition; };
 ApiRegistration apis[] = {
     {"ReaMier_ProjectRoot",reinterpret_cast<void*>(project_root),reinterpret_cast<void*>(root_vararg),"ReaProject*\0ReaProject*\0project\0Root of this composition editor."},
     {"ReaMier_ProjectCommand",reinterpret_cast<void*>(project_command),reinterpret_cast<void*>(project_vararg),"const char*\0const char*,const char*,int,double\0operation,source,trackIndex,time\0List, open or insert a composition. Track is one-based, zero selects automatically."},
+    {"ReaMier_BeginViewerPick",reinterpret_cast<void*>(begin_viewer_pick),reinterpret_cast<void*>(viewer_pick_vararg),"bool\0ReaProject*,const char*\0project,token\0Arm a single RGB pick in the current stopped Viewer. Main thread only."},
     {"ReaMier_GetVersion", reinterpret_cast<void*>(get_version), reinterpret_cast<void*>(version_vararg), "const char*\0\0\0ReaMier version."},
     {"ReaMier_GetDecoderCapabilities", reinterpret_cast<void*>(get_decoder_capabilities), reinterpret_cast<void*>(decoder_capabilities_vararg), "const char*\0\0\0JSON describing validated CLI tools and public native API limits. Main thread only."},
     {"ReaMier_GetRenderDiagnostics", reinterpret_cast<void*>(get_render_diagnostics), reinterpret_cast<void*>(render_diagnostics_vararg), "const char*\0\0\0JSON identifying the last completed render backend, Vulkan device and CPU fallback. Main thread only."},
