@@ -239,7 +239,10 @@ function Panel:import(path,parent)
   if qn then return nil end
   local e={id=id,parent=parent or "",label=0,name=path:match("[^/\\]+$"),path=path,
     duration=length>0 and length or 5,uses=0}
-  if self:save(e) then return id end
+  if self:save(e) then
+    if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(7) end
+    return id
+  end
 end
 local function video(track)
   if not track then return false end
@@ -297,6 +300,7 @@ local function pairCommand(op)
     set(a,"I_GROUPID",id) set(v,"I_GROUPID",id)
   end
   r.Undo_EndBlock2(0,"ReaMier A/V group or sync",-1)
+  if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(4) end
   r.UpdateArrange()
   return ""
 end
@@ -342,6 +346,7 @@ local function insertFile(e,index,time,mode)
   if (mode~=3 and not add(track)) or (sound and not add(sound)) then
     for _,item in ipairs(created) do r.DeleteTrackMediaItem(r.GetMediaItemTrack(item),item) end
     r.Undo_EndBlock2(0,"Cancel footage insertion",-1)
+    if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(9) end
     return "Cannot place footage"
   end
   local group=mode==2 and freshGroup() or 0
@@ -351,6 +356,7 @@ local function insertFile(e,index,time,mode)
     r.SetMediaItemSelected(item,true)
   end
   r.Undo_EndBlock2(0,"Insert Project footage",-1)
+  if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(3) end
   r.UpdateArrange()
   return ""
 end
@@ -742,6 +748,7 @@ function UI:context(e,x,y)
       end
     end
     r.Undo_EndBlock2(self.root,"Apply footage label",-1)
+    if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(5) end
     r.UpdateArrange()
   end
 end
@@ -782,6 +789,7 @@ function UI:av(x,y)
       r.Undo_BeginBlock2(0)
       r.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.preview_proxy",path,true)
       r.Undo_EndBlock2(0,"Change preview proxy",-1)
+      if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(6) end
       r.UpdateArrange()
       self:show("Check active proxy count in Status")
     end

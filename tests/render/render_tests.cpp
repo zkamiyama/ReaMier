@@ -83,6 +83,29 @@ void expect_error(Renderer& renderer, const Scene& scene, RenderErrorCode code, 
     throw std::runtime_error(label + " unexpectedly rendered a frame");
 }
 
+void source_decode_diagnostics_tests(const std::filesystem::path& root) {
+    Renderer renderer; // Explicit API default is CPU; Vulkan can also call MLT.
+    auto scene=scene_for(root);
+    auto synthetic=clip("solid","",0,1);
+    synthetic.kind=LayerKind::solid;
+    scene.tracks[0].clips={synthetic};
+    renderer.render(scene,0);
+    require(renderer.diagnostics().cpu_decode_frames==0,"generated frame is not an MLT source decode");
+
+    scene.tracks[0].clips={clip("clip","sequence")};
+    renderer.render_frame(scene,0);
+    const auto reads=renderer.diagnostics().cpu_decode_frames;
+    require(reads==1,"one new validated source frame read");
+    renderer.render_frame(scene,0);
+    require(renderer.diagnostics().cpu_decode_frames==reads,"a reused source sample is not another read");
+    renderer.render_frame(scene,2);
+    require(renderer.diagnostics().cpu_decode_frames==reads+1,"new source frame increments the counter");
+
+    scene.tracks[0].clips[0].source_id="broken";
+    expect_error(renderer,scene,RenderErrorCode::decode_failed,"broken media is not a successful read");
+    require(renderer.diagnostics().cpu_decode_frames==reads+1,"decode failure does not increment valid-source count");
+}
+
 void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root) {
     auto scene = scene_for(root);
     solid(renderer.render(scene, 0), {0, 0, 0, 0}, "empty scene");
@@ -743,6 +766,7 @@ int main(int argc, char** argv) {
 #endif
         effect_tests(renderer, root);
         adjustment_tests(renderer, root);
+        source_decode_diagnostics_tests(root);
         time_and_decode_tests(renderer, root);
         leading_hold_tests(renderer, root);
         trailing_hold_tests(renderer, root);

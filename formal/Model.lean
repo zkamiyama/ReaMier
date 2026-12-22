@@ -2193,3 +2193,32 @@ theorem gradient_reverse_involutive (angle : Int)
   omega
 
 end ReaMier
+
+namespace ReaMier
+-- A non-destructive read sees only retained rows, starting after the cursor.
+def commandLogRows (available covered limit : Nat) : Nat := min limit (available-covered)
+
+theorem command_log_bounded (a c b : Nat) : commandLogRows a c b ≤ b := Nat.min_le_left _ _
+theorem command_log_no_replay (a b : Nat) : commandLogRows a a b = 0 := by simp [commandLogRows]
+theorem command_log_empty (c b : Nat) : commandLogRows 0 c b = 0 := by simp [commandLogRows]
+theorem command_log_rows_retained (a c b : Nat) : commandLogRows a c b ≤ a := by
+  exact Nat.le_trans (Nat.min_le_right _ _) (Nat.sub_le _ _)
+
+def commandLogPoll (paused elapsed : Bool) : Bool := !paused && elapsed
+theorem command_log_pause_stops_reads (elapsed : Bool) : commandLogPoll true elapsed = false := rfl
+
+end ReaMier
+
+namespace ReaMier
+def acceptedViewerReads (generation snapshot playing frame : Bool) (before after : Nat) : Nat :=
+  if generation && snapshot && (playing || frame) then after-before else 0
+
+theorem viewer_decode_stale_generation (snapshot playing frame : Bool) (b a : Nat) :
+    acceptedViewerReads false snapshot playing frame b a = 0 := rfl
+theorem viewer_decode_stale_snapshot (playing frame : Bool) (b a : Nat) :
+    acceptedViewerReads true false playing frame b a = 0 := rfl
+theorem viewer_decode_stale_stopped_frame (b a : Nat) :
+    acceptedViewerReads true true false false b a = 0 := rfl
+theorem viewer_decode_lifetime_not_replayed (g s p f : Bool) (n : Nat) :
+    acceptedViewerReads g s p f n n = 0 := by simp [acceptedViewerReads]
+end ReaMier

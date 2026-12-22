@@ -11,7 +11,7 @@ local function dock(side)
   for i=0,15 do if r.DockGetPosition(i)==side then return 1+256*i end end
   return 0
 end
--- Shared by the three gfx scripts. Store only the panel's own placement.
+-- Shared by the dockable gfx scripts. Store only the panel's own placement.
 local function prefix(mode) return "layout2."..mode.."." end
 local function attached(i)
   if not i or i%1~=0 or i<0 or i>15 or not r.DockGetPosition then return false end
@@ -27,7 +27,7 @@ local function docked(role,mode)
   local slot=tonumber(get(base.."default."..role))
   if attached(slot) then return 1+256*slot end
   if not r.DockGetPosition then return 1 end
-  local side=role=="timeline" and 2 or ((role=="project")~=(mode=="Compositing") and 1 or 3)
+  local side=(role=="timeline" or role=="log") and 2 or ((role=="project")~=(mode=="Compositing") and 1 or 3)
   local preferred=dock(side)
   if preferred~=0 then return preferred end
   for i=0,15 do if attached(i) then return 1+256*i end end
@@ -62,6 +62,10 @@ local function panel(role,title,width,height)
   return sync,save
 end
 if ...=="layout" then return panel end
+local function showLogInWorkspace(mode,slot)
+  return r.ReaMier_ReadCommandLog and mode~="Audio" and
+    not (slot and slot>=1 and slot<=3) and get("running.log")=="" and get(prefix(mode).."log.hidden")==""
+end
 local function rows(data,names)
   local tabs={}
   for i,pin,id in data:gmatch("(%d+)\t([01])\t([^\n]+)\n") do
@@ -73,7 +77,7 @@ local function rows(data,names)
   end
   return tabs
 end
-if ...=="test" then return {rows=rows,dock=dock,docked=docked,panel=panel} end
+if ...=="test" then return {rows=rows,dock=dock,docked=docked,panel=panel,showLogInWorkspace=showLogInWorkspace} end
 if get("running")=="1" then return end
 local syncTimeline,saveTimeline=panel("timeline","ReaMier Timeline",880,42)
 gfx.setfont(1,"Arial",15)
@@ -102,6 +106,9 @@ local function change(nextMode)
     local place=gfx.dock(-1)
     put("timelineDocker",tostring(place&1~=0 and place>>8 or -1))
     action("SHOW_VIEWER")
+    -- A custom native Window Set remains authoritative. Do not inject a log
+    -- into it, or reopen a panel the user explicitly closed in this mode.
+    if showLogInWorkspace(mode,slot) then action("SHOW_COMMAND_LOG") end
   end
 end
 local function selectTab(tab,close)

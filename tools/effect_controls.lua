@@ -792,6 +792,7 @@ local function editTransaction(proj,name,f)
   local ok,msg=pcall(f)
   r.Undo_EndBlock2(proj,"ReaMier: "..name,-1)
   r.UpdateArrange()
+  if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(ok and 1 or 2) end
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
   return ok
 end
@@ -1304,6 +1305,7 @@ local function loop()
       error("Could not persist video stack. Edit cancelled.")
     end
     original=text
+    if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(8) end
     if item then r.UpdateItemInProject(item) end
     r.MarkProjectDirty(r.EnumProjects(-1,""))
   end

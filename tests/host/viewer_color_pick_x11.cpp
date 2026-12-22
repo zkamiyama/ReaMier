@@ -2,6 +2,7 @@
 // Real native X11 window and Viewer input/presentation loop with a deliberately
 // tiny deterministic premultiplied image. This isolates picking from codecs/MLT.
 #include "viewer.hpp"
+#include "command_log.hpp"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <atomic>
@@ -20,16 +21,37 @@
 
 namespace reamier {
 std::atomic<unsigned> renders{};
-class Renderer::Impl {};
-Renderer::Renderer(RendererOptions,std::string) {}
+std::atomic<bool> blocked{},releaseBlocked{};
+class Renderer::Impl {
+public:
+    RendererDiagnostics diagnostic;
+};
+Renderer::Renderer(RendererOptions opts,std::string):impl_(std::make_unique<Impl>()) {
+    impl_->diagnostic.requested_backend=opts.backend;
+}
 Renderer::~Renderer()=default;
-bool Renderer::present(const Scene&,Time,const PreviewSink&){return false;}
-Frame Renderer::render(const Scene& scene,Time) {
+RendererDiagnostics Renderer::diagnostics() const {return impl_->diagnostic;}
+bool Renderer::present(const Scene& scene,Time,const PreviewSink&){
+    if(scene.viewed_source=="test:gpu-fallback") ++impl_->diagnostic.gpu_decode_jobs;
+    return false;
+}
+Frame Renderer::render(const Scene& scene,Time t) {
+    const auto& tag=scene.viewed_source;
+    const bool red=tag=="test:red",green=tag=="test:green" && t.to_double()>=1.0;
+    if(tag=="test:blocked"){
+        blocked=true;
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(!releaseBlocked && std::chrono::steady_clock::now()<until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if(red || green || tag=="test:blocked" || tag=="test:gpu-fallback") ++impl_->diagnostic.cpu_decode_frames;
     ++renders;
     std::vector<float> pixels(std::size_t(scene.width)*scene.height*4,0.f);
     for(int y=0;y<scene.height;++y) for(int x=0;x<scene.width/2;++x) {
         auto* p=pixels.data()+4*(std::size_t(y)*scene.width+x);
-        if(scene.profile("").space==4) {
+        if(tag.rfind("test:",0)==0) {
+            p[0]=red?1.f:0.f;p[1]=green?1.f:0.f;p[3]=(red||green)?1.f:0.f;
+        } else if(scene.profile("").space==4) {
             p[0]=2.5f;p[1]=-.0625f;p[2]=4.f;p[3]=1.f;
         } else {p[0]=.125f;p[1]=.25f;p[2]=.375f;p[3]=.5f;}
     }
@@ -63,10 +85,12 @@ int main() try {
     auto snap=std::make_shared<reamier::host::PreparedProject>();
     snap->scene.width=snap->scene.height=320;
     int owner{};
+    void* active=&owner;
+    reamier::RendererOptions opts;
     double time=0;
     auto tick=[&](const std::string& token="") {
         std::string reply;
-        rv::tick(&owner,&owner,snap,time,{},false,false,{},&reply,false,{},token);
+        rv::tick(active,active,snap,time,opts,false,false,{},&reply,false,{},token);
         return reply;
     };
     auto wait=[&](const std::string& token="") {
@@ -277,6 +301,61 @@ int main() try {
     check(rv::hdr_color_chips(&owner,chips)=="error","Missing OCIO config showed fallback as a precise chip");
     std::cout<<"Real OCIO HDR fixed color chips match Viewer pixels; EV, gamma, Look, wrong owner and same-owner invalidation passed\n";
 #endif
+    // Same CPU renderer across both owners: lifetime count from A must not
+    // appear at the empty cursor of B; after B seeks, the fresh read must log.
+    using namespace reamier::host::command_log;
+    int cursor=0;
+    auto journalDelta=[&]() {
+        std::istringstream rows(journal.read(cursor));
+        std::string line;
+        int cpu=0,gpu=0;
+        while(std::getline(rows,line)) {
+            cursor=std::stoi(line);
+            if(line.find("\tMLT source frame")!=std::string::npos) ++cpu;
+            if(line.find("\tGPU decode work observed")!=std::string::npos) ++gpu;
+        }
+        return std::pair{cpu,gpu};
+    };
+    auto changeSource=[&](void* id,const char* tag,double pos) {
+        active=id;
+        auto next=std::make_shared<reamier::host::PreparedProject>();
+        next->scene.width=next->scene.height=320;
+        next->scene.viewed_source=tag;
+        snap=next;time=pos;
+    };
+    auto probePixel=[&]() {
+        const auto data=capture(canvas);
+        return data.at(std::size_t(180)*sizes.width+330)&0xffffff;
+    };
+    opts.backend=reamier::RenderBackend::cpu;
+    int redOwner{},greenOwner{},blockedOwner{},gapOwner{},fallbackOwner{};
+    journalDelta();
+    changeSource(&redOwner,"test:red",0);wait();
+    check(journalDelta()==std::pair{1,0} && probePixel()==0xff0000,
+          "A red pixel must be accompanied by one actual CPU read");
+    changeSource(&greenOwner,"test:green",0);wait();
+    check(journalDelta()==std::pair{0,0} && probePixel()==0,
+          "A previous tab's lifetime counter was reported at B's gap");
+    time=1.125;wait();
+    check(journalDelta()==std::pair{1,0} && probePixel()==0x00ff00,
+          "B green pixel did not get its own CPU decode report");
+    wait();
+    check(journalDelta()==std::pair{0,0} && probePixel()==0x00ff00,"Cached/repeated paint emitted a read");
+    changeSource(&blockedOwner,"test:blocked",0);tick();
+    for(int k=0;k<300 && !reamier::blocked;++k)std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const bool pending=reamier::blocked;
+    if(pending){changeSource(&gapOwner,"test:gap",0);tick();}
+    reamier::releaseBlocked=true;
+    check(pending,"Stale fixture never started work");
+    wait();
+    check(journalDelta()==std::pair{0,0} && probePixel()==0,
+          "Superseded pending render or its lifetime count leaked into latest gap");
+    opts.backend=reamier::RenderBackend::automatic;
+    changeSource(&fallbackOwner,"test:gpu-fallback",0);wait();
+    check(journalDelta()==std::pair{1,1},"Failed direct surface plus accepted CPU fallback did not trace both counters once");
+    wait();
+    check(journalDelta()==std::pair{0,0},"Repeated fallback duplicated the summary");
+    std::cout<<"Viewer native X11: red read, another tab gap no trace, green read, repeat, stale and direct fallback passed\n";
     rv::shutdown();
     XCloseDisplay(display);
     std::cout<<"Native X11 Viewer Dark/Light chrome, unchanged canvas/render count, focus, A/B, press/release, picker and Escape passed\n";

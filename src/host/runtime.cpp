@@ -1,4 +1,5 @@
 #include "runtime.hpp"
+#include "command_log.hpp"
 #include "reamier/point_registry.hpp"
 #include "../render/spatial_footprint.hpp"
 #include "../render/checkpoints.hpp"
@@ -6,6 +7,7 @@
 #include "edit_policy.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <stdexcept>
 
@@ -57,6 +59,51 @@ std::uint64_t available_memory(){
 }
 
 namespace reamier::host {
+namespace {
+using command_log::Level;
+template<class... Args>
+void render_event(Level level,std::string_view event,const char* format,Args... args) noexcept {
+    char detail[176]{};
+    std::snprintf(detail,sizeof(detail),format,args...);
+    command_log::emit(level,"render",event,detail);
+}
+const char* requested_backend(RenderBackend value) noexcept {
+    switch(value) {
+    case RenderBackend::automatic: return "auto";
+    case RenderBackend::gpu: return "vulkan";
+    case RenderBackend::cpu: return "cpu";
+    }
+    return "unknown";
+}
+const char* render_error(RenderErrorCode code) noexcept {
+    switch(code) {
+    case RenderErrorCode::invalid_scene: return "invalid-scene";
+    case RenderErrorCode::media_not_ready: return "media-not-ready";
+    case RenderErrorCode::missing_media: return "media-missing";
+    case RenderErrorCode::media_changed: return "media-changed";
+    case RenderErrorCode::decode_failed: return "source-decode-failed";
+    case RenderErrorCode::unsupported_effect: return "unsupported-effect";
+    case RenderErrorCode::cancelled: return "superseded";
+    }
+    return "render-failed";
+}
+enum class BackendNotice { none, cpu, gpu_software, gpu_hardware, other };
+BackendNotice render_backend(std::string_view active) noexcept {
+    if(active=="cpu") return BackendNotice::cpu;
+    if(active=="vulkan-software") return BackendNotice::gpu_software;
+    if(active=="vulkan-hardware") return BackendNotice::gpu_hardware;
+    return BackendNotice::other;
+}
+const char* backend_name(BackendNotice value) noexcept {
+    switch(value) {
+    case BackendNotice::cpu: return "cpu";
+    case BackendNotice::gpu_software: return "vulkan-software";
+    case BackendNotice::gpu_hardware: return "vulkan-hardware";
+    default: return "unknown";
+    }
+}
+} // namespace
+
 std::optional<double> SampledParameter::sample(double frame) const {
     if (!values || values->empty() || !std::isfinite(frame)) return std::nullopt;
     const double local = frame - static_cast<double>(first_frame);
@@ -322,6 +369,9 @@ void RenderWorker::run() {
     std::uint64_t settings=0,hits=0;
     std::unique_ptr<Renderer> renderer;
     std::uint64_t renderer_generation = 0;
+    BackendNotice last_backend=BackendNotice::none;
+    bool last_fallback=false, last_omission=false, decode_seen=false, archive_seen=false, ahead_seen=false;
+    std::string_view last_failure;
     for (;;) {
         std::unique_ptr<Job> job;
         {
@@ -347,6 +397,7 @@ void RenderWorker::run() {
                 ahead.reset();
             }
         }
+        const auto started=std::chrono::steady_clock::now();
         try {
             PreviewPriority priority(job->epoch!=0);
             if(job->epoch){
@@ -359,8 +410,14 @@ void RenderWorker::run() {
                     archive.reset(job->epoch,cache_share(job->options.preview_bytes),
                                   job->options.checkpoint_directory.empty()?job->options.disk_bytes:cache_share(job->options.disk_bytes),
                                   job->options.compress_preview);
+                if(pressure!=low) render_event(Level::trace,"preview-cache-policy","%s",
+                    low?"history-disabled-memory-pressure":"history-resumed");
                 pressure=low;
                 if(auto cached=archive.load(job->epoch,job->time)){
+                    if(!archive_seen) {
+                        archive_seen=true;
+                        render_event(Level::trace,"frame-reused","preview-archive");
+                    }
                     {std::lock_guard<std::mutex> guard(mutex_); ++archive_hits_;}
                     finish_preview(*job,std::move(cached),{});
                     evicted_.clear();
@@ -458,6 +515,11 @@ void RenderWorker::run() {
                 renderer.reset();
                 renderer = std::make_unique<Renderer>(job->options);
                 renderer_generation = job->configuration_generation;
+                last_backend=BackendNotice::none;
+                last_fallback=last_omission=decode_seen=archive_seen=ahead_seen=false;
+                last_failure={};
+                render_event(Level::trace,"worker-renderer-ready","configuration=%llu requested=%s",
+                    static_cast<unsigned long long>(renderer_generation),requested_backend(job->options.backend));
             }
             std::string warning;
             bool eligible=!scene.capture && job->offline && on_grid && permit_ahead(job->offline,on_grid,
@@ -465,7 +527,10 @@ void RenderWorker::run() {
             bool hit=hit_ahead(eligible && predicted.has_value(),owner==job->project,
                                render_time==predicted_time,settings==job->configuration_generation);
             Frame frame;
-            if(hit){ frame=std::move(*predicted); ++hits; }
+            if(hit){
+                frame=std::move(*predicted); ++hits;
+                if(!ahead_seen) { ahead_seen=true; render_event(Level::trace,"frame-reused","export-ahead"); }
+            }
             predicted.reset();
             owner.reset();
             bool paired=false;
@@ -505,8 +570,33 @@ void RenderWorker::run() {
             {
                 auto report=renderer->diagnostics();
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (may_report(bool(renderer), job->configuration_generation, configuration_generation_))
+                if (may_report(bool(renderer), job->configuration_generation, configuration_generation_)) {
+                    const auto backend=render_backend(report.active_backend);
+                    const bool fallback=!report.fallback_reason.empty();
+                    if(last_backend!=backend || last_fallback!=fallback) {
+                        const auto elapsed=static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now()-started).count());
+                        render_event(fallback ? Level::warning : Level::info,"worker-frame",
+                            "requested=%s active=%s cpu-frames=%llu gpu-frames=%llu dimensions=%dx%d elapsed-ms=%lld fallback=%d",
+                            requested_backend(job->options.backend),backend_name(backend),
+                            static_cast<unsigned long long>(report.cpu_frames),static_cast<unsigned long long>(report.gpu_frames),
+                            frame.width,frame.height,elapsed,int(fallback));
+                        last_backend=backend;
+                        last_fallback=fallback;
+                    }
+                    if(!decode_seen && (report.cpu_decode_frames || report.gpu_decode_jobs)) {
+                        decode_seen=true;
+                        render_event(Level::info,"worker-source-read","mlt-decoded-frames=%llu gpu-decode-jobs=%llu",
+                          static_cast<unsigned long long>(report.cpu_decode_frames),
+                          static_cast<unsigned long long>(report.gpu_decode_jobs));
+                    }
+                    const bool omitted=!warning.empty(); // Only Renderer::preview sets this on source omission.
+                    if(omitted && !last_omission)
+                        render_event(Level::warning,"preview-source-omitted","renderer-rejected-source");
+                    last_omission=omitted;
+                    last_failure={};
                     diagnostics_ = std::move(report);
+                }
                 diagnostics_.ahead_hits=hits;
                 exporting_=nullptr;
             }
@@ -530,6 +620,20 @@ void RenderWorker::run() {
             }
             job->result.set_value({std::move(frame), std::move(warning)});
         } catch (...) {
+            // Repeated playback failures must not swamp commands or FFmpeg
+            // diagnostics. Re-emit when the failure changes or rendering recovers.
+            if(!job->speculative) {
+                std::string_view reason="render-failed";
+                try { throw; }
+                catch(const RenderError& e) { reason=render_error(e.code()); }
+                catch(const std::exception&) {}
+                catch(...) {}
+                if(reason!="superseded" && reason!=last_failure) {
+                    last_failure=reason;
+                    render_event(Level::error,"worker-frame-failed","mode=%s reason=%.*s",
+                      job->preview?"preview":"render",int(reason.size()),reason.data());
+                }
+            }
             if(job->epoch){
                 try { throw; }
                 catch(const RenderError& e){

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer.hpp"
+#include "command_log.hpp"
+#include "viewer_decode_trace.hpp"
 #include <chrono>
 #include <sstream>
 #include <iomanip>
@@ -118,10 +120,19 @@ struct DisplayChips {
     int workingSpace=0;
     bool direct=false;
 };
+namespace clog=reamier::host::command_log;
+const char* safe_backend(const std::string& raw) {
+    if(raw=="cpu") return "Slang CPU";
+    if(raw=="vulkan-hardware") return "hardware Vulkan";
+    if(raw=="vulkan-software") return "software Vulkan";
+    return "backend not reported";
+}
 struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
-    bool gpu=false;
+    bool gpu=false, surface_attempt=false;
+    RendererDiagnostics diagnostic;
+    decode_trace::Work decode;
     DisplayChips chips;
 };
 struct Engine {
@@ -145,6 +156,15 @@ struct Engine {
             renderer=std::make_unique<Renderer>(opts);
             cache.reset();
         }
+        // Establish a fresh baseline on the actual renderer selected for
+        // this request. Its cached pixels and lifetime counters outlive tabs.
+        result.diagnostic=renderer->diagnostics();
+        auto observe=[&] {
+            auto next=renderer->diagnostics();
+            result.decode.add(result.diagnostic.cpu_decode_frames,next.cpu_decode_frames,
+                              result.diagnostic.gpu_decode_jobs,next.gpu_decode_jobs);
+            result.diagnostic=std::move(next);
+        };
         Scene scene=snap->scene;
         scene.snapshot=snap;scene.preview_history=true;scene.placebo_finish=false;
         scene.float_baked=snap->preview_float;scene.baked=snap->preview_bake;
@@ -162,9 +182,13 @@ struct Engine {
             for(auto& c:track.clips) if(c.owner.empty() && c.range.contains(time)) apply(c.effects);
         }
         if(surface){
+            result.surface_attempt=true;
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
             renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
+            // Observe direct work even if its presentation failed, then take
+            // a separate delta if the same request renders a readback fallback.
+            observe();
             if(result.gpu) {
                 cache.reset();previous.reset();
                 result.chips={std::make_shared<ColorDisplay>(s),s,scene.profile(scene.bake_owner).space,true};
@@ -176,6 +200,7 @@ struct Engine {
             a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
             scene.capture=[a](std::vector<float> pixels){a->data=std::move(pixels);};
             renderer->render(scene,time);
+            observe();
             if(a->data.size()!=size_t(a->w)*a->h*4) throw std::runtime_error("No working-space pixels");
             previous=snap;previousTime=time;cache=std::move(a);
         }
@@ -210,6 +235,18 @@ struct Engine {
     }
 };
 struct Session {
+    int scope_status=-1, presented=-1;
+    bool last_surface_fallback=false, have_decode=false, have_gpu_decode=false, have_failure=false;
+    std::string last_render_backend;
+    void trace_scope(int next) {
+        if(scope_status==next) return;
+        scope_status=next;
+        const char* detail=next==0?"Workspace or docker hidden":next==1?"Viewer closed":
+             next==2?"No current project snapshot":next==3?"Invalid or oversized canvas":
+             next==4?"Current editor selected":"Pinned Viewer selected";
+        clog::emit(clog::Level::trace,"viewer",next<=3?"presentation skipped":"presentation target",detail);
+    }
+
     Window window;
     Engine engine;
     Settings settings;
@@ -384,22 +421,26 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(!w.close){
         bool visible=w.arrange(hidden,true,v.flip);
         v.flip=false;
-        if(!visible){v.dirty=true;return;}
+        if(!visible){v.trace_scope(0);v.dirty=true;return;}
     }
 #else
     if(hidden) w.close=true;
 #endif
     if(w.close){
+        v.trace_scope(1);
         if(!v.pending.valid() || v.pending.wait_for(std::chrono::seconds(0))==std::future_status::ready) shutdown();
         return;
     }
     if(!root || !snap){
+        v.trace_scope(2);
         if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();++v.generation;}
         if(w.chromeDirty)v.paint();
         return;
     }
-    if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds))return;
+    if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds)){v.trace_scope(3);return;}
+    v.trace_scope(locked?5:4);
     if(v.owner!=root){
+        v.presented=-1;v.have_decode=false;v.have_gpu_decode=false;v.last_render_backend.clear();
         v.owner=root;v.b.reset();v.image.reset();v.freeze=false;v.settings={};
         v.projectPath.clear();v.projectDisplay.clear();v.projectView.clear();
         v.dirty=true;
@@ -411,6 +452,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.projectView=v.settings.view=snap->scene.ocio_view;
         v.settings.look.clear();v.settings.raw=false;++v.settings.colorRevision;
         v.dirty=true;
+    }
+    if(v.source!=project || options.backend!=v.currentBackend) {
+        v.have_decode=false;
+        v.have_gpu_decode=false;
     }
     if(v.source!=project || w.dirty || v.locked!=locked || options.backend!=v.currentBackend){
         v.currentBackend=options.backend;
@@ -558,20 +603,48 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     v.guide=std::move(next);
     if(v.dirty){++v.generation;v.dirty=false;v.shown.reset();}
     if(w.chromeDirty)v.paint(); // Repaint UI only; no canvas pixel payload.
+    auto rate=snap->scene.frame_rate;
+    const auto time=frame_time(std::llround(seconds*rate.to_double()),rate);
     if(v.pending.valid()){
         if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         try{
             auto r=v.pending.get();
             if(v.submitted==v.generation){
+                const int route=r.gpu?1:0;
+                if(route!=v.presented || v.have_failure) clog::emit(clog::Level::info,"viewer",
+                    r.gpu?"direct Vulkan surface presented":"working frame sent to display",safe_backend(r.diagnostic.active_backend));
+                v.presented=route;v.have_failure=false;
+                const bool fallback=r.surface_attempt && !r.gpu;
+                if(fallback && !v.last_surface_fallback) clog::emit(clog::Level::warning,"viewer",
+                    "direct surface unavailable","Using CPU display transfer; renderer may still be Vulkan");
+                v.last_surface_fallback=fallback;
+                if(r.diagnostic.active_backend!=v.last_render_backend) {
+                    v.last_render_backend=r.diagnostic.active_backend;
+                    clog::emit(clog::Level::info,"viewer","renderer backend",safe_backend(v.last_render_backend));
+                }
+                const bool current_trace=decode_trace::attributable(v.shown==snap,playing,v.stamp==time);
+                if(current_trace && r.decode.cpu && !v.have_decode) {
+                    clog::emit(clog::Level::info,"viewer","MLT source frames decoded",
+                        "Accepted Viewer request read count="+std::to_string(r.decode.cpu));
+                    v.have_decode=true;
+                }
+                if(current_trace && r.decode.gpu && !v.have_gpu_decode) {
+                    clog::emit(clog::Level::trace,"viewer","GPU decode work observed",
+                        "Accepted Viewer request job count="+std::to_string(r.decode.gpu));
+                    v.have_gpu_decode=true;
+                }
                 v.error.clear();v.image=r.image;v.gpu=r.gpu;v.chips=std::move(r.chips);
                 if(v.freeze && r.image){v.b=r.image;v.freeze=false;v.settings.mode=1;v.dirty=true;}
                 v.paint(r.pixels);
             }
-        }catch(const std::exception& e){v.error=e.what();v.paint();}
+        }catch(const std::exception& e){
+            if(!v.have_failure) clog::emit(clog::Level::error,"viewer","frame failed",
+                snap->error.empty()?"Renderer or viewing transform failed; see Viewer footer":"Current snapshot is invalid; see Status");
+            v.have_failure=true;
+            v.error=e.what();v.paint();
+        }
     }
     if(moved && v.settings.inspect)v.paint();
-    auto rate=snap->scene.frame_rate;
-    const auto time=frame_time(std::llround(seconds*rate.to_double()),rate);
     if(v.shown==snap && v.stamp==time)return;
     v.shown=snap;v.stamp=time;v.submitted=v.generation;
     auto settings=v.settings;
