@@ -2236,8 +2236,11 @@ theorem preview_coverage_off_grid :
 theorem preview_coverage_ready :
     visiblePreviewCell true true true true = true := rfl
 
-def boundPreviewPixel (x w : Int) := min (max x 0) w
+def boundPreviewPixel (x w : Int) :=
+  let positive := max x 0
+  if w < positive then w else positive
 
-theorem preview_coverage_pixel_upper (x w : Int) : boundPreviewPixel x w ≤ w :=
-  min_le_right _ _
+theorem preview_coverage_pixel_upper (x w : Int) : boundPreviewPixel x w ≤ w := by
+  unfold boundPreviewPixel
+  split <;> omega
 end ReaMier
