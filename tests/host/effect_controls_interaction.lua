@@ -8,6 +8,10 @@ local transform={plugin="reamier.transform",values={
   {key="translate_x",initial=0},{key="translate_y",initial=0},
   {key="scale_x",initial=1},{key="scale_y",initial=1},{key="rotation_degrees",initial=0}}}
 local initial=video.encode({video.new(opacity,"opacity-1"),video.new(transform,"transform-1")})
+local animated=video.new(opacity,"opacity-1")
+video.put(animated.params.value,0,.25)
+video.put(animated.params.value,2,.75)
+local withKeys=video.encode({animated,video.new(transform,"transform-1")})
 
 local japanese=string.rep("外部エンベロープの長い値名",8)
 local published={name="External Value Fixture",plugin="reamier.fixture_long_value",values={
@@ -18,11 +22,13 @@ linkedValue.params.value.bridge=bridge
 local withEnvelope=video.encode({linkedValue,video.new(opacity,"opacity-1"),video.new(transform,"transform-1")})
 local defs={[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published}
 
-local function fixture(width,binding)
+local function fixture(width,binding,keyFixture)
   local selected,revision,writes,begins,ends=1,200,0,0,0
-  local text=binding and withEnvelope or initial
+  local text=binding and withEnvelope or keyFixture and withKeys or initial
+  local cursor,clock,tip=keyFixture and 1 or 0,0,""
   local states,scratch={[1]=text,[2]=text},{}
-  local queued,drawn,boxes={},{},{}
+  local queued,drawn,boxes,lines,fills={},{},{},{},{}
+  local color
   local key,menu,deletes=0,0,0
   local hostBridge=binding=="linked"
   local confirmed=false
@@ -32,7 +38,10 @@ local function fixture(width,binding)
     GetSelectedTrack=function() return selected end,
     GetTrackName=function(track) return true,("素材 %d"):format(track) end,
     GetTrackGUID=function(track) return "track-"..track end,
-    GetCursorPosition=function() return 0 end,
+    GetCursorPosition=function() return cursor end,
+    SetEditCurPos=function(t) cursor=t end,
+    time_precise=function() return clock end,
+    TrackCtl_SetToolTip=function(label) tip=label end,
     EnumProjects=function() return project end,
     GetProjectStateChangeCount=function() return revision end,
     TrackFX_GetCount=function() return hostBridge and 1 or 0 end,
@@ -63,8 +72,11 @@ local function fixture(width,binding)
     defer=function(fn) queued[#queued+1]=fn end,
   }
   gfx={w=width,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,
-    setfont=function() end,rect=function() end,set=function() end,update=function() end,
-    circle=function() end,line=function() end,
+    setfont=function() end,rect=function() end,set=function(...) color={...} end,update=function() end,
+    clienttoscreen=function(x,y) return x,y end,
+    circle=function() end,
+    line=function(x1,y1,x2,y2,aa) lines[#lines+1]={x1,y1,x2,y2,aa} end,
+    triangle=function(...) fills[#fills+1]={coords={...},color=color} end,
     drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom} end,
     getchar=function() local k=key key=0 return k end,
     showmenu=function(text) assert(text:find("Transform",1,true)) menu=menu+1 return 0 end,
@@ -84,6 +96,9 @@ local function fixture(width,binding)
     frame=function(x,y,down,k)
       gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap,key=x,y,down and 1 or 0,k or 0
       for k in pairs(drawn) do drawn[k],boxes[k]=nil,nil end
+      for i=#lines,1,-1 do lines[i]=nil end
+      for i=#fills,1,-1 do fills[i]=nil end
+      clock=clock+.5
       local nextFrame=assert(table.remove(queued,1))
       nextFrame()
     end,
@@ -94,7 +109,9 @@ local function fixture(width,binding)
     end,
     scrub=function() return scratch.scrub or "" end,
     state=function(t) return video.decode(states[t],defs,0)[1] end,
-    drawn=drawn,boxes=boxes,menus=function() return menu end,
+    drawn=drawn,boxes=boxes,lines=lines,fills=fills,menus=function() return menu end,
+    cursor=function(t) if t then cursor=t end return cursor end,
+    tip=function() return tip end,
     approve=function() confirmed=true end,deletes=function() return deletes end,
   }
 end
@@ -104,7 +121,7 @@ assert(narrow.drawn["Track   素材 1"] and narrow.drawn["+ Add effect..."])
 narrow.frame(40,55,true)
 assert(narrow.menus()==1,"the narrow add menu is reachable")
 narrow.frame(0,0,false)
--- First effect header y=76; first label y=101; value y=125 in a narrow dock.
+-- First effect header y=76; first label y=99; value y=121 in a narrow dock.
 narrow.frame(87,131,true)
 narrow.frame(105,131,true)
 assert(narrow.scrub():match("200 track track%-1 track%-1 opacity%-1 reamier%.opacity value "))
@@ -139,7 +156,7 @@ narrow.frame(71,131,false)
 assert(narrow.scrub()=="" and narrow.state(2).params.value.base==.5)
 narrow.check(1,1,1)
 -- Diamond belongs to its own hit region and records a key without editing the value.
-narrow.frame(222,131,true)
+narrow.frame(236,131,true)
 assert(#narrow.state(2).params.value.keys==1 and narrow.state(2).params.value.base==.5)
 narrow.check(2,2,2)
 narrow.frame(0,0,false)
@@ -186,3 +203,49 @@ local lost=fixture(280,"missing")
 assert(lost.drawn["Envelope missing"] and not lost.drawn["Edit in Arrange"] and lost.drawn["Internal fallback: 0.35"])
 lost.check(0,0,0)
 print("Published-envelope route remains readable at 280, 359 and 360 px; read-only and unpublish checks passed")
+
+-- Check all three separate key targets including exact shared x boundaries.
+-- The same assertions catch a reintroduction of font glyphs via the draw call log.
+for _,width in ipairs({220,280,359,360,490}) do
+  local keys=fixture(width,nil,true)
+  local x=width-80
+  local y=(width<360 and 121 or 99)+11
+  local function lineFrom(xx,yy)
+    for _,line in ipairs(keys.lines) do
+      if line[1]==xx and line[2]==yy and line[5]==1 then return true end
+    end
+  end
+  assert(lineFrom(x+19,y-4) and lineFrom(x+32,y) and lineFrom(x+53,y-4),"missing key graphics")
+  assert(not keys.drawn["◆"] and not keys.drawn["◇"] and not keys.drawn["›"] and not keys.drawn["⌄"])
+  keys.frame(x+23,y,true)
+  assert(keys.cursor()==0)
+  keys.check(0,0,0)
+  keys.frame(x+23,y,false)
+  local filled=assert(keys.fills[1],"present key has a filled diamond")
+  assert(filled.color[3]==1 and filled.color[1]<.65 and filled.coords[1]==x+32)
+  keys.frame(x+23,y,false)
+  assert(keys.tip()=="Previous keyframe")
+  keys.cursor(1)
+  keys.frame(x+48,y,true)
+  assert(keys.cursor()==2)
+  keys.check(0,0,0)
+  keys.frame(x+48,y,false)
+  keys.cursor(1)
+  keys.frame(x+24,y,true)
+  assert(keys.cursor()==1 and #keys.state(1).params.value.keys==3)
+  keys.check(1,1,1)
+  keys.frame(x+24,y,false)
+  assert(keys.tip()=="")
+  keys.frame(x+47,y,true)
+  assert(keys.cursor()==1 and #keys.state(1).params.value.keys==2)
+  keys.check(2,2,2)
+  keys.frame(0,0,false)
+  -- Gap keeps a click just to the left of the key group from starting a value edit.
+  keys.frame(x-1,y,true)
+  keys.frame(x-12,y,true)
+  assert(keys.scrub()=="")
+  keys.frame(x-12,y,false)
+  keys.check(2,2,2)
+  assert(keys.boxes["Transform"][2]==(width<360 and 146 or 124),"unexpected parameter row pitch")
+end
+print("Vector disclosure and key graphics, tooltip, independent hit boundaries and compact pitch passed")

@@ -8,7 +8,7 @@ for line in io.lines(arg[1]) do
     w,value,previous,nextKey=tonumber(w),tonumber(value),tonumber(previous),tonumber(nextKey)
     local compact,actual,prev,last=impl.controlColumns(w)
     assert(compact==(w<360) and actual==value and prev==previous and last==nextKey,line)
-    assert(actual<prev and prev+32+48==last and last+32==w,line)
+    assert(actual+6<prev and prev+24+24==last and last+24+8==w,line)
     widths=widths+1
   else
     local a,b,c,d,result=line:match("^([01]) ([01]) ([01]) ([01]) ([01])$")
