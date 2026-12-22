@@ -351,18 +351,21 @@ void convert_item(MediaItem* item, bool video, Rational fps) {
     }
 }
 
-struct ParameterDefinition { const char* key; double minimum; double maximum; bool hold=false; };
+struct ParameterDefinition {
+    const char* key; double minimum; double maximum; bool hold=false; bool native_curve=false;
+};
 std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& service) {
     if (is_plugin(plugin, REAMIER_SERVICE_TIME_REMAP)) {
         service = REAMIER_SERVICE_TIME_REMAP;
         return {{"source_time", 0, time_remap_max_seconds}};
     }
-    if (is_plugin(plugin, REAMIER_SERVICE_OPACITY)) { service = REAMIER_SERVICE_OPACITY; return {{"value", 0, 1}}; }
-    if (is_plugin(plugin, REAMIER_SERVICE_BRIGHTNESS)) { service = REAMIER_SERVICE_BRIGHTNESS; return {{"gain", 0, 4}}; }
+    if (is_plugin(plugin, REAMIER_SERVICE_OPACITY)) { service = REAMIER_SERVICE_OPACITY; return {{"value", 0, 1, false, true}}; }
+    if (is_plugin(plugin, REAMIER_SERVICE_BRIGHTNESS)) { service = REAMIER_SERVICE_BRIGHTNESS; return {{"gain", 0, 4, false, true}}; }
     if (is_plugin(plugin, REAMIER_SERVICE_TRANSFORM)) {
         service = REAMIER_SERVICE_TRANSFORM;
-        return {{"translate_x", -16384, 16384}, {"translate_y", -16384, 16384},
-                {"scale_x", .01, 16}, {"scale_y", .01, 16}, {"rotation_degrees", -3600, 3600}};
+        return {{"translate_x", -16384, 16384, false, true}, {"translate_y", -16384, 16384, false, true},
+                {"scale_x", .01, 16, false, true}, {"scale_y", .01, 16, false, true},
+                {"rotation_degrees", -3600, 3600, false, true}};
     }
     if (const auto* point = point_effect(plugin)) {
         service = point->service;
@@ -371,7 +374,7 @@ std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& 
         parameters.reserve(size);
         for (int i = 0; i < size; ++i) {
             const auto& p = point->parameters[i];
-            parameters.push_back({p.key, p.low, p.high, p.hold});
+            parameters.push_back({p.key, p.low, p.high, p.hold, p.native_curve});
         }
         return parameters;
     }
@@ -502,9 +505,13 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
     const auto stack=video::parse(take ? take_text(take,stack_key) : track_text(track,stack_key));
     if(stack.empty()) return effects;
     std::map<std::string,int> bridges;
-    for(int i=0;i<count;++i)
-        if(fx_id(track,take,i)==REAMIER_PLUGIN_CONTROL && !remap_control(take,i))
-            bridges.emplace(guid(take ? TakeFX_GetFXGUID(take,i) : TrackFX_GetFXGUID(track,i)),i);
+    for(int i=0;i<count;++i) {
+        const auto id=guid(take ? TakeFX_GetFXGUID(take,i) : TrackFX_GetFXGUID(track,i));
+        if(id.empty()) continue;
+        const bool control=fx_id(track,take,i)==REAMIER_PLUGIN_CONTROL && !remap_control(take,i);
+        auto result=bridges.emplace(id,control ? i : -1);
+        if(!result.second) result.first->second=-1; // Ambiguous native ownership never resolves.
+    }
     std::size_t samples=0;
     for(const auto& existing:prepared.automation) if(existing.values) samples+=existing.values->size();
     for(const auto& entry:stack) {
@@ -609,14 +616,15 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             }
             if(!fx.enabled) continue;
             TrackEnvelope* env=nullptr;
-            auto bridge=bridges.find(c.bridge);
-            if(bridge!=bridges.end()) {
+            const bool bound=video::native_curve_binding(def->native_curve,!c.target.empty(),c.bridge!="-");
+            auto bridge=bound ? bridges.find(c.bridge) : bridges.end();
+            if(bridge!=bridges.end() && bridge->second>=0) {
                 int i=bridge->second;
                 if(take ? TakeFX_GetEnabled(take,i) && !TakeFX_GetOffline(take,i)
                         : TrackFX_GetEnabled(track,i) && !TrackFX_GetOffline(track,i))
                     env=take ? TakeFX_GetEnvelope(take,i,0,false) : GetFXEnvelope(track,i,0,false);
             }
-            const auto route=video::source(c.bridge!="-",active_envelope(env),!c.keys.empty());
+            const auto route=video::source(bound,active_envelope(env),!c.keys.empty());
             if(!route) continue;
             const auto window=automation_window(start,end,fps);
             SampledParameter curve;

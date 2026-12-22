@@ -8,6 +8,12 @@ def emitCoreCases : IO Unit := do
     for b in [false,true] do
       for k in [false,true] do
         IO.println s!"videoSource {bit a} {bit b} {bit k} {videoRoute a b k}"
+  for eligible in [false,true] do
+    for target in [false,true] do
+      for linked in [false,true] do
+        for active in [false,true] do
+          for keyed in [false,true] do
+            IO.println s!"nativeCurveSource {bit eligible} {bit target} {bit linked} {bit active} {bit keyed} {videoRoute (videoNativeBound eligible target linked) active keyed}"
   for t in [:7] do
     IO.println s!"videoTime {t} {videoTime (Int.ofNat t) 2 3}"
   let nodes := [1,2,3]

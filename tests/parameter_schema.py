@@ -64,3 +64,23 @@ for effect in catalog:
     assert source.is_file(),key
     assert f"effect_{key}(" in source.read_text(encoding="utf8"),key
     assert "kernel" not in effect
+
+# The same stock constraints are serialized in both adapters. An independent
+# integer is eligible, but neither widgets nor pair-only axes owe native FX.
+fields = {e["key"]: e["canonical_coupled"] for e in catalog}
+assert {"top_left_x", "top_left_y"} <= fields["corner_pin"]
+assert {"slope_r", "slope_g", "slope_b"} <= fields["cdl"]
+assert {"input_black", "input_white"} <= fields["levels"]
+cpp, lua = (dict((p.name,data) for p,data in outputs(catalog))[k]
+            for k in ("point_registry.hpp","point_effects.lua"))
+def policy(effect, key, expected):
+    section = lua.split(f'plugin="reamier.{effect}", values={{\n',1)[1].split("  } },",1)[0]
+    row = next(line for line in section.splitlines() if f'key="{key}"' in line)
+    assert f"native_curve={str(expected).lower()}" in row
+policy("posterize","levels",True)
+policy("rgb_gain","red",False)
+policy("corner_pin","top_left_x",False)
+policy("levels","input_black",False)
+policy("levels","gamma",True)
+policy("gradient_wipe","map_track",False)
+policy("echo","mix",False)

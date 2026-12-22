@@ -25,6 +25,9 @@ inline bool external_stage(const std::string& name) {
     return name.rfind("@node:",0)==0 && pos!=std::string::npos && pos>6 && pos+1<name.size()
         && name.find('|',pos+1)==std::string::npos;
 }
+constexpr bool native_curve_binding(bool eligible,bool target,bool linked) {
+    return eligible && !target && linked;
+}
 inline int source(bool bound,bool active,bool keyed) {
     return bound && active ? 2 : keyed ? 1 : 0;
 }

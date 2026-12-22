@@ -22,7 +22,7 @@ local video=assert(loadfile(directory.."video_stack.lua"))()
 local definitions={}
 for id,e in pairs(pointByPlugin) do definitions[id]=e end
 local function field(key,label,initial,low,high)
-  return {key=key,label=label,initial=initial,low=low,high=high,choices={}}
+  return {key=key,label=label,initial=initial,low=low,high=high,choices={},native_curve=true}
 end
 local function basic(name,values)
   local plugin="reamier."..name:lower()
@@ -164,9 +164,11 @@ end
 local function nativeDuplicateAllowed(active, items, points)
   return active and items==0 and points>0
 end
+local function nativeCurveBinding(eligible,target,linked)
+  return not not (eligible and not target and linked)
+end
 local function scalarNative(def,param)
-  if not param or not (param.low<param.high) or (param.choices and #param.choices>0)
-      or param.kind=="toggle" or param.kind=="track" then return false end
+  if not param or not param.native_curve then return false end
   local ui=def.ui
   if ui and ui.editor then return false end
   if ui then
@@ -180,10 +182,20 @@ local function scalarNative(def,param)
   local viewer=def.viewer or {}
   if type(viewer[param.key])=="string" then return false end
   for _,endPoint in pairs(viewer) do if endPoint==param.key then return false end end
-  -- Indexed RGB channels are coupled to a color picker; keep the triple internal.
-  local key=param.key
-  return not (key=="red" or key=="green" or key=="blue" or key:match("_[rgb]$")
-    or key:match("_red$") or key:match("_green$") or key:match("_blue$"))
+  return true
+end
+local function ownedScalarCurves(stack)
+  -- Decode into a transient model. Unsupported obsolete bindings do not own the
+  -- FX that an old file references. Never touch those FX or write on panel open.
+  for _,entry in ipairs(stack) do
+    for _,param in ipairs(entry.def.values) do
+      local curve=entry.params[param.key]
+      if curve and not nativeCurveBinding(param.native_curve,curve.target,curve.bridge~="-") then
+        curve.bridge="-"
+      end
+    end
+  end
+  return stack
 end
 local function searchRowVisible(active,searching,matched)
   return active and (not searching or matched)
@@ -603,7 +615,8 @@ end
 if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
-  numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,parameterOffset=parameterOffset} end
+  numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
+  ownedScalarCurves=ownedScalarCurves,parameterOffset=parameterOffset} end
 local clipboard,drag,numeric
 local tipLabel,tipTime,tipShown
 local function hoverTip(label)
@@ -1029,7 +1042,7 @@ local function loop()
       numericSeen=true
     end
   end
-  local stack=video.decode(original,definitions,pos)
+  local stack=ownedScalarCurves(video.decode(original,definitions,pos))
   if overlay then
     local exists=false
     for _,entry in ipairs(stack) do
@@ -1245,36 +1258,10 @@ local function loop()
       error(msg)
     end
   end
-  local function unlink(c)
+  local function deleteOwnedCurve(c)
     local j=link(c)
     if j then assert(fx("Delete",j)) bridgeIndex=nil end
     c.bridge="-"
-  end
-  local function publish(e,p,c)
-    local plugin="ReaMier/video_control_v1.jsfx"
-    local j
-    if take then j=fx("AddByName",plugin,-1) else j=fx("AddByName",plugin,false,-1) end
-    assert(j>=0,"Install ReaMier Video Control")
-    bridgeIndex=nil
-    local ok,msg=pcall(function()
-      assert(select(2,fx("GetNamedConfigParm",j,"fx_ident"))==plugin)
-      c.bridge=assert(fx("GetFXGUID",j))
-      fx("SetNamedConfigParm",j,"renamed_name",e.def.name.." / "..p.label)
-      local function norm(v) return (v-p.low)/(p.high-p.low) end
-      assert(fx("SetParam",j,0,norm(c.base)))
-      fx("EndParamEdit",j,0)
-      local env
-      if take then env=fx("GetEnvelope",j,0,true) else env=r.GetFXEnvelope(track,j,0,true) end
-      assert(env,"Cannot create native envelope")
-      r.DeleteEnvelopePointRange(env,-1e12,1e12)
-      local keys=#c.keys>0 and c.keys or {{0,c.base}}
-      for _,k in ipairs(keys) do
-        assert(r.InsertEnvelopePoint(env,k[1],norm(k[2]),p.hold and 1 or 0,0,false,true))
-      end
-      r.Envelope_SortPoints(env)
-      save()
-    end)
-    if not ok then fx("Delete",j) c.bridge="-" error(msg) end
   end
   local timeIndex
   local secondsOps={GetParam=true,GetParamName=true,SetParam=true,EndParamEdit=true,GetEnvelope=true}
@@ -1295,7 +1282,7 @@ local function loop()
     if op=="GetParam" and c.target then return resolve(c) or c.base,d.low,d.high end
     if op=="GetParam" then return video.eval(c,pos,d.hold),d.low,d.high end
     if op=="SetParam" then
-      assert(c.bridge=="-","Edit the published envelope in Arrange")
+      assert(c.bridge=="-","Edit the automated value at its numeric field or in Arrange")
       c.target=nil
       if #c.keys==0 then c.base=v else video.put(c,pos,v) end
     elseif op~="EndParamEdit" then error("Unknown effect operation "..op) end
@@ -1309,7 +1296,7 @@ local function loop()
       if curve.bridge~="-" then
         local j=link(curve)
         local env=bridgeEnvelope(j,false)
-        local active=not curve.target and scalarNative(entry.def,param) and activeBridge(j,env)
+        local active=activeBridge(j,env)
         local count=active and r.CountEnvelopePoints(env) or 0
         assert(nativeDuplicateAllowed(active,active and r.CountAutomationItems(env) or 0,count),
           "Duplicate is unavailable for missing, inactive or unsupported envelopes, including automation items.")
@@ -1356,7 +1343,7 @@ local function loop()
     for index,param in ipairs(entry.def.values) do
       local curve=entry.params[param.key]
       local value=fx("GetParam",entry,index-1)
-      if curve.bridge~="-" and not curve.target and scalarNative(entry.def,param) then
+      if curve.bridge~="-" then
         local j=link(curve)
         local env=bridgeEnvelope(j,false)
         value=assert(activeBridge(j,env) and evaluateBridge(env,param),"Could not read the active native envelope")
@@ -1452,7 +1439,7 @@ local function loop()
       bands=({8,16,32,64,128})[gfx.showmenu("8 bands|16 bands|32 bands|64 bands|128 bands")]
       if not bands then return end
       for j=0,(i.bands or 8)-1 do
-        assert(i.params["band_"..j].bridge=="-","Unpublish the audio bands first")
+        assert(i.params["band_"..j].bridge=="-","Audio bands cannot carry native numeric curves")
       end
       if bands<(i.bands or 8) and r.ShowMessageBox("Remove higher bands and their keys for the entire effect?","Audio Display",4)~=6 then return end
     end
@@ -1479,7 +1466,7 @@ local function loop()
     for band=1,bands do
       if type(i)=="table" then
         local c=i.params["band_"..(band-1)]
-        assert(c.bridge=="-","Unpublish the audio bands first")
+        assert(c.bridge=="-","Audio bands cannot carry native numeric curves")
         local keys={}
         local a,b=localTime(left,start,rate),localTime(right,start,rate)
         for _,k in ipairs(c.keys) do if k[1]<a or k[1]>=b then keys[#keys+1]=k end end
@@ -1636,7 +1623,7 @@ local function loop()
     local label
     if state=="visible" then label="Hide envelope in Arrange"
     elseif state=="hidden" then label="Show envelope in Arrange"
-    elseif private and not envelope then label="No native envelope. Use Link to edit internal keys in Arrange."
+    elseif private and not envelope then label="This control uses internal keys only"
     else label="No editable native envelope in Arrange" end
     if not row(x,y,width or 44,"",state=="visible",not state and "disabled" or nil,paramHeight,"graph",label) then return end
     -- Read current state rather than applying the cached display value.
@@ -1702,7 +1689,7 @@ local function loop()
               if pick==2 then
                 table.remove(stack,n)
                 save()
-                for _,c in pairs(i.params) do unlink(c) end
+                for _,c in pairs(i.params) do deleteOwnedCurve(c) end
               elseif pick==3 and n>1 then stack[n],stack[n-1]=stack[n-1],i
               elseif pick==4 and n<#stack then stack[n],stack[n+1]=stack[n+1],i
               elseif pick==6 then
@@ -1922,7 +1909,7 @@ local function loop()
             if not active then
               for j=1,4 do
                 if i.params[i.def.values[j].key].bridge~="-" then
-                  r.ShowMessageBox("Unpublish center and dimensions before editing vertices.","Path",0)
+                  r.ShowMessageBox("Edit automated dimensions separately before changing path vertices.","Path",0)
                   return true
                 end
               end
@@ -2158,7 +2145,7 @@ local function loop()
         local d=e.point and e.point.values[p+1]
         local curve=e.private and i.params[d.key]
         local bound=curve and curve.bridge~="-"
-        local unified=curve and not curve.target and scalarNative(i.def,d)
+        local unified=curve and not curve.target and (bound or scalarNative(i.def,d))
         local liveLink=bound and link(curve)
         local arrangeEnvelope=bound and bridgeEnvelope(liveLink,false)
         local nativeActive=unified and bound and activeBridge(liveLink,arrangeEnvelope)
@@ -2188,7 +2175,6 @@ local function loop()
             if env then return getNativePoint(env,n) end
             if curve then return curve.keys[n] and curve.keys[n][1] end
           end
-          local legacyLink
           if unified then
             if y>=76 and readOnly then
               local status=workingNative and (nativeItems and "Items" or "Curve") or (arrangeEnvelope and "Off" or "Lost")
@@ -2197,27 +2183,6 @@ local function loop()
             end
             if workingNative then idx,here=nativeAt(env) else idx,here=video.find(curve,pos) end
           elseif curve then
-            local linkText=bound and (liveLink and "Unlink" or "Lost") or "Link"
-            local linkTip
-            if liveLink then linkTip="Unlink: restore stored internal keys"
-            elseif bound then linkTip="Envelope missing. Unlink to restore stored internal keys."
-            else linkTip="Link to REAPER envelope" end
-            legacyLink=function()
-              if curve.target then r.ShowMessageBox("Select a numeric index before publishing","Map Track",0)
-              elseif not bound then edit("Link REAPER envelope",function() publish(i,d,curve) end)
-              elseif r.ShowMessageBox("Remove external envelope and restore internal keys?","ReaMier",4)==6 then
-                edit("Unlink REAPER envelope",function()
-                  local old={bridge=curve.bridge}
-                  curve.bridge="-"
-                  save()
-                  unlink(old)
-                end)
-              end
-            end
-            if y>=76 and (not compact or bound) and row(0,y,46,linkText,false,nil,paramHeight,nil,linkTip) then
-              legacyLink()
-              return true
-            end
             idx,here=video.find(curve,pos)
           else
             env=envelope(false)
@@ -2232,10 +2197,10 @@ local function loop()
               graphButton(w-44,y,arrangeEnvelope,false)
             end
             local route=nativeItems and "Edit items in Arrange" or
-              (not unified and liveLink and "Edit in Arrange" or arrangeEnvelope and "Envelope inactive" or "Envelope missing")
+              (arrangeEnvelope and "Envelope inactive" or "Envelope missing")
             local tight=w<280
             local shortRoute=nativeItems and "Arrange items" or
-              (not unified and liveLink and "Edit in Arrange" or arrangeEnvelope and "Inactive env." or "Missing env.")
+              (arrangeEnvelope and "Inactive env." or "Missing env.")
             row(12,valueY,tight and 110 or 132,tight and shortRoute or route,false,"context",paramHeight,nil,route)
             local title=nativeItems and "Native value: " or "Internal fallback: "
             local shortTitle=nativeItems and "Value: " or "Fallback: "
@@ -2245,7 +2210,7 @@ local function loop()
           else
           local param=e.point and e.point.values[p+1]
           local colorGroup=param and widget~="matrix" and rgb(e.point.values,p+1)
-          local x=(not compact and curve and not unified) and 46 or 16
+          local x=16
           local handleAvailable=curve and e.point.values[p+2] and e.point.viewer and e.point.viewer[param.key]==e.point.values[p+2].key and
             i.params[e.point.values[p+2].key].bridge=="-"
           local handle=not compact and handleAvailable and w-x>330
@@ -2305,7 +2270,7 @@ local function loop()
                   local _,low,high=component(n)
                   local c=e.private and i.params[values[n+1].key]
                   if c and c.bridge~="-" then
-                    r.ShowMessageBox("Edit published channels in Arrange","Color",0)
+                    r.ShowMessageBox("Edit animated channels in their numeric fields or in Arrange","Color",0)
                     return
                   end
                   channels[j]=clamp(channels[j],low,high)
@@ -2380,9 +2345,6 @@ local function loop()
           if rightClick and not down and gfx.mouse_cap&64==0 and inRow(x,y,prevX-6) then
             gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
             local options,fn={"Reset parameter to default"},{false}
-            if compact and legacyLink then
-              options[#options+1],fn[#options+1]="Link to REAPER envelope",legacyLink
-            end
             if handleAvailable and not handle then
               options[#options+1],fn[#options+1]=showing and "Hide Viewer controls" or "Show Viewer controls",toggleGuide
             end

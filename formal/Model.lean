@@ -1196,6 +1196,20 @@ theorem loader_preserves_order (hw sw : Bool) :
 -- An external envelope overrides a curve only while bound and active.
 def videoRoute (bound active keyed : Bool) : Nat :=
   if bound && active then 2 else if keyed then 1 else 0
+def videoNativeBound (eligible target linked : Bool) : Bool :=
+  eligible && !target && linked
+
+theorem obsolete_manual_uses_internal (target linked active keyed : Bool) :
+    videoRoute (videoNativeBound false target linked) active keyed = if keyed then 1 else 0 := by
+  simp [videoNativeBound, videoRoute]
+
+theorem reference_never_native (eligible linked active keyed : Bool) :
+    videoRoute (videoNativeBound eligible true linked) active keyed = if keyed then 1 else 0 := by
+  cases eligible <;> rfl
+
+theorem eligible_active_native :
+    videoNativeBound true false true = true := by rfl
+
 theorem private_video (active keyed : Bool) :
     videoRoute false active keyed = if keyed then 1 else 0 := by simp [videoRoute]
 theorem exposed_video (keyed : Bool) : videoRoute true true keyed = 2 := rfl

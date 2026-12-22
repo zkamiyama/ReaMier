@@ -8,7 +8,7 @@ local transform={plugin="reamier.transform",values={
 local opacity={plugin="reamier.opacity",values={{key="value",initial=.5}}}
 local function fixture(width,height,disc,min,max,base,published)
   local def={plugin="reamier.ladder_fixture",name="Fixture",values={{
-    key="value",label="Fixture value",initial=base,low=min,high=max,discrete=disc,choices={}}}}
+    key="value",label="Fixture value",initial=base,low=min,high=max,discrete=disc,choices={},native_curve=true}}}
   local entry=video.new(def,"ladder-1")
   if published then entry.params.value.bridge="{missing-fixture}" end
   local stack=video.encode({entry,video.new(transform,"transform-1"),video.new(opacity,"opacity-1")})
