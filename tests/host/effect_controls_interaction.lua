@@ -43,6 +43,7 @@ local function fixture(width)
   }
   gfx={w=width,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,
     setfont=function() end,rect=function() end,set=function() end,update=function() end,
+    circle=function() end,line=function() end,
     drawstr=function(str) drawn[str]=true end,
     getchar=function() local k=key key=0 return k end,
     showmenu=function(text) assert(text:find("Transform",1,true)) menu=menu+1 return 0 end,
@@ -65,6 +66,7 @@ local function fixture(width)
       nextFrame()
     end,
     select=function(track) selected=track end,
+    width=function(px) gfx.w=px end,
     check=function(w,b,e)
       assert(writes==w and begins==b and ends==e,("writes %d undo begin %d end %d"):format(writes,begins,ends))
     end,
@@ -94,6 +96,16 @@ assert(narrow.scrub()~="")
 narrow.frame(73,131,true,27)
 narrow.frame(73,131,false)
 assert(narrow.scrub()=="")
+narrow.check(1,1,1)
+-- A collapse below the minimum cancels; growing again cannot release stale input.
+narrow.frame(90,131,true)
+narrow.frame(71,131,true)
+assert(narrow.scrub()~="")
+narrow.width(180)
+narrow.frame(71,131,true)
+assert(narrow.scrub()=="" and narrow.drawn["Widen Effect Controls"])
+narrow.width(280)
+narrow.frame(71,131,false)
 narrow.check(1,1,1)
 -- Changing the selected track during a drag cannot commit to either target.
 narrow.frame(90,131,true)
