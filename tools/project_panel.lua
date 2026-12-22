@@ -756,10 +756,11 @@ function UI:draw()
     text(8,rowsTop+7,self.query~="" and "No matching assets." or "Import footage or create a folder.",style.secondary,w-16)
   end
   if footer>0 then
-    local kind=Panel.previewType(preview.path)
+    local kind=assetType(preview)
     if self.previewPath~=preview.path then
       self.previewPath=preview.path
-      self.image=kind=="image" and gfx.loadimg(0,preview.path)==0
+      -- The media kind describes the source; native gfx thumbnails are narrower.
+      self.image=Panel.previewType(preview.path)=="image" and gfx.loadimg(0,preview.path)==0
     end
     local top=h-statusH-footer
     rect(0,top,w,72,0x272c32)

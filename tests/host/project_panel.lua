@@ -198,6 +198,25 @@ for _,w in ipairs({39,40,64,128,169,170,280,480}) do
     if d then assert(d.x+d.w<=w and d.y+d.h<=h and not(b and d.y<b.y+b.h)) end
   end
 end
+-- The preview footer must report the same real media kind as the glyph and sort,
+-- without asking the conservative native thumbnail path to open other formats.
+ui:go("f")
+local attempts=0
+gfx.loadimg=function() attempts=attempts+1 return -1 end
+for i,asset in ipairs({{"layer.EXR","IMAGE"},{"plate.webp","IMAGE"},{"clip.m4a","AUDIO"},{"clip.opus","AUDIO"}}) do
+  local id="preview"..i
+  ui.data.entries[id]={id=id,name=id,path=asset[1],duration=1,uses=0,parent="f",label=0}
+  ui.selected=id
+  draw()
+  assert(visible(asset[2]),"incorrect media footer for "..asset[1])
+end
+assert(attempts==0,"do not try to thumbnail formats outside the existing native allowlist")
+ui.data.entries.preview5={id="preview5",name="preview5",path="plate.png",duration=1,uses=0,parent="f",label=0}
+ui.selected="preview5"
+draw()
+draw()
+assert(attempts==1 and visible("IMAGE"),"a PNG attempts native thumbnail once and can fall back to IMAGE")
+
 -- Compare production Lua against cases emitted by the standalone Lean model.
 if arg and arg[1] then
   local token={name=1,type=2,label=3,duration=4,uses=5,ascending=6,descending=7}
