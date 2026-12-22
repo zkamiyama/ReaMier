@@ -162,3 +162,20 @@ ffmpeg -f rawvideo -pixel_format rgb24 -video_size 96x64 -framerate 30 \
 ```
 
 With the file inspected via `original::inspect`, call `Reader::sample(Time(9,30))` then `Reader::sample(Time(155,30))` on the same `Reader` to check this behavior, independently of the new cursor policy.
+
+## Experimental native plane upload (Phase 5)
+
+Launch REAPER with `REAMIER_VIEWER_YUV_UPLOAD=1` to opt in. The default remains CPU decode + libswscale RGBA + Vulkan upload. This option applies only to foreground requests in the native Viewer (direct surface and composited readback), not the preview worker, REAPER video bridge, export, proxies, or renderer/backend selection. It is not a persistent project or application preference.
+
+For the experimental path FFmpeg still decodes on the CPU and selects the same PTS interval. An immutable reference to the decoded frame holds its backing allocation until active rows have been copied into a mapped Vulkan storage buffer. Row padding is never uploaded; signed strides are range-checked. NV12 UV pairs are copied in their original interleaved order, not split on the CPU. The existing Vulkan submission/barrier lifecycle keeps the mapped buffer's contents valid while the shader reads it. A separate lazy Slang pipeline (not loaded for ordinary requests) reconstructs chroma and produces clipped 8-bit encoded RGB with opaque alpha at the existing source boundary. The working-space conversion, fitting and downstream effects remain the same. The shader's rounding is not permission to treat the experimental and libswscale rasters as bit-for-bit interchangeable.
+
+Admission is deliberately narrow: software-decoded progressive 8-bit YUV420P (including the full-range YUVJ alias) or NV12; square pixels as validated by the original reader; centered chroma explicitly declared; BT.709 primaries and transfer; BT.709 or BT.601-family matrix; explicit full or limited range; no rotation, crop, declared alpha, or still image. Coded active width and height each must be at least 32 and multiples of 16. libswscale ABI majors 7–10 are in the validated set; other ABIs, absent metadata and unsupported phase/layout/geometry keep the existing RGBA source path rather than assuming a conversion. Mid-render GPU failure uses the existing backend fallback and re-renders the same scene/time with the original validated CPU conversion. Nothing in this experiment writes a media derivative.
+
+The software-Vulkan gate uses decoded synthetic sources with independent luma/chroma edges, both matrices and ranges, real interleaved NV12, and rotated/unaligned/left-sited controls. It checks that the ordinary Vulkan and CPU rasters still agree, and separately limits the experiment's source-byte rounding differences. It checks source tokens, owned lifetime across decoder closure, two-frame software-Vulkan retention (no CPU fallback on accepted frames), direct surface and readback, injected fallback, and ordinary output isolation. The trace counters measure bytes written into source staging, not actual PCIe traffic, scan-out latency, or frame-rate improvement:
+
+| Source | RGBA staging | Native plane staging |
+| --- | ---: | ---: |
+| 1280×720 | 3,686,400 bytes | 1,382,400 bytes |
+| 3840×2160 | 33,177,600 bytes | 12,441,600 bytes |
+
+Those are 62.5% fewer source payload bytes when the experiment wins, not a throughput forecast. GPU work increases, the decoder still runs on the CPU, and the new path is disabled unless requested. For exact visual reproduction or any unexplained color difference, launch without the environment variable.

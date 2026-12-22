@@ -39,7 +39,9 @@ struct Frame {
     std::size_t stride() const noexcept { return static_cast<std::size_t>(width) * 4; }
 };
 
-// Either straight RGBA8 or linear premultiplied RGBA32F for EXR. This is a
+namespace detail { struct Yuv420Sample; }
+
+// A preview-only YUV lease, straight RGBA8 or linear premultiplied RGBA32F for EXR. This is a
 // different type from the premultiplied composited Frame above.
 struct DecodedFrame {
     int width = 0, height = 0;
@@ -47,6 +49,7 @@ struct DecodedFrame {
     std::vector<float> linear_premultiplied;
     // Identity of an immutable, validated decoded sample. Never keyed by time alone.
     std::shared_ptr<const int> sample_token;
+    std::shared_ptr<const detail::Yuv420Sample> yuv420;
 };
 
 enum class RenderBackend { automatic, cpu, gpu };
@@ -68,6 +71,7 @@ struct RendererOptions {
     std::uint64_t parallel_bytes=256ULL<<20;
     std::string checkpoint_directory{};
     bool viewer_surface=false;
+    bool viewer_original_yuv=false; // Phase 5 opt-in, not used by export or CPU.
 };
 
 struct RendererDiagnostics {
@@ -78,7 +82,7 @@ struct RendererDiagnostics {
     std::uint64_t gpu_decode_jobs=0;
     // Successful, validated, non-cached MLT source frame reads (CPU decoding
     // is also used by the Vulkan compositor). Generated frames are not reads.
-    std::uint64_t cpu_decode_frames=0, original_decode_frames=0;
+    std::uint64_t cpu_decode_frames=0, original_decode_frames=0, original_swscale_frames=0;
     RenderBackend requested_backend = RenderBackend::cpu;
     std::string active_backend = "cpu";
     bool gpu_available = false;
@@ -93,6 +97,7 @@ struct RendererDiagnostics {
     std::uint64_t gpu_fused=0, gpu_specialized=0;
     std::uint64_t gpu_frames = 0, cpu_frames = 0, gpu_attempts = 0;
     std::uint64_t direct_presentations = 0;
+    std::uint64_t gpu_original_yuv_uploads=0, gpu_yuv_upload_bytes=0, gpu_rgba_upload_bytes=0;
 };
 
 enum class RenderErrorCode {

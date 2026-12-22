@@ -2268,4 +2268,28 @@ theorem original_alpha_decoded_plane_allowed :
     originalAlphaCanPresent false true true = true := rfl
 theorem original_opaque_keeps_path :
     originalAlphaCanPresent false false false = true := rfl
+-- Fixed first phase: already accepted SDR source metadata, no crop/rotation,
+-- an explicit centered siting, and an exact compatible swscale ABI/layout.
+def yuvPreviewMode (wanted standard center : Bool) (major layout width height : Nat) : Nat :=
+  if wanted && standard && center && decide (width ≥ 32 ∧ height ≥ 32) &&
+     width % 16 == 0 && height % 16 == 0 then
+    if decide (7 ≤ major ∧ major ≤ 10) && (layout == 1 || layout == 2) then 1
+    else 0
+  else 0
+
+theorem yuv_preview_explicit (s c : Bool) (m l w h : Nat) :
+    yuvPreviewMode false s c m l w h = 0 := by rfl
+theorem yuv_preview_reject_metadata (a b : Bool) (m l w h : Nat) :
+    yuvPreviewMode a false b m l w h = 0 := by
+  simp [yuvPreviewMode]
+theorem yuv_preview_reject_siting (a b : Bool) (m l w h : Nat) :
+    yuvPreviewMode a b false m l w h = 0 := by
+  simp [yuvPreviewMode]
+theorem yuv_preview_reject_odd (a b c : Bool) (m l w h : Nat) (d : w % 2 = 1) :
+    yuvPreviewMode a b c m l w h = 0 := by
+  have n : w % 16 ≠ 0 := by omega
+  simp [yuvPreviewMode, n]
+theorem yuv_preview_active_bytes (luma chroma : Nat) (h : luma = 4 * chroma) :
+    luma + 2 * chroma ≤ 4 * luma := by omega
+
 end ReaMier

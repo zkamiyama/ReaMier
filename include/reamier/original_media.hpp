@@ -16,6 +16,7 @@ struct Inspection {
 using Cancel=std::function<bool()>;
 Inspection inspect(const std::string& local_path,int video_ordinal=0,Cancel cancelled={});
 
+enum class PixelRoute { rgba, viewer_yuv };
 using SourceStamp = std::optional<std::string>;
 SourceStamp file_identity(const std::string& absolute_path);
 
@@ -27,9 +28,10 @@ public:
     ~Reader();
     Reader(const Reader&)=delete;
     Reader& operator=(const Reader&)=delete;
-    std::shared_ptr<const DecodedFrame> sample(Time source,Cancel cancelled={});
+    std::shared_ptr<const DecodedFrame> sample(Time source,Cancel cancelled={},PixelRoute route=PixelRoute::rgba);
     std::uint64_t decoded() const;
     std::uint64_t reused() const;
+    std::uint64_t swscaled() const;
     std::uint64_t demuxed() const;
     std::uint64_t demux_wall_ns() const;
     std::uint64_t seeks() const;
@@ -50,8 +52,9 @@ public:
     ~Pool();
     Pool(const Pool&)=delete;
     Pool& operator=(const Pool&)=delete;
-    std::shared_ptr<const DecodedFrame> sample(const MediaAsset&,Time,Cancel={});
+    std::shared_ptr<const DecodedFrame> sample(const MediaAsset&,Time,Cancel={},PixelRoute route=PixelRoute::rgba);
     std::uint64_t decoded() const;
+    std::uint64_t swscaled() const;
     SourceWork work() const;
 private:
     class Impl;

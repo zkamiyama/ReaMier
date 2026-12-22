@@ -90,3 +90,7 @@ lean -DwarningAsError=true --run CommandLogOracle.lean > "$tmp/command-log"
 lean -DwarningAsError=true --run OriginalAheadPolicy.lean > "$tmp/original-ahead"
 "${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/original_ahead_policy.cpp -o "$tmp/original-ahead-test"
 "$tmp/original-ahead-test" < "$tmp/original-ahead"
+
+lean -DwarningAsError=true --run YuvPreviewOracle.lean > "$tmp/yuv-preview"
+"${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/yuv_preview_policy.cpp -o "$tmp/yuv-preview-test"
+"$tmp/yuv-preview-test" < "$tmp/yuv-preview"
