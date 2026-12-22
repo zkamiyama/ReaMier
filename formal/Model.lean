@@ -2237,10 +2237,11 @@ theorem preview_coverage_ready :
     visiblePreviewCell true true true true = true := rfl
 
 def boundPreviewPixel (x w : Int) :=
-  let positive := max x 0
-  if w < positive then w else positive
+  if w < max x 0 then w else max x 0
 
 theorem preview_coverage_pixel_upper (x w : Int) : boundPreviewPixel x w ≤ w := by
-  unfold boundPreviewPixel
-  split <;> omega
+  by_cases h : w < max x 0
+  · simp [boundPreviewPixel, h]
+  · simp only [boundPreviewPixel, if_neg h]
+    omega
 end ReaMier
