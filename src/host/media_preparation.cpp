@@ -1,5 +1,7 @@
 
 #include "media_preparation.hpp"
+#include "command_log.hpp"
+#include "media_log_policy.hpp"
 #include "process.hpp"
 #include "reamier/renderer.hpp"
 
@@ -8,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +25,15 @@ namespace reamier::host {
 namespace {
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
+using command_log::Level;
+using Clock=std::chrono::steady_clock;
+
+template<class... Args>
+void media_event(Level level,std::string_view event,const char* format,Args... args) noexcept {
+    char detail[192]{};
+    std::snprintf(detail,sizeof(detail),format,args...);
+    command_log::emit(level,"media",event,detail);
+}
 
 std::string rate_string(Rational rate) {
     return std::to_string(rate.numerator()) + "/" + std::to_string(rate.denominator());
@@ -197,18 +209,32 @@ public:
     PreparationResult request(const RequestKey& key, bool retry) {
         std::lock_guard<std::mutex> guard(mutex_);
         auto existing = results_.find(key);
-        if (existing != results_.end() && (!retry || existing->second.asset.state == MediaState::preparing))
+        if (existing != results_.end() && (!retry || existing->second.asset.state == MediaState::preparing)) {
+            if(existing->second.asset.state==MediaState::ready) {
+                auto trace=traces_.find(key);
+                if(trace!=traces_.end() && !trace->second.reported_reuse) {
+                    trace->second.reported_reuse=true;
+                    media_event(Level::trace,"result-reused","job=%llu in-memory-ready",trace->second.id);
+                }
+            }
             return existing->second;
+        }
         auto result = pending(key);
+        const auto id=++next_id_;
+        traces_[key]={id,false};
         if (!backend_unavailable_reason_.empty()) {
             result.asset.state = MediaState::failed;
             result.error = backend_unavailable_reason_;
             results_[key] = result;
             generation_.fetch_add(1, std::memory_order_release);
+            media_event(Level::error,"preparation-unavailable","job=%llu decoder-runtime-unavailable stream=%d",id,key.stream);
             return result;
         }
         results_[key] = result;
-        jobs_.push_back(key);
+        jobs_.push_back({key,id,Clock::now()});
+        media_event(Level::info,"preparation-queued","job=%llu trigger=%s queue=%zu stream=%d fps-num=%lld fps-den=%lld",
+                    id,retry?"refresh":"source-request",jobs_.size(),key.stream,
+                    static_cast<long long>(key.fps.numerator()),static_cast<long long>(key.fps.denominator()));
         wake_.notify_one();
         return result;
     }
@@ -225,10 +251,13 @@ public:
         for (auto it = results_.begin(); it != results_.end();) {
             if (live.count(it->second.asset.id)) { ++it; continue; }
             stamps_.erase(it->first);
+            traces_.erase(it->first);
             it = results_.erase(it);
         }
+        const auto before=jobs_.size();
         jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
-            [&](const auto& key) { return !live.count(key.id()); }), jobs_.end());
+            [&](const auto& job) { return !live.count(job.key.id()); }), jobs_.end());
+        if(before!=jobs_.size()) media_event(Level::trace,"queued-sources-detached","removed=%zu",before-jobs_.size());
         idle_.notify_all();
     }
 
@@ -239,7 +268,7 @@ public:
 
     void run() {
         for (;;) {
-            RequestKey key;
+            QueuedJob job;
             bool have_job = false;
             struct Watch { RequestKey key; SourceStamp original; std::string cache; std::optional<std::int64_t> mtime; };
             std::vector<Watch> watches;
@@ -248,7 +277,7 @@ public:
                 wake_.wait_for(lock, std::chrono::milliseconds(500), [&] { return stopping_ || !jobs_.empty(); });
                 if (stopping_) return;
                 if (!jobs_.empty()) {
-                    key = jobs_.front(); jobs_.pop_front(); active_ = true; have_job = true;
+                    job = std::move(jobs_.front()); jobs_.pop_front(); active_ = true; have_job = true;
                 } else {
                     for (const auto& stamp : stamps_) {
                         const auto result = results_.find(stamp.first);
@@ -275,25 +304,42 @@ public:
                         || state->second.asset.state == MediaState::preparing || old_stamp->second != watch.original) continue;
                     state->second = pending(watch.key); // Immediately discard the old ready derivative.
                     old_stamp->second = now;
-                    jobs_.push_back(watch.key);
+                    const auto id=++next_id_;
+                    traces_[watch.key]={id,false};
+                    jobs_.push_back({watch.key,id,Clock::now()});
+                    media_event(Level::info,"preparation-requeued","job=%llu trigger=%s",
+                                id,now!=watch.original?"source-changed":"derivative-changed-or-removed");
                     generation_.fetch_add(1, std::memory_order_release);
                 }
                 continue;
             }
+            const auto& key=job.key;
+            const auto started=Clock::now();
+            const auto queue_ms=std::chrono::duration_cast<std::chrono::milliseconds>(started-job.enqueued).count();
             auto result = pending(key);
             const auto before = source_stamp(key.path);
+            media_event(Level::info,"normalizer-launch-attempt","job=%llu wait-ms=%lld stream=%d source-regular=%d",
+                        job.id,static_cast<long long>(queue_ms),key.stream,int(before.exists && !before.error));
+            int exit_code=-1;
+            bool validating=false;
+            std::string_view failure;
             try {
                 const auto process = run_process({
                     python_, "-X", "utf8", "-I", script_, key.path, cache_root_,
                     "--fps", rate_string(key.fps), "--video-stream", std::to_string(key.stream),
                     "--ffmpeg", ffmpeg_, "--ffprobe", ffprobe_, "--repair-cache", "--json",
                 }, timeout_, &cancel_);
+                exit_code=process.exit_code;
+                if(exit_code!=0) failure=media_log::exit_reason(exit_code,cancel_.load(std::memory_order_acquire),
+                    before.exists,before.error,process.output,ffmpeg_,ffprobe_);
                 if (process.exit_code == 124)
                     throw std::runtime_error("Video preparation timed out. Check the source drive and retry with Refresh video.");
                 if (process.exit_code != 0)
                     throw std::runtime_error("Media preparation exited " + std::to_string(process.exit_code) + ": " + process.output);
+                validating=true;
                 result = load_manifest(key, process.output, cache_root_);
             } catch (const std::exception& error) {
+                if(failure.empty()) failure=media_log::exception_reason(validating,error.what(),python_);
                 result.asset.state = MediaState::failed;
                 result.error = error.what();
                 if (result.error == "Cannot start " + python_)
@@ -301,20 +347,34 @@ public:
             } catch (...) {
                 result.asset.state = MediaState::failed;
                 result.error = "Unknown media preparation failure";
+                if(failure.empty()) failure="unknown-preparation-failure";
             }
             const auto after = source_stamp(key.path);
             if (before != after) {
                 result.asset = pending(key).asset;
                 result.error = "Original media changed during preparation; retry to confirm its new contents";
                 result.asset.state = MediaState::failed;
+                failure="source-changed-during-preparation";
             }
             {
                 std::lock_guard<std::mutex> guard(mutex_);
+                const auto spent=static_cast<long long>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-started).count());
                 // A project may have closed while the subprocess was running.
                 if (results_.count(key)) {
+                    if(!failure.empty())
+                        media_event(failure=="shutdown-cancelled"?Level::trace:Level::error,"preparation-failed",
+                            "job=%llu exit=%d elapsed-ms=%lld reason=%.*s",job.id,exit_code,spent,int(failure.size()),failure.data());
+                    else if(result.audio_only)
+                        media_event(Level::info,"source-audio-only","job=%llu elapsed-ms=%lld",job.id,spent);
+                    else
+                        media_event(Level::info,"derivative-verified",
+                            "job=%llu elapsed-ms=%lld frames=%lld dimensions=%dx%d",
+                            job.id,spent,static_cast<long long>(result.asset.normalized_frame_count),result.asset.width,result.asset.height);
                     results_[key] = std::move(result);
                     stamps_[key] = before; // Requeue a source that changed during the conversion.
-                }
+                } else media_event(Level::trace,"completion-detached","job=%llu exit=%d elapsed-ms=%lld",
+                                   job.id,exit_code,spent);
                 active_ = false;
                 generation_.fetch_add(1, std::memory_order_release);
             }
@@ -330,7 +390,11 @@ private:
     std::condition_variable wake_, idle_;
     std::map<RequestKey, PreparationResult> results_;
     std::map<RequestKey, SourceStamp> stamps_;
-    std::deque<RequestKey> jobs_;
+    struct Trace { unsigned long long id; bool reported_reuse; };
+    struct QueuedJob { RequestKey key; unsigned long long id; Clock::time_point enqueued; };
+    std::map<RequestKey, Trace> traces_; // Same lifetime as results_, never exposed.
+    std::deque<QueuedJob> jobs_;
+    unsigned long long next_id_ = 0;
     std::atomic<bool> cancel_{false};
     bool active_ = false;
     bool stopping_ = false;

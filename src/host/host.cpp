@@ -6,6 +6,7 @@
 #include "workspace.hpp"
 #include "viewer.hpp"
 #include "studio_status.hpp"
+#include "command_log.hpp"
 #include "comp_bake.hpp"
 #include "../render/checkpoints.hpp"
 #include <chrono>
@@ -874,9 +875,34 @@ auto bake_directory() {
     return std::filesystem::u8path(GetResourcePath())/"ReaMier"/"CompositionProxies";
 }
 
+namespace clog=reamier::host::command_log;
+using LogLevel=clog::Level;
+std::map<ReaProject*,std::string> logged_media_layout;
+void log_media_layout(ReaProject* project,const PreparedProject& data,int mp4,int sound_items) {
+    int ready=0,pending=0,failed=0;
+    for(const auto& asset:data.scene.media) {
+        if(asset.state==MediaState::ready) ++ready;
+        else if(asset.state==MediaState::preparing) ++pending;
+        else ++failed;
+    }
+    std::ostringstream text;
+    text<<(editing.count(project)?"composition":"root")<<" Video tracks="<<data.scene.tracks.size()
+        <<" MP4 candidates="<<mp4<<" Sound items not scanned="<<sound_items
+        <<" sources ready="<<ready<<" preparing="<<pending<<" unavailable="<<failed;
+    auto next=text.str();
+    auto& last=logged_media_layout[project];
+    if(!data.error.empty()) next+=" snapshot invalid";
+    if(last!=next) {
+        last=next;
+        if(!data.error.empty()) clog::emit(LogLevel::error,"media","snapshot invalid",
+            "Project scope or media metadata could not be captured; see Status");
+        clog::emit(failed ? LogLevel::warning : LogLevel::info,"media","scope scanned",next);
+    }
+}
 void capture_project(ReaProject* project, bool allow_conversion = true, bool refresh_media = false) {
     auto prepared = std::make_shared<PreparedProject>();
     prepared->revision = ++revision;
+    int mp4_candidates=0,sound_items=0;
     try {
         audit_project(project);
         prepared->scene.frame_rate = frame_rate(project);
@@ -939,7 +965,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                 park_audio_routing(native_track, is_video);
                 if (is_video) { park_native_fx(native_track, nullptr, true); ensure_audio_gate(native_track); }
             }
-            if (!is_video) continue;
+            if (!is_video) { if(!shared) sound_items+=CountTrackMediaItems(native_track);continue; }
             any_video = true;
             VideoTrack track;
             track.id = guid(GetTrackGUID(native_track));
@@ -1035,6 +1061,9 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                         if (filename.empty()) throw std::runtime_error("The associated video path is empty");
                         const auto stored_fps = item_text(item, "P_EXT:ReaMier.normalization_fps");
                         const auto normalization_fps = stored_fps.empty() ? prepared->scene.frame_rate : parse_rational(stored_fps);
+                        auto ext=std::filesystem::u8path(filename).extension().u8string();
+                        std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return char(std::tolower(c));});
+                        if(ext==".mp4" || ext==".m4v") ++mp4_candidates;
                         const auto preparation_key = filename + "|" + ratio_string(normalization_fps);
                         auto [entry, inserted] = sources.try_emplace(preparation_key);
                         if (inserted) entry->second = refresh_media ? preparation->retry(filename, normalization_fps)
@@ -1280,6 +1309,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         prepared->error = error.what();
         worker->error(project, prepared->error);
     }
+    log_media_layout(project,*prepared,mp4_candidates,sound_items);
     worker->publish(project, prepared);
     watches_dirty = true;
     observed_changes[project] = GetProjectStateChangeCount(project);
@@ -1765,7 +1795,7 @@ void timer() {
         }
     }
     for (auto it = observed_changes.begin(); it != observed_changes.end();) {
-        if (!live.count(it->first)) { watches_dirty = true; worker->forget(it->first); it = observed_changes.erase(it); }
+        if (!live.count(it->first)) { watches_dirty = true; worker->forget(it->first); logged_media_layout.erase(it->first); it = observed_changes.erase(it); }
         else ++it;
     }
     for (auto it=editing.begin(); it!=editing.end();) {
@@ -1969,6 +1999,7 @@ bool set_renderer_backend(const char* name) {
     options.software_only=false;
     worker->configure(options);
     SetExtState("ReaMier", "renderer", backend_name(*backend), true);
+    clog::emit(LogLevel::info,"render","backend configured",backend_name(*backend));
     UpdateArrange();
     return true;
 }
@@ -2135,12 +2166,13 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { command_log, ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
     {"REAMIER_APPEARANCE_DARK","ReaMier: Appearance: Studio Dark",Command::ui_dark},
     {"REAMIER_APPEARANCE_LIGHT","ReaMier: Appearance: Studio Light",Command::ui_light},
+    {"REAMIER_SHOW_COMMAND_LOG","ReaMier: Show Command Log",Command::command_log},
     {"REAMIER_SHOW_VIEWER","ReaMier: Show workspace Viewer",Command::show_viewer},
     {"REAMIER_DOCK_VIEWER","ReaMier: Dock or float Viewer",Command::dock_viewer},
     {"REAMIER_VIEWER","ReaMier: Toggle native Viewer",Command::viewer},
@@ -2332,6 +2364,7 @@ void on_custom_menu(const char* name,void* native,int phase) {
         };
         check(Command::effects,visible("controls"));
         check(Command::project_panel,visible("project"));
+        check(Command::command_log,visible("log"));
         check(Command::show_viewer,rv::active());
         const auto theme=appearance::parse(appearance_state());
         check(Command::ui_dark,theme==appearance::Theme::dark);
@@ -2366,6 +2399,7 @@ void on_custom_menu(const char* name,void* native,int phase) {
             add(sub,Command::show_viewer,"Show Viewer");
             add(sub,Command::effects,"Show Effect Controls");
             add(sub,Command::project_panel,"Show Project panel");
+            add(sub,Command::command_log,"Show Command Log");
             add(sub,Command::dock_viewer,"Dock / Float Viewer");
             add(sub,Command::lock_viewer,"Toggle Viewer Lock");
         });
@@ -2417,8 +2451,9 @@ void prepare_workspace(const std::string& mode,bool reset) {
     put(prefix+"default.controls",std::to_string(slots.controls));
     put(prefix+"default.timeline",std::to_string(slots.timeline));
     put(prefix+"default.viewer",std::to_string(slots.viewer));
+    put(prefix+"default.log",std::to_string(slots.log));
     if(reset) {
-        for(const char* role:{"project","controls","timeline","viewer","floating"})
+        for(const char* role:{"project","controls","timeline","viewer","floating","log","log.hidden"})
             put(prefix+role,"",true);
         put(mode+".slot","0",true);
         // Invalidate outstanding saves before the next deferred UI callback.
@@ -2433,6 +2468,24 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
     auto cmd=action->command;
+    clog::emit(LogLevel::info,"command","invoked",std::string_view(action->id).substr(8));
+    if(cmd==Command::command_log) {
+        const auto* mode=GetExtState("ReaMier.UI","mode");
+        if(mode && std::strcmp(mode,"Audio")==0) {
+            ShowMessageBox("The Command Log is available in Video or Compositing.","ReaMier Command Log",0);
+            return true;
+        }
+        const auto* shown=GetExtState("ReaMier.UI","running.log");
+        if(shown && shown[0]=='1') return true;
+        static int script=0;
+        if(!script) {
+            const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/"command_log.lua";
+            script=AddRemoveReaScript(true,0,path.u8string().c_str(),true);
+        }
+        if(script) Main_OnCommandEx(script,0,project);
+        else clog::emit(LogLevel::error,"log","panel missing","Install the matching ReaMier panel scripts");
+        return true;
+    }
     // Status reports and a no-op selection never enter the project Undo/capture path.
     if(const auto view=studio_status_view(cmd)){
         if(!worker){ShowMessageBox("ReaMier is not initialized.",studio_status::title(*view),0);return true;}
@@ -2945,6 +2998,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             capture_project(project, true, action->command == Command::refresh);
     } catch (const std::exception& error) {
         worker->error(project, error.what());
+        clog::emit(LogLevel::error,"command","failed",action->label);
         ShowMessageBox(error.what(), "ReaMier", 0);
     }
     if (undo) { PreventUIRefresh(-1); Undo_EndBlock2(project, action->label, UNDO_STATE_ALL); }
@@ -3174,8 +3228,70 @@ void* viewer_pick_vararg(void** args,int count) {
     return reinterpret_cast<void*>(static_cast<intptr_t>(count==2 &&
         begin_viewer_pick(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]))));
 }
+const char* read_command_log(int cursor) {
+    static thread_local std::string result;
+    try { result=clog::journal.read(cursor); }
+    catch(...) { result.clear(); }
+    return result.c_str();
+}
+void* read_command_log_vararg(void** args,int count) {
+    return count==1 ? const_cast<char*>(read_command_log(int(reinterpret_cast<intptr_t>(args[0])))) : nullptr;
+}
+bool copy_command_log(const char* ascii) {
+    if(!ascii || !reaper_host) return false;
+    std::size_t n=0;
+    for(;n<65536 && ascii[n];++n) {
+        const auto c=static_cast<unsigned char>(ascii[n]);
+        if((c<32 && c!='\n' && c!='\t' && c!='\r') || c>=127) return false;
+    }
+    if(!n || n>=65536) return false;
+    auto main_window=reinterpret_cast<HWND(*)()>(reaper_host->GetFunc("GetMainHwnd"));
+    if(!main_window || !OpenClipboard(main_window())) return false;
+#ifdef _WIN32
+    auto memory=GlobalAlloc(GMEM_MOVEABLE,n+1);
+#else
+    auto memory=GlobalAlloc(0,int(n+1));
+#endif
+    bool ok=false;
+    if(memory) {
+        if(void* bytes=GlobalLock(memory)) {
+            std::memcpy(bytes,ascii,n+1);
+            GlobalUnlock(memory);
+            EmptyClipboard();
+#ifdef _WIN32
+            ok=SetClipboardData(CF_TEXT,memory)!=nullptr;
+#else
+            SetClipboardData(CF_TEXT,memory);
+            ok=true;
+#endif
+        }
+        if(!ok) GlobalFree(memory);
+    }
+    CloseClipboard();
+    return ok;
+}
+void* copy_command_log_vararg(void** args,int count) {
+    return reinterpret_cast<void*>(intptr_t(count==1 && copy_command_log(static_cast<const char*>(args[0]))));
+}
+bool record_panel_event(int code) {
+    static constexpr const char* names[]={"","effect transaction completed","effect transaction rejected",
+        "project footage placed","A-V group or sync changed","footage label applied","preview proxy changed",
+        "project footage added","effect stack persisted","footage placement rejected"};
+    if(code<1 || unsigned(code)>=sizeof(names)/sizeof(names[0]))return false;
+    clog::emit(code==2 || code==9 ? LogLevel::warning:LogLevel::info,"panel",names[code]);
+    return true;
+}
+void* record_panel_event_vararg(void** args,int count) {
+    return reinterpret_cast<void*>(intptr_t(count==1 && record_panel_event(int(reinterpret_cast<intptr_t>(args[0])))));
+}
 struct ApiRegistration { const char* name; void* pointer; void* wrapper; const char* definition; };
 ApiRegistration apis[] = {
+    {"ReaMier_ReadCommandLog",reinterpret_cast<void*>(read_command_log),reinterpret_cast<void*>(read_command_log_vararg),
+        "const char*\0int\0afterSequence\0Read up to 96 sanitized session diagnostics after a sequence. Main thread only."},
+    {"ReaMier_CopyCommandLogText",reinterpret_cast<void*>(copy_command_log),reinterpret_cast<void*>(copy_command_log_vararg),
+        "bool\0const char*\0ascii\0Copy an explicit selection of ASCII Command Log diagnostics. Main thread only."},
+    {"ReaMier_RecordPanelEvent",reinterpret_cast<void*>(record_panel_event),reinterpret_cast<void*>(record_panel_event_vararg),
+        "bool\0int\0eventCode\0Record a predefined, path-free panel action. Main thread only."},
     {"ReaMier_GetCompositionSize",reinterpret_cast<void*>(get_composition_size),reinterpret_cast<void*>(composition_size_vararg),
         "const char*\0ReaProject*\0project\0Read the current active composition's render width and height, or an empty string if unavailable."},
     {"ReaMier_RampPreview",reinterpret_cast<void*>(color_ramp_preview),reinterpret_cast<void*>(ramp_preview_vararg),
@@ -3269,6 +3385,13 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
     }
     if (info->caller_version != REAPER_PLUGIN_VERSION || !info->GetFunc || REAPERAPI_LoadAPI(info->GetFunc)) return 0;
     reaper_host = info;
+    clog::emit(LogLevel::info,"setup","extension loading",
+#ifdef _WIN32
+        "Windows"
+#else
+        "Unix"
+#endif
+    );
     try {
         rv::set_theme(appearance::parse(appearance_state()));
         const auto resource = std::filesystem::u8path(GetResourcePath());
@@ -3295,6 +3418,12 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         const char* default_python = "python3";
 #endif
         ffmpeg_tools = discover_ffmpeg_tools(tool_search);
+        const bool explicit_python=std::getenv("REAMIER_PYTHON")!=nullptr;
+        std::error_code script_error;
+        const bool script_exists=std::filesystem::is_regular_file(script,script_error);
+        clog::emit(script_exists ? LogLevel::info : LogLevel::error,"setup","normalizer script",
+            script_exists ? "installed" : "missing or inaccessible");
+        clog::emit(LogLevel::info,"setup","Python selection",explicit_python ? "environment override" : "default executable name");
         native_media_probe = std::make_unique<NativeMediaProbe>(NativeMediaApi{PCM_Source_CreateFromFile, PCM_Source_Destroy});
         worker = std::make_unique<RenderWorker>(initial_renderer_options());
         preparation = std::make_unique<MediaPreparation>(script.u8string(), cache.u8string(),
@@ -3323,6 +3452,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         if(!reamier_top_menu) {
             if(const auto ext=reinterpret_cast<bool(*)()>(info->GetFunc("AddExtensionsMainMenu"))) ext();
         }
+        clog::emit(LogLevel::info,"setup","extension ready");
         return 1;
     } catch (const std::exception& error) {
         startup_error = error.what();

@@ -2193,3 +2193,18 @@ theorem gradient_reverse_involutive (angle : Int)
   omega
 
 end ReaMier
+
+namespace ReaMier
+-- A non-destructive read sees only retained rows, starting after the cursor.
+def commandLogRows (available covered limit : Nat) : Nat := min limit (available-covered)
+
+theorem command_log_bounded (a c b : Nat) : commandLogRows a c b ≤ b := Nat.min_le_left _ _
+theorem command_log_no_replay (a b : Nat) : commandLogRows a a b = 0 := by simp [commandLogRows]
+theorem command_log_empty (c b : Nat) : commandLogRows 0 c b = 0 := by simp [commandLogRows]
+theorem command_log_rows_retained (a c b : Nat) : commandLogRows a c b ≤ a := by
+  exact Nat.le_trans (Nat.min_le_right _ _) (Nat.sub_le _ _)
+
+def commandLogPoll (paused elapsed : Bool) : Bool := !paused && elapsed
+theorem command_log_pause_stops_reads (elapsed : Bool) : commandLogPoll true elapsed = false := rfl
+
+end ReaMier

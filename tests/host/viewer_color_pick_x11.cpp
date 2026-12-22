@@ -23,6 +23,7 @@ std::atomic<unsigned> renders{};
 class Renderer::Impl {};
 Renderer::Renderer(RendererOptions,std::string) {}
 Renderer::~Renderer()=default;
+RendererDiagnostics Renderer::diagnostics() const {return {};}
 bool Renderer::present(const Scene&,Time,const PreviewSink&){return false;}
 Frame Renderer::render(const Scene& scene,Time) {
     ++renders;

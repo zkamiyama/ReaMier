@@ -20,7 +20,7 @@ def main() -> None:
                     'licenses/LZ4/LICENSE', 'licenses/LZ4/lz4.c', 'licenses/LZ4/lz4.h', 'tools/render_project.lua', 'tools/render_project.py', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md',
                     f'UserPlugins/{extension}',
                     'UserPlugins/FX/ReaMier.clap', 'UserPlugins/ReaMier/normalize_media.py',
-                    'UserPlugins/ReaMier/project_panel.lua', 'UserPlugins/ReaMier/ui_theme_tokens.lua', 'UserPlugins/ReaMier/effect_controls.lua', 'UserPlugins/ReaMier/effect_selection.lua', 'UserPlugins/ReaMier/grid_editor.lua',
+                    'UserPlugins/ReaMier/project_panel.lua', 'UserPlugins/ReaMier/command_log.lua', 'UserPlugins/ReaMier/ui_theme_tokens.lua', 'UserPlugins/ReaMier/effect_controls.lua', 'UserPlugins/ReaMier/effect_selection.lua', 'UserPlugins/ReaMier/grid_editor.lua',
                     'licenses/REAPER_SDK/LICENSE', 'licenses/CLAP/LICENSE',
                     'licenses/JSON/LICENSE.MIT', 'licenses/WDL/swell.h',
                     'docs/architecture.md', 'docs/testing.md', 'docs/ci-cd.md']

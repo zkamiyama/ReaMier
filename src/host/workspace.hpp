@@ -27,7 +27,13 @@ constexpr int slot_cost(int wanted,int side,bool used) {
 constexpr bool keep_layout(bool same_epoch,bool resetting,bool valid) {
     return same_epoch && !resetting && valid;
 }
-struct Layout { int project,controls,viewer,timeline; };
+struct Layout { int project,controls,viewer,timeline,log; };
+// Do not rearrange the other four panels to make room. Prefer an unused
+// bottom docker; if none exists, use a native tab in the timeline's bottom docker.
+inline int log_slot(const int (&sides)[16],const bool (&used)[16],int timeline) {
+    for(int n=0;n<16;++n) if(!used[n] && sides[n]==2) return n;
+    return sides[timeline]==2 ? timeline : -1;
+}
 inline Layout plan(const int (&sides)[16],bool comp) {
     bool used[16]{};
     auto pick=[&](int wanted) {
@@ -39,6 +45,7 @@ inline Layout plan(const int (&sides)[16],bool comp) {
         used[slot]=true;
         return slot;
     };
-    return {pick(comp?3:1),pick(comp?1:3),pick(2),pick(2)};
+    const int project=pick(comp?3:1),controls=pick(comp?1:3),viewer=pick(2),timeline=pick(2);
+    return {project,controls,viewer,timeline,log_slot(sides,used,timeline)};
 }
 }

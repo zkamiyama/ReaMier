@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer.hpp"
+#include "command_log.hpp"
 #include <chrono>
 #include <sstream>
 #include <iomanip>
@@ -118,10 +119,18 @@ struct DisplayChips {
     int workingSpace=0;
     bool direct=false;
 };
+namespace clog=reamier::host::command_log;
+const char* safe_backend(const std::string& raw) {
+    if(raw=="cpu") return "Slang CPU";
+    if(raw=="vulkan-hardware") return "hardware Vulkan";
+    if(raw=="vulkan-software") return "software Vulkan";
+    return "backend not reported";
+}
 struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
-    bool gpu=false;
+    bool gpu=false, surface_attempt=false;
+    RendererDiagnostics diagnostic;
     DisplayChips chips;
 };
 struct Engine {
@@ -162,10 +171,12 @@ struct Engine {
             for(auto& c:track.clips) if(c.owner.empty() && c.range.contains(time)) apply(c.effects);
         }
         if(surface){
+            result.surface_attempt=true;
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
             renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
             if(result.gpu) {
+                result.diagnostic=renderer->diagnostics();
                 cache.reset();previous.reset();
                 result.chips={std::make_shared<ColorDisplay>(s),s,scene.profile(scene.bake_owner).space,true};
                 return result;
@@ -180,6 +191,7 @@ struct Engine {
             previous=snap;previousTime=time;cache=std::move(a);
         }
         auto& a=*cache;
+        result.diagnostic=renderer->diagnostics();
         result.image=cache;
         if(s.mode && (!b || b->w!=a.w || b->h!=a.h || b->space!=a.space))
             throw std::runtime_error("Capture B again at the same dimensions and working space");
@@ -210,6 +222,18 @@ struct Engine {
     }
 };
 struct Session {
+    int scope_status=-1, presented=-1;
+    bool last_surface_fallback=false, have_decode=false, have_gpu_decode=false, have_failure=false;
+    std::string last_render_backend;
+    void trace_scope(int next) {
+        if(scope_status==next) return;
+        scope_status=next;
+        const char* detail=next==0?"Workspace or docker hidden":next==1?"Viewer closed":
+             next==2?"No current project snapshot":next==3?"Invalid or oversized canvas":
+             next==4?"Current editor selected":"Pinned Viewer selected";
+        clog::emit(clog::Level::trace,"viewer",next<=3?"presentation skipped":"presentation target",detail);
+    }
+
     Window window;
     Engine engine;
     Settings settings;
@@ -384,22 +408,26 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(!w.close){
         bool visible=w.arrange(hidden,true,v.flip);
         v.flip=false;
-        if(!visible){v.dirty=true;return;}
+        if(!visible){v.trace_scope(0);v.dirty=true;return;}
     }
 #else
     if(hidden) w.close=true;
 #endif
     if(w.close){
+        v.trace_scope(1);
         if(!v.pending.valid() || v.pending.wait_for(std::chrono::seconds(0))==std::future_status::ready) shutdown();
         return;
     }
     if(!root || !snap){
+        v.trace_scope(2);
         if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();++v.generation;}
         if(w.chromeDirty)v.paint();
         return;
     }
-    if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds))return;
+    if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds)){v.trace_scope(3);return;}
+    v.trace_scope(locked?5:4);
     if(v.owner!=root){
+        v.presented=-1;v.have_decode=false;v.have_gpu_decode=false;v.last_render_backend.clear();
         v.owner=root;v.b.reset();v.image.reset();v.freeze=false;v.settings={};
         v.projectPath.clear();v.projectDisplay.clear();v.projectView.clear();
         v.dirty=true;
@@ -563,11 +591,36 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         try{
             auto r=v.pending.get();
             if(v.submitted==v.generation){
+                const int route=r.gpu?1:0;
+                if(route!=v.presented || v.have_failure) clog::emit(clog::Level::info,"viewer",
+                    r.gpu?"direct Vulkan surface presented":"working frame sent to display",safe_backend(r.diagnostic.active_backend));
+                v.presented=route;v.have_failure=false;
+                const bool fallback=r.surface_attempt && !r.gpu;
+                if(fallback && !v.last_surface_fallback) clog::emit(clog::Level::warning,"viewer",
+                    "direct surface unavailable","Using CPU display transfer; renderer may still be Vulkan");
+                v.last_surface_fallback=fallback;
+                if(r.diagnostic.active_backend!=v.last_render_backend) {
+                    v.last_render_backend=r.diagnostic.active_backend;
+                    clog::emit(clog::Level::info,"viewer","renderer backend",safe_backend(v.last_render_backend));
+                }
+                if(r.diagnostic.cpu_decode_frames && !v.have_decode) {
+                    clog::emit(clog::Level::info,"viewer","MLT source frame decoded","CPU source pixels validated");
+                    v.have_decode=true;
+                }
+                if(r.diagnostic.gpu_decode_jobs && !v.have_gpu_decode) {
+                    clog::emit(clog::Level::trace,"viewer","GPU decode work observed","GPU decode job counter is nonzero");
+                    v.have_gpu_decode=true;
+                }
                 v.error.clear();v.image=r.image;v.gpu=r.gpu;v.chips=std::move(r.chips);
                 if(v.freeze && r.image){v.b=r.image;v.freeze=false;v.settings.mode=1;v.dirty=true;}
                 v.paint(r.pixels);
             }
-        }catch(const std::exception& e){v.error=e.what();v.paint();}
+        }catch(const std::exception& e){
+            if(!v.have_failure) clog::emit(clog::Level::error,"viewer","frame failed",
+                snap->error.empty()?"Renderer or viewing transform failed; see Viewer footer":"Current snapshot is invalid; see Status");
+            v.have_failure=true;
+            v.error=e.what();v.paint();
+        }
     }
     if(moved && v.settings.inspect)v.paint();
     auto rate=snap->scene.frame_rate;

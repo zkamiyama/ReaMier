@@ -358,6 +358,7 @@ public:
     unsigned worker_count=0;
     std::uint64_t parallel_limit=0,decode_limit=0;
     std::atomic<std::uint64_t> sample_hits{0};
+    std::atomic<std::uint64_t> cpu_decode_frames{0};
     detail::DemandGraph<Surface> demand;
     struct Generation {
         Impl& impl;
@@ -811,6 +812,7 @@ public:
         stored->sample=std::make_shared<const DecodedFrame>(std::move(result));
         stored->last_index=frame_index;
         stored->last_mapped=mapped;
+        cpu_decode_frames.fetch_add(1,std::memory_order_relaxed);
         return stored->sample;
     }
 
@@ -1551,7 +1553,10 @@ DecoderCacheStats Renderer::decoder_cache_stats() const {
 }
 RendererDiagnostics Renderer::diagnostics() const {
     std::lock_guard<std::mutex> guard(impl_->frame_mutex);
-    auto result=impl_->diagnostic; result.cpu_tractor_builds=impl_->graphs.builds; return result;
+    auto result=impl_->diagnostic;
+    result.cpu_tractor_builds=impl_->graphs.builds;
+    result.cpu_decode_frames=impl_->cpu_decode_frames.load(std::memory_order_relaxed);
+    return result;
 }
 
 } // namespace reamier

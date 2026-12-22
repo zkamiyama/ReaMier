@@ -1,6 +1,8 @@
 #include "ffmpeg_tools.hpp"
+#include "command_log.hpp"
 
 #include <filesystem>
+#include <cstdio>
 #include <map>
 #include <regex>
 #include <set>
@@ -11,6 +13,13 @@
 namespace reamier::host {
 namespace {
 namespace fs = std::filesystem;
+using command_log::Level;
+template<class... Args>
+void tool_event(Level level,std::string_view event,const char* format,Args... args) noexcept {
+    char text[176]{};
+    std::snprintf(text,sizeof(text),format,args...);
+    command_log::emit(level,"runtime",event,text);
+}
 #ifdef _WIN32
 constexpr const char* executable_suffix = ".exe";
 constexpr char path_separator = ';';
@@ -91,15 +100,23 @@ std::vector<std::string> split_executable_path(const std::string& path) {
 FfmpegTools discover_ffmpeg_tools(const FfmpegToolSearch& search, ToolVersionRunner runner) {
     if (!runner) runner = [](const auto& args, auto timeout) { return run_process(args, timeout); };
     FfmpegTools result;
+    tool_event(Level::info,"tool-discovery-start","explicit=%d bundled-configured=%d path-candidates=%zu",
+        int(bool(search.ffmpeg_override)||bool(search.ffprobe_override)),int(!search.bundled_bin.empty()),search.path_directories.size());
     auto try_pair = [&](const std::string& source, const std::string& ffmpeg, const std::string& ffprobe) {
         FfmpegToolAttempt attempt{source, ffmpeg, ffprobe, {}};
+        const char* failure="cli-pair-missing";
         try {
             if (!file_exists(ffmpeg) || !file_exists(ffprobe))
                 throw std::runtime_error("Both ffmpeg and ffprobe executables are required; codec libraries alone are insufficient");
+            failure="ffmpeg-version-check-failed";
             const auto encoder = read_version(ffmpeg, "ffmpeg", search, runner);
+            failure="ffprobe-version-check-failed";
             const auto probe = read_version(ffprobe, "ffprobe", search, runner);
-            if (std::stoi(encoder.libraries.at("libavformat")) < 60 || std::stoi(probe.libraries.at("libavformat")) < 60)
+            failure="ffmpeg-version-unsupported";
+            const int format_major=std::stoi(encoder.libraries.at("libavformat"));
+            if (format_major < 60 || std::stoi(probe.libraries.at("libavformat")) < 60)
                 throw std::runtime_error("Video preparation requires FFmpeg 6 or newer (libavformat runtime major >= 60)");
+            failure="encoder-probe-version-mismatch";
             if (encoder.version != probe.version || encoder.libraries != probe.libraries)
                 throw std::runtime_error("FFmpeg and ffprobe executable/runtime versions do not match");
             result.available = true;
@@ -109,8 +126,15 @@ FfmpegTools discover_ffmpeg_tools(const FfmpegToolSearch& search, ToolVersionRun
             result.version = encoder.version;
             result.ffmpeg_version = encoder.first_line;
             result.ffprobe_version = probe.first_line;
+            tool_event(Level::info,"video-tools-ready","source=%s libavformat-major=%d attempts=%zu",
+                       source.c_str(),format_major,result.attempts.size()+1);
         } catch (const std::exception& error) {
             attempt.error = error.what();
+            // Missing ordinary PATH directories are common, so log only the
+            // aggregate unless a real candidate or an explicit override failed.
+            if(std::string_view(failure)!="cli-pair-missing" || source=="explicit override")
+                tool_event(source=="explicit override"?Level::warning:Level::trace,"video-tool-pair-rejected",
+                           "source=%s reason=%s",source.c_str(),failure);
         }
         result.attempts.push_back(std::move(attempt));
         return result.available;
@@ -125,6 +149,7 @@ FfmpegTools discover_ffmpeg_tools(const FfmpegToolSearch& search, ToolVersionRun
             if (!try_pair("explicit override", ffmpeg, ffprobe))
                 result.error = "Explicit FFmpeg tool selection is invalid: " + result.attempts.back().error
                     + ". Set REAMIER_FFMPEG and REAMIER_FFPROBE to a matching executable pair, then restart REAPER.";
+            if(!result.available) tool_event(Level::error,"video-tools-unavailable","explicit-pair-rejected");
             return result;
         }
         std::set<std::string> visited;
@@ -143,10 +168,13 @@ FfmpegTools discover_ffmpeg_tools(const FfmpegToolSearch& search, ToolVersionRun
         result.error = "No matching FFmpeg/ffprobe executable pair is available. Install both command-line tools or set "
             "REAMIER_FFMPEG and REAMIER_FFPROBE, then restart REAPER. REAPER's codec libraries are not command-line tools; "
             "the public REAPER SDK does not provide an independent time-addressable video decoder fallback.";
+        tool_event(Level::error,"video-tools-unavailable","no-matching-pair attempts=%zu",result.attempts.size());
     } catch (const std::exception& error) {
         result.error = "FFmpeg tool discovery failed: " + std::string(error.what());
         if (search.ffmpeg_override || search.ffprobe_override)
             result.error += ". The explicit override was not replaced by another installation.";
+        tool_event(Level::error,"video-tools-unavailable","%s",
+            (search.ffmpeg_override||search.ffprobe_override)?"explicit-selection-could-not-resolve":"discovery-failed");
     }
     return result;
 }

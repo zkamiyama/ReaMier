@@ -77,3 +77,11 @@ lean -DwarningAsError=true --run StudioStatusOracle.lean > "$tmp/studio-status"
 
 lean -DwarningAsError=true --run GradientRampOracle.lean > "$tmp/gradient-ramp-directions"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/ramp_directions.lua "$tmp/gradient-ramp-directions"
+
+lean -DwarningAsError=true --run CommandLogOracle.lean > "$tmp/command-log"
+"${CXX:-c++}" -std=c++17 -pthread -I../src/host ../tests/host/command_log.cpp -o "$tmp/command-log-test"
+"$tmp/command-log-test" < "$tmp/command-log"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/command_log.lua)
+
+"${CXX:-c++}" -std=c++17 ../tests/host/media_log_policy.cpp -o "$tmp/media-log-policy"
+"$tmp/media-log-policy"
