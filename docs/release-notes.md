@@ -1,7 +1,7 @@
-# ReaMier v0.24.0
+# ReaMier v0.25.0
 
-**ReaMier → Workspace → Video** または **Compositing** を選ぶと、Project、Effect Controls、Viewer、Timeline を自動でドッキングします。初回は以前のバージョンで保存した配置を引き継ぎません。
+Windows 版にインストーラーと更新確認メニューを追加しました。
 
-パネルの移動先とドッキングの状態はワークスペースごとに保存します。初期配置に戻すには **ReaMier → Workspace → Reset Workspace** を選んでください。もう一方の配置やプロジェクトの内容は変わりません。
-
-利用できる Docker が少ない場合、複数のパネルが同じ Docker のタブに入ります。Docker の幅と高さは REAPER の設定に従います。
+- 初回または v0.24.0 以前からの更新には、REAPER を終了してから `ReaMier-windows-x64-setup.exe` を実行してください。ポータブル版では `reaper.ini` があるリソースフォルダーを選びます。
+- 次回からは **ReaMier → Check for Updates...** で新しい安定版を確認できます。ダウンロード後に GitHub の SHA-256 とサイズを照合し、確認を求めてからインストーラーを起動します。プロジェクトを保存し、REAPER を終了してから更新を進めてください。
+- インストーラーにコード署名はありません。Windows と Linux の ZIP 版も引き続き利用できます。

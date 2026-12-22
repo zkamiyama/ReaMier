@@ -204,6 +204,23 @@ jobs:
           ./build/reamier_windows_auto.exe installed
           if ($LASTEXITCODE) { throw 'Auto failed' }
           ./build/reamier_point_tests.exe --software-vulkan
+      - name: Build and exercise Windows resource installer from the tested package
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          ./tools/build_windows_installer.ps1 -Package build/package -OutputDirectory build/installer
+          $setup = Get-Item build/installer/ReaMier-windows-x64-setup.exe
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup.FullName).Hash
+          ./build/src/host/reamier_release_verify_tests.exe $setup.FullName $hash $setup.Length
+          if ($LASTEXITCODE) { throw 'Updater rejected the staged installer' }
+          ./tests/render/windows_installer_smoke.ps1 -Package build/package -Installer $setup.FullName
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ReaMier-windows-x64-setup
+          path: build/installer/ReaMier-windows-x64-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ReaMier-windows-x64-development
@@ -223,7 +240,7 @@ jobs:
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-       startsWith(github.event.head_commit.message, 'Release ReaMier v0.24.0'))
+       startsWith(github.event.head_commit.message, 'Release ReaMier v0.25.0'))
     needs: [formal, linux, windows-core, windows-full]
     runs-on: ubuntu-24.04
     permissions:
@@ -234,20 +251,26 @@ jobs:
         with:
           pattern: ReaMier-*-development
           path: artifacts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ReaMier-windows-x64-setup
+          path: artifacts/windows-installer
       - name: Archive tested packages and source
         run: |
           python3 tools/archive_release.py --artifacts artifacts --output release
+          test -s artifacts/windows-installer/ReaMier-windows-x64-setup.exe
+          install -m 0644 artifacts/windows-installer/ReaMier-windows-x64-setup.exe release/
           git archive --format=tar.gz --output=release/ReaMier-source.tar.gz HEAD
           cd release
-          sha256sum *.zip *.tar.gz > SHA256SUMS.txt
+          sha256sum *.zip *.tar.gz ReaMier-windows-x64-setup.exe > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
-      - name: Publish v0.24.0 from the tested main commit
+      - name: Publish v0.25.0 from the tested main commit
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.24.0 release/* --target "$GITHUB_SHA" --draft --title "ReaMier v0.24.0" --notes-file docs/release-notes.md
-          gh release edit v0.24.0 --draft=false
+          gh release create v0.25.0 release/* --target "$GITHUB_SHA" --draft --title "ReaMier v0.25.0" --notes-file docs/release-notes.md
+          gh release edit v0.25.0 --draft=false
       - name: Create a draft for review
         if: startsWith(github.ref, 'refs/tags/v')
         env:
