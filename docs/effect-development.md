@@ -181,3 +181,8 @@ adapters, package shader and test cases. Run `bash formal/check.sh`, rebuild,
 then run the CPU and software Vulkan catalog tests. Use Reload UI for
 panel-only edits after installation. A kernel or schema change requires
 a rebuild. The SDK does not execute arbitrary Lua callbacks.
+
+
+### 色のスウォッチ宣言
+
+`color('Low','low_r')` は連続する RGB 3成分を、ひとつの色行に表示する任意の UI 宣言です。`*_r/g/b`、`*_red/green/blue`、`red/green/blue` の順序に対応します。パラメーターID、保存形式、描画や各チャンネルのキーは変わりません。色を表す項目にだけ使い、行列・ゲイン・しきい値などには使いません。

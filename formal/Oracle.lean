@@ -212,7 +212,16 @@ def emitWorkspaceCases : IO Unit := do
       for v in [false,true] do
         IO.println s!"keepLayout {bit s} {bit r} {bit v} {bit (keepLayout s r v)}"
 
+def emitViewerColorCases : IO Unit := do
+  for armed in [false,true] do
+    for current in [false,true] do
+      for single in [false,true] do
+        for onCanvas in [false,true] do
+          for covered in [false,true] do
+            IO.println s!"colorPick {bit armed} {bit current} {bit single} {bit onCanvas} {bit covered} {bit (allowColorPick armed current single onCanvas covered)}"
+
 def main : IO Unit := do
+  emitViewerColorCases
   emitWorkspaceCases
   emitCoreCases
   for i in [0, 1, 2, 3, maxSignal - 1, maxSignal] do

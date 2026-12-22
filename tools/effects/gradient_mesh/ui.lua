@@ -1,2 +1,11 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 editor('colors')
+color('Node 1 Color','node0_r')
+color('Node 2 Color','node1_r')
+color('Node 3 Color','node2_r')
+color('Node 4 Color','node3_r')
+color('Node 5 Color','node4_r')
+color('Node 6 Color','node5_r')
+color('Node 7 Color','node6_r')
+color('Node 8 Color','node7_r')
+color('Node 9 Color','node8_r')

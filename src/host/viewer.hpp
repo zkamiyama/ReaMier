@@ -26,6 +26,7 @@ struct Window {
     int w=0,h=0,mx=0,my=0,buttons=0;
     bool close=false,dirty=true;
     std::string keys;
+    std::optional<std::pair<int,int>> leftPress;
     void open();
     void poll();
     void paint(const std::vector<unsigned>&,const std::string&,const std::string&);
@@ -40,7 +41,7 @@ bool active();
 void shutdown();
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,
-          std::string request={},std::string* response=nullptr,bool playing=false,std::string overlay={});
+          std::string request={},std::string* response=nullptr,bool playing=false,std::string overlay={},std::string pick={});
 }
 namespace rv {
 bool edit(Settings&,char);

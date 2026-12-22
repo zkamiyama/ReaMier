@@ -1670,6 +1670,31 @@ reamier::update::Updater& release_updater() {
     return updater;
 }
 #endif
+struct ViewerPick { ReaProject* project; int revision; double cursor; std::string token; };
+std::optional<ViewerPick> viewer_pick;
+bool begin_viewer_pick(ReaProject* project,const char* token) {
+    if(!project || project!=EnumProjects(-1,nullptr,0) || !rv::active() || audio_workspace ||
+       (GetPlayStateEx(project)&5) || !token) return false;
+    const std::string value(token);
+    if(value.empty() || value.size()>64 || !std::all_of(value.begin(),value.end(),[](char c) {
+        return (c>='0' && c<='9') || (c>='A' && c<='Z') || (c>='a' && c<='z') || c=='{' || c=='}' || c=='-' || c=='_';
+    })) return false;
+    const auto route=std::atomic_load(&preview_route);
+    if(route && route->editor==project) return false;
+    const double cursor=GetCursorPositionEx(project);
+    if(!std::isfinite(cursor)) return false;
+    viewer_pick=ViewerPick{project,GetProjectStateChangeCount(project),cursor,value};
+    SetExtState("ReaMier.Controls","viewerPickReply","",false);
+    SetExtState("ReaMier.Controls","viewerPick",value.c_str(),false);
+    return true;
+}
+void finish_viewer_pick(const std::string& result) {
+    if(!viewer_pick) return;
+    const auto reply=viewer_pick->token+" "+result;
+    SetExtState("ReaMier.Controls","viewerPickReply",reply.c_str(),false);
+    SetExtState("ReaMier.Controls","viewerPick","",false);
+    viewer_pick.reset();
+}
 void timer() {
     if (in_update || !worker || !preparation) return;
     in_update = true;
@@ -1702,6 +1727,14 @@ void timer() {
         else ++it;
     }
     clean_workspaces(live);
+    if(viewer_pick) {
+        auto* editor=EnumProjects(-1,nullptr,0);
+        const auto* token=GetExtState("ReaMier.Controls","viewerPick");
+        if(!token || viewer_pick->token!=token) viewer_pick.reset();
+        else if(!rv::active() || audio_workspace || !editor || editor!=viewer_pick->project ||
+                (GetPlayStateEx(editor)&5) || GetProjectStateChangeCount(editor)!=viewer_pick->revision ||
+                GetCursorPositionEx(editor)!=viewer_pick->cursor) finish_viewer_pick("cancel");
+    }
     if(rv::active()) {
         auto* editor=EnumProjects(-1,nullptr,0);
         try {
@@ -1713,12 +1746,16 @@ void timer() {
             std::string response;
             const auto* diagnostic=GetExtState("ReaMier.Controls","overlay");
             const std::string overlay=diagnostic ? diagnostic : "";
-            auto view=scrub_view(editor,id,worker->snapshot(id));
-            const auto* request=GetExtState("ReaMier.Controls","guide");
+            auto snapshot=worker->snapshot(id);
+            auto view=viewer_pick ? snapshot : scrub_view(editor,id,std::move(snapshot));
+            const auto* rawGuide=GetExtState("ReaMier.Controls","guide");
+            const std::string guide=rawGuide ? rawGuide : "";
+            if(pinned || !root || !view) finish_viewer_pick("cancel");
             rv::tick(root,id,view,pinned?t*route->scale+route->offset:t,
-                     worker->configuration(),pinned,audio_workspace,request ? request : "",&response,
-                     (GetPlayStateEx(editor)&1)!=0,overlay);
-            if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
+                     worker->configuration(),pinned,audio_workspace,guide,&response,
+                     (GetPlayStateEx(editor)&1)!=0,overlay,viewer_pick ? viewer_pick->token : "");
+            if(response.rfind("@pick ",0)==0) finish_viewer_pick(response.substr(6));
+            else if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
             else if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
         } catch(const std::exception& e){worker->error(editor,e.what());}
     }
@@ -2817,10 +2854,15 @@ void* render_vararg(void** args, int count) {
     if (count != 3 || !args[1]) return nullptr;
     return reinterpret_cast<void*>(static_cast<intptr_t>(render_frame_file(static_cast<ReaProject*>(args[0]), *static_cast<double*>(args[1]), static_cast<const char*>(args[2]))));
 }
+void* viewer_pick_vararg(void** args,int count) {
+    return reinterpret_cast<void*>(static_cast<intptr_t>(count==2 &&
+        begin_viewer_pick(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]))));
+}
 struct ApiRegistration { const char* name; void* pointer; void* wrapper; const char* definition; };
 ApiRegistration apis[] = {
     {"ReaMier_ProjectRoot",reinterpret_cast<void*>(project_root),reinterpret_cast<void*>(root_vararg),"ReaProject*\0ReaProject*\0project\0Root of this composition editor."},
     {"ReaMier_ProjectCommand",reinterpret_cast<void*>(project_command),reinterpret_cast<void*>(project_vararg),"const char*\0const char*,const char*,int,double\0operation,source,trackIndex,time\0List, open or insert a composition. Track is one-based, zero selects automatically."},
+    {"ReaMier_BeginViewerPick",reinterpret_cast<void*>(begin_viewer_pick),reinterpret_cast<void*>(viewer_pick_vararg),"bool\0ReaProject*,const char*\0project,token\0Arm a single RGB pick in the current stopped Viewer. Main thread only."},
     {"ReaMier_GetVersion", reinterpret_cast<void*>(get_version), reinterpret_cast<void*>(version_vararg), "const char*\0\0\0ReaMier version."},
     {"ReaMier_GetDecoderCapabilities", reinterpret_cast<void*>(get_decoder_capabilities), reinterpret_cast<void*>(decoder_capabilities_vararg), "const char*\0\0\0JSON describing validated CLI tools and public native API limits. Main thread only."},
     {"ReaMier_GetRenderDiagnostics", reinterpret_cast<void*>(get_render_diagnostics), reinterpret_cast<void*>(render_diagnostics_vararg), "const char*\0\0\0JSON identifying the last completed render backend, Vulkan device and CPU fallback. Main thread only."},
