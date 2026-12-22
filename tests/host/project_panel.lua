@@ -1,6 +1,7 @@
 local now,key,write,pick,seed=0,0,0,0,0
 local folderName,lastWrite
-local recorded,notices,rects={},{},{}
+local recorded,notices,rects,ink={},{},{},{}
+local rgb=0
 local ext={
  {"f","F\t\t0\t編集素材"},
  {"g","F\tf\t0\t子フォルダー"},
@@ -33,11 +34,12 @@ reaper={
  end, MarkProjectDirty=noop,
 }
 gfx={w=280,h=345,mouse_x=1,mouse_y=1,mouse_cap=0,mouse_wheel=0,
-  set=noop,line=noop,update=noop,quit=noop,dock=function() return 1 end,
+  set=function(r,g,b) rgb=math.floor(r*255+.5)*65536+math.floor(g*255+.5)*256+math.floor(b*255+.5) end,
+  line=noop,update=noop,quit=noop,dock=function() return 1 end,
   rect=function(x,y,w,h,fill)
     if fill==0 and w>20 then rects[#rects+1]={x,y,w,h} end
   end,
-  drawstr=function(s) recorded[#recorded+1]=s end,
+  drawstr=function(s) recorded[#recorded+1]=s ink[s]=rgb end,
   getchar=function() return key end,
   showmenu=function(s) notices[#notices+1]=s local response=pick pick=0 return response end,
   getdropfile=function() return 0 end,
@@ -48,7 +50,7 @@ local ui=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0},panel.UI)
 local function draw(x,y,cap,press)
   gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=x or 1,y or 1,cap or 0
   key=press or 0
-  recorded,rects={},{}
+  recorded,rects,ink={},{},{}
   assert(ui:draw())
 end
 local function visible(s)
@@ -131,6 +133,7 @@ folderName="Root bin"
 draw(258,330,1)
 draw(258,330,0)
 assert(lastWrite.value=="F\t\t0\tRoot bin" and ui.selected==lastWrite.id and visible("Created in Root"))
+assert(ink["Created in Root"]==0xb2bac6,"creation feedback is not an error")
 ui:go("f")
 folderName="Current bin"
 draw(258,330,1)
@@ -149,6 +152,10 @@ folderName=nil
 draw(258,330,1)
 draw(258,330,0)
 assert(write==prior,"cancel folder naming does not write")
+folderName="   "
+draw(258,330,1)
+draw(258,330,0)
+assert(write==prior and ink["Could not create folder"]==0xff9d9a,"invalid name remains an error")
 -- The sort control and order button do not edit asset metadata.
 pick=4
 draw(27,63,1)
