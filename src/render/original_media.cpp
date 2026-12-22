@@ -4,13 +4,18 @@
 
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavcodec/version.h>
 #include <libavformat/avformat.h>
+#include <libavformat/version.h>
 #include <libavutil/display.h>
+#include <libavutil/version.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
+#include <libswscale/version.h>
 }
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <list>
 #include <mutex>
@@ -24,6 +29,7 @@ extern "C" {
 #define NOMINMAX
 #include <windows.h>
 #else
+#include <dlfcn.h>
 #include <sys/stat.h>
 #endif
 
@@ -34,6 +40,55 @@ ResolveSymbol resolver;
 [[noreturn]] void fail(const char* reason) {
     throw RenderError(RenderErrorCode::decode_failed,reason);
 }
+#ifndef _WIN32
+// Preserve existing ELF loadability on distros with a different libav ABI.
+// Resolve only the four compile-time ABI names, on first original-media
+// use, with the standard loader and no PATH/LD_LIBRARY_PATH changes. Never
+// fall across a major version when FFmpeg's public structs may differ.
+class PosixLibraries {
+    struct Specification { const char* stem; unsigned version; };
+    static constexpr std::array<Specification,4> specs{{
+        {"avutil",LIBAVUTIL_VERSION_INT},{"avcodec",LIBAVCODEC_VERSION_INT},
+        {"avformat",LIBAVFORMAT_VERSION_INT},{"swscale",LIBSWSCALE_VERSION_INT}
+    }};
+    std::array<void*,specs.size()> handles{};
+public:
+    PosixLibraries() {
+        try {
+            std::string configuration;
+            for(std::size_t i=0;i<specs.size();++i) {
+                const auto& spec=specs[i];
+                const std::string stem=spec.stem, major=std::to_string(spec.version>>16);
+#ifdef __APPLE__
+                const std::string name="lib"+stem+"."+major+".dylib";
+#else
+                const std::string name="lib"+stem+".so."+major;
+#endif
+                handles[i]=dlopen(name.c_str(),RTLD_NOW|RTLD_LOCAL);
+                if(!handles[i]) throw RenderError(RenderErrorCode::decode_failed,
+                    "Original input requires compatible "+name+"; use a build for this FFmpeg ABI");
+                const auto version=reinterpret_cast<unsigned(*)()>(dlsym(handles[i],(stem+"_version").c_str()));
+                const auto config=reinterpret_cast<const char*(*)()>(dlsym(handles[i],(stem+"_configuration").c_str()));
+                if(!version || (version()>>16)!=(spec.version>>16) || version()<spec.version || !config || !config())
+                    fail("Original input FFmpeg runtime version is incompatible");
+                if(i && configuration!=config()) fail("Original input FFmpeg libraries do not have one coherent build");
+                configuration=config();
+            }
+        } catch(...) { close(); throw; }
+    }
+    ~PosixLibraries(){ close(); }
+    void* symbol(const char* library,const char* name) const {
+        for(std::size_t i=0;i<specs.size();++i)
+            if(std::string_view(library)==specs[i].stem) return dlsym(handles[i],name);
+        return nullptr;
+    }
+private:
+    void close() noexcept {
+        for(auto h=handles.rbegin();h!=handles.rend();++h) if(*h) dlclose(*h);
+    }
+};
+#endif
+
 #define DIRECT_APIS(X) \
     X(avformat,avformat_alloc_context) X(avformat,avformat_open_input) X(avformat,avformat_close_input) \
     X(avformat,avformat_find_stream_info) X(avformat,av_read_frame) X(avformat,av_seek_frame) \
@@ -57,7 +112,8 @@ struct Api {
         if(!resolver) fail("Original FFmpeg runtime is unavailable");
 #define BIND(lib,fn) fn=reinterpret_cast<decltype(fn)>(resolver(#lib,#fn)); if(!fn) fail("Original FFmpeg runtime API is incomplete");
 #else
-#define BIND(lib,fn) fn=&::fn;
+        static const PosixLibraries runtime;
+#define BIND(lib,fn) fn=reinterpret_cast<decltype(fn)>(runtime.symbol(#lib,#fn)); if(!fn) fail("Original FFmpeg runtime API is incomplete");
 #endif
         DIRECT_APIS(BIND)
 #undef BIND

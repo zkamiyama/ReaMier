@@ -36,6 +36,14 @@ multi-request-generation and cancellation rules. This change does not add
 that process or claim hardware-assisted video decoding; the current Vulkan
 compositor can still upload a frame decoded by the CPU.
 
+The Windows extension binds the previously validated private FFmpeg set.
+Linux has no new eager ELF dependency on libav: it binds the FFmpeg ABI
+it was built against only on the first original read. The CI package is built
+on Ubuntu 24.04. On a Linux distribution with only another ABI major, the
+extension still loads, but original input reports the compatible library
+requirement. Use a distribution-matched build; no incompatible library
+substitution, CLI fallback, file conversion or system configuration is attempted.
+
 ## Measured reader cost
 
 The direct reader retains only certified decoded intervals `[PTS, next PTS)`
@@ -51,8 +59,10 @@ On one Linux CPU environment with FFmpeg 7.1.6, a synthetic 32-second
 took **52.301 s** for the explicit v0.26.0 normalizer to finish: 28.897 s FFV1
 transcode and 21.239 s derivative verification, writing a 136.5 MB MKV. The
 optimized direct reader's median fresh-decoder probe/open/first RGBA was
-**25.9 ms** over twelve invocations against a warm filesystem (unoptimized
-direct: 38.0 ms). This is not a native Viewer or physical-disk-cold timing.
+**58.7 ms** over twelve fresh processes against a warm filesystem, including
+first acquisition of the optional compatible FFmpeg ABI. With that provider
+already loaded, optimized direct was 25.9 ms (initial direct: 38.0 ms).
+This is not a native Viewer or physical-disk-cold timing.
 
 Median of three interleaved trials on the same file, initial direct reader
 versus optimized direct reader. Latencies measure only in-process sample
@@ -79,6 +89,6 @@ ffmpeg -f lavfi -i testsrc2=s=1280x720:r=30000/1001:d=32 \
   -movflags +faststart /tmp/ReaMier-bench.mp4
 c++ -O2 -std=c++17 -Iinclude $(pkg-config --cflags libavformat libavcodec libavutil libswscale) \
   tests/render/original_bench.cpp src/render/original_media.cpp src/core/model.cpp \
-  $(pkg-config --libs libavformat libavcodec libavutil libswscale) -o /tmp/ReaMier-bench
+  -ldl -o /tmp/ReaMier-bench
 /tmp/ReaMier-bench /tmp/ReaMier-bench.mp4 jog
 ```
