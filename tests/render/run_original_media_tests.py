@@ -81,7 +81,16 @@ def make(root, ffmpeg, ffprobe):
            "-c:v", "mpeg4", "-pix_fmt", "yuv420p", "-colorspace", "bt709",
            "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", value,
            "-movflags", "+write_colr", original)
-        ff("-i", original, "-frames:v", "1", "-sws_flags", "accurate_rnd+bitexact",
+        # MPEG-4 Part 2 headers do not carry all these declarations. Pin the
+        # ISO BMFF nclx box so decoder versions receive the same source intent.
+        movie = bytearray(original.read_bytes())
+        nclx = movie.index(b"colrnclx") + 8
+        struct.pack_into(">HHHB", movie, nclx, 1, 1, 1, 128 if value == "pc" else 0)
+        original.write_bytes(movie)
+        ff("-i", original, "-frames:v", "1", "-c:v", "rawvideo", "-pix_fmt", "yuv420p",
+           "-f", "rawvideo", root / (label + ".yuv"))
+        ff("-i", original, "-frames:v", "1",
+           "-vf", f"scale=in_color_matrix=bt709:in_range={value}:out_range=pc:flags=bicubic+accurate_rnd+bitexact,format=rgba",
            "-pix_fmt", "rgba", "-f", "rawvideo", root / (label + ".rgba"))
     probe = subprocess.check_output([
         ffprobe, "-v", "error", "-select_streams", "v:0",

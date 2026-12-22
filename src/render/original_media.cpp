@@ -474,7 +474,14 @@ public:
         if(const auto* transform=in.api.av_frame_get_side_data(&frame,AV_FRAME_DATA_DISPLAYMATRIX);
            transform && turn(in.api,transform->data,transform->size)!=asset.original_rotation)
             fail("Original video changed its frame display transform");
-        color_policy(frame.color_primaries,frame.color_trc);
+        // Some codecs leave container nclx/VUI values unspecified on their
+        // AVFrames. Retain the accepted stream defaults in that case.
+        const auto& declared=*in.media->streams[asset.video_stream_index]->codecpar;
+        const auto primaries=frame.color_primaries==AVCOL_PRI_UNSPECIFIED?declared.color_primaries:frame.color_primaries;
+        const auto transfer=frame.color_trc==AVCOL_TRC_UNSPECIFIED?declared.color_trc:frame.color_trc;
+        const auto space=frame.colorspace==AVCOL_SPC_UNSPECIFIED?declared.color_space:frame.colorspace;
+        const auto range=frame.color_range==AVCOL_RANGE_UNSPECIFIED?declared.color_range:frame.color_range;
+        color_policy(primaries,transfer);
         const auto pf=static_cast<AVPixelFormat>(frame.format);
         const auto* desc=in.api.av_pix_fmt_desc_get(pf);
         if(!desc || (desc->flags & AV_PIX_FMT_FLAG_HWACCEL) || desc->comp[0].depth!=8)
@@ -486,9 +493,9 @@ public:
         sws=in.api.sws_getCachedContext(sws,w,h,pf,w,h,AV_PIX_FMT_RGBA,
             SWS_BICUBIC|SWS_ACCURATE_RND|SWS_BITEXACT,nullptr,nullptr,nullptr);
         if(!sws) fail("Original video pixel conversion is unavailable");
-        const bool full=frame.color_range==AVCOL_RANGE_JPEG || (desc->flags & AV_PIX_FMT_FLAG_RGB) ||
+        const bool full=range==AVCOL_RANGE_JPEG || (desc->flags & AV_PIX_FMT_FLAG_RGB) ||
             pf==AV_PIX_FMT_YUVJ420P || pf==AV_PIX_FMT_YUVJ422P || pf==AV_PIX_FMT_YUVJ444P;
-        const int* coeff=in.api.sws_getCoefficients(matrix(frame.colorspace));
+        const int* coeff=in.api.sws_getCoefficients(matrix(space));
         if(in.api.sws_setColorspaceDetails(sws,coeff,int(full),coeff,1,0,1<<16,1<<16)<0 &&
            !(desc->flags & AV_PIX_FMT_FLAG_RGB))
             fail("Original video color conversion is unavailable");

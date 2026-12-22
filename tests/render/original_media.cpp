@@ -3,6 +3,8 @@
 #ifdef _WIN32
 #include "windows_runtime.hpp"
 #endif
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -85,8 +87,38 @@ int main(int argc,char** argv){
             const std::vector<std::uint8_t> rgba{std::istreambuf_iterator<char>(expected),std::istreambuf_iterator<char>()};
             require(sample && sample->rgba.size()==rgba.size(),"Original RGBA shape differs from FFmpeg CLI");
             unsigned peak=0;
-            for(std::size_t i=0;i<rgba.size();++i) peak=std::max(peak,unsigned(std::abs(int(rgba[i])-int(sample->rgba[i]))));
-            require(peak<=2,"Declared video range/matrix differs from FFmpeg CLI");
+            std::size_t offset=0;
+            for(std::size_t i=0;i<rgba.size();++i) {
+                const auto diff=unsigned(std::abs(int(rgba[i])-int(sample->rgba[i])));
+                if(diff>peak) { peak=diff; offset=i; }
+            }
+            if(peak>2) {
+                std::cerr<<label<<" RGBA peak delta "<<peak<<" at byte "<<offset
+                          <<": original="<<int(sample->rgba[offset])<<" explicit CLI="<<int(rgba[offset])<<"\n";
+                throw std::runtime_error("Declared video range/matrix differs from configured FFmpeg CLI");
+            }
+            // Independent analytic BT.709 decode in a constant-color region,
+            // without relying on the CLI's chroma reconstruction or RGB flags.
+            const int w=sample->width,h=sample->height,x=w/2,y=h/2;
+            std::ifstream raw(root/(std::string(label)+".yuv"),std::ios::binary);
+            const std::vector<std::uint8_t> yuv{std::istreambuf_iterator<char>(raw),std::istreambuf_iterator<char>()};
+            require(yuv.size()==std::size_t(w)*h*3/2,"Independent video-range YUV fixture has wrong size");
+            const bool full=std::string_view(label)=="full";
+            const auto yval=(int(yuv[y*w+x])-(full?0:16))/(full?255.:219.);
+            const int plane=w*h/4, uv=y/2*(w/2)+x/2;
+            const auto cb=(int(yuv[w*h+uv])-128)/(full?255.:224.);
+            const auto cr=(int(yuv[w*h+plane+uv])-128)/(full?255.:224.);
+            constexpr double kr=.2126,kb=.0722,kg=1-kr-kb;
+            const double expected_channels[]={yval+2*(1-kr)*cr,
+                yval-2*(kb*(1-kb)*cb+kr*(1-kr)*cr)/kg,yval+2*(1-kb)*cb};
+            for(int channel=0;channel<3;++channel) {
+                const int analytic=int(std::lround(255*std::clamp(expected_channels[channel],0.,1.)));
+                const int measured=sample->rgba[4*(y*w+x)+channel];
+                if(std::abs(measured-analytic)>3) {
+                    std::cerr<<label<<" analytic component "<<channel<<": expected "<<analytic<<", decoded "<<measured<<"\n";
+                    throw std::runtime_error("Direct conversion differs from independent flat-pixel BT.709 computation");
+                }
+            }
         }
         for(const auto& name:{"missing.mp4","broken.mp4","hdr.mp4"}) {
             bool rejected=false;
