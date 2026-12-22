@@ -24,3 +24,6 @@ lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tm
 "$tmp/compare" < "$tmp/cases"
 lean -DwarningAsError=true --run NumericOracle.lean > "$tmp/numeric"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/numeric_contract.lua "$tmp/numeric"
+# Project presentation decisions use Lua in the host, not a parallel C++ implementation.
+lean -DwarningAsError=true --run ProjectPanel.lean > "$tmp/project-panel"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/project_panel.lua "$tmp/project-panel")

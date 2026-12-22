@@ -1,0 +1,239 @@
+local now,key,write,pick,seed=0,0,0,0,0
+local folderName,lastWrite
+local recorded,notices,rects,ink={},{},{},{}
+local rgb=0
+local ext={
+ {"f","F\t\t0\t編集素材"},
+ {"g","F\tf\t0\t子フォルダー"},
+ {"off","M\tf\t3\t12\tmissing.mp4\t素材 0001 ロングタイトル"},
+ {"clip","M\tf\t1\t5\ttest.mp4\ttest-local"},
+ {"far","M\t\t3\t16\ttest.wav\t素材 0002 音声"},
+}
+local function noop() end
+reaper={
+ ReaMier_ProjectRoot=function() return 1 end,
+ ReaMier_ProjectCommand=function() return "" end,
+ EnumProjExtState=function(_,_,i)
+   local e=ext[i+1]; if e then return true,e[1],e[2] end return false
+ end,
+ CountMediaItems=function() return 0 end,
+ file_exists=function(p) return p~="missing.mp4" end,
+ time_precise=function() now=now+.02 return now end,
+ GetProjectStateChangeCount=function() return 0 end,
+ EnumProjects=function() return 1 end,
+ GetUserInputs=function(_,_,caption,value)
+   if caption:find("Folder name",1,true) then return folderName~=nil,folderName end
+   return true,value~="" and "" or "素材"
+ end,
+ genGuid=function() seed=seed+1 return "new"..seed end,
+ SetProjExtState=function(_,_,id,value)
+   write=write+1 lastWrite={id=id,value=value}
+   local found
+   for _,row in ipairs(ext) do if row[1]==id then row[2]=value found=true break end end
+   if not found then ext[#ext+1]={id,value} end
+ end, MarkProjectDirty=noop,
+}
+gfx={w=280,h=345,mouse_x=1,mouse_y=1,mouse_cap=0,mouse_wheel=0,
+  set=function(r,g,b) rgb=math.floor(r*255+.5)*65536+math.floor(g*255+.5)*256+math.floor(b*255+.5) end,
+  line=noop,update=noop,quit=noop,dock=function() return 1 end,
+  rect=function(x,y,w,h,fill)
+    if fill==0 and w>20 then rects[#rects+1]={x,y,w,h} end
+  end,
+  drawstr=function(s) recorded[#recorded+1]=s ink[s]=rgb end,
+  getchar=function() return key end,
+  showmenu=function(s) notices[#notices+1]=s local response=pick pick=0 return response end,
+  getdropfile=function() return 0 end,
+  loadimg=function() return -1 end,
+}
+local panel=assert(loadfile("tools/project_panel.lua"))("test")
+local ui=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0},panel.UI)
+local function draw(x,y,cap,press)
+  gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=x or 1,y or 1,cap or 0
+  key=press or 0
+  recorded,rects,ink={},{},{}
+  assert(ui:draw())
+end
+local function visible(s)
+  return table.concat(recorded,"|"):find(s,1,true)~=nil
+end
+for _,w in ipairs({48,70,127,128,200,267,268,280,479,480,960}) do
+  local prior=0
+  local toolbar=panel.toolbar(w)
+  assert(#toolbar>0 and toolbar[#toolbar].id=="more")
+  for _,b in ipairs(toolbar) do
+    assert(b.x>=prior and b.x+b.w<=w-4)
+    assert(panel.buttonAt(toolbar,b.x,4)==b)
+    assert(panel.buttonAt(toolbar,b.x+b.w,4)~=b)
+    assert(not panel.buttonAt(toolbar,b.x,28))
+    prior=b.x+b.w
+  end
+end
+draw()
+assert(visible("Import") and visible("Find"))
+ui:go("f")
+draw()
+assert(visible("Root / 編集素材") and visible("素材 0001 ロングタイトル") and visible("Offline"))
+assert(not visible("Seconds"))
+gfx.h=35
+draw(130,8,1)
+assert(visible("Find") and not visible("Sort:") and ui.query=="素材")
+draw(130,8,0)
+gfx.h=18
+draw(130,8,1)
+assert(not visible("Find") and ui.query=="素材","hidden toolbar cannot receive click")
+draw(130,8,0)
+gfx.h=345
+ui:setQuery("")
+gfx.w=480
+draw()
+assert(visible("Seconds") and visible("12.00"))
+gfx.w=280
+ui.selected,ui.multi,ui.scroll="off",{off=true},1
+ui:setQuery("素材")
+assert(ui.query=="素材" and ui.scroll==0 and not ui.selected)
+draw(85,103)
+assert(visible("Search: 素材") and visible("Root / 編集素材"))
+ui:setQuery("zzzz")
+draw()
+assert(visible("No matching assets."))
+ui:setQuery("")
+assert(ui.path=="f" and ui.selected=="off" and ui.multi.off and ui.scroll==1)
+ui.scroll=0
+draw(80,10,0,6)
+assert(ui.query=="素材")
+draw(nil,nil,nil,27)
+assert(ui.query=="" and ui.selected=="off")
+ui:setQuery("test")
+ui.data.entries.off=nil
+ui:setQuery("")
+assert(not ui.selected and not ui.multi.off)
+assert(write==0,"layout, search and keyboard must not write")
+-- Stable row hit rectangles and a move preview that cannot commit until mouse up.
+ui:go("f")
+draw(72,104,1) -- clip is the second row
+assert(ui.drag and ui.drag.id=="clip")
+draw(75,88,1) -- folder is the first row
+assert(visible("Move to Root / 編集素材 / 子フォルダー") and #rects==1 and write==0)
+draw(75,88,0,27) -- cancel delivered together with the release
+assert(write==0 and not ui.drag)
+draw(75,104,1)
+draw(75,88,1)
+draw(75,88,0)
+assert(write==1 and ui.data.entries.clip.parent=="g")
+-- Dropping over Find is not a Root move.
+draw(75,87,1)
+draw(130,10,1)
+draw(130,10,0)
+assert(write==1 and ui.data.entries.g.parent=="f")
+print("project panel: bounded toolbar, responsive rows, reversible search, guarded folder drop")
+
+-- Folder-plus and context use different explicit targets even during global Find.
+ui:go("")
+folderName="Root bin"
+draw(258,330,1)
+draw(258,330,0)
+assert(lastWrite.value=="F\t\t0\tRoot bin" and ui.selected==lastWrite.id and visible("Created in Root"))
+assert(ink["Created in Root"]==0xb2bac6,"creation feedback is not an error")
+ui:go("f")
+folderName="Current bin"
+draw(258,330,1)
+draw(258,330,0)
+assert(lastWrite.value=="F\tf\t0\tCurrent bin" and ui.selected==lastWrite.id)
+ui:setQuery("子フォルダー")
+folderName="Nested bin"
+pick=7
+draw(80,83,2)
+draw(80,83,0)
+assert(notices[#notices]:find("New folder inside",1,true))
+assert(lastWrite.value=="F\tg\t0\tNested bin" and ui.path=="f" and ui.query=="子フォルダー")
+ui:setQuery("")
+local prior=write
+folderName=nil
+draw(258,330,1)
+draw(258,330,0)
+assert(write==prior,"cancel folder naming does not write")
+folderName="   "
+draw(258,330,1)
+draw(258,330,0)
+assert(write==prior and ink["Could not create folder"]==0xff9d9a,"invalid name remains an error")
+-- The sort control and order button do not edit asset metadata.
+pick=4
+draw(27,63,1)
+draw(27,63,0)
+assert(ui.key=="duration" and visible("Sort: Duration"))
+assert(notices[#notices]:find("Type|Label|Duration|Uses",1,true))
+draw(139,63,1)
+draw(139,63,0)
+assert(ui.desc and visible("Desc"))
+local function assets(order)
+  local ids={}
+  for _,e in ipairs(ui.data:rows("",order,true,"素材")) do ids[#ids+1]=e.id end
+  return table.concat(ids,",")
+end
+assert(assets("duration"):match("^f,far"),"folders always precede media")
+assert(write==prior)
+assert(panel.assetType({path="A.PNG"})=="image")
+assert(panel.assetType({path="A.mp4"})=="video")
+assert(panel.assetType({path="A.wav"})=="audio")
+assert(panel.assetType({path="unknown.asset"})=="Media")
+assert(panel.assetType({folder=true})=="Folder" and panel.assetType({})=="Composition")
+local signatures={}
+local previousRect,previousLine=gfx.rect,gfx.line
+for _,asset in ipairs({{path="a.PNG"},{path="a.mp4"},{path="a.wav"},{folder=true},{}}) do
+  local ops={}
+  gfx.rect=function(...) ops[#ops+1]="r:"..table.concat({...},",") end
+  gfx.line=function(...) ops[#ops+1]="l:"..table.concat({...},",") end
+  panel.typeIcon(asset,0,0)
+  local signature=table.concat(ops,";")
+  assert(#ops>=2 and not signatures[signature],panel.assetType(asset))
+  signatures[signature]=true
+end
+gfx.rect,gfx.line=previousRect,previousLine
+for _,w in ipairs({39,40,64,128,169,170,280,480}) do
+  for _,h in ipairs({35,77,78,101,102,345}) do
+    local b,c=panel.sortLayout(w,h)
+    local d=panel.folderFooter(w,h)
+    if b then assert(b.x+b.w<=w and b.y+b.h<=h) end
+    if c then assert(b and b.x+b.w<=c.x and c.x+c.w<=w) end
+    if d then assert(d.x+d.w<=w and d.y+d.h<=h and not(b and d.y<b.y+b.h)) end
+  end
+end
+-- The preview footer must report the same real media kind as the glyph and sort,
+-- without asking the conservative native thumbnail path to open other formats.
+ui:go("f")
+local attempts=0
+gfx.loadimg=function() attempts=attempts+1 return -1 end
+for i,asset in ipairs({{"layer.EXR","IMAGE"},{"plate.webp","IMAGE"},{"clip.m4a","AUDIO"},{"clip.opus","AUDIO"}}) do
+  local id="preview"..i
+  ui.data.entries[id]={id=id,name=id,path=asset[1],duration=1,uses=0,parent="f",label=0}
+  ui.selected=id
+  draw()
+  assert(visible(asset[2]),"incorrect media footer for "..asset[1])
+end
+assert(attempts==0,"do not try to thumbnail formats outside the existing native allowlist")
+ui.data.entries.preview5={id="preview5",name="preview5",path="plate.png",duration=1,uses=0,parent="f",label=0}
+ui.selected="preview5"
+draw()
+draw()
+assert(attempts==1 and visible("IMAGE"),"a PNG attempts native thumbnail once and can fall back to IMAGE")
+
+-- Compare production Lua against cases emitted by the standalone Lean model.
+if arg and arg[1] then
+  local token={name=1,type=2,label=3,duration=4,uses=5,ascending=6,descending=7}
+  local count=0
+  for line in io.lines(arg[1]) do
+    local a,b,c,d,e=line:match("^(%a+) (%d+) (%d+) ?(%d*) ?(%d*)$")
+    assert(a,("invalid oracle row: %s"):format(line))
+    if a=="sort" then
+      assert((token[panel.sortAction(tonumber(b))] or 0)==tonumber(c),line)
+    else
+      local clicked=tonumber(d)
+      local row
+      if clicked~=0 then row={id=tostring(clicked),folder=c=="1"} end
+      assert(panel.folderTarget(b,row)==e,line)
+    end
+    count=count+1
+  end
+  assert(count==64)
+end
+print("project panel: dense row geometry, nested folder creation, stable asset kinds and checked sorting")
