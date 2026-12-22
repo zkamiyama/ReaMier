@@ -273,7 +273,8 @@ struct Paint {
         XSetForeground(d,gc,rgb);XFillRectangle(d,window,gc,x,y,w,h);
     }
     void mask(int x,int y,int size,const icons::Mask& alpha,unsigned ink,unsigned background){
-        icons::Tile tile, storage;
+        icons::Tile tile;
+        icons::Tile storage{}; // XImage rows may contain native pitch padding.
         icons::composite(tile,alpha,ink,background);
         const int screen=DefaultScreen(d);
         auto img=XCreateImage(d,DefaultVisual(d,screen),DefaultDepth(d,screen),ZPixmap,0,
