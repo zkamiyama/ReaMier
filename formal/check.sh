@@ -17,7 +17,7 @@ python3 ../tests/parameter_schema.py
 "$tmp/working"
 lean -DwarningAsError=true -o "$tmp/Model.olean" Model.lean
 python3 audit.py "$tmp"
-lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases"
+lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tmp/cases" >&2; exit 1; }
 "${CXX:-c++}" -std=c++17 -I../include -I../src/host compare.cpp ../src/core/model.cpp ../src/host/edit_state.cpp -o "$tmp/compare"
 "$tmp/compare" < "$tmp/cases"
 lean -DwarningAsError=true --run NumericOracle.lean > "$tmp/numeric"
