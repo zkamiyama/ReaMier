@@ -65,7 +65,7 @@ Effect Controls       Layer 04 / 爆発素材  [ロック] [⋯]
 
 ## 配色・テーマ
 
-値は ReaMier 独自の sRGB UI トークンであり、画像の色空間とは別。Project と Viewer のクロームでは [Appearance](docs/appearance.md) から Dark / Light を切り替えられる。生成元は `assets/ui/appearance.json`。他のパネルや Follow REAPER はこの段階では未実装。
+値は ReaMier 独自の sRGB UI トークンであり、画像の色空間とは別。Project、Effect Controls、Viewer のクロームでは [Appearance](docs/appearance.md) から Dark / Light を切り替えられる。生成元は `assets/ui/appearance.json`。他のパネルや Follow REAPER はこの段階では未実装。
 
 | トークン | Studio Dark（既定） | Studio Light | 用途 |
 | --- | --- | --- | --- |

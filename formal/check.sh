@@ -64,3 +64,6 @@ lean -DwarningAsError=true --run AppearanceOracle.lean > "$tmp/appearance"
 "${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/ui_theme.cpp -o "$tmp/theme"
 "$tmp/theme" < "$tmp/appearance"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/ui_theme.lua "$tmp/appearance"
+
+lean -DwarningAsError=true --run InspectorTintOracle.lean > "$tmp/inspector-tint"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/effect_controls_theme.lua "$tmp/inspector-tint"

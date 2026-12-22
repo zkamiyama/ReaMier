@@ -2057,3 +2057,19 @@ theorem appearance_other_theme_writes (raw : String) (desired : AppearanceTheme)
   simpa [appearanceChange, bne_iff_ne] using different
 
 end ReaMier
+
+namespace ReaMier
+
+-- Effect labels are sRGB metadata. Their display tint never mutates the label
+-- or any effect data: only a derived chrome background is painted.
+def inspectorTint (header : Bool) (base label : Nat) : Nat :=
+  if header then (90*base + 10*label + 50)/100 else (95*base + 5*label + 50)/100
+
+theorem inspector_tint_bounded (header : Bool) (base label : Nat)
+    (validBase : base ≤ 255) (validLabel : label ≤ 255) : inspectorTint header base label ≤ 255 := by
+  cases header <;> simp [inspectorTint] <;> omega
+
+theorem inspector_tint_identity (header : Bool) (base : Nat) : inspectorTint header base base = base := by
+  cases header <;> simp [inspectorTint] <;> omega
+
+end ReaMier

@@ -9,6 +9,7 @@ inline constexpr char section[]="ReaMier.Appearance", key[]="theme";
 constexpr Theme parse(std::string_view raw) {return raw=="1:light" ? Theme::light : fallback;}
 constexpr const char* wire(Theme theme) {return theme==Theme::light ? "1:light" : "1:dark";}
 constexpr bool should_write(std::string_view raw,Theme desired) {return parse(raw)!=desired;}
+inline constexpr unsigned inspector_header_tint=10, inspector_body_tint=5;
 struct Palette {
     unsigned surface_app;
     unsigned surface_panel;

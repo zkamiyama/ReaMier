@@ -11,6 +11,22 @@ local rampModel=assert(loadfile(directory.."ramp_v2.lua"))()
 local rampEditor=assert(loadfile(directory.."ramp_editor.lua"))()
 local pointCatalog=assert(loadfile(directory.."point_effects.lua"))()
 local layouts=assert(loadfile(directory.."effect_ui.lua"))()
+local appearance=assert(loadfile(directory.."ui_theme_tokens.lua"))()
+local uiPalette=appearance.palette.dark
+local function tintChannel(header,base,label)
+  local amount=header and appearance.tint.header or appearance.tint.body
+  return ((100-amount)*base+amount*label+50)//100
+end
+local function uiInk(role,label,header)
+  local rgb=uiPalette[role]
+  local red,green,blue=(rgb>>16)&255,(rgb>>8)&255,rgb&255
+  if label then
+    red=tintChannel(header,red,math.floor(label.r*255+.5))
+    green=tintChannel(header,green,math.floor(label.g*255+.5))
+    blue=tintChannel(header,blue,math.floor(label.b*255+.5))
+  end
+  gfx.set(red/255,green/255,blue/255,1)
+end
 local effectLabels=assert(loadfile(directory.."effect_labels.lua"))()
 local pointByPlugin={}
 local function loadPanels()
@@ -85,29 +101,29 @@ local function openLadder(w,h,mouseX,mouseY,range,discrete)
 end
 local function drawLadder(ladder,value,suffix)
   local x,y,w,h=ladder.x,ladder.y,ladder.width,ladder.height
-  gfx.set(.105,.113,.13,1)
+  uiInk("surface_input")
   gfx.rect(x,y,w,h)
-  gfx.set(.39,.42,.47,1)
+  uiInk("line_control")
   gfx.rect(x,y,w,h,0)
   for j=1,ladder.count do
     local top=y+1+(j-1)*ladder.pitch
     if j==ladder.rung then
-      gfx.set(.30,.23,.15,1)
+      uiInk("state_selected")
       gfx.rect(x+1,top,w-2,ladder.pitch)
-      gfx.set(1,.77,.43,1)
+      uiInk("accent_action")
       local mid=top+ladder.pitch//2
       gfx.line(x+8,mid,x+15,mid,1)
       gfx.line(x+w-15,mid,x+w-8,mid,1)
     else
-      gfx.set(.79,.81,.85,1)
+      uiInk("text_primary")
     end
     gfx.x,gfx.y=x+17,top
     gfx.drawstr(("%g"):format(ladder.steps[j]),5,x+w-17,top+ladder.pitch)
   end
   local footer=y+1+ladder.count*ladder.pitch
-  gfx.set(.39,.42,.47,1)
+  uiInk("line_control")
   gfx.line(x+1,footer,x+w-2,footer,1)
-  gfx.set(.68,.82,1,1)
+  uiInk("accent_action")
   gfx.x,gfx.y=x+3,footer+1
   gfx.drawstr(value..(suffix or ""),5,x+w-3,y+h-1)
 end
@@ -700,7 +716,7 @@ if ...=="test" then
   local function live(fn)
     return function(...) gfx=_G.gfx return fn(...) end
   end
-  return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,customGraph=live(customGraph),mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,toneValue=toneValue,graph=live(graph),rampValue=rampValue,effectCatalog=effectCatalog,choiceMenu=choiceMenu,sameSelection=sameSelection,
+  return {tintChannel=tintChannel,captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,customGraph=live(customGraph),mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,toneValue=toneValue,graph=live(graph),rampValue=rampValue,effectCatalog=effectCatalog,choiceMenu=choiceMenu,sameSelection=sameSelection,
     effectChoiceTextRight=effectChoiceTextRight,effectChoiceText=effectChoiceText,effectCatalogActivation=effectCatalogActivation,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
@@ -790,6 +806,7 @@ local function loop()
     if numeric and numeric.phase=="ladder" then numeric=nil scrub("") end
     hoverTip(nil) return
   end
+  uiPalette=appearance.read(r)
   if key==27 then cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil end
   if refreshScale() then
     -- Do not commit a gesture that began in a different physical viewport.
@@ -826,26 +843,33 @@ local function loop()
     local right=math.min(x+width,w)
     x=math.max(0,x)
     local hit=gfx.mouse_x>=x and gfx.mouse_x<right and gfx.mouse_y>=y and gfx.mouse_y<math.min(y+height,h)
-    local hover=style~="context" and hit
+    local hover=style~="context" and style~="disabled" and hit
     if hit and not down and (hover or tip) then tooltip=tip end
-    if style=="field" or style=="choice" or style=="search" or style=="tone-tab" then
-      if (style=="search" or style=="tone-tab") and highlight then gfx.set(.19,.285,.41,1)
-      else gfx.set(hover and .185 or .105,hover and .216 or .121,hover and .261 or .143,1) end
+    local input=style=="field" or style=="choice" or style=="search" or style=="tone-tab" or
+      style=="active-field" or style=="error-field"
+    local editing=style=="active-field" or style=="error-field"
+    if input then
+      uiInk(highlight and "state_selected" or hover and "state_hover" or "surface_input")
       gfx.rect(x+1,y+2,math.max(0,right-x-2),height-4)
+      if editing then
+        uiInk(style=="error-field" and "status_error" or "state_focus")
+        gfx.rect(x+1,y+2,math.max(0,right-x-2),height-4,0)
+      end
     elseif style=="key" and highlight then
-      gfx.set(.19,.225,.27,1)
+      uiInk("state_selected")
       gfx.rect(x+2,y+1,math.max(0,right-x-4),height-2)
-    elseif hover or (highlight and icon~="fx") or style=="heading" or style=="context" then
-      local v=hover and .19 or highlight and .15 or .13
-      gfx.set(v,v+.013,v+.029,1)
+    elseif hover or (highlight and icon~="fx" and style~="disabled") or style=="heading" or style=="context" then
+      uiInk(highlight and "state_selected" or hover and "state_hover" or
+        style=="context" and "surface_app" or "surface_raised")
       gfx.rect(x,y,right-x,height-1)
     end
-    local accent=style=="field" or style=="choice" or (style=="key" and highlight)
-    gfx.set(accent and .56 or .90,accent and .75 or .92,accent and 1 or .95,1)
+    local accent=style=="field" or style=="choice" or editing or (style=="key" and highlight)
+    uiInk(style=="error-field" and "status_error" or style=="disabled" and "text_secondary" or
+      accent and "accent_action" or "text_primary")
     if icon and right-x>=16 then
       local cx,cy=(x+right)//2+(shift or 0),y+height//2
       if icon=="left" or icon=="right" then
-        gfx.set(.62,.66,.72,1)
+        uiInk("line_control")
         local dir=icon=="left" and -1 or 1
         gfx.line(cx-2*dir,cy-4,cx+2*dir,cy,1)
         gfx.line(cx+2*dir,cy,cx-2*dir,cy+4,1)
@@ -853,9 +877,9 @@ local function loop()
         gfx.line(cx-4,cy-2,cx,cy+2,1)
         gfx.line(cx,cy+2,cx+4,cy-2,1)
       elseif icon=="stopwatch" then
-        if style=="disabled" then gfx.set(.48,.52,.58,1)
-        elseif highlight then gfx.set(.56,.75,1,1)
-        else gfx.set(.72,.77,.83,1) end
+        if style=="disabled" then uiInk("line_control")
+        elseif highlight then uiInk("accent_action")
+        else uiInk("text_secondary") end
         gfx.circle(cx,cy+1,5,false)
         gfx.line(cx,cy+1,cx+2,cy-1,1)
         gfx.line(cx,cy-4,cx,cy-7,1)
@@ -870,27 +894,27 @@ local function loop()
         -- Keep the checkbox state distinguishable without relying on color.
         local bx=cx
         if highlight then
-          gfx.set(.23,.31,.41,1) gfx.rect(bx-6,cy-6,13,13)
+          uiInk("state_selected") gfx.rect(bx-6,cy-6,13,13)
         end
-        gfx.set(.64,.69,.76,1) gfx.rect(bx-6,cy-6,13,13,0)
+        uiInk("line_control") gfx.rect(bx-6,cy-6,13,13,0)
         if highlight then
-          gfx.set(.56,.75,1,1)
+          uiInk("accent_action")
           gfx.line(bx-3,cy,bx-1,cy+2,1)
           gfx.line(bx-1,cy+2,bx+3,cy-3,1)
         end
       elseif icon=="graph" then
-        if style=="disabled" then gfx.set(.52,.56,.62,1)
-        elseif highlight then gfx.set(.56,.75,1,1)
-        else gfx.set(.72,.77,.83,1) end
+        if style=="disabled" then uiInk("line_control")
+        elseif highlight then uiInk("accent_action")
+        else uiInk("text_secondary") end
         gfx.line(cx-6,cy-5,cx-6,cy+5,1)
         gfx.line(cx-6,cy+5,cx+6,cy+5,1)
         gfx.line(cx-4,cy+2,cx,cy-2,1)
         gfx.line(cx,cy-2,cx+2,cy,1)
         gfx.line(cx+2,cy,cx+6,cy-4,1)
       elseif icon=="pipette" then
-        if style=="disabled" then gfx.set(.48,.52,.58,1)
-        elseif highlight then gfx.set(.56,.75,1,1)
-        else gfx.set(.81,.85,.91,1) end
+        if style=="disabled" then uiInk("line_control")
+        elseif highlight then uiInk("accent_action")
+        else uiInk("text_secondary") end
         gfx.line(cx-5,cy+5,cx-4,cy+2,1)
         gfx.line(cx-4,cy+2,cx+2,cy-4,1)
         gfx.line(cx-5,cy+5,cx-2,cy+4,1)
@@ -915,20 +939,24 @@ local function loop()
       gfx.x,gfx.y=x+5,y+3
       if gfx.x<textRight then
         local text=style=="choice" and effectChoiceText(title,textRight-gfx.x-1,gfx.measurestr) or title
-        gfx.drawstr(text,style=="tone-tab" and 1 or style=="field" and 2 or 0,textRight,y+height-1)
+        gfx.drawstr(text,style=="tone-tab" and 1 or (style=="field" or editing) and 2 or 0,textRight,y+height-1)
       end
       if style=="choice" and right-x>=22 then
         local cy=y+height//2
-        gfx.set(.74,.80,.87,1)
+        uiInk("line_control")
         gfx.triangle(right-12,cy-2,right-5,cy-2,right-8,cy+2)
       end
     end
     return hover and click and style~="disabled"
   end
   local function divider(y)
-    if y>=0 and y<h then gfx.set(.24,.26,.29,1) gfx.rect(0,y,w,1) end
+    if y>=0 and y<h then uiInk("line_divider") gfx.rect(0,y,w,1) end
   end
-  gfx.set(.125,.137,.153,1) gfx.rect(0,0,w,h)
+  uiInk("surface_panel") gfx.rect(0,0,w,h)
+  local flags=gfx.getchar(65537)
+  if flags>=0 and flags&7==7 then
+    uiInk("state_focus") gfx.rect(0,0,w,2)
+  end
   if w<220 then
     selection.reset(selectionState)
     cancelColorPick()
@@ -1006,7 +1034,7 @@ local function loop()
   end
   row(4,0,right-4,searchLabel,searchFocus and searchSelected,"search",24,nil,"Type to filter parameters")
   if searchFocus then
-    gfx.set(.56,.75,1,1) gfx.rect(5,2,right-6,20,0)
+    uiInk("state_focus") gfx.rect(5,2,right-6,20,0)
   end
   if query~="" and row(clearX,0,w-38-clearX,"",false,nil,24,"clear","Clear parameter filter") then
     query,scroll,searchFocus,searchSelected="",0,true,false
@@ -1033,7 +1061,7 @@ local function loop()
   local red,green,blue=solidRGB(metadata)
   if red then
     row(0,25,w,"",false,"context")
-    gfx.set(.65,.68,.73,1) gfx.rect(8,31,16,12)
+    uiInk("line_control") gfx.rect(8,31,16,12)
     gfx.set(red,green,blue,1) gfx.rect(9,32,14,10)
     row(24,25,w-24,marker.."Solid   "..name,false,"context")
   else
@@ -1224,8 +1252,9 @@ local function loop()
     if units~="" and gfx.measurestr and gfx.measurestr(visible)>width-9 then
       visible=(prefix or "")..title
     end
-    local leftClick=row(left,y,width,visible,false,
-      "field",height,nil,"Click to type; drag sideways; middle-drag for Value Ladder"..(suffix and suffix~="" and (" / Unit:"..suffix) or ""))
+    local editing=active and active.phase=="text"
+    local leftClick=row(left,y,width,visible,editing,
+      editing and (active.invalid and "error-field" or "active-field") or "field",height,nil,"Click to type; drag sideways; middle-drag for Value Ladder"..(suffix and suffix~="" and (" / Unit:"..suffix) or ""))
     local ladder
     if not numeric and middleClick and hit and y>=0 and y+height<=h and left>=0 and left+width<=w
         and math.abs(value)<math.huge and lo<hi and hi-lo<math.huge then
@@ -1785,7 +1814,7 @@ local function loop()
       caption=caption:sub(utf8.offset(caption,2) or #caption)
     end
     row(4,78,w-8,caption,state.selected,"search",24,nil,"Type to search by effect name or category")
-    gfx.set(.56,.75,1,1) gfx.rect(5,80,w-10,20,0)
+    uiInk("state_focus") gfx.rect(5,80,w-10,20,0)
     if key==27 then addCatalog=nil end
     local scope=take and "Selected video items" or "Selected video tracks"
     local selectedEntry=matches[state.active]
@@ -1805,8 +1834,8 @@ local function loop()
     if n>slots and slots>0 then
       local length=slots*pitch
       local thumb=math.max(10,length*slots//n)
-      gfx.set(.22,.25,.29,1) gfx.rect(w-9,firstY,3,length)
-      gfx.set(.43,.48,.55,1) gfx.rect(w-9,firstY+(length-thumb)*state.offset//(n-slots),3,thumb)
+      uiInk("line_divider") gfx.rect(w-9,firstY,3,length)
+      uiInk("line_control") gfx.rect(w-9,firstY+(length-thumb)*state.offset//(n-slots),3,thumb)
     end
     -- A scroll that moves the active result out of view cannot activate a hidden row.
     if pick then
@@ -1875,9 +1904,7 @@ local function loop()
     local hasGrip=not e.private
     local arrow=hasGrip and 24 or 0
     local color=labelColor(e)
-    local tint=color and .13 or 0
-    gfx.set(.101*(1-tint)+(color and color.r*tint or 0),
-      .112*(1-tint)+(color and color.g*tint or 0),.128*(1-tint)+(color and color.b*tint or 0),1)
+    uiInk("surface_app",color,true)
     gfx.rect(0,y,w,paramHeight)
     local grip=hasGrip and row(0,y,24,"",false,nil,paramHeight,"grip","Drag effect to reorder")
     local collapsed=filter=="" and folded[e.key]
@@ -1889,7 +1916,7 @@ local function loop()
     if color then gfx.set(color.r,color.g,color.b,1) gfx.rect(arrow+54,y+7,8,8) end
     local more=row(w-34,y,34,"",false,nil,paramHeight,"more","Effect options")
     if filter=="" and (fold or name) then folded[e.key]=not folded[e.key] end
-    gfx.set(.21,.227,.254,1) gfx.rect(0,y+paramHeight,w,1)
+    uiInk("line_divider") gfx.rect(0,y+paramHeight,w,1)
     return bypass,more,grip
   end
   local function graphButton(x,y,envelope,private,width)
@@ -1993,7 +2020,7 @@ local function loop()
       for j=1,3 do changed=changed or math.abs(draft[j]-clamp(values[j],0,1))>1e-12 end
       if changed then editor.draft=draft else editor.draft=nil end
     end
-    gfx.set(.11,.124,.146,1)
+    uiInk("surface_raised")
     gfx.rect(0,y,w,colorEditorHeight-2)
     if gfx.gradrect then
       -- Each one-pixel line is an exact constant-value gradient, avoiding
@@ -2381,8 +2408,7 @@ local function loop()
     end
     local swatch,eye=w-79,w-37
     if color then
-      local t=.045
-      gfx.set(.125*(1-t)+color.r*t,.137*(1-t)+color.g*t,.153*(1-t)+color.b*t,1)
+      uiInk("surface_panel",color,false)
       gfx.rect(0,y,w,paramHeight)
     end
     local expandTip=animated and "Expand RGB components and their existing keyframes" or "Expand RGB components"
@@ -2393,7 +2419,7 @@ local function loop()
     local editing=colorEditor and colorEditor.key==key
     local swatchPress=row(swatch,y,39,"",editing,"field",paramHeight,nil,
       not editable and expandTip or "Open the seeded color editor")
-    gfx.set(.46,.52,.58,1) gfx.rect(swatch+3,y+2,33,paramHeight-4)
+    uiInk("line_control") gfx.rect(swatch+3,y+2,33,paramHeight-4)
     gfx.set(clamp(values[1],0,1),clamp(values[2],0,1),clamp(values[3],0,1),1)
     gfx.rect(swatch+4,y+3,31,paramHeight-6)
     if swatchPress then
@@ -3323,8 +3349,7 @@ local function loop()
         if valueY>=76 and y<h then
           if color then
             local top=math.max(y,76)
-            local tint=.045
-            gfx.set(.125*(1-tint)+color.r*tint,.137*(1-tint)+color.g*tint,.153*(1-tint)+color.b*tint,1)
+            uiInk("surface_panel",color,false)
             gfx.rect(0,top,w,valueY+paramHeight-top)
           end
           local value,lo,hi=fx("GetParam",i,p)
