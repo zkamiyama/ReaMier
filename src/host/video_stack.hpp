@@ -88,7 +88,7 @@ struct Entry {
     int columns=0,rows=0,channels=0;
     std::vector<double> grid;
     std::vector<Stop> stops;
-    std::array<std::vector<ToneKnot>,4> tones;
+    std::array<std::vector<ToneKnot>,5> tones;
     bool has_tones() const {
         return std::any_of(tones.begin(),tones.end(),[](const auto& a){return !a.empty();});
     }
@@ -97,7 +97,7 @@ struct Entry {
     std::map<std::string,Curve> params;
 };
 // E starts a private effect. P carries numeric keys, R and U select inputs.
-// C carries a knot in one of four normalized tonal curves.
+// C carries a knot in an RGB master, component, or optional alpha curve.
 // K/L carry legacy transfer points; optional J is an Auto Curves segment (Q is manual).
 // M carries a mesh, W temporal weights and A audio metadata.
 inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
@@ -183,7 +183,7 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             require(!entries.empty() && entries.back().plugin=="reamier.curves");
             int c=0;
             ToneKnot k{};
-            require(bool(in>>c>>k.id>>k.x>>k.y) && c>=0 && c<4 &&
+            require(bool(in>>c>>k.id>>k.x>>k.y) && c>=0 && c<5 &&
                     points.insert(k.id).second && k.y>=0 && k.y<=1);
             auto& a=entries.back().tones[c];
             require(a.size()<64 && (a.empty()?k.x==0:valid_stop(a.back().x,k.x)));
@@ -220,7 +220,11 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     for(const auto& e:entries) {
         require(e.stops.empty() || e.stops.back().x==1000000);
         require(e.path.empty() || e.path.size()>=3);
-        if(e.has_tones()) for(const auto& a:e.tones) require(a.size()>=2 && a.back().x==1000000);
+        if(e.has_tones()) for(std::size_t channel=0;channel<e.tones.size();++channel) {
+            const auto& a=e.tones[channel];
+            if(channel==4 && a.empty()) continue; // Older RGB packets imply identity alpha.
+            require(a.size()>=2 && a.back().x==1000000);
+        }
         const int shapes=int(e.has_tones())+int(!e.path.empty())+int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
         require(nested?shapes==1:shapes+int(!e.frames.empty())<=1);
     }

@@ -1793,3 +1793,28 @@ def toneCompose (master component : Int → Int) (x : Int) := component (master 
 theorem tone_identity_input (x : Int) : toneCompose id id x = x := rfl
 
 end ReaMier
+
+
+namespace ReaMier
+
+def tonePremul (straight alpha : Int) := straight * alpha
+
+def toneMixPremul (oldColor oldAlpha newColor newAlpha headroom wet : Int) :=
+  headroom * tonePremul oldColor oldAlpha + wet * tonePremul newColor newAlpha
+
+theorem tone_alpha_no_hidden_rgb (rgb : Int) : tonePremul rgb 0 = 0 := by simp [tonePremul]
+
+theorem tone_alpha_mix_keeps_straight (rgb original adjusted dry wet : Int) :
+    toneMixPremul rgb original rgb adjusted dry wet = tonePremul rgb (dry*original+wet*adjusted) := by
+  simp only [toneMixPremul, tonePremul, Int.mul_add]
+  congr 1
+  · rw [← Int.mul_assoc, Int.mul_comm dry rgb, Int.mul_assoc]
+  · rw [← Int.mul_assoc, Int.mul_comm wet rgb, Int.mul_assoc]
+
+theorem tone_alpha_zero_lift_black (hidden targetAlpha dry wet : Int) :
+    toneMixPremul hidden 0 0 targetAlpha dry wet = 0 := by simp [toneMixPremul, tonePremul]
+
+theorem tone_alpha_mix_clear (oldColor newColor dry wet : Int) :
+    toneMixPremul oldColor 0 newColor 0 dry wet = 0 := by simp [toneMixPremul, tonePremul]
+
+end ReaMier

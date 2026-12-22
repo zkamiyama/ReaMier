@@ -168,7 +168,8 @@ segment modes. Gradient Map and the other ramp editors are unchanged.
 ### Independent Curves channels
 
 Curves instances added from the Effect Controls catalog start at identity. Select **RGB** to edit the master
-transfer or **Red**, **Green**, or **Blue** to edit an individual transfer.
+transfer, **Red**, **Green**, or **Blue** for a color component, or **Alpha**
+(**A** in a narrow dock) to adjust opacity.
 The graph is square: horizontal is normalized input (black → white) and
 vertical is output (black → white). Click to add/select a point, drag to
 adjust its input and output, and use **Remove** or **Reset** (selected channel
@@ -178,7 +179,14 @@ previews stay in the graph until release, which commits one undoable edit.
 Rendering applies RGB master first, then each independent component in the
 scene-linear working space. Points can intentionally rise and fall; adjacent
 segments share smooth bounded tangents rather than overshooting each segment.
-Alpha is unchanged. Within the normal input range a fully diagonal curve is
+Alpha is independent of RGB. When an Alpha curve has been edited, **Mix**
+blends the original and adjusted premultiplied RGBA in scene-linear space
+before re-encoding. At zero input alpha there is no stored straight color:
+raising alpha reveals black. Reading an older four-channel curve or selecting
+Alpha does not change its saved data or mix behavior; it receives an
+identity alpha tab until an edit is committed.
+
+Within the normal input range a fully diagonal curve is
 identity; outside it the original excursion below black or above white is
 added to the mapped endpoint rather than clipped. Older Curves instances
 retain their existing fixed/legacy stop controls and saved rendering path.

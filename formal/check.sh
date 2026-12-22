@@ -37,3 +37,6 @@ lean -DwarningAsError=true --run ToneOracle.lean > "$tmp/tone"
 
 lean -DwarningAsError=true --run ToneChannelsOracle.lean > "$tmp/tone-channels"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/tone_channels.lua "$tmp/tone-channels"
+
+lean -DwarningAsError=true --run ToneAlphaOracle.lean > "$tmp/tone-alpha"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/tone_alpha.lua "$tmp/tone-alpha"

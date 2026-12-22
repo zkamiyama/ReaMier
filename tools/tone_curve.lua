@@ -108,7 +108,7 @@ function M.move(drag,box,x,y)
   place(drag.knots,n,box,x-(drag.grabX or 0),y-(drag.grabY or 0))
   drag.changed=drag.added or drag.knots[n].x~=drag.baseX or drag.knots[n].y~=drag.baseY
 end
-local palette={{.73,.87,1},{1,.46,.47},{.53,.84,.57},{.49,.68,1}}
+local palette={{.73,.87,1},{1,.46,.47},{.53,.84,.57},{.49,.68,1},{.88,.9,.92}}
 function M.draw(g,box,knots,channel,selected,top,bottom)
   local x,y,s=box.x,box.y,box.size
   if y>=bottom or y+s<top then return end

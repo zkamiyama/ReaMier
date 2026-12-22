@@ -72,15 +72,33 @@ float toneChannel(float inputValue,int channel) {
 
 float4 effect_curves(int2 xy,float4 src) {
     float4 a=control4(0);
-    if(src.a<=0.f) return src;
+    float mode=p.parameter_span.y>4 ? control(4) : 0.f;
+    bool alphaCurve=mode<=-2.f;
+    if(alphaCurve && (a.w==0.f || mode==-3.f)) return src;
+    if(src.a<=0.f) {
+        if(!alphaCurve) return src;
+        // Premultiplied zero-alpha has no recoverable color. Raised alpha reveals black.
+        return float4(0.f,0.f,0.f,a.w*toneChannel(0.f,4));
+    }
     int space=p.in_space;
     float3 v=straightFX(src);
     float3 x=float3(decodeChannel(v.r,space),decodeChannel(v.g,space),decodeChannel(v.b,space));
     float3 q;
-    if(p.parameter_span.y>4 && control(4)<0.f) {
+    if(mode<0.f) {
         float3 master=float3(toneChannel(x.r,0),toneChannel(x.g,0),toneChannel(x.b,0));
         q=float3(toneChannel(master.r,1),toneChannel(master.g,2),toneChannel(master.b,3));
-        x=lerp(x,q+(x-saturate(x)),a.w);
+        float3 target=q+(x-saturate(x));
+        if(alphaCurve) {
+            // Mix the two associated RGBA results in scene-linear space, not straight RGB.
+            float adjusted=toneChannel(src.a,4);
+            float alpha=lerp(src.a,adjusted,a.w);
+            if(alpha<=0.f) return float4(0.f);
+            float3 premul=lerp(x*src.a,target*adjusted,a.w);
+            float3 straight=premul/alpha;
+            return patternFX(float3(encodeChannel(straight.r,space),encodeChannel(straight.g,space),
+                                    encodeChannel(straight.b,space)),alpha);
+        }
+        x=lerp(x,target,a.w);
         return patternFX(float3(encodeChannel(x.r,space),encodeChannel(x.g,space),encodeChannel(x.b,space)),src.a);
     } else if(p.parameter_span.y>4) {
         q=float3(toneStopChannel(x.r,0),toneStopChannel(x.g,1),toneStopChannel(x.b,2));

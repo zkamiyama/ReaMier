@@ -31,10 +31,20 @@ int main() {
     const auto all=video::parse("RM1 E tone reamier.curves 1 "+tone);
     assert(all[0].has_tones() && all[0].tones[1][1].x==250000 && all[0].tones[2].size()==2);
     assert(video::shifted(all,0)=="RM1 E tone reamier.curves 1 "+tone);
-    auto shape=tone;
+    assert(all[0].tones[4].empty()); // Optional alpha: no write or migration for existing RGB data.
+    const std::string alpha=" C 4 a0 0 0 C 4 a1 250000 0.5 C 4 a2 1000000 1";
+    auto alphaStack=video::parse("RM1 E tone reamier.curves 1 "+tone+alpha);
+    assert(alphaStack[0].tones[4][1].id=="a1" && alphaStack[0].tones[2].size()==2);
+    assert(video::shifted(alphaStack,0)=="RM1 E tone reamier.curves 1 "+tone+alpha);
+    for(const auto& bad:{std::string(" C 4 a0 0 0"),std::string(" C 5 bad 0 0 C 5 bad1 1000000 1"),
+                         std::string(" C 4 m0 0 0 C 4 a1 1000000 1")}) {
+        try { video::parse("RM1 E tone reamier.curves 1 "+tone+bad); return 1; } catch(const std::runtime_error&) {}
+    }
+    auto shape=tone+alpha;
     std::replace(shape.begin(),shape.end(),' ','~');
     const auto with_tone_key=video::parse("RM1 E tone reamier.curves 1 T 2 "+shape);
     assert(video::parse(video::shifted(with_tone_key,1))[0].frames.at(1).tones[1][1].id=="r1");
+    assert(video::parse(video::shifted(with_tone_key,1))[0].frames.at(1).tones[4][1].id=="a1");
     for(const auto& bad:{"RM1 E tone reamier.curves 1 C 0 a 0 0 C 0 b 1000000 1",
                         "RM1 E tone reamier.gradient_map 1 C 0 a 0 0",
                         "RM1 E tone reamier.curves 1 C 4 a 0 0"}) {

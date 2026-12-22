@@ -164,10 +164,13 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
         if(fx.parameters.at("tone_mode")!=1)
             throw RenderError(RenderErrorCode::unsupported_effect,"Invalid tone curve mode");
         names.insert("tone_mode");
-        k.values.push_back(-1.f); // distinguish 4 independent curves from untagged legacy stops
+        const int channels=fx.parameters.count("tone_4_0_x") ? 5 : 4;
+        const auto tag=k.values.size();
+        k.values.push_back(channels==5 ? -2.f : -1.f); // 4-channel packets retain the prior Mix path.
         const auto offsets=k.values.size();
-        k.values.resize(offsets+4);
-        for(int c=0;c<4;++c) {
+        k.values.resize(offsets+channels);
+        bool linearIdentity=true;
+        for(int c=0;c<channels;++c) {
             k.values[offsets+c]=float(k.values.size());
             const auto start=k.values.size();
             k.values.push_back(0.f);
@@ -183,8 +186,10 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
                 if(n==0 ? px!=0 : px<=previous)
                     throw RenderError(RenderErrorCode::unsupported_effect,"Invalid tone curve order");
                 previous=px;
+                const float py=float(parameter(fx,y.c_str(),0,0,1));
+                linearIdentity=linearIdentity && px==py;
                 k.values.push_back(px);
-                k.values.push_back(float(parameter(fx,y.c_str(),0,0,1)));
+                k.values.push_back(py);
                 names.insert(x);
                 names.insert(y);
             }
@@ -192,6 +197,7 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
                 throw RenderError(RenderErrorCode::unsupported_effect,"Tone curve requires fixed input endpoints");
             k.values[start]=float(n);
         }
+        if(channels==5 && linearIdentity) k.values[tag]=-3.f; // Exact identity, including transparent black.
     } else if(format==Payload::profile || format==Payload::palette || format==Payload::curve ||
        format==Payload::map || format==Payload::ramp) {
         float previous=-1;
