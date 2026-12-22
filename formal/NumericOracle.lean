@@ -51,3 +51,8 @@ def main : IO Unit := do
     for searching in [false,true] do
       for matched in [false,true] do
         IO.println s!"searchRow {bit active} {bit searching} {bit matched} {bit (searchRowVisible active searching matched)}"
+
+  for eligible in [false,true] do
+    for target in [false,true] do
+      for linked in [false,true] do
+        IO.println s!"nativeBound {bit eligible} {bit target} {bit linked} {bit (videoNativeBound eligible target linked)}"

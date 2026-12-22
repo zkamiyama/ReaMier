@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <fstream>
 #include <cstdio>
+#include <cstdlib>
 // Keep the session and frame internals private in production.
 #include "../../src/host/viewer.cpp"
 #include <iostream>
@@ -41,6 +42,96 @@ void smoke(){
     auto screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xff0000) throw std::runtime_error("Wrong Vulkan pixel");
     XDestroyImage(screen);
+    auto canvasPixel=[&]{
+        XSync(d,False);
+        auto image=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
+        if(!image)throw std::runtime_error("Native video surface unavailable");
+        const auto rgb=XGetPixel(image,0,0)&0xffffff;XDestroyImage(image);return rgb;
+    };
+    // Exercise the visible chrome on the same native window and prove that
+    // hovering and repainting it cannot enqueue a rendering input, nor overwrite
+    // the existing direct Vulkan surface.
+    auto captureChrome=[&](const char* suffix){
+        const auto prefix=std::getenv("REAMIER_VIEWER_CAPTURE");
+        if(!prefix || !*prefix)return;
+        XSync(d,False);
+        auto image=XGetImage(d,window.handle,0,0,window.w,window.bar(),AllPlanes,ZPixmap);
+        if(!image)throw std::runtime_error("Couldn't capture native synthetic toolbar");
+        std::ofstream file(std::string(prefix)+suffix+".ppm",std::ios::binary);
+        file<<"P6\n"<<window.w<<" "<<window.bar()<<"\n255\n";
+        for(int y=0;y<window.bar();++y)for(int x=0;x<window.w;++x){
+            const auto px=XGetPixel(image,x,y);
+            const char channels[]={char((px>>16)&255),char((px>>8)&255),char(px&255)};
+            file.write(channels,3);
+        }
+        XDestroyImage(image);
+        if(!file)throw std::runtime_error("Couldn't write native synthetic toolbar");
+    };
+    const auto chromeLayout=chrome::layout(window.w,window.bar(),window.dpi,0);
+    const auto firstButton=chromeLayout.buttons[0];
+    const auto secondButton=chromeLayout.buttons[1];
+    chrome::State state;
+    state.status="sRGB display";state.meta="100% fit   |   F 1   |   Vulkan";
+    window.paint({},"Viewer smoke",state);
+    window.dirty=false; // The session has received the initial configure/expose.
+    auto toolbarPixel=[&](int x,int y) {
+        XSync(d,False);
+        auto frame=XGetImage(d,window.handle,x,y,1,1,AllPlanes,ZPixmap);
+        if(!frame)throw std::runtime_error("Native toolbar surface unavailable");
+        auto rgb=XGetPixel(frame,0,0)&0xffffff;
+        XDestroyImage(frame);
+        return rgb;
+    };
+    captureChrome("-wide");
+    const auto selected=toolbarPixel(firstButton.x+1,firstButton.y+1);
+    const auto idle=toolbarPixel(secondButton.x+1,secondButton.y+1);
+    window.pointer(secondButton.x+1,secondButton.y+1,0);
+    if(!window.chromeDirty || !window.keys.empty() || window.dirty)
+        throw std::runtime_error("Hover invalidated image or generated a key");
+    window.paint({},"Viewer smoke",state);
+    const auto hover=toolbarPixel(secondButton.x+1,secondButton.y+1);
+    // Check physically presented native UI pixels, not just the cached mask.
+    const auto compareIcon=std::find_if(chromeLayout.buttons.begin(),
+        chromeLayout.buttons.begin()+chromeLayout.count,[](const auto& box){
+            return box.id>=0 && chrome::controls[box.id].icon==chrome::Icon::difference;
+        });
+    if(compareIcon==chromeLayout.buttons.begin()+chromeLayout.count)
+        throw std::runtime_error("Difference icon not present in wide toolbar");
+    const int size=chrome::scaled(chrome::icon_logical_size,window.dpi);
+    const int x=compareIcon->x+(compareIcon->w-size)/2,y=compareIcon->y+(compareIcon->h-size)/2;
+    XSync(d,False);
+    auto iconImage=XGetImage(d,window.handle,x,y,size,size,AllPlanes,ZPixmap);
+    if(!iconImage)throw std::runtime_error("Native icon surface unavailable");
+    int intermediate=0;
+    for(int j=0;j<size-1;++j)
+        for(int i=0;i<size;++i){
+            const auto rgb=XGetPixel(iconImage,i,j)&0xffffff;
+            if(rgb!=0x262a2f && rgb!=0xe7ebf0)++intermediate;
+        }
+    XDestroyImage(iconImage);
+    if(intermediate<3 || canvasPixel()!=0xff0000)
+        throw std::runtime_error("No native SVG edge coverage, or modified Vulkan canvas");
+    std::cout<<"Native Viewer SVG "<<size<<" px: "<<intermediate<<" intermediate edge pixels\n";
+
+    if(selected==idle || idle==hover || selected==hover || canvasPixel()!=0xff0000)
+        throw std::runtime_error("Chrome repaint changed presented image or did not mark state");
+    window.pointer(secondButton.x+1,secondButton.y+1,1);
+    window.pointer(secondButton.x+2,secondButton.y+1,1);
+    window.pointer(secondButton.x+1,window.bar()+4,1);
+    if(window.keys!="b" || window.buttons)throw std::runtime_error("Toolbar click leaked into canvas drag");
+    window.pointer(secondButton.x+1,window.bar()+4,0);window.keys.clear();
+    const int originalWidth=window.w,originalHeight=window.h+2*window.bar();
+    window.resize(235,originalHeight);
+    const auto narrow=chrome::layout(window.w,window.bar(),window.dpi,0);
+    const auto pager=narrow.buttons[narrow.count-1];
+    if(pager.id!=chrome::more || narrow.pages<2)throw std::runtime_error("Missing narrow-toolbar paging");
+    window.pointer(pager.x,pager.y,1);
+    window.pointer(pager.x,pager.y,0);
+    if(window.page!=1 || !window.keys.empty() || window.h!=target.h)
+        throw std::runtime_error("Pager action changed canvas height or queued render input");
+    window.paint({},"Viewer smoke",state);
+    captureChrome("-narrow");
+    window.page=0;window.resize(originalWidth,originalHeight);
     target.guide.points={{window.w/2,window.h/2},{window.w/4,window.h/4}};
     auto guide=engine.draw(project,reamier::Time(0),opts,target,s,{});
     if(!guide.gpu || guide.image || !guide.pixels.empty()) throw std::runtime_error("Guide forced readback");

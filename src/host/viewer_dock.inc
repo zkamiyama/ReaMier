@@ -131,9 +131,9 @@ bool Window::arrange(bool audio,bool enabled,bool flip){
 #ifndef _WIN32
     if(placement==2){
         RECT r{};GetClientRect(HWND(wrapper),&r);
-        if(r.right>0 && r.bottom>0 && (r.right!=w || r.bottom!=h+60)){
+        if(r.right>0 && r.bottom>0 && (r.right!=w || r.bottom!=h+2*bar())){
             SetWindowPos(HWND(bridge),nullptr,0,0,r.right,r.bottom,SWP_NOZORDER|SWP_NOACTIVATE);
-            w=r.right;h=r.bottom-60;place(2);
+            resize(r.right,r.bottom);place(2);
         }
     }
 #endif

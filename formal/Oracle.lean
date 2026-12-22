@@ -8,6 +8,12 @@ def emitCoreCases : IO Unit := do
     for b in [false,true] do
       for k in [false,true] do
         IO.println s!"videoSource {bit a} {bit b} {bit k} {videoRoute a b k}"
+  for eligible in [false,true] do
+    for target in [false,true] do
+      for linked in [false,true] do
+        for active in [false,true] do
+          for keyed in [false,true] do
+            IO.println s!"nativeCurveSource {bit eligible} {bit target} {bit linked} {bit active} {bit keyed} {videoRoute (videoNativeBound eligible target linked) active keyed}"
   for t in [:7] do
     IO.println s!"videoTime {t} {videoTime (Int.ofNat t) 2 3}"
   let nodes := [1,2,3]
@@ -206,7 +212,23 @@ def emitWorkspaceCases : IO Unit := do
       for v in [false,true] do
         IO.println s!"keepLayout {bit s} {bit r} {bit v} {bit (keepLayout s r v)}"
 
+def emitViewerColorCases : IO Unit := do
+  for armed in [false,true] do
+    for current in [false,true] do
+      for single in [false,true] do
+        for onCanvas in [false,true] do
+          for covered in [false,true] do
+            IO.println s!"colorPick {bit armed} {bit current} {bit single} {bit onCanvas} {bit covered} {bit (allowColorPick armed current single onCanvas covered)}"
+
+def emitViewerCoverageCases : IO Unit := do
+  for i in [0, 1, 15, 51, 127, 255] do
+    for b in [0, 1, 15, 51, 127, 255] do
+      for a in [0, 1, 63, 127, 128, 254, 255] do
+        IO.println s!"viewerCoverage {i} {b} {a} {viewerCoverage i b a}"
+
 def main : IO Unit := do
+  emitViewerCoverageCases
+  emitViewerColorCases
   emitWorkspaceCases
   emitCoreCases
   for i in [0, 1, 2, 3, maxSignal - 1, maxSignal] do

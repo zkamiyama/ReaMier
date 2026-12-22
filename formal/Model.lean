@@ -125,8 +125,19 @@ def applies (owner folder targetOwner targetFolder : Nat) :=
   owner == targetOwner && folder == targetFolder
 theorem isolated (a b c d : Nat) (h : a ≠ c ∨ b ≠ d) :
     applies a b c d = false := by simp [applies]; omega
-end ReaMier
+-- 8-bit alpha compositing is a chrome-only operation over a known opaque base.
+def viewerCoverage (ink background alpha : Nat) : Nat :=
+  (ink * alpha + background * (255 - alpha) + 127) / 255
 
+theorem viewer_coverage_clear (i b : Nat) : viewerCoverage i b 0 = b := by
+  simp only [viewerCoverage, Nat.mul_zero, Nat.sub_zero, Nat.zero_add]
+  omega
+
+theorem viewer_coverage_solid (i b : Nat) : viewerCoverage i b 255 = i := by
+  simp only [viewerCoverage, Nat.sub_self, Nat.mul_zero, Nat.add_zero]
+  omega
+
+end ReaMier
 namespace ReaMier
 
 def window (a b : Int) : Bool :=
@@ -1196,6 +1207,20 @@ theorem loader_preserves_order (hw sw : Bool) :
 -- An external envelope overrides a curve only while bound and active.
 def videoRoute (bound active keyed : Bool) : Nat :=
   if bound && active then 2 else if keyed then 1 else 0
+def videoNativeBound (eligible target linked : Bool) : Bool :=
+  eligible && !target && linked
+
+theorem obsolete_manual_uses_internal (target linked active keyed : Bool) :
+    videoRoute (videoNativeBound false target linked) active keyed = if keyed then 1 else 0 := by
+  simp [videoNativeBound, videoRoute]
+
+theorem reference_never_native (eligible linked active keyed : Bool) :
+    videoRoute (videoNativeBound eligible true linked) active keyed = if keyed then 1 else 0 := by
+  cases eligible <;> rfl
+
+theorem eligible_active_native :
+    videoNativeBound true false true = true := by rfl
+
 theorem private_video (active keyed : Bool) :
     videoRoute false active keyed = if keyed then 1 else 0 := by simp [videoRoute]
 theorem exposed_video (keyed : Bool) : videoRoute true true keyed = 2 := rfl
@@ -1721,5 +1746,132 @@ theorem effect_label_unrelated (readable : Bool) (before : Nat → Nat) (id labe
 theorem effect_label_selected (before : Nat → Nat) (id label : Nat) (h : label ≤ 16) :
     updateEffectLabels true before id label id = label := by
   simp [updateEffectLabels, h]
+
+end ReaMier
+
+namespace ReaMier
+def allowColorPick (armed current single onCanvas covered : Bool) : Bool :=
+  armed && current && single && onCanvas && covered
+
+-- The inline color editor owns only a draft. In particular, accepting the
+-- current visual display must not normalize the stored working-space color.
+def swatchColor (confirmed current : Bool) (original : α) (draft : Option α) : α :=
+  if confirmed && current then draft.getD original else original
+
+theorem swatch_cancel_preserves (current : Bool) (old : α) (draft : Option α) :
+    swatchColor false current old draft = old := by simp [swatchColor]
+
+theorem swatch_untouched_preserves (confirmed current : Bool) (old : α) :
+    swatchColor confirmed current old none = old := by
+  cases confirmed <;> cases current <;> rfl
+
+theorem swatch_stale_preserves (confirmed : Bool) (old : α) (draft : Option α) :
+    swatchColor confirmed false old draft = old := by simp [swatchColor]
+
+theorem color_pick_requires_arm (c s x a : Bool) :
+    allowColorPick false c s x a = false := by rfl
+
+theorem color_pick_rejects_stale (armed s x a : Bool) :
+    allowColorPick armed false s x a = false := by simp [allowColorPick]
+
+theorem color_pick_rejects_outside (armed c s a : Bool) :
+    allowColorPick armed c s false a = false := by simp [allowColorPick]
+
+theorem color_pick_requires_image (armed c s x : Bool) :
+    allowColorPick armed c s x false = false := by simp [allowColorPick]
+
+end ReaMier
+
+namespace ReaMier
+
+-- Scale Bézier ordinates by six, with left/right the (span-scaled) endpoint
+-- tangents. The runtime clamps both to 1.5 times the absolute secant.
+theorem tone_auto_orders_controls (a b l r : Int)
+    (hl : 0 ≤ l) (hr : 0 ≤ r) (lcap : 2*l ≤ 3*(b-a)) (rcap : 2*r ≤ 3*(b-a)) :
+    6*a ≤ 6*a+2*l ∧ 6*a+2*l ≤ 6*b-2*r ∧ 6*b-2*r ≤ 6*b := by omega
+
+theorem tone_auto_orders_descending (a b l r : Int)
+    (hl : l ≤ 0) (hr : r ≤ 0) (lcap : 2*l ≥ 3*(b-a)) (rcap : 2*r ≥ 3*(b-a)) :
+    6*a ≥ 6*a+2*l ∧ 6*a+2*l ≥ 6*b-2*r ∧ 6*b-2*r ≥ 6*b := by omega
+
+-- Nonnegative weights at every point in a cubic Bézier; a weighted
+-- combination stays between the two endpoints (after normalizing).
+def toneBlend (a b c d w x y z : Int) := a*w+b*x+c*y+d*z
+
+theorem tone_auto_bounded (a b c d w x y z : Int)
+    (hw : 0 ≤ w) (hx : 0 ≤ x) (hy : 0 ≤ y) (hz : 0 ≤ z)
+    (hab : a ≤ b) (hbc : b ≤ c) (hcd : c ≤ d) :
+    toneBlend a a a a w x y z ≤ toneBlend a b c d w x y z ∧
+    toneBlend a b c d w x y z ≤ toneBlend d d d d w x y z := by
+  have h1 := Int.mul_le_mul_of_nonneg_right hab hx
+  have h2 := Int.mul_le_mul_of_nonneg_right (Int.le_trans hab hbc) hy
+  have h3 := Int.mul_le_mul_of_nonneg_right (Int.le_trans (Int.le_trans hab hbc) hcd) hz
+  have h4 := Int.mul_le_mul_of_nonneg_right (Int.le_trans (Int.le_trans hab hbc) hcd) hw
+  have h5 := Int.mul_le_mul_of_nonneg_right (Int.le_trans hbc hcd) hx
+  have h6 := Int.mul_le_mul_of_nonneg_right hcd hy
+  unfold toneBlend
+  omega
+
+-- At a shared point the two tangent offsets are proportional to their
+-- respective input spans, so the endpoint slopes in input space agree.
+theorem tone_auto_join (t leftSpan rightSpan : Int) :
+    (t*leftSpan)*rightSpan = (t*rightSpan)*leftSpan := by
+  rw [Int.mul_assoc, Int.mul_comm leftSpan rightSpan, ← Int.mul_assoc]
+
+end ReaMier
+
+
+namespace ReaMier
+
+def toneSet (table : Nat → Nat → Int) (channel point : Nat) (value : Int) : Nat → Nat → Int :=
+  fun c n => if c == channel && n == point then value else table c n
+
+theorem tone_point_channel_isolated (a : Nat → Nat → Int) (selected point c n : Nat) (v : Int)
+    (h : c ≠ selected) : toneSet a selected point v c n = a c n := by
+  simp [toneSet, h]
+
+theorem tone_point_identity_preserved (a : Nat → Nat → Int) (channel point other : Nat) (v : Int)
+    (h : other ≠ point) : toneSet a channel point v channel other = a channel other := by
+  simp [toneSet, h]
+
+def toneMoveX (endpoint : Bool) (previous original next proposed : Int) : Int :=
+  if endpoint then original else min (next-1) (max (previous+1) proposed)
+
+theorem tone_move_keeps_endpoint (p x n proposal : Int) :
+    toneMoveX true p x n proposal = x := rfl
+
+theorem tone_move_between_neighbours (p x n proposal : Int) (h : p+1 < n) :
+    p < toneMoveX false p x n proposal ∧ toneMoveX false p x n proposal < n := by
+  simp only [toneMoveX, Bool.false_eq_true, if_false]
+  omega
+
+def toneCompose (master component : Int → Int) (x : Int) := component (master x)
+
+theorem tone_identity_input (x : Int) : toneCompose id id x = x := rfl
+
+end ReaMier
+
+
+namespace ReaMier
+
+def tonePremul (straight alpha : Int) := straight * alpha
+
+def toneMixPremul (oldColor oldAlpha newColor newAlpha headroom wet : Int) :=
+  headroom * tonePremul oldColor oldAlpha + wet * tonePremul newColor newAlpha
+
+theorem tone_alpha_no_hidden_rgb (rgb : Int) : tonePremul rgb 0 = 0 := by simp [tonePremul]
+
+theorem tone_alpha_mix_keeps_straight (rgb original adjusted dry wet : Int) :
+    toneMixPremul rgb original rgb adjusted dry wet = tonePremul rgb (dry*original+wet*adjusted) := by
+  simp only [toneMixPremul, tonePremul, Int.mul_add]
+  congr 1
+  · rw [← Int.mul_assoc, Int.mul_comm dry rgb, Int.mul_assoc]
+  · rw [← Int.mul_assoc, Int.mul_comm wet rgb, Int.mul_assoc]
+
+theorem tone_alpha_zero_lift_black (hidden targetAlpha dry wet : Int) :
+    toneMixPremul hidden 0 0 targetAlpha dry wet = 0 := by simp [toneMixPremul, tonePremul]
+
+theorem tone_alpha_mix_clear (oldColor newColor dry wet : Int) :
+    toneMixPremul oldColor 0 newColor 0 dry wet = 0 := by simp [toneMixPremul, tonePremul]
 
 end ReaMier

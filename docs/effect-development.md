@@ -3,8 +3,14 @@
 Edit the single descriptor at `tools/effects/<key>/effect.lua`. The build
 generator produces the Lua controls and C++ registry from those descriptors.
 Projects store `reamier.<key>` and stable parameter keys. Ordinary edits
-require no REAPER FX instance. Publishing a parameter creates one instance of
-`video_control_v1.jsfx` and binds its normalized Value envelope by GUID.
+require no REAPER FX instance. The first key on an independently editable scalar
+creates one `video_control_v1.jsfx` receiver and binds its normalized Value
+envelope by GUID. The generated native-curve eligibility is shared by C++ and
+Lua. Color groups, dedicated editors, ordered inputs, track references and
+categorical selectors keep their own internal controls instead. User UI
+profiles can restrict new envelope creation but do not replace the native
+source of an already bound eligible scalar. Obsolete non-scalar binding
+tokens do not take ownership of any host FX.
 Time Remap uses a separate instance of the same file and its Source Time
 envelope. A take stores the matching GUID in `P_EXT:ReaMier.timeRemap`.
 
@@ -166,11 +172,17 @@ New kinds of payloads or scheduling require host changes.
 Each parameter uses the catalog order of key, label,
 default, minimum, maximum, step and optional choice array. Use a step of
 one for integers. Keep names and keys stable after shipping. The host
-routes the resulting controls through the same edit, keyframe, publish,
-persistence and Undo paths as the built-in effects.
+routes the resulting controls through the same edit, keyframe, persistence and
+Undo paths as the built-in effects. Native envelopes are created automatically
+only for the eligible scalar fields when the first key is added.
 
 Run `python3 tools/generate_point_effects.py` and commit the generated
 adapters, package shader and test cases. Run `bash formal/check.sh`, rebuild,
 then run the CPU and software Vulkan catalog tests. Use Reload UI for
 panel-only edits after installation. A kernel or schema change requires
 a rebuild. The SDK does not execute arbitrary Lua callbacks.
+
+
+### 色のスウォッチ宣言
+
+`color('Low','low_r')` は連続する RGB 3成分を、ひとつの色行に表示する任意の UI 宣言です。`*_r/g/b`、`*_red/green/blue`、`red/green/blue` の順序に対応します。パラメーターID、保存形式、描画や各チャンネルのキーは変わりません。色を表す項目にだけ使い、行列・ゲイン・しきい値などには使いません。
