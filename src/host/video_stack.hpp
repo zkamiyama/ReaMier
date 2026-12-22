@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include "ramp_v2.hpp"
 #include <cmath>
 #include <locale>
 #include <iomanip>
@@ -91,6 +92,7 @@ struct Entry {
     int columns=0,rows=0,channels=0;
     std::vector<double> grid;
     std::vector<Stop> stops;
+    ramp::Data color_ramp;
     std::array<std::vector<ToneKnot>,5> tones;
     bool has_tones() const {
         return std::any_of(tones.begin(),tones.end(),[](const auto& a){return !a.empty();});
@@ -171,6 +173,34 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             require(count>0);
             e.grid.resize(count);
             for(auto& v:e.grid) require(bool(in>>v) && v>=(e.channels==2?-1:0) && v<=1);
+        } else if(token=="I") {
+            require(!entries.empty());
+            auto& owner=entries.back();
+            require(ramp::supported(owner.plugin) && owner.color_ramp.mode==-1);
+            require(bool(in>>owner.color_ramp.mode) && owner.color_ramp.mode>=0 && owner.color_ramp.mode<=1);
+        } else if(token=="B") {
+            require(!entries.empty());
+            auto& data=entries.back().color_ramp;
+            require(data.mode>=0 && data.points.size()<ramp::max_points);
+            ramp::Point point;
+            int count=0;
+            require(bool(in>>point.id>>point.x>>point.color[0]>>point.color[1]>>point.color[2]>>
+                         point.basis>>point.u>>point.v>>count) &&
+                    points.insert(point.id).second && count>=0 && count<=ramp::max_keys);
+            double last=-1e20;
+            for(int k=0;k<count;++k) {
+                double t; int x;
+                require(bool(in>>t>>x) && std::isfinite(t) && t>last);
+                last=t; point.positions.emplace(t,x);
+            }
+            require(bool(in>>count) && count>=0 && count<=ramp::max_keys);
+            last=-1e20;
+            for(int k=0;k<count;++k) {
+                double t; ramp::RGB c{};
+                require(bool(in>>t>>c[0]>>c[1]>>c[2]) && std::isfinite(t) && t>last);
+                last=t; point.colors.emplace(t,c);
+            }
+            data.points.push_back(std::move(point));
         } else if(token=="K" || token=="L") {
             require(!entries.empty());
             auto& stops=entries.back().stops;
@@ -228,7 +258,8 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             if(channel==4 && a.empty()) continue; // Older RGB packets imply identity alpha.
             require(a.size()>=2 && a.back().x==1000000);
         }
-        const int shapes=int(e.has_tones())+int(!e.path.empty())+int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
+        if(e.color_ramp.mode>=0) require(ramp::valid(e.color_ramp));
+        const int shapes=int(e.color_ramp.mode>=0)+int(e.has_tones())+int(!e.path.empty())+int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
         require(nested?shapes==1:shapes+int(!e.frames.empty())<=1);
     }
     return entries;
@@ -267,6 +298,20 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
         if(!e.audio.empty()) out<<" A "<<e.audio<<" "<<e.bands;
         if(!e.upstream.empty()) out<<" U "<<e.upstream;
         write_shape(out,e);
+        if(e.color_ramp.mode>=0) {
+            out<<" I "<<e.color_ramp.mode;
+            for(const auto& point:e.color_ramp.points) {
+                out<<" B "<<point.id<<" "<<point.x;
+                for(double v:point.color) out<<" "<<v;
+                out<<" "<<point.basis<<" "<<point.u<<" "<<point.v<<" "<<point.positions.size();
+                for(const auto& k:point.positions) out<<" "<<k.first-delta<<" "<<k.second;
+                out<<" "<<point.colors.size();
+                for(const auto& k:point.colors) {
+                    out<<" "<<k.first-delta;
+                    for(double v:k.second) out<<" "<<v;
+                }
+            }
+        }
         for(const auto& key:e.frames) {
             std::ostringstream payload;
             payload.imbue(std::locale::classic());

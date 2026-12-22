@@ -160,7 +160,38 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             names.insert(key);
         }
     }
-    if(format==Payload::curve && fx.parameters.count("tone_mode")) {
+    if((format==Payload::map || format==Payload::ramp) && fx.parameters.count("ramp_mode")) {
+        const auto mode=fx.parameters.at("ramp_mode");
+        if(mode!=0 && mode!=1)
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid ramp interpolation color space");
+        names.insert("ramp_mode");
+        k.values.push_back(mode==0 ? -1.f : -2.f);
+        const auto count=k.values.size();
+        k.values.push_back(0);
+        float previous=-1;
+        int n=0;
+        for(;n<64;++n) {
+            const auto prefix="ramp_"+std::to_string(n)+"_";
+            if(!fx.parameters.count(prefix+"x")) break;
+            const char* fields[]={"x","r","g","b","basis","u","v"};
+            for(int j=0;j<7;++j) {
+                const auto key=prefix+fields[j];
+                if(!fx.parameters.count(key))
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Incomplete ramp point");
+                const double value=parameter(fx,key.c_str(),0,0,j==4?2:1);
+                const auto f=float(value);
+                if((j==0 && (n==0 ? f!=0 : f<=previous)) || (j==4 && value!=std::floor(value)) ||
+                   (j==6 && f<k.values.back()))
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Invalid ramp point, order, or interpolation");
+                if(j==0) previous=f;
+                names.insert(key);
+                k.values.push_back(f);
+            }
+        }
+        if(n<2 || previous!=1)
+            throw RenderError(RenderErrorCode::unsupported_effect,"Ramp endpoints must be 0 and 1");
+        k.values[count]=float(n);
+    } else if(format==Payload::curve && fx.parameters.count("tone_mode")) {
         if(fx.parameters.at("tone_mode")!=1)
             throw RenderError(RenderErrorCode::unsupported_effect,"Invalid tone curve mode");
         names.insert("tone_mode");

@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Owner-local storage. Only stable IDs and numbers enter the RPP.
 local M={}
+local directory=debug.getinfo(1,"S").source:match("^@(.+[/\\])") or ""
+local ramp=assert(loadfile(directory.."ramp_v2.lua"))()
 function M.new(def,id)
   local e={id=id,def=def,enabled=true,params={}}
   for _,p in ipairs(def.values) do e.params[p.key]={base=p.initial,keys={},bridge="-"} end
@@ -170,7 +172,20 @@ function M.encode(stack)
       a[#a+1]="U "..e.upstream
     end
     prior[e.id]=true
-    if e.frames then
+    if e.ramp then
+      assert(not e.frames and shape(e)=="" and ramp.supported(e.def.plugin))
+      assert(ramp.validate(e.ramp))
+      a[#a+1]="I "..e.ramp.mode
+      for _,point in ipairs(e.ramp.points) do
+        a[#a+1]=table.concat({"B",point.id,point.x,num(point.rgb[1]),num(point.rgb[2]),num(point.rgb[3]),
+          point.basis,point.u,point.v,#point.xKeys}," ")
+        for _,k in ipairs(point.xKeys) do a[#a+1]=num(k[1]).." "..k[2] end
+        a[#a+1]=tostring(#point.rgbKeys)
+        for _,k in ipairs(point.rgbKeys) do
+          a[#a+1]=table.concat({num(k[1]),num(k[2][1]),num(k[2][2]),num(k[2][3])}," ")
+        end
+      end
+    elseif e.frames then
       for _,key in ipairs(e.frames) do
         a[#a+1]="T "..num(key[1]).." "..shape(key[2]):gsub(" ","~")
       end
@@ -272,6 +287,26 @@ function M.decode(text,defs,pos,nested)
         assert(g[n]>=(g.channels==2 and -1 or 0) and g[n]<=1)
       end
       e.grid=g
+    elseif token=="I" then
+      assert(e and ramp.supported(e.def.plugin) and not e.ramp)
+      e.ramp={mode=assert(math.tointeger(number())),points={}}
+    elseif token=="B" then
+      assert(e and e.ramp and #e.ramp.points<ramp.maxPoints)
+      local id=assert(nextWord())
+      assert(not points[id])
+      local x=assert(math.tointeger(number()))
+      local rgb={number(),number(),number()}
+      local basis,u,v=math.tointeger(number()),math.tointeger(number()),math.tointeger(number())
+      assert(basis and u and v)
+      local point=ramp.point(id,x,rgb,basis,u,v)
+      local px=assert(math.tointeger(number()))
+      assert(px>=0 and px<=ramp.maxKeys)
+      for _=1,px do point.xKeys[#point.xKeys+1]={number(),assert(math.tointeger(number()))} end
+      local cc=assert(math.tointeger(number()))
+      assert(cc>=0 and cc<=ramp.maxKeys)
+      for _=1,cc do point.rgbKeys[#point.rgbKeys+1]={number(),{number(),number(),number()}} end
+      points[id]=true
+      e.ramp.points[#e.ramp.points+1]=point
     elseif token=="K" or token=="L" then
       if token=="L" then
         assert(e and e.def.editor=="profile")
@@ -336,6 +371,10 @@ function M.decode(text,defs,pos,nested)
     end
   end
   for _,entry in ipairs(stack) do
+    if entry.ramp then
+      assert(not entry.frames and shape(entry)=="")
+      assert(ramp.validate(entry.ramp))
+    end
     if entry.frames then
       assert(shape(entry)=="")
       sample(entry,pos or 0)

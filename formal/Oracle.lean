@@ -416,3 +416,6 @@ def main : IO Unit := do
     for c in [false,true] do
       for m in [false,true] do
         IO.println s!"showScrub {bit s} {bit c} {bit m} {bit (showScrub s c m)}"
+  for left in ([0,1,2,999997,999998,999999,1000000] : List Int) do
+    for right in ([0,1,2,999997,999998,999999,1000000] : List Int) do
+      IO.println s!"rampGap {left} {right} {bit (rampGap left right)}"

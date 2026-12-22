@@ -1935,3 +1935,34 @@ theorem effect_choice_arrow_disjoint (right : Nat) (h : right ≥ 18) :
   omega
 
 end ReaMier
+
+namespace ReaMier
+
+def rampGap (left right : Int) : Bool := decide (left + 2 ≤ right)
+
+-- On a segment of the union of adjacent tracks' key times, both point
+-- positions are affine. Integer weights represent exact rational fractions.
+theorem ramp_gap_affine (a b c d n m : Int)
+    (left : rampGap a c = true) (right : rampGap b d = true)
+    (n0 : 0 ≤ n) (m0 : 0 ≤ m) :
+    n*a + m*b + 2*(n+m) ≤ n*c + m*d := by
+  have h₁ : a + 2 ≤ c := of_decide_eq_true left
+  have h₂ : b + 2 ≤ d := of_decide_eq_true right
+  have h₃ := Int.mul_le_mul_of_nonneg_left h₁ n0
+  have h₄ := Int.mul_le_mul_of_nonneg_left h₂ m0
+  rw [Int.mul_add] at h₃ h₄
+  rw [Int.mul_add, Int.mul_comm 2 n, Int.mul_comm 2 m]
+  omega
+
+def rampEditTrack (editColor : Bool) (position color newValue : Int) : Int × Int :=
+  if editColor then (position,newValue) else (newValue,color)
+
+theorem ramp_color_keeps_position (x c next : Int) : (rampEditTrack true x c next).1 = x := rfl
+theorem ramp_position_keeps_color (x c next : Int) : (rampEditTrack false x c next).2 = c := rfl
+theorem ramp_collision_rejected (x : Int) : rampGap x x = false := by
+  unfold rampGap
+  simp
+  omega
+theorem ramp_edge_gap : rampGap 999998 1000000 = true := rfl
+
+end ReaMier

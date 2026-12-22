@@ -11,7 +11,7 @@ float4 effect_gradient_map(int2 xy,float4 src) {
     {
         float3 mid=gridColor(1);
         float3 q=y<c.y ? lerp(a.xyz,mid,saturate(y/c.y)) : lerp(mid,gridColor(2),saturate((y-c.y)/(1.f-c.y)));
-        if(p.parameter_span.y>11) q=stopRGB(11,y);
+        if(p.parameter_span.y>11) q=control(11)<0.f ? rampV2(y,space,true) : stopRGB(11,y);
         x=lerp(x,q,c.z);
     }
     return patternFX(float3(encodeChannel(x.r,space),encodeChannel(x.g,space),encodeChannel(x.b,space)),src.a);
