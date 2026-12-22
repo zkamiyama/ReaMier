@@ -373,3 +373,9 @@ def main : IO Unit := do
         IO.println s!"packageInput {bit s} {slot} {n} {(packageInput s slot n).getD 999}"
   for old in [1,2,3] do
     IO.println s!"splitControl {old} {splitControl old [(1,2),(2,4)]}"
+  for name in ["Audio", "Video", "Compositing", "video", "unknown"] do
+    IO.println s!"workspaceMenu {name} {menuWorkspace name}"
+  for s in [false,true] do
+    for c in [false,true] do
+      for m in [false,true] do
+        IO.println s!"showScrub {bit s} {bit c} {bit m} {bit (showScrub s c m)}"

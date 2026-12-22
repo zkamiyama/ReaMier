@@ -1586,6 +1586,70 @@ void open_source(ReaProject* caller,const std::string& source,const std::string&
 #include "workspace.inc"
 #include "project_commands.inc"
 
+// The transient copy only reaches the native Viewer. Render and playback
+// continue using the worker's immutable project, including during cancellation.
+std::shared_ptr<const PreparedProject> scrub_view(
+    ReaProject* editor,void* viewer,std::shared_ptr<const PreparedProject> source) {
+    static std::weak_ptr<const PreparedProject> previous;
+    static std::shared_ptr<const PreparedProject> result;
+    static std::string last;
+    const auto* raw=GetExtState("ReaMier.Controls","scrub");
+    if(!source || !raw || !*raw || editor!=viewer) {
+        result.reset();
+        return source;
+    }
+    const std::string request(raw);
+    std::istringstream in(request);
+    int state;
+    std::string type,id,owner,instance,plugin,key;
+    double value;
+    if(!(in>>state>>type>>id>>owner>>instance>>plugin>>key>>value) ||
+       !rm_workspace::show_scrub(editor==viewer,state==GetProjectStateChangeCount(editor),
+                                 std::isfinite(value))) return source;
+    if(result && previous.lock()==source && last==request) return result;
+    std::string service;
+    const auto defs=schema(plugin,service);
+    const auto def=std::find_if(defs.begin(),defs.end(),[&](const auto& d){return key==d.key;});
+    if(def==defs.end() || value<def->minimum || value>def->maximum) return source;
+    auto copy=std::make_shared<PreparedProject>(*source);
+    auto apply=[&](auto& effects) {
+        const auto target=owner+"|"+instance;
+        if(instance=="-") {
+            if(plugin!="reamier.transform" && plugin!="reamier.opacity") return false;
+            Effect fx;
+            fx.id=target;
+            fx.enabled=true;
+            fx.service=service;
+            for(const auto& d:defs)
+                fx.parameters[d.key]=d.minimum>0 || std::string_view(d.key)=="value" ? 1 : 0;
+            effects.push_back(std::move(fx));
+        }
+        for(auto& fx:effects) if(fx.id==target && fx.service==service) {
+            fx.parameters[key]=value;
+            auto& curves=copy->automation;
+            curves.erase(std::remove_if(curves.begin(),curves.end(),[&](const auto& c){
+                return c.effect_id==target && c.parameter_id==key;
+            }),curves.end());
+            return true;
+        }
+        return false;
+    };
+    bool found=false;
+    for(auto& track:copy->scene.tracks) {
+        if(type=="track" && track.id==id) found=apply(track.effects);
+        if(type=="clip") for(auto& clip:track.clips)
+            if(clip.id==id) found=apply(clip.effects);
+        if(found) break;
+    }
+    if(!found) return source;
+    copy->revision=++revision;
+    copy->scene.automation_key+="|scrub|"+request;
+    previous=source;
+    last=request;
+    result=copy;
+    return result;
+}
+
 void timer() {
     if (in_update || !worker || !preparation) return;
     in_update = true;
@@ -1624,8 +1688,9 @@ void timer() {
             std::string response;
             const auto* diagnostic=GetExtState("ReaMier.Controls","overlay");
             const std::string overlay=diagnostic ? diagnostic : "";
+            auto view=scrub_view(editor,id,worker->snapshot(id));
             const auto* request=GetExtState("ReaMier.Controls","guide");
-            rv::tick(root,id,worker->snapshot(id),pinned?t*route->scale+route->offset:t,
+            rv::tick(root,id,view,pinned?t*route->scale+route->offset:t,
                      worker->configuration(),pinned,audio_workspace,request ? request : "",&response,
                      (GetPlayStateEx(editor)&1)!=0,overlay);
             if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
@@ -2029,6 +2094,81 @@ Action actions[] = {
     {"REAMIER_PERFORMANCE", "ReaMier: Preview and memory settings", Command::performance},
     {"REAMIER_RENDER_BACKEND", "ReaMier: Set rendering backend (auto, cpu [Experimental], gpu)", Command::render_backend},
 };
+// The SDK allows us to modify menus only in this callback. REAPER owns the
+// tree once inserted; no HMENU is kept across a menu rebuild or plugin unload.
+int action_id(Command command) {
+    for(const auto& action:actions) if(action.command==command) return action.numeric;
+    return 0;
+}
+constexpr char reamier_menu_id[]="ReaMier main menu";
+bool reamier_top_menu=false;
+void on_custom_menu(const char* name,void* native,int phase) {
+    if(!name || !native) return;
+    const bool own=std::strcmp(name,reamier_menu_id)==0;
+    const bool tcp=std::strcmp(name,"Track control panel context")==0;
+    if(!own && !tcp && (reamier_top_menu || std::strcmp(name,"Main extensions"))) return;
+    const auto menu=static_cast<HMENU>(native);
+    constexpr Command workspaces[]={Command::audio,Command::video,Command::compositing};
+    const char* current=GetExtState("ReaMier.UI","mode");
+    if(phase==1) {
+        if(tcp) return;
+        const int mode=rm_workspace::menu_workspace(current ? current : "");
+        for(int n=0;n<3;++n) {
+            if(const int id=action_id(workspaces[n]))
+                CheckMenuItem(menu,id,MF_BYCOMMAND | (mode==n+1 ? MF_CHECKED : MF_UNCHECKED));
+        }
+        const auto check=[&](Command cmd,bool on) {
+            if(const int id=action_id(cmd)) CheckMenuItem(menu,id,MF_BYCOMMAND | (on ? MF_CHECKED : MF_UNCHECKED));
+        };
+        const auto visible=[](const char* field) {
+            const char* value=GetExtState("ReaMier.UI",field);
+            return value && *value=='1';
+        };
+        check(Command::effects,visible("controls"));
+        check(Command::project_panel,visible("project"));
+        check(Command::show_viewer,rv::active());
+        const auto it=workspaces.find(project_root(EnumProjects(-1,nullptr,0)));
+        check(Command::lock_viewer,it!=workspaces.end() && it->second.viewer);
+        return;
+    }
+    if(phase!=0) return;
+    const auto root=own ? menu : CreatePopupMenu();
+    if(!root) return;
+    const auto add=[](HMENU dest,Command command,const char* label) {
+        if(const int id=action_id(command))
+            InsertMenu(dest,GetMenuItemCount(dest),MF_BYPOSITION|MF_STRING,static_cast<UINT_PTR>(id),label);
+    };
+    const auto submenu=[&](const char* label,auto populate) {
+        if(const auto sub=CreatePopupMenu()) {
+            populate(sub);
+            InsertMenu(root,GetMenuItemCount(root),MF_BYPOSITION|MF_POPUP,reinterpret_cast<UINT_PTR>(sub),label);
+        }
+    };
+    if(!tcp) {
+    submenu("Workspace",[&](HMENU sub) {
+        add(sub,workspaces[0],"Audio");
+        add(sub,workspaces[1],"Video");
+        add(sub,workspaces[2],"Compositing");
+    });
+    submenu("Panels",[&](HMENU sub) {
+        add(sub,Command::show_viewer,"Show Viewer");
+        add(sub,Command::effects,"Show Effect Controls");
+        add(sub,Command::project_panel,"Show Project panel");
+        add(sub,Command::dock_viewer,"Dock / Float Viewer");
+        add(sub,Command::lock_viewer,"Toggle Viewer Lock");
+    });
+    }
+    submenu("Create",[&](HMENU sub) {
+        add(sub,Command::create_video,"Video Track");
+        add(sub,Command::create_solid,"Solid");
+        add(sub,Command::create_adjustment,"Adjustment Layer");
+        add(sub,Command::create_null,"Null");
+    });
+    add(root,Command::mark_video,"Mark selected tracks as Video (parks audio)");
+    if(!tcp) add(root,Command::status,"Video preparation status");
+    if(!own)
+        InsertMenu(menu,GetMenuItemCount(menu),MF_BYPOSITION|MF_POPUP,reinterpret_cast<UINT_PTR>(root),"ReaMier");
+}
 bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     Action* action = nullptr;
     for (auto& candidate : actions) if (candidate.numeric == command) action = &candidate;
@@ -2671,6 +2811,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         if (reaper_host) {
             reaper_host->Register("-timer", reinterpret_cast<void*>(timer));
             reaper_host->Register("-projectconfig", &document_events);
+            reaper_host->Register("-hookcustommenu", reinterpret_cast<void*>(on_custom_menu));
             reaper_host->Register("-hookcommand2", reinterpret_cast<void*>(on_keyboard_action));
             reaper_host->Register("-hookcommand", reinterpret_cast<void*>(on_main_action));
             reaper_host->Register("-API_ReaMier_GetBridgeApi", reinterpret_cast<void*>(get_bridge_api));
@@ -2731,6 +2872,16 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         reaper_host->Register("hookcommand", reinterpret_cast<void*>(on_main_action));
         reaper_host->Register("projectconfig", &document_events);
         reaper_host->Register("timer", reinterpret_cast<void*>(timer));
+        reaper_host->Register("hookcustommenu", reinterpret_cast<void*>(on_custom_menu));
+        reamier_top_menu=false;
+        if(const auto custom=reinterpret_cast<bool(*)(const char*,const char*,const char*,bool)>(
+               info->GetFunc("AddCustomizableMenu"))) {
+            reamier_top_menu=true;
+            reamier_top_menu=custom(reamier_menu_id,"ReaMier",nullptr,true);
+        }
+        if(!reamier_top_menu) {
+            if(const auto ext=reinterpret_cast<bool(*)()>(info->GetFunc("AddExtensionsMainMenu"))) ext();
+        }
         return 1;
     } catch (const std::exception& error) {
         startup_error = error.what();
