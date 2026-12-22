@@ -59,3 +59,44 @@ The stored bytes remain the **exact display-referred RGBA32F source buffer** (16
 This isolated proof caps the RAM tier at eight entries, one pending transfer, 32 MiB aligned bytes per frame and the smaller of 64 MiB and one eighth of the configured Preview RAM bytes, including in-flight host allocations. For example, 1920×1080 consumes **33,177,600 bytes** before alignment; 3840×2160 exceeds the per-entry cap. Retiring GPU sources remain counted in the compositor GPU budget; the RAM tier is separate from the Bridge Preview store and does not yet negotiate a machine-wide allocation with it. Shared/Auto budgeting is the next phase. This setting does not raise the GPU buffer limit or add any default cache.
 
 The strict software-Vulkan tests read back the native pre-WSI bytes only in the test harness, compare them byte-for-byte after real GPU eviction, and inject delayed fence observation to audit retention and stale disposal. The separate X11 test confirms the displayed pixels, no new decode/compositor work, stale admission, source/owner changes and unchanged media directory. The Windows bundled software-Vulkan test exercises the transfer/ownership path without claiming Windows desktop WSI acceptance.
+
+
+## Shared preview RAM (experimental)
+
+The native Viewer RAM history remains off by default. Start REAPER with
+`REAMIER_VIEWER_RAM_HISTORY=1` to enable that tier. It also enables one shared
+CPU-memory account for both Bridge preview history and the native Viewer.
+`REAMIER_PREVIEW_SHARED_RAM=1` enables the account without enabling native
+Viewer RAM. The existing default and numeric Preview RAM settings otherwise
+keep their previous route. Enter **Auto** in **ReaMier Settings: Preview and
+Memory → Preview RAM** to opt into the shared account and automatic history
+sizing; a number is still a fixed MiB ceiling. After enabling the shared
+account, switching between Auto and a number in the same REAPER process does
+not discard the account or forget active charges. Set `0` to disable optional
+RAM history without disabling the current picture. Disk settings are
+unchanged and independent; set Disk cache to `0` to turn off disk caching, too.
+
+On demand, render workers sample installed and available RAM (including
+applicable Linux cgroup v2 constraints). Auto takes the smaller of an
+eighth of installed RAM (at most 8 GiB) and a third of the available RAM
+remaining after a 2 GiB reserve, rounded down in 64 MiB steps. If available
+RAM is below 2 GiB, no new history is admitted; history is admitted again
+at 3 GiB. Numeric mode still observes memory pressure. Logs/diagnostics
+distinguish manual, measured Auto, fallback Auto, and pressure. The
+`ReaMier_GetRenderDiagnostics` JSON reports sampled total/available bytes,
+the effective history ceiling and separate history, scratch and delivery
+charges. Unknown OS measurements are null.
+
+The quota accounts for Bridge preview frames and compressed blocks until
+their consumers and caches release them, and for native host-visible Vulkan
+allocations until their fence and ownership permit destruction. It never
+takes bytes away from an active reader. Archive scratch has a separate
+128 MiB optional allowance. Bridge foreground RGBA8 delivery can hold one
+current picture and one replacement independently of history; it does not
+reclaim a frame REAPER is still reading and can drop an overlapping delivery
+if both slots are held. Already-outstanding legacy frames from before the
+first opt-in are not retroactively counted; start REAPER with the setting
+enabled for session-wide accounting. Quota and allocator overhead, driver
+and decode/compositor working buffers, GPU-resident history, and compression
+workspace internal to the codecs are not all counted against this RAM
+history limit. This is not a process-wide memory cap or a GPU adapter budget.

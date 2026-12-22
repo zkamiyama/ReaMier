@@ -105,3 +105,7 @@ lean -DwarningAsError=true --run ViewerResidentOracle.lean > "$tmp/viewer-reside
 lean -DwarningAsError=true --run ViewerRamOracle.lean > "$tmp/viewer-ram"
 "${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/viewer_ram_policy.cpp -o "$tmp/viewer-ram-test"
 "$tmp/viewer-ram-test" < "$tmp/viewer-ram"
+
+lean -DwarningAsError=true --run PreviewQuotaOracle.lean > "$tmp/preview-quota"
+"${CXX:-c++}" -std=c++17 -pthread -I../include ../tests/render/preview_ram_quota_policy.cpp -o "$tmp/preview-quota-test"
+"$tmp/preview-quota-test" < "$tmp/preview-quota"

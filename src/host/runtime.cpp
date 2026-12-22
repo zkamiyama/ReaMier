@@ -4,6 +4,7 @@
 #include "../render/spatial_footprint.hpp"
 #include "../render/checkpoints.hpp"
 #include "preview_archive.hpp"
+#include "system_memory.hpp"
 #include "edit_policy.hpp"
 #include <algorithm>
 #include <cmath>
@@ -184,7 +185,15 @@ std::shared_ptr<const Frame> RenderWorker::preview_now(void* id,
     }
     return recent?std::prev(prior)->second.frame:nullptr;
 }
-void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> frame,const std::string& warning){
+void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> frame,const std::string& warning,
+                                  preview_ram::Lease prepaid){
+    // Carry the prepaid decoded allocation through every early exit in
+    // destruction order (payload first, charge second).
+    struct Candidate {
+        preview_ram::Lease prepaid;
+        std::shared_ptr<const Frame> frame;
+    } incoming{std::move(prepaid),std::move(frame)};
+    auto& candidate=incoming.frame;
     std::lock_guard<std::mutex> lock(mutex_);
     running_=0;
     if(stopping_ || job.epoch!=epoch_ || job.configuration_generation!=configuration_generation_) return;
@@ -194,10 +203,25 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
     // A frame completed just behind playback can feed the fallback cache.
     // Never evict the exact frame or send a host refresh for a fallback.
     const bool recent=requested_>job.time && requested_-job.time<=0.5 && !hot_.count(requested_);
-    if(!frame || !keep_preview(active_==job.project.get(),current,true,recent)) return;
-    const auto cost=frame->rgba.size();
-    // Always allow delivery of one completed image, even with history disabled.
-    const auto limit=std::max<std::uint64_t>(cost,cache_share(job.options.preview_bytes));
+    if(!candidate || !keep_preview(active_==job.project.get(),current,true,recent)) return;
+    const auto cost=candidate->rgba.size();
+    // The unchanged no-quota mode keeps its old retention behavior. With a
+    // shared owner, active delivery may use a different, bounded allowance.
+    const auto quota=job.options.preview_quota;
+    auto limit=std::max<std::uint64_t>(cost,cache_share(job.options.preview_bytes));
+    if(quota){
+        const auto bytes=candidate->rgba.capacity();
+        const auto cache=cache_share(quota->limit(preview_ram::Tier::history));
+        const auto acquire=[&](preview_ram::Tier tier){
+            if(incoming.prepaid)return incoming.prepaid.move_to(tier);
+            incoming.prepaid=preview_ram::Lease::take(quota,tier,bytes);
+            return bool(incoming.prepaid);
+        };
+        const bool history=bytes<=cache && acquire(preview_ram::Tier::history);
+        if(!history && (!current || !acquire(preview_ram::Tier::delivery))) return;
+        limit=history?cache:cost;
+        candidate=preview_ram::pin(std::move(candidate),std::move(incoming.prepaid));
+    }
     while(!hot_.empty() && !preview_admission(bytes_,cost,limit)){
         auto victim=std::min_element(hot_.begin(),hot_.end(),[](const auto& a,const auto& b){
             return a.second.touch<b.second.touch;
@@ -206,7 +230,7 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
         evicted_.emplace_back(victim->first,std::move(victim->second.frame));
         hot_.erase(victim);
     }
-    if(hot_.emplace(job.time,Entry{std::move(frame),++tick_}).second) bytes_+=cost;
+    if(hot_.emplace(job.time,Entry{std::move(candidate),++tick_}).second) bytes_+=cost;
     if(current) refresh_=true;
 }
 
@@ -308,6 +332,7 @@ void RenderWorker::configure(RendererOptions options) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (options_.backend == options.backend && options_.allow_software_vulkan == options.allow_software_vulkan &&
         options_.software_only==options.software_only && options_.tile_rows==options.tile_rows && options_.buffer_limit==options.buffer_limit && options_.preview_bytes==options.preview_bytes &&
+        options_.preview_quota==options.preview_quota && options_.auto_preview_ram==options.auto_preview_ram &&
         options_.disk_bytes==options.disk_bytes && options_.compress_preview==options.compress_preview &&
         options_.preview_divisor==options.preview_divisor && options_.workers==options.workers &&
         options_.parallel_bytes==options.parallel_bytes && options_.checkpoint_directory==options.checkpoint_directory) return;
@@ -401,25 +426,27 @@ void RenderWorker::run() {
         try {
             PreviewPriority priority(job->epoch!=0);
             if(job->epoch){
-                const auto available=available_memory();
-                // Disable history under pressure, with hysteresis before resuming.
-                auto keep=trim_bytes(job->options.preview_bytes,available,pressure?3ULL<<30:2ULL<<30);
-                bool low=keep<job->options.preview_bytes;
-                if(low) job->options.preview_bytes=0;
+                const auto quota=job->options.preview_quota;
+                if(quota)sample_preview_ram(quota);
+                const auto keep=quota?quota->limit(preview_ram::Tier::history):
+                    trim_bytes(job->options.preview_bytes,available_memory(),pressure?3ULL<<30:2ULL<<30);
+                const bool low=quota?quota->pressured():keep<job->options.preview_bytes;
+                if(quota || low)job->options.preview_bytes=low?0:keep;
                 if(archive.epoch()!=job->epoch || pressure!=low)
                     archive.reset(job->epoch,cache_share(job->options.preview_bytes),
                                   job->options.checkpoint_directory.empty()?job->options.disk_bytes:cache_share(job->options.disk_bytes),
-                                  job->options.compress_preview);
+                                  job->options.compress_preview,quota);
                 if(pressure!=low) render_event(Level::trace,"preview-cache-policy","%s",
                     low?"history-disabled-memory-pressure":"history-resumed");
                 pressure=low;
-                if(auto cached=archive.load(job->epoch,job->time)){
+                preview_ram::Lease decoded;
+                if(auto cached=archive.load(job->epoch,job->time,&decoded)){
                     if(!archive_seen) {
                         archive_seen=true;
                         render_event(Level::trace,"frame-reused","preview-archive");
                     }
                     {std::lock_guard<std::mutex> guard(mutex_); ++archive_hits_;}
-                    finish_preview(*job,std::move(cached),{});
+                    finish_preview(*job,std::move(cached),{},std::move(decoded));
                     evicted_.clear();
                     continue;
                 }

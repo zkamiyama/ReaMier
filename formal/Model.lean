@@ -2356,4 +2356,24 @@ theorem viewer_ram_source_held : viewerRamRetireSource true true = true := rfl
 theorem viewer_ram_other_source_free (submitted : Bool) : viewerRamRetireSource submitted false = false := by
   simp [viewerRamRetireSource]
 
+def sharedPreviewAdmit (used request cap : Nat) : Bool :=
+  decide (request > 0 ∧ used ≤ cap ∧ request ≤ cap-used)
+
+theorem shared_preview_single_budget (u a b c : Nat)
+    (first : sharedPreviewAdmit u a c = true) (second : sharedPreviewAdmit (u+a) b c = true) :
+    a > 0 ∧ u+a+b ≤ c := by
+  simp [sharedPreviewAdmit] at first
+  have ha : 0 < a := first.1
+  simp [sharedPreviewAdmit] at second
+  exact ⟨ha,by omega⟩
+
+theorem shared_preview_no_new_on_shrink (u r c : Nat) (over : c < u) :
+    sharedPreviewAdmit u r c = false := by
+  have no : ¬ u ≤ c := by omega
+  simp [sharedPreviewAdmit, no]
+
+theorem shared_preview_no_history_zero (u r : Nat) : sharedPreviewAdmit u r 0 = false := by
+  simp [sharedPreviewAdmit]
+  omega
+
 end ReaMier

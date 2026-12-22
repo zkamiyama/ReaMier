@@ -6,6 +6,7 @@
 // Keep the session and frame internals private in production.
 #include "../../src/host/viewer.cpp"
 #include <iostream>
+#include "../../src/host/preview_archive.hpp"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 namespace rv {
@@ -292,7 +293,7 @@ colorspaces:
         throw std::runtime_error("A live lease lost its renderer or was consumed twice");
     std::cout<<"Vulkan surface, detached lease/reuse/teardown, FP32, difference and ROI passed\n";
 }
-void viewerHistory(bool ram=false){
+void viewerHistory(bool ram=false,bool shared=false){
     namespace fs=std::filesystem;
     auto path=fs::temp_directory_path()/("reamier-viewer-resident-"+std::to_string(perf::ns()));
     if(!fs::create_directory(path))throw std::runtime_error("Cannot create synthetic media directory");
@@ -324,6 +325,43 @@ void viewerHistory(bool ram=false){
     snap->scene.tracks={track};
     Engine engine{true,ram};
     RendererOptions opts;opts.backend=RenderBackend::gpu;opts.allow_software_vulkan=opts.software_only=true;
+    using preview_ram::Tier;
+    constexpr std::uint64_t bridge_bytes=96*64*4, display_bytes=96*64*16;
+    std::shared_ptr<preview_ram::Quota> quota;
+    std::unique_ptr<host::RenderWorker> bridge;
+    std::shared_ptr<const Frame> held;
+    auto bridge_scene=std::make_shared<host::PreparedProject>();
+    bridge_scene->scene.width=96;bridge_scene->scene.height=64;
+    Clip color;color.kind=LayerKind::solid;color.id=color.take_id=color.participant_id="bridge-solid";
+    color.range={0,1};color.rgb=0x00ff00;
+    VideoTrack bridge_track;bridge_track.id="bridge-test";bridge_track.clips={color};
+    bridge_scene->scene.tracks={bridge_track};
+    int bridge_owner=0;
+    const auto bridge_frame=[&](double time) {
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(8);
+        do {
+            auto frame=bridge->preview_now(&bridge_owner,bridge_scene,time);
+            if(frame && frame->width==96 && frame->height==64 && frame->rgba.size()==bridge_bytes &&
+               frame->rgba[0]==0 && frame->rgba[1]==255 && frame->rgba[2]==0) return frame;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        } while(std::chrono::steady_clock::now()<until);
+        throw std::runtime_error("Bridge did not publish real green pixels under the shared quota");
+    };
+    if(shared) {
+        quota=std::make_shared<preview_ram::Quota>();
+        quota->configure(display_bytes,false);
+        // Fix the integration fixture's simulated memory measurement without
+        // depending on what the hosted runner happens to have free.
+        quota->claim_sample(UINT64_MAX);
+        opts.preview_quota=quota;
+        auto cpu=opts;cpu.backend=RenderBackend::cpu;cpu.disk_bytes=0;
+        bridge=std::make_unique<host::RenderWorker>(cpu);
+        bridge->publish(&bridge_owner,bridge_scene);
+        held=bridge_frame(0);
+        bridge->forget(&bridge_owner);
+        if(quota->used(Tier::history)!=held->rgba.capacity() || bridge->preview_size()!=0)
+            throw std::runtime_error("Bridge released a retained consumer's history charge too early");
+    }
     requests::Admission admission;
     requests::Count seq=0;
     Settings settings;
@@ -367,6 +405,22 @@ void viewerHistory(bool ram=false){
        a.diagnostic.active_backend!="vulkan-software" || !submit(a) || !channel_pixel(16))
         throw std::runtime_error("First resident capture was not a real decoded Vulkan picture");
     const auto red=pixels();
+    if(shared) {
+        auto blocked=draw(snap,0,&root,&project);
+        if(!blocked.completed.replayed() || blocked.diagnostic.viewer_ram_pending_bytes ||
+           blocked.diagnostic.viewer_ram_ready_bytes || quota->used(Tier::history)!=held->rgba.capacity() ||
+           !submit(blocked))
+            throw std::runtime_error("Native RAM ignored the held Bridge frame or blocked foreground Vulkan");
+        held.reset();
+        if(quota->used(Tier::history)) throw std::runtime_error("Dropped Bridge frame still owns history bytes");
+        // Prior refused offer must not become a hit or prevent a fresh
+        // stopped present. Reopen the exact scene as a new revision.
+        snap=std::make_shared<host::PreparedProject>(*snap);
+        ++snap->revision;
+        auto retry=draw(snap,0,&root,&project);
+        if(!retry.completed || retry.completed.replayed() || !submit(retry))
+            throw std::runtime_error("Native Viewer did not present after the charge was returned");
+    }
     if(ram){
         // Poll on ordinary demands instead of a waiting production method.
         // Each attempt releases its old lease before accepting another offer.
@@ -384,6 +438,18 @@ void viewerHistory(bool ram=false){
         } while(std::chrono::steady_clock::now()<deadline);
         if(!ready)throw std::runtime_error("Accepted paused Viewer offered no ready RAM copy");
     }
+    if(shared) {
+        if(quota->used(Tier::history)!=display_bytes)
+            throw std::runtime_error("Exact Vulkan host allocation was not charged into the common pool");
+        bridge->publish(&bridge_owner,bridge_scene);
+        held=bridge_frame(1.0/25);
+        // Viewer owns every history byte, while Bridge still delivers one
+        // acknowledged picture through the independent foreground slot.
+        if(quota->used(Tier::history)!=display_bytes || quota->used(Tier::delivery)!=held->rgba.capacity())
+            throw std::runtime_error("Bridge double-spent history or failed its separate delivery");
+        bridge->forget(&bridge_owner);held.reset();
+        if(quota->used(Tier::delivery))throw std::runtime_error("Retired Bridge delivery remained charged");
+    }
     auto b=draw(snap,1,&root,&project);
     if(!b.completed || b.completed.replayed() || !submit(b) || !channel_pixel(0))
         throw std::runtime_error("Second native request did not present blue");
@@ -399,9 +465,9 @@ void viewerHistory(bool ram=false){
        actual.gpu_frames!=prior.gpu_frames || actual.resident_viewer_copies!=prior.resident_viewer_copies ||
        actual.resident_viewer_hits!=prior.resident_viewer_hits+1)
         throw std::runtime_error("Resident Viewer hit repeated composition or source decode");
-    bool held=false;
-    try {(void)draw(snap,1,&root,&project);}catch(const ViewerLeaseBusy&){held=true;}
-    if(!held)throw std::runtime_error("Cached presentation did not retain the short WSI reservation");
+    bool reservation_held=false;
+    try {(void)draw(snap,1,&root,&project);}catch(const ViewerLeaseBusy&){reservation_held=true;}
+    if(!reservation_held)throw std::runtime_error("Cached presentation did not retain the short WSI reservation");
     const requests::Stamp stale{admission.epoch(),seq,0,false};
     if(submit(hit,[&]{admission.invalidate();return admission.commit(stale,perf::ns());}) ||
        pixels()!=blue || engine.renderer->preview_busy())throw std::runtime_error("Stale resident transfer modified the actual canvas");
@@ -439,8 +505,38 @@ void viewerHistory(bool ram=false){
         throw std::runtime_error("Root identity reused the old scope");
     auto other_owner=draw(snap,0,&other,&other);
     if(other_owner.completed.replayed() || !submit(other_owner))throw std::runtime_error("Source owner reused the old scope");
+    if(shared) {
+        quota->configure(0,false);
+        auto off=draw(snap,0,&other,&other);
+        if(!off.completed || !submit(off) || !channel_pixel(16) || quota->used(Tier::history))
+            throw std::runtime_error("Manual zero stopped foreground Viewer or retained freeable history");
+        bridge->publish(&bridge_owner,bridge_scene);
+        held=bridge_frame(2.0/25);
+        if(!quota->used(Tier::delivery) || quota->used(Tier::history))
+            throw std::runtime_error("Manual zero stopped Bridge or still cached a frame");
+        bridge->forget(&bridge_owner);held.reset();
+        host::PreviewArchive archive;
+        quota->configure(display_bytes,false);
+        archive.reset(1,display_bytes,0,true,quota);
+        Frame source;
+        source.width=96;source.height=64;source.rgba.assign(bridge_bytes,97);
+        archive.store(0,source);
+        if(!archive.used() || archive.used()>=bridge_bytes ||
+           quota->used(Tier::history)!=archive.used() || quota->used(Tier::scratch))
+            throw std::runtime_error("Bridge archive did not charge compressed capacity exactly once");
+        auto stored=archive.load(1,0);
+        if(!stored || stored->rgba!=source.rgba || quota->used(Tier::scratch)!=stored->rgba.capacity())
+            throw std::runtime_error("Decoded archive pixels or scratch lifetime were not retained");
+        archive.reset(2,0,0,true,quota);
+        if(quota->used(Tier::history) || quota->used(Tier::scratch)!=stored->rgba.capacity())
+            throw std::runtime_error("Archive reset reclaimed a still-held decoded frame");
+        stored.reset();
+        if(quota->used(Tier::scratch))throw std::runtime_error("Released archive scratch left a stale charge");
+        std::cout<<"Shared X11: retained Bridge capacity "<<bridge_bytes<<" B blocked "<<display_bytes
+                 <<" B native offer; native replay after release, current Bridge delivery at full history and manual zero, archive lease passed\n";
+    }
     auto new_revision=std::make_shared<host::PreparedProject>(*snap);
-    new_revision->revision=2;
+    new_revision->revision=snap->revision+1;
     auto edited=draw(new_revision,0,&other,&other);
     if(edited.completed.replayed() || !submit(edited))throw std::runtime_error("Edited snapshot reused the old scope");
     settings.colorRevision=1;
@@ -551,6 +647,7 @@ void viewerRails(bool ram=false){
 
 }
 int main(int argc,char** argv){try{
-    if(argc==2 && std::string_view(argv[1])=="--ram-history") {rv::viewerHistory(true);rv::viewerRails(true);}
+    if(argc==2 && std::string_view(argv[1])=="--shared-preview-ram") {XInitThreads();rv::viewerHistory(true,true);}
+    else if(argc==2 && std::string_view(argv[1])=="--ram-history") {rv::viewerHistory(true);rv::viewerRails(true);}
     else {rv::smoke();rv::viewerHistory();rv::viewerRails();}
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

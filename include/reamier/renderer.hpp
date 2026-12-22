@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "reamier/model.hpp"
+#include "reamier/preview_ram_quota.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -117,7 +118,9 @@ struct RendererOptions {
     std::uint64_t parallel_bytes=256ULL<<20;
     std::string checkpoint_directory{};
     bool viewer_surface=false;
-    bool viewer_ram_history=false; // experimental; separate from the Bridge store
+    bool viewer_ram_history=false;
+    bool auto_preview_ram=false;
+    std::shared_ptr<preview_ram::Quota> preview_quota;
 };
 
 struct RendererDiagnostics {

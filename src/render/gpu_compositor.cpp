@@ -77,11 +77,11 @@ public:
         needed=std::min(fullHeight,needed+radius);
     }
     int row=0,fullHeight=0,rowLimit=0;
-    void initialize(GpuInfo& info,bool software,bool force,int rows,std::uint64_t limit,bool surface,std::uint64_t ram_limit){
-        rowLimit=rows; vk.limit=std::min<std::uint64_t>(limit,RendererLimits::max_working_buffer_bytes);
+    void initialize(GpuInfo& info,const GpuConfig& config){
+        rowLimit=config.rows; vk.limit=std::min<std::uint64_t>(config.working_limit,RendererLimits::max_working_buffer_bytes);
         stats=&info;
-        vk.configure_ram(ram_limit);
-        vk.initialize(info,software,force,surface);
+        vk.configure_ram(config.ram_limit,config.preview_quota);
+        vk.initialize(info,config.allow_software,config.force_software,config.surface);
     }
     void prepare_canvas(int w,int h){
         if(w!=width){
@@ -671,14 +671,14 @@ void hold_ram_fence_observation_for_testing(bool hold) noexcept {hold_ram_fence_
 
 class GpuCompositor::Impl {
 public:
-    explicit Impl(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface,std::uint64_t ram_limit) {
+    explicit Impl(GpuConfig config) {
         std::promise<void> initialized;
         auto ready = initialized.get_future();
-        worker = std::thread([this, allow_software, force, rows, limit, surface, ram_limit, done = std::move(initialized)]() mutable {
+        worker = std::thread([this, config=std::move(config), done = std::move(initialized)]() mutable {
             std::unique_ptr<Engine> engine;
             try {
                 engine = std::make_unique<Engine>();
-                engine->initialize(info, allow_software,force,rows,limit,surface,ram_limit);
+                engine->initialize(info,config);
             } catch (const std::exception& error) {
                 info.error = error.what(); info.available = false; engine.reset();
             } catch (...) {
@@ -750,7 +750,7 @@ public:
     bool stopping = false;
 };
 
-GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface,std::uint64_t ram_limit) : impl_(std::make_unique<Impl>(allow_software,force,rows,limit,surface,ram_limit)) {}
+GpuCompositor::GpuCompositor(GpuConfig config) : impl_(std::make_unique<Impl>(std::move(config))) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
 GpuReplay GpuCompositor::replay(std::uint64_t scope,Time time,int w,int h) {return impl_->replay(scope,time,w,h);}

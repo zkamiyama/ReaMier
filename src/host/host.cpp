@@ -1,4 +1,5 @@
 #define REAPERAPI_IMPLEMENT
+#include "preview_ram_settings.hpp"
 #include "host_api.hpp"
 #include "reamier/point_registry.hpp"
 #include "runtime.hpp"
@@ -1963,18 +1964,17 @@ std::optional<RenderBackend> parse_backend(const char* value) {
     if (std::strcmp(value, "gpu") == 0) return RenderBackend::gpu;
     return std::nullopt;
 }
-bool parse_performance(const char* value,RendererOptions& options){
-    int ram=0,disk=0,compression=0,scale=0,gpu=0;
-    char extra=0;
-    if(!value || std::sscanf(value,"%6d,%6d,%1d,%1d,%6d%c",&ram,&disk,&compression,&scale,&gpu,&extra)!=5 ||
-       ram<0 || disk<0 || (compression!=0 && compression!=1) ||
-       (scale!=1 && scale!=2 && scale!=3 && scale!=4 && scale!=8) || gpu<16 || gpu>1024) return false;
-    options.preview_bytes=std::uint64_t(ram)<<20;
-    options.disk_bytes=std::uint64_t(disk)<<20;
-    options.compress_preview=compression!=0;
-    options.preview_divisor=scale;
-    options.buffer_limit=std::uint64_t(gpu)<<20;
-    return true;
+bool ram_env(const char* key){
+    const auto* raw=std::getenv(key);
+    return raw && std::string_view(raw)=="1";
+}
+void configure_preview_quota(RendererOptions& options) {
+    // A host keeps the same owner after changing Auto to Manual. No owner
+    // replacement or forgetting charges from a previously published frame.
+    if(!options.preview_quota && (options.auto_preview_ram || ram_env("REAMIER_VIEWER_RAM_HISTORY") ||
+                                  ram_env("REAMIER_PREVIEW_SHARED_RAM")))
+        options.preview_quota=std::make_shared<preview_ram::Quota>();
+    if(options.preview_quota)options.preview_quota->configure(options.preview_bytes,options.auto_preview_ram);
 }
 RendererOptions initial_renderer_options() {
     const char* configured = std::getenv("REAMIER_RENDERER");
@@ -1987,7 +1987,9 @@ RendererOptions initial_renderer_options() {
         options.software_only=true;
     }
     const char* software = std::getenv("REAMIER_GPU_ALLOW_SOFTWARE");
-    parse_performance(GetExtState("ReaMier","performance"),options);
+    const auto saved=GetExtState("ReaMier","performance");
+    if(saved) host::read_preview_performance(saved,options,{});
+    configure_preview_quota(options);
     options.allow_software_vulkan = software && std::strcmp(software, "1") == 0;
     return options;
 }
@@ -2007,6 +2009,10 @@ const char* get_render_diagnostics() {
     static thread_local std::string output;
     const auto diagnostic = worker ? worker->diagnostics() : RendererDiagnostics{};
     const auto configured = worker ? worker->configuration() : RendererOptions{};
+    const auto quota=configured.preview_quota;
+    const auto host=quota?quota->last_observation():preview_ram::HostRam{};
+    const auto* why=!quota?"legacy":quota->pressured()?"pressure":!configured.auto_preview_ram?"manual":
+        host.available==preview_ram::unknown?"auto-fallback":"auto-measured";
     output = Json{{"configured_backend", backend_name(configured.backend)},
                   {"last_requested_backend", backend_name(diagnostic.requested_backend)},
                   {"active_backend", diagnostic.active_backend},
@@ -2018,7 +2024,17 @@ const char* get_render_diagnostics() {
                   {"preview_hits",diagnostic.preview_hits},{"preview_drops",diagnostic.preview_drops},
                   {"preview_fallbacks",diagnostic.preview_fallbacks},{"archive_hits",diagnostic.archive_hits},
                   {"hot_bytes",diagnostic.hot_bytes},{"preview_divisor",configured.preview_divisor},
-                  {"preview_budget",configured.preview_bytes},{"disk_budget",configured.disk_bytes},
+                  {"preview_budget",configured.preview_quota ? configured.preview_quota->configured_history() : configured.preview_bytes},
+                  {"shared_preview_ram",bool(configured.preview_quota)},
+                  {"preview_ram_auto",configured.auto_preview_ram},
+                  {"preview_ram_policy",why},
+                  {"preview_ram_detected_total",host.total?Json(host.total):Json(nullptr)},
+                  {"preview_ram_detected_available",host.available!=preview_ram::unknown?Json(host.available):Json(nullptr)},
+                  {"preview_history_limit",configured.preview_quota ? configured.preview_quota->limit(preview_ram::Tier::history):configured.preview_bytes},
+                  {"preview_history_charged",configured.preview_quota ? configured.preview_quota->used(preview_ram::Tier::history):0},
+                  {"preview_scratch_charged",configured.preview_quota ? configured.preview_quota->used(preview_ram::Tier::scratch):0},
+                  {"preview_delivery_charged",configured.preview_quota ? configured.preview_quota->used(preview_ram::Tier::delivery):0},
+                  {"disk_budget",configured.disk_bytes},
                   {"gpu_budget",configured.buffer_limit},{"compress_preview",configured.compress_preview},
                   {"parallel_jobs",diagnostic.scheduled},{"joined_requests",diagnostic.joined},
                   {"parallel_peak_bytes",diagnostic.parallel_peak},{"cancelled_jobs",diagnostic.cancelled_jobs},
@@ -2311,7 +2327,7 @@ studio_status::Readback studio_status_readback(ReaProject* project) {
     r.fallback=diagnostics.fallback_reason;
     r.vulkan_device=diagnostics.vk_renderer;
     r.last_error=worker->last_error(project);
-    r.preview_bytes=options.preview_bytes;
+    r.preview_bytes=options.preview_quota?options.preview_quota->configured_history():options.preview_bytes;
     r.disk_bytes=options.disk_bytes;
     r.gpu_bytes=options.buffer_limit;
     r.preview_divisor=options.preview_divisor;
@@ -2872,12 +2888,14 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         } else if (action->command == Command::performance) {
             auto cfg=worker->configuration();
             char value[256]{};
-            std::snprintf(value,sizeof(value),"%d,%d,%d,%d,%d",int(cfg.preview_bytes>>20),int(cfg.disk_bytes>>20),
-                          int(cfg.compress_preview),cfg.preview_divisor,int(cfg.buffer_limit>>20));
-            if(GetUserInputs("ReaMier Settings: Preview and Memory",5,"Preview RAM (MiB),Disk cache (MiB; 0 off),LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (16-1024 MiB)",value,sizeof(value))){
-                if(!parse_performance(value,cfg)) throw std::runtime_error("Invalid memory or preview setting");
+            const auto old=host::preview_performance(cfg);
+            std::strncpy(value,old.c_str(),sizeof(value)-1);
+            if(GetUserInputs("ReaMier Settings: Preview and Memory",5,"Preview RAM (Auto or MiB),Disk cache (MiB; 0 off),LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (16-1024 MiB)",value,sizeof(value))){
+                if(!host::read_preview_performance(value,cfg,{})) throw std::runtime_error("Invalid memory or preview setting");
+                configure_preview_quota(cfg);
                 worker->configure(cfg);
-                SetExtState("ReaMier","performance",value,true);
+                const auto saved=host::preview_performance(cfg);
+                SetExtState("ReaMier","performance",saved.c_str(),true);
             }
         } else if (action->command == Command::render_backend) {
             char value[32]{};
