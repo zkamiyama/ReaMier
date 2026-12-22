@@ -154,6 +154,7 @@ class Compute {
         VkDeviceSize size{},allocation{};
         int format=4;
         bool referenced=false;
+        uint32_t heap=VK_MAX_MEMORY_HEAPS;
     };
     std::deque<Buffer> buffers;
     // One persistently mapped, append-only parameter page per command bank.
@@ -177,7 +178,7 @@ public:
     Constants p{};
     std::uint64_t limit=RendererLimits::max_working_buffer_bytes;
     std::shared_ptr<void> presentation;
-    bool windowed=false;
+    bool windowed=false,auto_budget=false;
     Compute()=default;
     Compute(const Compute&)=delete;
     ~Compute(){
@@ -287,6 +288,7 @@ public:
                         getHeaps=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
                             vkGetInstanceProcAddr(owner,"vkGetPhysicalDeviceMemoryProperties2"));
         }
+        refreshBudget();
         VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pc.queueFamilyIndex=family; pc.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         check(vkCreateCommandPool(device,&pc,nullptr,&pool));
@@ -344,6 +346,36 @@ public:
     void releaseNodes(){
         flush();
         for(unsigned i=160;i<178 && i<buffers.size();++i) release(buffers[i]);
+    }
+    void refreshBudget() {
+        if(stats->budget_known && !auto_budget) return;
+        VkPhysicalDeviceMemoryProperties mem{};
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        if(getHeaps){
+            VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+            properties.pNext=&budget;
+            getHeaps(physical,&properties);
+            mem=properties.memoryProperties;
+        } else vkGetPhysicalDeviceMemoryProperties(physical,&mem);
+        uint32_t best=VK_MAX_MEMORY_HEAPS;
+        for(uint32_t i=0;i<mem.memoryHeapCount;++i)
+            if((mem.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+               (best==VK_MAX_MEMORY_HEAPS || mem.memoryHeaps[i].size>mem.memoryHeaps[best].size)) best=i;
+        memory::Heap current;
+        current.kind=caps.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? memory::Kind::discrete :
+                     caps.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? memory::Kind::integrated :
+                     caps.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU ? memory::Kind::software : memory::Kind::unknown;
+        if(best!=VK_MAX_MEMORY_HEAPS){
+            current.total=mem.memoryHeaps[best].size;
+            current.budget=budget.heapBudget[best];
+            current.usage=budget.heapUsage[best];
+            for(const auto& b:buffers) if(b.heap==best) current.owned+=b.allocation;
+            // Drivers may not account immediately for recent allocations. No
+            // reclaim credit beyond the amount the driver actually reports.
+            current.owned=std::min(current.owned,current.usage);
+        }
+        if(auto_budget) limit=memory::gpu(current);
+        stats->heap=current;stats->limit=limit;stats->budget_known=true;
     }
     bool pressured() const {
         if(!getHeaps || !used()) return false;
@@ -467,8 +499,9 @@ public:
             if(!(req.memoryTypeBits&(1u<<i))) continue;
             const bool local=(mem.memoryHeaps[heap].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)!=0;
             const bool coherent=(type.propertyFlags&flags)==flags;
-            const bool preferred=local && (type.propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
-                (!getHeaps || allow_local(budget.heapUsage[heap],budget.heapBudget[heap],req.size));
+            if(getHeaps && budget.heapBudget[heap] &&
+               !allow_local(budget.heapUsage[heap],budget.heapBudget[heap],req.size)) continue;
+            const bool preferred=local && (type.propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             if(host && !coherent) continue;
             const int order=host?int(local):preferred?0:(!local && coherent)?1:2;
             if(tier!=order) continue;
@@ -481,7 +514,7 @@ public:
             b.memory=memory;
             check(vkBindBufferMemory(device,b.buffer,b.memory,0));
             if(host) check(vkMapMemory(device,b.memory,0,bytes,0,&b.mapped));
-            b.size=bytes; b.allocation=req.size; b.format=format;
+            b.size=bytes; b.allocation=req.size; b.format=format; b.heap=heap;
             if(!host && !local) ++stats->spills;
             stats->peak_bytes=std::max<std::uint64_t>(stats->peak_bytes,used());
             return;

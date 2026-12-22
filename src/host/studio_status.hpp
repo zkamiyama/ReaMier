@@ -36,6 +36,9 @@ struct Readback {
     std::uint64_t cpu_frames=0,gpu_frames=0,direct_frames=0;
     std::uint64_t preview_bytes=0,disk_bytes=0,gpu_bytes=0;
     bool compress=false,software_only=false;
+    bool preview_auto=false,gpu_auto=false,gpu_known=false;
+    std::uint64_t host_total=0,host_available=0,gpu_local=0,gpu_reported=0,gpu_usage=0;
+    std::string gpu_kind,gpu_source,preview_folder,feedback_folder,media_folder,cache_error,next_cache;
     int preview_divisor=1;
     bool tools_available=false;
     std::string tools_description,ffmpeg,ffprobe,preparation_error,mlt_libraries,mlt_directory,vulkan_device;
@@ -127,9 +130,29 @@ inline std::string message(View view,const Readback& r) {
         out="Video preparation tools";
         if(r.tools_available){line("",r.tools_description);line("FFmpeg: ",r.ffmpeg);line("ffprobe: ",r.ffprobe);}
         else {out+="\nUnavailable";line("",r.preparation_error);}
-        out+="\n\nPreview and memory\nRAM: "+n(r.preview_bytes>>20)+" MiB\nDisk: "+n(r.disk_bytes>>20)+
-            " MiB"+(r.disk_bytes==0?" (off)":"")+"\nLZ4: "+(r.compress?"on":"off")+
-            "\nPreview divisor: "+n(r.preview_divisor)+"\nGPU buffer limit: "+n(r.gpu_bytes>>20)+" MiB";
+        out+="\n\nPreview and memory\nRAM: "+n(r.preview_bytes>>20)+" MiB"+(r.preview_auto?" (Auto target)":" (manual)")+
+            "\nDisk: "+n(r.disk_bytes>>20)+" MiB"+(r.disk_bytes==0?" (off)":!r.cache_error.empty()?" (unavailable)":"")+
+            "\nLZ4: "+(r.compress?"on":"off")+"\nPreview divisor: "+n(r.preview_divisor);
+        if(r.host_total) out+="\nDetected RAM: "+n(r.host_total>>20)+" MiB";
+        if(r.host_available) out+=" ("+n(r.host_available>>20)+" MiB available now)";
+        if(r.preview_auto) out+="\nAuto RAM keeps 2 GiB free; uses up to one-eighth of total and one-third of remaining RAM.";
+        out+="\nGPU buffer limit: ";
+        if(r.gpu_auto && !r.gpu_known) out+="Auto (waiting for Vulkan device)";
+        else out+=n(r.gpu_bytes>>20)+std::string(r.gpu_auto?" MiB (Auto)":" MiB (manual)");
+        if(r.gpu_known){
+            out+="\nGPU memory source: "+r.gpu_source+"; "+r.gpu_kind;
+            if(r.gpu_local) out+="; "+n(r.gpu_local>>20)+" MiB local heap";
+            if(r.gpu_reported) out+="; "+n(r.gpu_usage>>20)+"/"+n(r.gpu_reported>>20)+" MiB process usage / driver budget";
+            else if(r.gpu_auto)out+="; no live driver budget, conservative cap";
+            if(r.gpu_auto && r.gpu_reported)
+                out+="\nAuto GPU reserves driver headroom and bounds allocation by adapter type.";
+        }
+        out+="\n\nRendered disk cache folders";
+        line("Preview spill (temporary): ",r.preview_folder);
+        line("Feedback checkpoints: ",r.feedback_folder);
+        line("Legacy prepared media (separate): ",r.media_folder);
+        line("Disk cache unavailable: ",r.cache_error);
+        line("Pending restart: ",r.next_cache);
         line("Vulkan device: ",r.vulkan_device);
         line("MLT FFmpeg libraries: ",r.mlt_libraries);
         line("",r.mlt_directory);

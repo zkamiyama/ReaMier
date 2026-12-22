@@ -1345,11 +1345,12 @@ public:
                     std::lock_guard<std::mutex> factory(mlt_mutex);
                     gpu = std::make_unique<detail::GpuCompositor>(
                         software_stage || options.software_only || (options.backend == RenderBackend::gpu && options.allow_software_vulkan),
-                        software_stage || options.software_only,options.tile_rows,options.buffer_limit,options.viewer_surface);
+                        software_stage || options.software_only,options.tile_rows,options.buffer_limit,options.viewer_surface,options.auto_gpu_budget);
                     const auto& info = gpu->info();
                     diagnostic.vk_vendor = info.vendor; diagnostic.vk_renderer = info.renderer;
                     diagnostic.vk_version = info.version; diagnostic.software_vulkan = info.software;
                     diagnostic.gpu_available = info.available;
+                    diagnostic.gpu_memory=info.heap; diagnostic.gpu_budget_bytes=info.limit; diagnostic.gpu_budget_known=info.budget_known;
                     if (!info.available) throw detail::GpuError(info.error);
                 }
                 // No factory lock is held while the GPU worker runs.
@@ -1410,6 +1411,9 @@ public:
                 diagnostic.gpu_dispatches=gpu->info().dispatches;
                 diagnostic.gpu_submissions=gpu->info().submissions;
                 diagnostic.gpu_storage_mask=gpu->info().storage_mask;
+                diagnostic.gpu_memory=gpu->info().heap;
+                diagnostic.gpu_budget_bytes=gpu->info().limit;
+                diagnostic.gpu_budget_known=gpu->info().budget_known;
                 diagnostic.active_backend = diagnostic.hardware_accelerated ? "vulkan-hardware" : "vulkan-software";
                 if (sink) ++diagnostic.direct_presentations;
                 else ++diagnostic.gpu_frames;

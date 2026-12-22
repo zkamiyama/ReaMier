@@ -48,6 +48,8 @@ bool present(const Target&,reamier::VulkanPreview,int,int);
 void toggle();
 void show(bool flip=false);
 void set_theme(reamier::appearance::Theme);
+void set_renderer_options(const reamier::RendererOptions&);
+std::optional<reamier::RendererDiagnostics> memory_diagnostics();
 void disposePanel(Window&);
 bool active();
 std::string hdr_color_chips(void* project,const std::array<double,6>& working);

@@ -5,6 +5,7 @@
 #include "../render/checkpoints.hpp"
 #include "preview_archive.hpp"
 #include "edit_policy.hpp"
+#include "system_memory.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -43,19 +44,7 @@ public:
 #endif
     }
 };
-std::uint64_t available_memory(){
-#ifdef _WIN32
-    MEMORYSTATUSEX info{};
-    info.dwLength=sizeof(info);
-    if(GlobalMemoryStatusEx(&info)) return info.ullAvailPhys;
-#elif defined(__linux__)
-    std::ifstream mem("/proc/meminfo");
-    std::string key,unit;
-    std::uint64_t kb;
-    while(mem>>key>>kb>>unit) if(key=="MemAvailable:") return kb*1024;
-#endif
-    return UINT64_MAX;
-}
+
 }
 
 namespace reamier::host {
@@ -310,7 +299,15 @@ void RenderWorker::configure(RendererOptions options) {
         options_.software_only==options.software_only && options_.tile_rows==options.tile_rows && options_.buffer_limit==options.buffer_limit && options_.preview_bytes==options.preview_bytes &&
         options_.disk_bytes==options.disk_bytes && options_.compress_preview==options.compress_preview &&
         options_.preview_divisor==options.preview_divisor && options_.workers==options.workers &&
-        options_.parallel_bytes==options.parallel_bytes && options_.checkpoint_directory==options.checkpoint_directory) return;
+        options_.parallel_bytes==options.parallel_bytes && options_.checkpoint_directory==options.checkpoint_directory &&
+        options_.preview_directory==options.preview_directory && options_.preview_disk_enabled==options.preview_disk_enabled &&
+        options_.auto_gpu_budget==options.auto_gpu_budget &&
+        options_.auto_preview_budget==options.auto_preview_budget) return;
+    if(options_.backend!=options.backend || options_.software_only!=options.software_only ||
+       options_.allow_software_vulkan!=options.allow_software_vulkan || options_.buffer_limit!=options.buffer_limit ||
+       options_.auto_gpu_budget!=options.auto_gpu_budget){
+        diagnostics_.gpu_memory={};diagnostics_.gpu_budget_bytes=0;diagnostics_.gpu_budget_known=false;
+    }
     options_ = options;
     invalidate_preview();
     ++configuration_generation_;
@@ -362,6 +359,8 @@ static bool current_sources(const Scene& scene) {
 void RenderWorker::run() {
     PreviewArchive archive;
     bool pressure=false;
+    auto memory_sampled=std::chrono::steady_clock::time_point::min();
+    auto available=memory::unknown;
     std::unique_ptr<Job> ahead;
     std::optional<Frame> predicted;
     std::shared_ptr<const PreparedProject> owner;
@@ -400,16 +399,20 @@ void RenderWorker::run() {
         const auto started=std::chrono::steady_clock::now();
         try {
             PreviewPriority priority(job->epoch!=0);
+            if(memory_sampled==std::chrono::steady_clock::time_point::min() ||
+               started-memory_sampled>=std::chrono::milliseconds(250)){
+                memory_sampled=started;available=system_memory().available;
+            }
             if(job->epoch){
-                const auto available=available_memory();
                 // Disable history under pressure, with hysteresis before resuming.
                 auto keep=trim_bytes(job->options.preview_bytes,available,pressure?3ULL<<30:2ULL<<30);
                 bool low=keep<job->options.preview_bytes;
                 if(low) job->options.preview_bytes=0;
                 if(archive.epoch()!=job->epoch || pressure!=low)
                     archive.reset(job->epoch,cache_share(job->options.preview_bytes),
-                                  job->options.checkpoint_directory.empty()?job->options.disk_bytes:cache_share(job->options.disk_bytes),
-                                  job->options.compress_preview);
+                                  !job->options.preview_disk_enabled ? 0 :
+                                  job->options.checkpoint_directory.empty() ? job->options.disk_bytes : cache_share(job->options.disk_bytes),
+                                  job->options.compress_preview,job->options.preview_directory);
                 if(pressure!=low) render_event(Level::trace,"preview-cache-policy","%s",
                     low?"history-disabled-memory-pressure":"history-resumed");
                 pressure=low;
@@ -431,7 +434,7 @@ void RenderWorker::run() {
             scene.snapshot=job->project;
             scene.preview_history=job->preview;
             scene.speculative=job->speculative;
-            scene.available_bytes=trim_bytes(UINT64_MAX,available_memory(),2ULL<<30);
+            scene.available_bytes=trim_bytes(UINT64_MAX,available,2ULL<<30);
             if(job->epoch || job->speculative) {
                 bool admitted=false;
                 if(job->epoch) {

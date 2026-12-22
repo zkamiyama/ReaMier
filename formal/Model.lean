@@ -2222,3 +2222,40 @@ theorem viewer_decode_stale_stopped_frame (b a : Nat) :
 theorem viewer_decode_lifetime_not_replayed (g s p f : Bool) (n : Nat) :
     acceptedViewerReads g s p f n n = 0 := by simp [acceptedViewerReads]
 end ReaMier
+
+namespace ReaMier
+-- Resource arithmetic in MiB, used on the already-selected physical adapter.
+def budgetRound (cap quantum : Nat) := (cap / quantum) * quantum
+def autoPreviewRAM (total available : Nat) (known : Bool) : Nat :=
+  budgetRound (min (if total = 0 then 512 else min 8192 (total/8))
+                   (if known then (available-2048)/3 else 1024)) 64
+def autoGPUBuffer (kind total budget usage owned : Nat) : Nat :=
+  let cap := if kind = 1 then 8192 else if kind = 3 then 512 else 1024
+  let size := if total = 0 then 1024 else total / (if kind = 1 then 3 else 8)
+  let ceiling := min cap size
+  let estimate := if total = 0 then budget else min budget total
+  if budget = 0 then budgetRound (min ceiling 1024) 16
+  else if usage > estimate || owned > usage then 0
+  else budgetRound (min ceiling ((estimate - min 512 (estimate/8) - (usage-owned))/2)) 16
+
+theorem budget_round_bounded (cap quantum : Nat) : budgetRound cap quantum ≤ cap := Nat.div_mul_le_self _ _
+theorem preview_budget_headroom (t a : Nat) : autoPreviewRAM t a true ≤ (a-2048)/3 := by
+  exact Nat.le_trans (budget_round_bounded _ _) (Nat.min_le_right _ _)
+theorem preview_budget_pressure (t a : Nat) (h : a≤2048) : autoPreviewRAM t a true = 0 := by
+  have h₀ : (a-2048)/3 = 0 := by simp [Nat.sub_eq_zero_of_le h]
+  exact Nat.eq_zero_of_le_zero (h₀ ▸ preview_budget_headroom t a)
+theorem gpu_budget_no_prober (k t : Nat) : autoGPUBuffer k t 0 0 0 ≤ 1024 := by
+  unfold autoGPUBuffer
+  simp only [if_pos rfl]
+  exact Nat.le_trans (budget_round_bounded _ _) (Nat.min_le_right _ _)
+theorem gpu_budget_no_foreign_credit (k t b u own : Nat) (hb : b ≠ 0) (h : own>u) :
+    autoGPUBuffer k t b u own = 0 := by
+  simp [autoGPUBuffer, hb, h]
+theorem gpu_budget_live_bound (k t b u own : Nat) (hb : b ≠ 0)
+    (hu : u ≤ if t = 0 then b else min b t) (hown : own ≤ u) :
+    autoGPUBuffer k t b u own ≤
+      ((if t = 0 then b else min b t) - min 512 ((if t = 0 then b else min b t)/8) - (u-own))/2 := by
+  unfold autoGPUBuffer
+  simp only [hb, if_false, Nat.not_lt_of_ge hu, Nat.not_lt_of_ge hown, or_self]
+  exact Nat.le_trans (budget_round_bounded _ _) (Nat.min_le_right _ _)
+end ReaMier

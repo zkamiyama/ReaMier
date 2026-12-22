@@ -4,15 +4,7 @@
 #include "reamier/working.hpp"
 #include <lz4.h>
 #include "cache_codec.hpp"
-#include <cstdio>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <fcntl.h>
-#include <io.h>
-#endif
+#include "cache_location.hpp"
 #include <deque>
 #include <memory>
 #include <algorithm>
@@ -31,22 +23,16 @@ class PreviewArchive {
     };
     struct Close{ void operator()(FILE* f) const {std::fclose(f);} };
     std::unique_ptr<FILE,Close> file_;
-    static FILE* temporary(){
-#ifdef _WIN32
-        wchar_t path[MAX_PATH+1]{},name[MAX_PATH+1]{};
-        auto n=GetTempPathW(MAX_PATH,path);
-        if(!n || n>=MAX_PATH || !GetTempFileNameW(path,L"RMC",0,name)) return nullptr;
-        auto handle=CreateFileW(name,GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
-            FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE,nullptr);
-        if(handle==INVALID_HANDLE_VALUE){ DeleteFileW(name); return nullptr; }
-        auto fd=_open_osfhandle(reinterpret_cast<intptr_t>(handle),_O_BINARY|_O_RDWR);
-        if(fd<0){ CloseHandle(handle); return nullptr; }
-        auto file=_fdopen(fd,"w+b");
-        if(!file) _close(fd);
-        return file;
-#else
-        return std::tmpfile();
-#endif
+    std::string directory_;
+    FILE* temporary() const {
+        if(directory_.empty()) return std::tmpfile();
+        const auto path=storage::fs::u8path(directory_);
+        std::error_code ec;
+        const auto before=storage::fs::symlink_status(path,ec);
+        if(!ec && storage::fs::is_symlink(before)) return nullptr;
+        storage::fs::create_directories(path,ec);
+        if(ec) return nullptr;
+        return storage::open_temporary(path);
     }
     std::deque<Block> ram_,disk_;
     std::uint64_t epoch_=0,limit_=0,used_=0,capacity_=0,tail_=0;
@@ -91,9 +77,9 @@ class PreviewArchive {
 public:
     std::uint64_t used() const {return used_;}
     std::uint64_t epoch() const {return epoch_;}
-    void reset(std::uint64_t epoch,std::uint64_t ram,std::uint64_t disk,bool compress){
+    void reset(std::uint64_t epoch,std::uint64_t ram,std::uint64_t disk,bool compress,std::string directory={}){
         ram_.clear(); disk_.clear(); file_.reset();
-        used_=tail_=0; epoch_=epoch; limit_=ram; capacity_=disk; compress_=compress;
+        used_=tail_=0; epoch_=epoch; limit_=ram; capacity_=disk; compress_=compress; directory_=std::move(directory);
     }
     void store(double t,const Frame& f){
         if((!limit_ && !capacity_) || f.rgba.empty() || f.rgba.size()>LZ4_MAX_INPUT_SIZE) return;

@@ -159,6 +159,7 @@ public:
         if(key.size()!=32 || !enabled(n)) return -1;
         std::lock_guard<std::mutex> guard(access);
         try {
+            if(std::filesystem::is_symlink(std::filesystem::symlink_status(dir))) return -1;
             std::vector<std::pair<std::int64_t,Path>> candidates;
             for(const auto& f:std::filesystem::directory_iterator(dir)) {
                 if(!owned(f) || f.file_size()!=sizeof(Header)+n) continue;
@@ -183,6 +184,7 @@ public:
         std::lock_guard<std::mutex> guard(access);
         Path temp;
         try {
+            if(std::filesystem::is_symlink(std::filesystem::symlink_status(dir))) return false;
             std::filesystem::create_directories(dir);
             const auto file=dir/("r"+key+"-"+std::to_string(index)+".rmf");
             std::vector<std::pair<std::filesystem::file_time_type,Path>> old;
