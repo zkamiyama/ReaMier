@@ -22,3 +22,5 @@ lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tm
 "$tmp/compare" < "$tmp/cases"
 lean -DwarningAsError=true --run NumericOracle.lean > "$tmp/numeric"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/numeric_contract.lua "$tmp/numeric"
+
+"${REAMIER_LUA:-lua5.4}" ../tests/host/effect_controls_interaction.lua
