@@ -9,3 +9,8 @@ def main : IO Unit := do
       for valid in [false,true] do
         for changed in [false,true] do
           IO.println s!"{bit current} {bit finished} {bit valid} {bit changed} {bit (numericCommit current finished valid changed)}"
+
+  for w in List.range 805 do
+    let width := w + 220
+    let (value, previous, next) := effectControlColumns width
+    IO.println s!"width {width} {value} {previous} {next}"
