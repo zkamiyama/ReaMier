@@ -51,6 +51,7 @@ struct GpuConfig {
     int rows=0;
     std::uint64_t working_limit=RendererLimits::max_working_buffer_bytes, ram_limit=0;
     std::shared_ptr<preview_ram::Quota> preview_quota;
+    std::shared_ptr<gpu_memory::Pool> heap_quota;
 };
 
 class GpuCompositor {

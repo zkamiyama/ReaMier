@@ -174,7 +174,7 @@ struct Done {
 bool same_options(const RendererOptions& a,const RendererOptions& b) {
     return a.backend==b.backend && a.allow_software_vulkan==b.allow_software_vulkan &&
         a.software_only==b.software_only && a.tile_rows==b.tile_rows &&
-        a.buffer_limit==b.buffer_limit && a.preview_bytes==b.preview_bytes && a.preview_quota==b.preview_quota &&
+        a.buffer_limit==b.buffer_limit && a.preview_bytes==b.preview_bytes && a.preview_quota==b.preview_quota && a.heap_quota==b.heap_quota &&
         a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
         a.workers==b.workers && a.parallel_bytes==b.parallel_bytes;
 }

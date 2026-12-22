@@ -2377,3 +2377,32 @@ theorem shared_preview_no_history_zero (u r : Nat) : sharedPreviewAdmit u r 0 = 
   omega
 
 end ReaMier
+
+namespace ReaMier
+def heapStaticCap (heap working : Nat) (dedicated : Bool) : Nat :=
+  min (2*working) (if dedicated then heap - heap/4 else min (heap/4) 2048)
+
+def heapOptionalCap (hard budget reported : Nat) (software : Bool) : Nat :=
+  if budget = 0 then (if software then hard/8 else 0)
+  else min (hard/8) (budget - min (budget/4) 256 - reported)
+
+def heapCanAdmit (u o bytes hard opt : Nat) (optional : Bool) : Bool :=
+  sharedPreviewAdmit u bytes hard && (!optional || sharedPreviewAdmit o bytes opt)
+
+theorem heap_optional_preserves_working (h b r : Nat) (s : Bool) :
+    heapOptionalCap h b r s ≤ h/8 := by
+  unfold heapOptionalCap
+  split
+  · split <;> omega
+  · exact Nat.min_le_left _ _
+
+theorem heap_zero_unknown_hardware (h r : Nat) :
+    heapOptionalCap h 0 r false = 0 := by simp [heapOptionalCap]
+
+theorem heap_no_double_credit (u o a b hard opt : Nat) (oa ob : Bool)
+    (first : heapCanAdmit u o a hard opt oa = true)
+    (second : heapCanAdmit (u+a) (o + if oa then a else 0) b hard opt ob = true) :
+    u+a+b ≤ hard := by
+  simp only [heapCanAdmit, Bool.and_eq_true] at first second
+  exact (shared_preview_single_budget u a b hard first.1 second.1).2
+end ReaMier

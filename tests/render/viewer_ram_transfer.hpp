@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "reamier/renderer.hpp"
+#include "reamier/vulkan_heap_quota.hpp"
 #include "../../src/render/windows_loader.hpp"
 #include "../../src/render/gpu_compositor.hpp"
 #include <vulkan/vulkan.h>
@@ -87,9 +88,19 @@ inline std::vector<std::uint8_t> read_fp32(VulkanPreview v,int w,int h) {
     return out;
 }
 
-inline void verify(){
+inline void verify(bool shared=false){
     RendererOptions options;
     options.backend=RenderBackend::gpu;options.software_only=options.allow_software_vulkan=true;options.viewer_surface=true;options.viewer_ram_history=true;
+    if(shared) {
+        options.heap_quota=std::make_shared<gpu_memory::Pool>();
+        options.preview_quota=std::make_shared<preview_ram::Quota>();
+        options.preview_quota->configure(16*preview_ram::MiB,false);
+    }
+    const auto charged=[&](const RendererDiagnostics& d) {
+        const auto expected=d.resident_viewer_bytes+d.viewer_ram_pending_bytes+d.viewer_ram_ready_bytes;
+        return !shared || (options.heap_quota->stats().optional==expected &&
+                           options.preview_quota->used(preview_ram::Tier::history)==expected);
+    };
     Renderer renderer(options);
     Scene scene;scene.width=64;scene.height=64;scene.frame_rate=24;
     scene.snapshot=std::make_shared<int>(1);
@@ -168,22 +179,23 @@ inline void verify(){
     }
     const auto retiring=renderer.diagnostics();
     require(retiring.viewer_ram_gpu_retiring_bytes>=original.size() && retiring.viewer_ram_pending_bytes>=original.size() &&
-        !retiring.viewer_ram_ready_bytes,"Eviction lost the in-flight source or exposed pending RAM");
+        !retiring.viewer_ram_ready_bytes && charged(retiring),"Eviction lost the in-flight source or exposed pending RAM");
     auto old=renderer.complete_preview(scene,Time(0),1,false);
     require(bool(old) && !old.replayed(),"Incomplete RAM survived the real resident eviction");
     old={};
     scene.snapshot=std::make_shared<int>(3);
     auto invalid=renderer.complete_preview(scene,Time(0),1,false);
     require(bool(invalid) && !invalid.replayed() && renderer.diagnostics().viewer_ram_pending_bytes &&
-        !renderer.diagnostics().viewer_ram_ready_bytes,"Stale transfer was freed early or replayed");
+        !renderer.diagnostics().viewer_ram_ready_bytes && charged(renderer.diagnostics()),"Stale transfer was freed early or replayed");
     invalid={};
     reamier::detail::hold_ram_fence_observation_for_testing(false);
     auto cleaned=renderer.complete_preview(scene,Time(0),1,false);
     const auto ended=renderer.diagnostics();
     require(bool(cleaned) && !cleaned.replayed_from_ram() && !ended.viewer_ram_gpu_retiring_bytes &&
-        !ended.viewer_ram_pending_bytes && !ended.viewer_ram_ready_bytes && ended.viewer_ram_copies==1,
+        !ended.viewer_ram_pending_bytes && !ended.viewer_ram_ready_bytes && ended.viewer_ram_copies==1 && charged(ended),
         "Invalidated complete RAM did not retire without publishing");
 #endif
+    if(shared) std::cout<<"Shared heap/host quota: pending target and retiring source charged until its fence; no stale publication\n";
     std::cout<<"Viewer RAM transfer: exact "<<original.size()
              <<" display-referred FP32 bytes after GPU eviction; no new decode/dispatch; stale rejection passed\n";
 }

@@ -26,7 +26,10 @@ constexpr std::uint64_t estimate(HostRam host) noexcept {
 constexpr bool admit(std::uint64_t used,std::uint64_t request,std::uint64_t cap) noexcept {
     return request && used<=cap && request<=cap-used;
 }
-enum class Tier : unsigned { history,scratch,delivery };
+// Host-backed GPU working has a separate foreground allowance; optional
+// GPU history competes in the same byte pool as CPU/Archive history.
+inline constexpr std::uint64_t gpu_working_limit=2*GiB;
+enum class Tier : unsigned { history,scratch,delivery,gpu_working };
 
 class Lease;
 // Shared by every participating owner of a plugin instance. Optional offers
@@ -37,7 +40,7 @@ class Quota {
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free &&
                   std::atomic<unsigned>::is_always_lock_free && std::atomic<bool>::is_always_lock_free,
                   "Preview accounting must not lock");
-    std::array<std::atomic<std::uint64_t>,3> usage_{};
+    std::array<std::atomic<std::uint64_t>,4> usage_{};
     std::atomic<std::uint64_t> manual_{0},auto_{0},last_sample_{0},
         sampled_total_{0},sampled_available_{unknown};
     std::atomic<bool> automatic_{false},pressure_{false};
@@ -91,7 +94,8 @@ public:
     }
     std::uint64_t used(Tier tier) const noexcept {return usage_[unsigned(tier)].load(std::memory_order_acquire);}
     std::uint64_t limit(Tier tier) const noexcept {
-        return tier==Tier::delivery?delivery_limit:tier==Tier::scratch?scratch_limit:pressured()?0:configured_history();
+        return tier==Tier::delivery?delivery_limit:tier==Tier::scratch?scratch_limit:
+            tier==Tier::gpu_working?gpu_working_limit:pressured()?0:configured_history();
     }
     bool claim_sample(std::uint64_t now) noexcept {
         auto before=last_sample_.load(std::memory_order_relaxed);

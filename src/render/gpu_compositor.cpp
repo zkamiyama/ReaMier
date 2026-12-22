@@ -80,7 +80,7 @@ public:
     void initialize(GpuInfo& info,const GpuConfig& config){
         rowLimit=config.rows; vk.limit=std::min<std::uint64_t>(config.working_limit,RendererLimits::max_working_buffer_bytes);
         stats=&info;
-        vk.configure_ram(config.ram_limit,config.preview_quota);
+        vk.configure_ram(config.ram_limit,config.preview_quota,config.heap_quota);
         vk.initialize(info,config.allow_software,config.force_software,config.surface);
     }
     void prepare_canvas(int w,int h){

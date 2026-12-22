@@ -14,6 +14,7 @@
 #include <vector>
 
 namespace reamier {
+namespace gpu_memory { class Pool; }
 // Borrowed VkDevice and VkBuffer (RGBA32F, tightly packed) after GPU completion.
 // Finish access during the callback. Do not reenter the renderer.
 struct VulkanPreview { void* device; void* buffer;
@@ -121,6 +122,7 @@ struct RendererOptions {
     bool viewer_ram_history=false;
     bool auto_preview_ram=false;
     std::shared_ptr<preview_ram::Quota> preview_quota;
+    std::shared_ptr<gpu_memory::Pool> heap_quota;
 };
 
 struct RendererDiagnostics {
