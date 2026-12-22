@@ -30,18 +30,26 @@ for _,d in ipairs(assert(realLoad("../tools/point_effects.lua"))()) do
   if d.plugin=="reamier.curves" then curveDef=d break end
 end
 assert(curveDef)
-local defs={[curveDef.plugin]=curveDef,[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published}
+local choiceDef={name="Choice FX",group="Color",plugin="reamier.choice_fixture",values={
+  {key="mode",label="Choice mode",initial=0,low=0,high=2,discrete=true,kind="enum",choices={"Film","Video","Linear"}},
+  {key="map_track",label="Choose track",initial=0,low=0,high=512,discrete=true,kind="track",choices={}},
+  {key="toggle",label="Enabled",initial=0,low=0,high=1,discrete=true,kind="toggle",choices={}},
+}}
+local defs={[curveDef.plugin]=curveDef,[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published,
+  [choiceDef.plugin]=choiceDef}
 
 local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate)
   local selected,revision,writes,begins,ends=1,200,0,0,0
-  local text=virtual and "" or binding and withEnvelope or keyFixture and withKeys or initial
+  local text=virtual and "" or binding=="choices" and video.encode({video.new(choiceDef,"choices")})
+    or binding and withEnvelope or keyFixture and withKeys or initial
   local cursor,clock,tip=keyFixture and 1 or (clipStart or 0),0,""
   local states,scratch={[1]=text,[2]=text},{}
   local labels, labelChoice, labelWrites={[1]="",[2]=""},0,0
   local queued,drawn,boxes,lines,fills,rects={},{},{},{},{},{}
   local color
   local key,menu,deletes,command,guidSerial=0,0,0,7,0
-  local chooseTone
+  local secondary,invocations=nil,{}
+  local parameterMenu,parameterMenuResult,menuChangesRevision
   local chunk,nativeWrites,queries=envelopeChunk,0,{}
   local legacyBridge=binding=="linked" or binding=="obsolete"
   local proxies,serial,fail,lastError,refuseStorage={},0,nil,nil,nil
@@ -79,7 +87,12 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       return guidSerial==1 and "materialized-fixture" or "materialized-fixture-"..guidSerial
     end,
     GetUserInputs=function() error("Parameter search must not open a dialog") end,
-    GetSelectedMediaItem=function() if takeMetadata then return "item" end end,
+    CountSelectedMediaItems=function() return takeMetadata and 1 or 0 end,
+    CountSelectedTracks=function() return secondary and 2 or 1 end,
+    GetSelectedMediaItem=function(_,n) if takeMetadata and (n or 0)==0 then return "item" end end,
+    NamedCommandLookup=function(name) return ({_REAMIER_ADD_TRANSFORM=100,_REAMIER_ADD_OPACITY=101,
+      _REAMIER_ADD_BRIGHTNESS=102,_REAMIER_ADD_TIME_REMAP=103})[name] or 0 end,
+    Main_OnCommand=function(id) invocations[#invocations+1]=id end,
     GetMediaItemTrack=function(item) assert(item=="item") return selected end,
     GetActiveTake=function(item) assert(item=="item") return "take" end,
     GetTakeName=function(take) assert(take=="take") return "Layer fixture" end,
@@ -174,7 +187,9 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       return true
     end,
     UpdateItemInProject=function(item) assert(item=="item") end,
-    GetSelectedTrack=function() return selected end,
+    GetSelectedTrack=function(_,n) return n==1 and secondary or selected end,
+    CountTracks=function() return 2 end,
+    GetTrack=function(_,n) return n+1 end,
     GetTrackName=function(track) return true,("素材 %d"):format(track) end,
     GetTrackGUID=function(track) return "track-"..track end,
     GetCursorPosition=function() return cursor end,
@@ -249,15 +264,10 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom,_} end,
     getchar=function() local k=key key=0 return k end,
     showmenu=function(text)
-      if chooseTone and text:find("More effects...",1,true) and not text:find("Search...",1,true) then return takeMetadata and 5 or 4 end
-      if chooseTone and text:find("Search...",1,true) then
-        local index=0
-        for option in text:gmatch("[^|]+") do
-          if option:sub(1,1)~=">" then
-            index=index+1
-            if option:gsub("^<","")=="Curves" then chooseTone=nil return index end
-          end
-        end
+      if text:find("Film",1,true) or text:find("Enter video index...",1,true) then
+        parameterMenu=text
+        if menuChangesRevision then revision=revision+1 end
+        return parameterMenuResult or 0
       end
       if text:match("^Reset parameter to default") then return confirmReset and 1 or 0 end
       if text:find("Label color...",1,true) then return command end
@@ -271,7 +281,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       return function() return function() return true end,function() end end
     end end
     if binding and path:match("point_effects%.lua$") then
-      return function() return {binding=="obsolete" and obsoleteDef or published} end
+      return function() return {binding=="obsolete" and obsoleteDef or binding=="choices" and choiceDef or published} end
     end
     return realLoad(path,...)
   end
@@ -293,7 +303,10 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     width=function(px) gfx.w=px end,
     height=function(px) gfx.h=px end,
     wheel=function(ticks) gfx.mouse_wheel=120*ticks end,
-    wantTone=function() chooseTone=true end,
+    secondary=function(track) secondary=track end,
+    invocations=invocations,
+    parameterMenu=function() return parameterMenu end,
+    parameterMenuPick=function(pick,stale) parameterMenuResult,menuChangesRevision=pick,stale end,
     check=function(w,b,e)
       assert(writes==w and begins==b and ends==e,("writes %d undo begin %d end %d"):format(writes,begins,ends))
     end,
@@ -434,10 +447,83 @@ do
   assert(panel.drawn["Opacity"],"Backspace removes one full UTF-8 character")
 end
 
+for _,width in ipairs({220,255,530}) do
+  local f=fixture(width)
+  f.secondary(2)
+  f.frame(40,55,true)
+  assert(f.drawn["Find effect..."] and not f.drawn["Time Remap   /   Basic / Time"])
+  f.frame(40,55,false,1685026670)
+  f.frame(40,55,false,13)
+  assert(#f.invocations==1 and f.invocations[1]==101,"catalog routes to the established multi-selection action")
+  f.check(0,0,0)
+  f.frame(40,55,true)
+  f.frame(40,55,false)
+  f.secondary(3)
+  f.frame(40,55,false,13)
+  assert(#f.invocations==1,"secondary selection changed; cannot add to a new owner")
+  f.check(0,0,0)
+end
+do
+  local take=fixture(255,nil,false,"")
+  take.frame(40,55,true)
+  assert(take.drawn["Time Remap   /   Basic / Time"])
+  take.frame(40,55,false)
+  local b=assert(take.boxes["Time Remap   /   Basic / Time"])
+  take.frame(b[1]+4,b[2]+1,true)
+  assert(take.invocations[1]==103)
+  take.check(0,0,0)
+end
+print("Add Effect stays inline across 220/255/530, selects via keyboard or pointer, rejects stale scopes, preserves native action routing")
+
+for _,width in ipairs({220,255,530}) do
+  local f=fixture(width,"choices")
+  local input=width<270 and "Input" or "Effect input"
+  assert(f.drawn["Film"] and f.drawn[input] and f.drawn["[ ] Off"])
+  local function at(title)
+    local b=assert(f.boxes[title],title)
+    local x,y=b[1]+3,b[2]+3
+    local triangle
+    for _,t in ipairs(f.fills) do
+      -- The triangle lies to the right of the clipping edge, within the same row.
+      if math.abs(t.coords[1]-b[3]-6*(width<270 and width/270 or 1))<1e-8 and math.abs(t.coords[2]-y)<8 then triangle=t break end
+    end
+    assert(triangle~=nil,"choice has its own arrow gutter")
+    return triangle.coords[5],y
+  end
+  local x,y=at("Film")
+  f.parameterMenuPick(1)
+  f.frame(x,y,true)
+  assert(f.parameterMenu()=="!Film|Video|Linear")
+  f.check(0,0,0) -- selecting the checked choice is a no-op
+  f.frame(x,y,false)
+  f.parameterMenuPick(2,true)
+  f.frame(x,y,true)
+  f.check(0,0,0) -- changed project revision while native menu open
+  f.frame(x,y,false)
+  f.parameterMenuPick(2)
+  f.frame(x,y,true)
+  f.frame(x,y,false)
+  assert(f.drawn["Video"] and f.state(1).params.mode.base==1)
+  f.check(1,1,1)
+  x,y=at(input)
+  f.parameterMenuPick(3)
+  f.frame(x,y,true)
+  f.frame(x,y,false)
+  assert(f.parameterMenu():find("!0  Effect input",1,true) and f.drawn["素材 2"] and f.state(1).params.map_track.target=="track-2")
+  f.check(2,2,2)
+  local b=f.boxes["[ ] Off"]
+  f.frame(b[1]+2,b[2]+2,true)
+  f.frame(b[1]+2,b[2]+2,false)
+  assert(f.drawn["[x] On"] and f.state(1).params.toggle.base==1)
+  f.check(3,3,3)
+end
+print("Enum and track arrow hits, checked current choice, cancellation/no-op, stale-menu protection, track GUID, and unmodified toggle path passed")
+
 local narrow=fixture(280)
 assert(narrow.drawn["Track   素材 1"] and narrow.drawn["+ Add effect..."])
 narrow.frame(40,55,true)
-assert(narrow.menus()==1,"the narrow add menu is reachable")
+assert(narrow.drawn["Find effect..."] and narrow.drawn["Transform   /   Basic"],"the narrow add catalog is reachable")
+narrow.frame(0,0,false,27)
 narrow.frame(0,0,false)
 -- First effect header y=76; label and value both begin y=99 in a narrow dock.
 narrow.frame(167,110,true)
@@ -908,8 +994,9 @@ print("Canonical native eligibility preserves integer and existing profile-bound
 do
   local p=fixture(530,nil,false,nil,false)
   p.height(850)
-  p.wantTone()
   p.frame(500,55,true)
+  for c in ("curves"):gmatch(".") do p.frame(500,55,false,c:byte()) end
+  p.frame(500,55,false,13)
   p.frame(500,55,false)
   p.check(1,1,1)
   local curve=p.state(1,3)

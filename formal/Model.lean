@@ -1911,3 +1911,27 @@ theorem effect_scale_disjoint_adjacent (s : Nat × Nat) (l boundary r x : Nat)
   omega
 
 end ReaMier
+
+namespace ReaMier
+
+-- A catalog activation uses the exact captured scope and a visible matching row.
+def effectCatalogActivation (sameScope shown requested : Bool) : Bool :=
+  sameScope && shown && requested
+
+theorem effect_catalog_stale (shown requested : Bool) :
+    effectCatalogActivation false shown requested = false := rfl
+
+theorem effect_catalog_hidden (sameScope requested : Bool) :
+    effectCatalogActivation sameScope false requested = false := by
+  cases sameScope <;> rfl
+
+theorem effect_catalog_ready : effectCatalogActivation true true true = true := rfl
+
+def effectChoiceTextRight (right : Nat) : Nat := right - 18
+
+theorem effect_choice_arrow_disjoint (right : Nat) (h : right ≥ 18) :
+    effectChoiceTextRight right + 6 = right - 12 := by
+  unfold effectChoiceTextRight
+  omega
+
+end ReaMier
