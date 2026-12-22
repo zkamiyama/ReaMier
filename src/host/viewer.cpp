@@ -138,7 +138,7 @@ const char* safe_backend(const std::string& raw) {
 struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
-    bool gpu=false, surface_attempt=false;
+    bool gpu=false, surface_attempt=false,ram_replay=false;
     RendererDiagnostics diagnostic;
     decode_trace::Work decode;
     DisplayChips chips;
@@ -181,6 +181,10 @@ struct ViewerCancelled {};
 struct ViewerLeaseBusy {};
 bool history_enabled() {
     const auto* value=std::getenv("REAMIER_VIEWER_GPU_HISTORY");
+    return value && std::string_view(value)=="1";
+}
+bool ram_history_enabled() {
+    const auto* value=std::getenv("REAMIER_VIEWER_RAM_HISTORY");
     return value && std::string_view(value)=="1";
 }
 struct ResidentContext {
@@ -229,8 +233,9 @@ struct ResidentContext {
     }
 };
 struct Engine {
-    explicit Engine(bool enabled=history_enabled()):enable_history(enabled){}
-    bool enable_history=false;
+    explicit Engine(bool enabled=history_enabled(),bool ram=ram_history_enabled()):
+        enable_history(enabled || ram),enable_ram_history(ram){}
+    bool enable_history=false,enable_ram_history=false;
     ResidentContext resident;
     std::unique_ptr<Renderer> renderer;
     std::shared_ptr<Image> cache;
@@ -264,7 +269,7 @@ struct Engine {
         if(renderer && renderer->preview_busy()) throw ViewerLeaseBusy{};
         const auto init=[&] {
             perf::Scope setup(perf::Stage::renderer_init);
-            auto live=opts;live.viewer_surface=true;
+            auto live=opts;live.viewer_surface=true;live.viewer_ram_history=enable_ram_history;
             live.checkpoint_directory.clear();
             renderer=std::make_unique<Renderer>(live);
             rendererOptions=opts;resident.active=false;
@@ -308,7 +313,7 @@ struct Engine {
             result.surface_attempt=true;
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
-            result.completed=renderer->complete_preview(scene,time,history);
+            result.completed=renderer->complete_preview(scene,time,history,enable_ram_history && !ticket.playing);
             if(history && !resident.validate(snap) && std::exchange(resident.reopen,false)){
                 // Retire scratch/resident lease before a device/decoder
                 // change. One normal retry; the unsafe snapshot won't
@@ -420,6 +425,7 @@ Done present_work(Done done,requests::Admission& admission) noexcept {
             // The lease releases immediately after transfer completion, even
             // if swapchain presentation fails. It does not escape this worker.
             try {
+                r.ram_replay=r.completed.replayed_from_ram();
                 r.gpu=std::move(r.completed).consume([&](VulkanPreview view,int w,int h){
                     return present(done.fallback->target,view,w,h,[&]{return admission.commit(stamp,perf::ns());});
                 });
@@ -441,7 +447,7 @@ Done present_work(Done done,requests::Admission& admission) noexcept {
 }
 struct Session {
     int scope_status=-1, presented=-1;
-    bool last_surface_fallback=false, have_decode=false, have_gpu_decode=false, have_failure=false;
+    bool last_surface_fallback=false, have_decode=false, have_gpu_decode=false, have_failure=false,last_ram_replay=false;
     std::string last_render_backend;
     void trace_scope(int next) {
         if(scope_status==next) return;
@@ -935,6 +941,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             if(route!=v.presented || v.have_failure) clog::emit(clog::Level::info,"viewer",
                 r.gpu?"direct Vulkan surface presented":"working frame sent to display",safe_backend(r.diagnostic.active_backend));
             v.presented=route;v.have_failure=false;
+            const bool ram=r.gpu && r.ram_replay;
+            if(ram && !v.last_ram_replay)clog::emit(clog::Level::trace,"viewer","RAM replay accepted",
+                                                   "Reused exact display frame; no new decode or composition");
+            v.last_ram_replay=ram;
             const bool fallback=r.surface_attempt && !r.gpu;
             if(fallback && !v.last_surface_fallback) clog::emit(clog::Level::warning,"viewer",
                 "direct surface unavailable","Using CPU display transfer; renderer may still be Vulkan");

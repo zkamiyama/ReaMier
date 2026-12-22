@@ -17,6 +17,7 @@ struct GpuInfo {
     std::uint64_t timeline_completed=0; // last successful wait, across frames
     std::uint64_t decode_jobs=0;
     std::uint64_t resident_copies=0,resident_bytes=0,resident_evictions=0;
+    std::uint64_t ram_copies=0,ram_ready=0,ram_pending=0,ram_peak=0,ram_retiring=0;
     bool shared = false, available = false, hardware = false, software = false;
     std::string vendor, renderer, version, error;
 };
@@ -38,16 +39,22 @@ using DecodeClip = std::function<std::shared_ptr<const DecodedFrame>(const Clip&
 // Compiled only in test builds. Forces a recoverable failure after actual
 // shader passes so Renderer fallback is checked against a partially drawn frame.
 void inject_gpu_failure_for_testing(int passes_before_failure);
+// Delay observation only; the real GPU copy and queue fence still execute.
+void hold_ram_fence_observation_for_testing(bool hold) noexcept;
 #endif
+
+struct GpuRamOffer { std::uint64_t scope=0; Time time{}; int w=0,h=0; };
+struct GpuReplay { VulkanPreview view{}; bool ram=false; };
 
 class GpuCompositor {
 public:
-    explicit GpuCompositor(bool allow_software,bool force=false,int rows=0,std::uint64_t limit=RendererLimits::max_working_buffer_bytes,bool surface=false);
+    explicit GpuCompositor(bool allow_software,bool force=false,int rows=0,std::uint64_t limit=RendererLimits::max_working_buffer_bytes,bool surface=false,std::uint64_t ram_limit=0);
     ~GpuCompositor();
     GpuCompositor(const GpuCompositor&) = delete;
     GpuCompositor& operator=(const GpuCompositor&) = delete;
     const GpuInfo& info() const noexcept;
-    VulkanPreview replay(std::uint64_t scope,Time,int w,int h);
+    GpuReplay replay(std::uint64_t scope,Time,int w,int h);
+    void offer_ram(GpuRamOffer);
     Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& bridge={},const PreviewSink& sink={},Time following={},Frame* next=nullptr,GpuWork work={});
 private:
     class Impl;

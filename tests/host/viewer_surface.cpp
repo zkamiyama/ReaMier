@@ -292,7 +292,7 @@ colorspaces:
         throw std::runtime_error("A live lease lost its renderer or was consumed twice");
     std::cout<<"Vulkan surface, detached lease/reuse/teardown, FP32, difference and ROI passed\n";
 }
-void viewerHistory(){
+void viewerHistory(bool ram=false){
     namespace fs=std::filesystem;
     auto path=fs::temp_directory_path()/("reamier-viewer-resident-"+std::to_string(perf::ns()));
     if(!fs::create_directory(path))throw std::runtime_error("Cannot create synthetic media directory");
@@ -322,14 +322,14 @@ void viewerHistory(){
         c.range={reamier::Time(i,25),i?reamier::Time(1):reamier::Time(1,25)};track.clips.push_back(c);
     }
     snap->scene.tracks={track};
-    Engine engine{true};
+    Engine engine{true,ram};
     RendererOptions opts;opts.backend=RenderBackend::gpu;opts.allow_software_vulkan=opts.software_only=true;
     requests::Admission admission;
     requests::Count seq=0;
     Settings settings;
     int root=0,project=1,other=2;
-    auto draw=[&](const Snapshot& input,int frame,void* editor,void* source){
-        Work w{input,reamier::Time(frame,25),opts,target,settings,{},{admission.epoch(),++seq,0,false},{}};
+    auto draw=[&](const Snapshot& input,int frame,void* editor,void* source,bool playing=false){
+        Work w{input,reamier::Time(frame,25),opts,target,settings,{},{admission.epoch(),++seq,playing?std::numeric_limits<std::uint64_t>::max():0,playing},{}};
         w.root=editor;w.project=source;
         return engine.draw(w,admission);
     };
@@ -367,6 +367,23 @@ void viewerHistory(){
        a.diagnostic.active_backend!="vulkan-software" || !submit(a) || !channel_pixel(16))
         throw std::runtime_error("First resident capture was not a real decoded Vulkan picture");
     const auto red=pixels();
+    if(ram){
+        // Poll on ordinary demands instead of a waiting production method.
+        // Each attempt releases its old lease before accepting another offer.
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        bool ready=false;
+        do {
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            auto check=draw(snap,0,&root,&project);
+            if(!check.completed.replayed() || check.completed.replayed_from_ram())
+                throw std::runtime_error("RAM copy should not replace the resident hit");
+            if(check.diagnostic.viewer_ram_ready_bytes==96*64*16 && check.diagnostic.viewer_ram_copies==1) {
+                ready=true;break;
+            }
+            if(!submit(check))throw std::runtime_error("Viewer could not show the resident frame");
+        } while(std::chrono::steady_clock::now()<deadline);
+        if(!ready)throw std::runtime_error("Accepted paused Viewer offered no ready RAM copy");
+    }
     auto b=draw(snap,1,&root,&project);
     if(!b.completed || b.completed.replayed() || !submit(b) || !channel_pixel(0))
         throw std::runtime_error("Second native request did not present blue");
@@ -395,14 +412,31 @@ void viewerHistory(){
     // Move the cache past its four-slot budget. New times intentionally use
     // the same blue source, so frame identity cannot be inferred from pixels.
     for(int i=2;i<=5;++i){
-        auto f=draw(snap,i,&root,&project);
+        auto f=draw(snap,i,&root,&project,ram);
         if(!f.completed || f.completed.replayed() || !submit(f))throw std::runtime_error("Uncached frame was substituted");
     }
+    const auto before_ram=engine.renderer->diagnostics();
     auto evicted=draw(snap,0,&root,&project);
-    if(evicted.completed.replayed() || !evicted.diagnostic.resident_viewer_evictions || !submit(evicted))
+    if(ram){
+        auto after=evicted.diagnostic;
+        if(!evicted.completed.replayed_from_ram() || !after.resident_viewer_evictions ||
+           after.viewer_ram_hits!=before_ram.viewer_ram_hits+1 || after.viewer_ram_copies!=before_ram.viewer_ram_copies ||
+           after.viewer_ram_host_peak>(64ULL<<20) || evicted.decode.cpu || evicted.decode.gpu ||
+           after.gpu_dispatches!=before_ram.gpu_dispatches || after.gpu_submissions!=before_ram.gpu_submissions ||
+           after.direct_presentations!=before_ram.direct_presentations || after.cpu_decode_frames!=before_ram.cpu_decode_frames)
+            throw std::runtime_error("RAM did not replay the GPU-evicted frame without a new decode or dispatch");
+        const requests::Stamp stale_ram{admission.epoch(),seq,0,false};
+        if(submit(evicted,[&]{admission.invalidate();return admission.commit(stale_ram,perf::ns());}) ||
+           pixels()!=blue || engine.renderer->preview_busy())
+            throw std::runtime_error("Stale RAM transfer modified native output");
+        auto replay=draw(snap,0,&root,&project);
+        if(!replay.completed.replayed_from_ram() || !submit(replay) || !channel_pixel(16) || pixels()!=red)
+            throw std::runtime_error("RAM replayed different actual displayed pixels");
+    } else if(evicted.completed.replayed() || !evicted.diagnostic.resident_viewer_evictions || !submit(evicted))
         throw std::runtime_error("Evicted frame was incorrectly replayed");
     auto other_root=draw(snap,0,&other,&project);
-    if(other_root.completed.replayed() || !submit(other_root))throw std::runtime_error("Root identity reused the old scope");
+    if(other_root.completed.replayed() || (ram && other_root.diagnostic.viewer_ram_ready_bytes) || !submit(other_root))
+        throw std::runtime_error("Root identity reused the old scope");
     auto other_owner=draw(snap,0,&other,&other);
     if(other_owner.completed.replayed() || !submit(other_owner))throw std::runtime_error("Source owner reused the old scope");
     auto new_revision=std::make_shared<host::PreparedProject>(*snap);
@@ -439,10 +473,15 @@ void viewerHistory(){
     opts.backend=RenderBackend::gpu;
     const auto fresh=draw(new_revision,0,&other,&other);
     if(!fresh.completed || fresh.completed.replayed())throw std::runtime_error("New device reused old device storage");
-    std::cout<<"Resident X11: decoded cold red/blue, exact canvas replay with zero extra decode/dispatch, stale gate, LRU, roots, owners, revision, ROI, replacement and CPU/device passed\n";
+    if(ram) {
+        if(std::distance(fs::directory_iterator(path),fs::directory_iterator{})!=2)
+            throw std::runtime_error("RAM Viewer changed files in the media directory");
+        std::cout<<"RAM X11: accepted stopped-frame copy, playback bypass, actual GPU eviction, exact visible replay, stale gate, no new decode/dispatch, scope/media changes, no storage writes passed\n";
+    } else
+        std::cout<<"Resident X11: decoded cold red/blue, exact canvas replay with zero extra decode/dispatch, stale gate, LRU, roots, owners, revision, ROI, replacement and CPU/device passed\n";
 }
 
-void viewerRails(){
+void viewerRails(bool ram=false){
     auto fixture=std::make_shared<host::PreparedProject>();
     fixture->scene.width=96;fixture->scene.height=64;fixture->scene.frame_rate=25;
     Clip clip;clip.kind=LayerKind::solid;clip.id=clip.participant_id=clip.take_id="rail-solid";
@@ -453,7 +492,8 @@ void viewerRails(){
     struct Close {~Close(){rv::shutdown();}} close;
     RendererOptions opt;opt.backend=RenderBackend::gpu;opt.allow_software_vulkan=opt.software_only=true;
     int owner=0;
-    setenv("REAMIER_VIEWER_GPU_HISTORY","1",1);
+    const char* variable=ram?"REAMIER_VIEWER_RAM_HISTORY":"REAMIER_VIEWER_GPU_HISTORY";
+    setenv(variable,"1",1);
     trace.start();
     show();
     const auto visible=[&](const Snapshot& snap,int frame,unsigned long rgb){
@@ -475,7 +515,18 @@ void viewerRails(){
         }while(std::chrono::steady_clock::now()<limit);
         throw std::runtime_error("Production Viewer did not accept the detached native presentation");
     };
-    visible(fixture,0,0xff0000);visible(fixture,1,0xff0000);visible(fixture,0,0xff0000);
+    visible(fixture,0,0xff0000);
+    if(ram) {
+        // Owner queue gets an idle window before we seek through more than
+        // four distinct frames. Observing any final reuse is not enough:
+        // assert the actual accepted product route is specifically RAM.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        for(int i=1;i<=5;++i)visible(fixture,i,0xff0000);
+        visible(fixture,0,0xff0000);
+        if(!session->last_ram_replay)throw std::runtime_error("Production Viewer did not accept GPU-evicted RAM history");
+    } else {
+        visible(fixture,1,0xff0000);visible(fixture,0,0xff0000);
+    }
     bool replay=false;
     for(std::size_t i=0;i<trace.size();++i){
         const auto& row=trace[i];
@@ -483,9 +534,10 @@ void viewerRails(){
             replay=true;
     }
     trace.stop();
-    unsetenv("REAMIER_VIEWER_GPU_HISTORY");
-    if(!replay)throw std::runtime_error("Production Viewer native seek did not accept a resident frame");
+    unsetenv(variable);
+    if(!ram && !replay)throw std::runtime_error("Production Viewer native seek did not accept a resident frame");
     visible(changed,0,0x00ff00);
+    if(session->last_ram_replay)throw std::runtime_error("Production Viewer accepted stale RAM after revision");
     toggle();
     const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(4);
     while(active() && std::chrono::steady_clock::now()<limit){
@@ -493,8 +545,12 @@ void viewerRails(){
         std::this_thread::sleep_for(std::chrono::milliseconds(4));
     }
     if(active())throw std::runtime_error("Detached Viewer failed to finish asynchronous close");
-    std::cout<<"Production Viewer tick: resident seek, detached revision handoff and asynchronous close passed\n";
+    std::cout<<"Production Viewer tick: "<<(ram?"RAM":"resident")
+             <<" seek, detached revision handoff and asynchronous close passed\n";
 }
 
 }
-int main(){try{rv::smoke();rv::viewerHistory();rv::viewerRails();}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+int main(int argc,char** argv){try{
+    if(argc==2 && std::string_view(argv[1])=="--ram-history") {rv::viewerHistory(true);rv::viewerRails(true);}
+    else {rv::smoke();rv::viewerHistory();rv::viewerRails();}
+}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

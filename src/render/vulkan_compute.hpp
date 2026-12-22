@@ -5,6 +5,7 @@
 #include "private_driver.hpp"
 #include "vulkan_timeline.hpp"
 #include "viewer_resident_policy.hpp"
+#include "viewer_ram_policy.hpp"
 #include "compute_spv.h"
 #include "kernel_layout.hpp"
 #include "kernel_variants.hpp"
@@ -19,10 +20,14 @@ extern "C" {
 #include <framework/mlt_profile.h>
 #include <framework/mlt_version.h>
 }
+#include <atomic>
 #include <deque>
 #include <cstring>
 #include <array>
 namespace reamier::detail {
+#if defined(REAMIER_GPU_TEST_HOOKS)
+inline std::atomic<bool> hold_ram_fence_probe{false};
+#endif
 class Compute {
 #ifdef _WIN32
     LoaderLease loader;
@@ -169,8 +174,74 @@ class Compute {
     HistoryEntry staging_history{};
     std::uint64_t history_scope=0,history_bytes=0;
     unsigned history_count=0;
+    std::uint64_t ram_limit=0,ram_ready_bytes=0,ram_copies=0,ram_peak=0;
+    VkCommandPool ram_pool{};
+    VkCommandBuffer ram_cmd{};
+    VkFence ram_fence{};
+    bool ram_disabled=false;
+    struct RamEntry {Buffer data{};GpuRamOffer key{};};
+    std::array<RamEntry,viewer_ram::slots> ram_ready{};
+    unsigned ram_count=0;
+    struct RamPending {
+        RamEntry target{};
+        VkBuffer source{};
+        Buffer retiring_source{};
+        bool stale=false;
+    } ram_pending;
+    std::uint64_t gpu_history_charge() const noexcept {
+        return history_bytes+ram_pending.retiring_source.allocation;
+    }
+    bool fits_working(std::uint64_t used_now,std::uint64_t requested) const noexcept {
+        const auto extra=gpu_history_charge();
+        return can_reserve(used_now,extra,limit) && can_reserve(used_now+extra,requested,limit);
+    }
+    void evict_ram() noexcept {
+        if(!ram_count)return;
+        auto& entry=ram_ready[--ram_count];
+        ram_ready_bytes-=entry.data.allocation;
+        release(entry.data);entry={};
+    }
+    void drop_ram() noexcept {
+        while(ram_count)evict_ram();
+        // An invalidated copy stays charged until it completes.
+        if(ram_pending.source)ram_pending.stale=true;
+    }
+    void report_ram() noexcept {
+        // Only published on synchronous owner calls, not from the background offer.
+        stats->ram_copies=ram_copies;
+        stats->ram_ready=ram_ready_bytes;
+        stats->ram_pending=ram_pending.target.data.allocation;
+        stats->ram_peak=ram_peak;
+        stats->ram_retiring=ram_pending.retiring_source.allocation;
+    }
+    void poll_ram() noexcept {
+        if(!ram_pending.source)return;
+#if defined(REAMIER_GPU_TEST_HOOKS)
+        if(hold_ram_fence_probe.load(std::memory_order_relaxed))return;
+#endif
+        const auto status=vkGetFenceStatus(device,ram_fence);
+        if(status==VK_NOT_READY)return;
+        if(status!=VK_SUCCESS) {
+            // Don't reuse an allocation with unproven completion. The
+            // ordinary device-error/teardown path still owns destruction.
+            ram_disabled=true;
+            ram_pending.stale=true;
+            return;
+        }
+        release(ram_pending.retiring_source);
+        auto& candidate=ram_pending.target;
+        if(viewer_ram::publish(!ram_pending.stale && history_scope==candidate.key.scope,true,
+                               candidate.data.buffer!=VK_NULL_HANDLE) && ram_count<ram_ready.size()){
+            std::move_backward(ram_ready.begin(),ram_ready.begin()+ram_count,ram_ready.begin()+ram_count+1);
+            ram_ready.front()=candidate;
+            ram_ready_bytes+=candidate.data.allocation;
+            ++ram_count;
+            ++ram_copies;
+        } else release(candidate.data);
+        ram_pending={};
+    }
     void report_history() noexcept {
-        stats->resident_bytes=history_bytes+staging_history.data.allocation;
+        stats->resident_bytes=gpu_history_charge()+staging_history.data.allocation;
     }
     void evict_history() noexcept {
         if(!history_count)return;
@@ -179,7 +250,13 @@ class Compute {
         // request has returned from the WSI final-read fence. There is no
         // reusable-but-retiring slot or separate async destruction queue.
         const auto charge=old.data.allocation;
-        release(old.data);
+        if(viewer_ram::retire_source(bool(ram_pending.source),old.data.buffer==ram_pending.source)) {
+            // A background transfer has not retired its final use of this GPU
+            // allocation. Move its owner, not its contents, and keep it charged.
+            ram_pending.retiring_source=old.data;
+            old.data={};
+        } else release(old.data);
+        old={};
         history_bytes-=charge;
         ++stats->resident_evictions;
         report_history();
@@ -187,8 +264,7 @@ class Compute {
     void drop_history() noexcept {while(history_count) evict_history();}
     std::uint64_t history_limit() const noexcept {return std::min<std::uint64_t>(viewer_resident::cap,limit/8);}
     void reserve_working_over_history(VkDeviceSize live,VkDeviceSize requested) noexcept {
-        while(history_count && (!can_reserve(live,history_bytes,limit) ||
-            !can_reserve(live+history_bytes,requested,limit)))evict_history();
+        while(history_count && !fits_working(live,requested))evict_history();
     }
 
     // One persistently mapped, append-only parameter page per command bank.
@@ -224,8 +300,17 @@ public:
                 if(auto target=pending_signal(issued,completed)) waitForSignal(target,UINT64_MAX);
             } else if(pending) vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX);
             vkDestroySemaphore(device,timeline,nullptr);
-            release(staging_history.data);
+            // On teardown this worker may drain its own accepted background
+            // copy; no capture, replay or presentation path waits on it.
+            if(ram_pending.source) vkWaitForFences(device,1,&ram_fence,VK_TRUE,UINT64_MAX);
+            release(ram_pending.target.data);
+            release(ram_pending.retiring_source);
+            ram_pending={};
+            drop_ram();
             drop_history();
+            if(ram_fence)vkDestroyFence(device,ram_fence,nullptr);
+            if(ram_pool)vkDestroyCommandPool(device,ram_pool,nullptr);
+            release(staging_history.data);
             for(auto& b:buffers) release(b);
             vkDestroyFence(device,fence,nullptr);
             vkDestroyCommandPool(device,pool,nullptr);
@@ -241,6 +326,7 @@ public:
         }
         if(instance) vkDestroyInstance(instance,nullptr);
     }
+    void configure_ram(std::uint64_t requested) noexcept {ram_limit=std::min(requested,viewer_ram::max_pool);}
     void initialize(GpuInfo& info,bool software,bool force,bool surface=false){
         windowed=surface;
         stats=&info;
@@ -373,6 +459,9 @@ public:
     }
     void retry(){
         abandon();
+        poll_ram();
+        report_history();
+        report_ram();
         reset();
         ++stats->retries;
     }
@@ -473,7 +562,7 @@ public:
         auto& b=buffers[id];
         if(b.size==bytes && (b.mapped||!host)){ b.format=format; return; }
         reserve_working_over_history(used()-b.allocation,bytes);
-        if(!can_reserve(used()-b.allocation,bytes,limit))
+        if(!fits_working(used()-b.allocation,bytes))
             throw GpuCapacity("Vulkan working buffer budget exceeded");
         if(wait_resource(count!=0,pending,b.referenced)) flush();
         release(b);
@@ -483,7 +572,7 @@ public:
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(device,b.buffer,&req);
         reserve_working_over_history(used(),req.size);
-        if(!can_reserve(used(),req.size,limit)) {
+        if(!fits_working(used(),req.size)) {
             release(b);
             throw GpuCapacity("Aligned Vulkan allocation exceeds budget");
         }
@@ -539,12 +628,15 @@ public:
     VulkanPreview preview(unsigned id){return view_of(buffers.at(id).buffer);}
     VulkanPreview view_of(VkBuffer buffer) {return {device,buffer,instance,physical,queue,family,windowed?&presentation:nullptr};}
     void select_history_scope(std::uint64_t scope) noexcept {
-        if(history_scope!=scope) {drop_history();history_scope=scope;}
+        if(history_scope!=scope) {drop_ram();drop_history();history_scope=scope;}
+        poll_ram();
+        report_history();
+        report_ram();
     }
     void shed_history_under_pressure() {
         if(history_count && pressured()) drop_history();
     }
-    VulkanPreview replay_history(std::uint64_t scope,Time time,int w,int h) {
+    GpuReplay replay_history(std::uint64_t scope,Time time,int w,int h) {
         select_history_scope(scope);
         shed_history_under_pressure();
         if(!windowed || !scope || staging_history.data.buffer) return {};
@@ -553,9 +645,56 @@ public:
             if(!viewer_resident::hit(history_scope==scope,entry.time==time,entry.w==w && entry.h==h,
                                     entry.data.buffer!=VK_NULL_HANDLE,true)) continue;
             std::rotate(history.begin(),history.begin()+i,history.begin()+i+1);
-            return view_of(history.front().data.buffer);
+            return {view_of(history.front().data.buffer),false};
+        }
+        for(unsigned i=0;i<ram_count;++i) {
+            const auto& entry=ram_ready[i];
+            if(!viewer_resident::hit(entry.key.scope==scope,entry.key.time==time,entry.key.w==w && entry.key.h==h,
+                                    entry.data.buffer!=VK_NULL_HANDLE,true)) continue;
+            std::rotate(ram_ready.begin(),ram_ready.begin()+i,ram_ready.begin()+i+1);
+            return {view_of(ram_ready.front().data.buffer),true};
         }
         return {};
+    }
+    void offer_ram(GpuRamOffer offer) noexcept {
+        // Job admission happens on the compositor owner after the stopped
+        // request's accepted WSI read has finished. Never wait here or arm
+        // another accepted copy until its own fence positively signals.
+        if(!ram_limit || ram_disabled || !windowed || context || pending || count ||
+           (!getHeaps && !stats->software)) return;
+        poll_ram();
+        if(ram_disabled || ram_pending.source || !offer.scope || offer.scope!=history_scope)return;
+        for(unsigned i=0;i<ram_count;++i) if(same_ram(offer,ram_ready[i].key))return;
+        for(unsigned i=0;i<history_count;++i){
+            const auto& source=history[i];
+            if(source.time!=offer.time || source.w!=offer.w || source.h!=offer.h || !source.data.buffer)continue;
+            if(!viewer_ram::admit(0,source.data.size,ram_limit,viewer_ram::max_frame,0,viewer_ram::slots,
+                                  true,false,false))return;
+            auto buffer=allocate_ram(source.data.size);
+            if(!buffer.buffer)return;
+            if(!ensure_ram_queue() || vkResetCommandBuffer(ram_cmd,0)!=VK_SUCCESS ||
+               vkResetFences(device,1,&ram_fence)!=VK_SUCCESS){release(buffer);ram_disabled=true;return;}
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            if(vkBeginCommandBuffer(ram_cmd,&begin)!=VK_SUCCESS){release(buffer);ram_disabled=true;return;}
+            VkBufferMemoryBarrier ready{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            ready.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            ready.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            ready.srcQueueFamilyIndex=ready.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+            ready.buffer=source.data.buffer;ready.size=source.data.size;
+            vkCmdPipelineBarrier(ram_cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0,0,nullptr,1,&ready,0,nullptr);
+            VkBufferCopy region{0,0,source.data.size};
+            vkCmdCopyBuffer(ram_cmd,source.data.buffer,buffer.buffer,1,&region);
+            if(vkEndCommandBuffer(ram_cmd)!=VK_SUCCESS){release(buffer);ram_disabled=true;return;}
+            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            submit.commandBufferCount=1;submit.pCommandBuffers=&ram_cmd;
+            if(vkQueueSubmit(queue,1,&submit,ram_fence)!=VK_SUCCESS){release(buffer);ram_disabled=true;return;}
+            ram_pending.target={buffer,offer};
+            ram_pending.source=source.data.buffer;
+            ram_peak=std::max(ram_peak,ram_ready_bytes+buffer.allocation);
+            return;
+        }
     }
     void stage_history(unsigned source,Time at,int w,int h) {
         // Only windowed dedicated queues may replay. On hardware without a
@@ -576,10 +715,10 @@ public:
         vkGetBufferMemoryRequirements(device,copy.buffer,&req);
         if(!can_reserve(used(),req.size,limit) ||
            !viewer_resident::room(0,0,0,req.size,history_limit(),0)) {release(copy);return;}
-        while(history_count && (!viewer_resident::room(history_bytes,0,0,req.size,history_limit(),history_count) ||
-              !can_reserve(used(),history_bytes+req.size,limit))) evict_history();
-        if(!viewer_resident::room(history_bytes,staging_history.data.allocation,0,req.size,history_limit(),history_count) ||
-           !can_reserve(used(),history_bytes+req.size,limit)) {release(copy);return;}
+        while(history_count && (!viewer_resident::room(history_bytes,0,ram_pending.retiring_source.allocation,
+                req.size,history_limit(),history_count) || !fits_working(used(),req.size))) evict_history();
+        if(!viewer_resident::room(history_bytes,staging_history.data.allocation,ram_pending.retiring_source.allocation,
+                                  req.size,history_limit(),history_count) || !fits_working(used(),req.size)) {release(copy);return;}
         VkPhysicalDeviceMemoryProperties mem{};
         VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
         if(getHeaps) {
@@ -627,6 +766,62 @@ public:
         staging_history={};
         report_history();
     }
+private:
+    static bool same_ram(GpuRamOffer a,GpuRamOffer b) noexcept {
+        return a.scope==b.scope && a.time==b.time && a.w==b.w && a.h==b.h;
+    }
+    bool ensure_ram_queue() noexcept {
+        if(ram_cmd && ram_fence)return true;
+        VkCommandPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pool_info.queueFamilyIndex=family;pool_info.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        if(vkCreateCommandPool(device,&pool_info,nullptr,&ram_pool)!=VK_SUCCESS)return false;
+        VkCommandBufferAllocateInfo cmd_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        cmd_info.commandPool=ram_pool;cmd_info.commandBufferCount=1;
+        if(vkAllocateCommandBuffers(device,&cmd_info,&ram_cmd)!=VK_SUCCESS)return false;
+        VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        return vkCreateFence(device,&fence_info,nullptr,&ram_fence)==VK_SUCCESS;
+    }
+    Buffer allocate_ram(VkDeviceSize bytes) noexcept {
+        Buffer out{};
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size=bytes;bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if(vkCreateBuffer(device,&bi,nullptr,&out.buffer)!=VK_SUCCESS)return {};
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device,out.buffer,&req);
+        const auto room=[&](std::uint64_t used,unsigned slots){
+            return viewer_ram::admit(used,req.size,ram_limit,viewer_ram::max_frame,slots,
+                                     viewer_ram::slots,true,false,false);
+        };
+        if(!room(0,0)){release(out);return {};}
+        while(ram_count && !room(ram_ready_bytes,ram_count))evict_ram();
+        if(!room(ram_ready_bytes,ram_count)){release(out);return {};}
+        VkPhysicalDeviceMemoryProperties mem{};
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        if(getHeaps) {
+            VkPhysicalDeviceMemoryProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+            props.pNext=&budget;getHeaps(physical,&props);mem=props.memoryProperties;
+        } else vkGetPhysicalDeviceMemoryProperties(physical,&mem);
+        constexpr auto required=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        for(std::uint32_t i=0;i<mem.memoryTypeCount;++i) {
+            const auto& type=mem.memoryTypes[i];
+            const auto heap=type.heapIndex;
+            if(!(req.memoryTypeBits&(1U<<i)) || (type.propertyFlags&required)!=required)continue;
+            // Never reserve BAR/VRAM and call it RAM. CPU Vulkan's local heap
+            // is system RAM; a physical adapter needs a verified non-local heap.
+            if(!stats->software && ((mem.memoryHeaps[heap].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) ||
+                !getHeaps || !budget.heapBudget[heap]))continue;
+            if(getHeaps && budget.heapBudget[heap] && !allow_local(budget.heapUsage[heap],budget.heapBudget[heap],req.size))
+                continue;
+            VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            ai.allocationSize=req.size;ai.memoryTypeIndex=i;
+            if(vkAllocateMemory(device,&ai,nullptr,&out.memory)==VK_SUCCESS)break;
+            out.memory={};
+        }
+        if(!out.memory || vkBindBufferMemory(device,out.buffer,out.memory,0)!=VK_SUCCESS){release(out);return {};}
+        out.size=bytes;out.allocation=req.size;
+        return out;
+    }
+public:
     void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target,int depth){
         const int key=catalog_key(p.operation,p.depth_code);
         const bool cold=key && !catalog[catalog_slot(p.depth_code)];

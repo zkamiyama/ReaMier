@@ -77,9 +77,10 @@ public:
         needed=std::min(fullHeight,needed+radius);
     }
     int row=0,fullHeight=0,rowLimit=0;
-    void initialize(GpuInfo& info,bool software,bool force,int rows,std::uint64_t limit,bool surface){
+    void initialize(GpuInfo& info,bool software,bool force,int rows,std::uint64_t limit,bool surface,std::uint64_t ram_limit){
         rowLimit=rows; vk.limit=std::min<std::uint64_t>(limit,RendererLimits::max_working_buffer_bytes);
         stats=&info;
+        vk.configure_ram(ram_limit);
         vk.initialize(info,software,force,surface);
     }
     void prepare_canvas(int w,int h){
@@ -665,18 +666,19 @@ public:
 
 #if defined(REAMIER_GPU_TEST_HOOKS)
 void inject_gpu_failure_for_testing(int passes_before_failure) { test_passes_until_failure = passes_before_failure; }
+void hold_ram_fence_observation_for_testing(bool hold) noexcept {hold_ram_fence_probe.store(hold,std::memory_order_relaxed);}
 #endif
 
 class GpuCompositor::Impl {
 public:
-    explicit Impl(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface) {
+    explicit Impl(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface,std::uint64_t ram_limit) {
         std::promise<void> initialized;
         auto ready = initialized.get_future();
-        worker = std::thread([this, allow_software, force, rows, limit, surface, done = std::move(initialized)]() mutable {
+        worker = std::thread([this, allow_software, force, rows, limit, surface, ram_limit, done = std::move(initialized)]() mutable {
             std::unique_ptr<Engine> engine;
             try {
                 engine = std::make_unique<Engine>();
-                engine->initialize(info, allow_software,force,rows,limit,surface);
+                engine->initialize(info, allow_software,force,rows,limit,surface,ram_limit);
             } catch (const std::exception& error) {
                 info.error = error.what(); info.available = false; engine.reset();
             } catch (...) {
@@ -686,13 +688,18 @@ public:
             if (!engine) return;
             for (;;) {
                 std::function<void(Engine&)> job;
+                std::optional<GpuRamOffer> optional;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
-                    changed.wait(lock, [&] { return stopping || !jobs.empty(); });
+                    changed.wait(lock, [&] { return stopping || !jobs.empty() || ram_offer.has_value(); });
                     if (stopping && jobs.empty()) break;
-                    job = std::move(jobs.front()); jobs.pop_front();
+                    if(!jobs.empty()) {
+                        ram_offer.reset(); // an unsubmitted capture must not crowd demand
+                        job=std::move(jobs.front());jobs.pop_front();
+                    } else optional=std::exchange(ram_offer,std::nullopt);
                 }
-                job(*engine);
+                if(job) job(*engine);
+                else if(optional) engine->vk.offer_ram(*optional);
             }
             // All Vulkan objects and the context are released on their owner thread.
         });
@@ -717,26 +724,36 @@ public:
         changed.notify_one();
         return result.get();
     }
-    VulkanPreview replay(std::uint64_t scope,Time time,int w,int h) {
+    GpuReplay replay(std::uint64_t scope,Time time,int w,int h) {
         if(!info.available) return {};
-        auto task=std::make_shared<std::packaged_task<VulkanPreview(Engine&)>>(
+        auto task=std::make_shared<std::packaged_task<GpuReplay(Engine&)>>(
             [=](Engine& engine){return engine.vk.replay_history(scope,time,w,h);});
         auto result=task->get_future();
         { std::lock_guard<std::mutex> lock(mutex);jobs.emplace_back([task](Engine& e){(*task)(e);}); }
         changed.notify_one();
         return result.get();
     }
+    void offer_ram(GpuRamOffer offer) {
+        {
+            std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);
+            if(!lock || stopping || !jobs.empty() || ram_offer) return;
+            ram_offer=offer;
+        }
+        changed.notify_one();
+    }
     GpuInfo info;
     std::thread worker;
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<std::function<void(Engine&)>> jobs;
+    std::optional<GpuRamOffer> ram_offer;
     bool stopping = false;
 };
 
-GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface) : impl_(std::make_unique<Impl>(allow_software,force,rows,limit,surface)) {}
+GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface,std::uint64_t ram_limit) : impl_(std::make_unique<Impl>(allow_software,force,rows,limit,surface,ram_limit)) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
-VulkanPreview GpuCompositor::replay(std::uint64_t scope,Time time,int w,int h) {return impl_->replay(scope,time,w,h);}
+GpuReplay GpuCompositor::replay(std::uint64_t scope,Time time,int w,int h) {return impl_->replay(scope,time,w,h);}
+void GpuCompositor::offer_ram(GpuRamOffer offer) {impl_->offer_ram(offer);}
 Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next,GpuWork dispatch) { return impl_->render(scene, time, decode,callback,sink,following,next,dispatch); }
 } // namespace reamier::detail
