@@ -208,6 +208,10 @@ new range; do not reinterpret normalized Arrange values.
 A whole vector writes its owner only once, after generation of all component
 keys succeeds. The track/item snapshot is bounded; an incomplete snapshot,
 foreign/missing envelope or unsupported automation item causes a safe refusal.
+Before restoring a chunk, the panel compares the full owner and reverses
+successful new-receiver allocations (by GUID) or point writes narrowly.
+An unchanged owner needs no rewrite. On a Video track, new receivers go
+directly before the stock last Audio Gate to avoid a separate Reorder FX undo.
 The only permitted byte difference on verified track restore is the observed
 REAPER default top-level `LANEREC -1 -1 -1 0` inserted between its
 `FIXEDLANES` and `REC` headers. A nondefault or nested line, FX, GUID,

@@ -1228,14 +1228,30 @@ for _,take in ipairs({false,true}) do
   clickFixed(p,163,"Dark Color")
   assert(p.fxCount()==0 and p.state(1).params.dark_g.bridge=="-" and p.raw()~=nil)
 end
-for _,failure in ipairs({2,3}) do
+for _,failure in ipairs({1,2,3}) do
   local p=fixture(255,"fixed")
   p.cursor(1.25) p.frame(15,15,false)
   local before=p.ownerChunk()
   p.failsNth("create",failure)
   clickFixed(p,163,"Dark Color")
-  assert(p.fxCount()==0 and p.ownerChunk()==before and p.restores()==1 and not p.undo())
+  assert(p.fxCount()==0 and p.ownerChunk()==before and p.restores()==0 and not p.undo())
   p.check(0,1,1)
+end
+do
+  -- A group clock may insert a key into an existing lane before creating
+  -- two missing lanes. An interrupted allocation must reverse both kinds.
+  local p=fixture(530,"fixed")
+  p.cursor(1.25) p.frame(15,15,false)
+  clickFixed(p,12,"Dark Color")
+  clickFixed(p,486,"Dark R")
+  assert(p.fxCount()==1 and p.proxy().env.points[1][1]==1.25)
+  p.cursor(2.25) p.frame(15,15,false)
+  local before=p.ownerChunk()
+  p.failsNth("create",2)
+  clickFixed(p,438,"Dark Color")
+  assert(p.fxCount()==1 and p.ownerChunk()==before and p.restores()==0 and p.undo()=="ReaMier: Toggle key")
+  clickFixed(p,438,"Dark Color")
+  assert(p.fxCount()==3 and #p.proxy().env.points==2 and p.proxy().env.points[2][1]==2.25)
 end
 do
   -- Existing Transform scalar X key is a real partial group. Color/XY Apply

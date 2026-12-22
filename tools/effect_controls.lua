@@ -1324,7 +1324,7 @@ local function loop()
   local function assertLocalTime()
     assert(not item or (rate>0 and pos>=0 and pos<=r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate),"Cursor outside item")
   end
-  local function prepareNative(entry,param,curve,keys,fallback,stage)
+  local function prepareNative(entry,param,curve,keys,fallback,stage,onAppend)
     assert(read()==original,"Video effects changed. Retry the edit.")
     assert(curve.bridge=="-" and not curve.target and #keys>0,"Invalid native curve transition")
     normalize(param,fallback)
@@ -1337,16 +1337,29 @@ local function loop()
       normalize(param,key[2])
     end
     local count=nativeFX("GetCount")
-    local j
+    local j,at=count,count
     if take then j=nativeFX("AddByName",bridgePlugin,-1)
-    else j=nativeFX("AddByName",bridgePlugin,false,-1) end
-    assert(j==count and nativeFX("GetCount")==count+1,"Append a new ReaMier Video Control")
+    else
+      -- The host's Audio Gate must remain last. Inserting a Vec receiver after
+      -- it would let the periodic host reconciler add a separate Reorder FX Undo.
+      if param.vector_curve then
+        for i=0,count-1 do
+          if select(2,nativeFX("GetNamedConfigParm",i,"fx_ident"))=="org.reamier.audio-gate.v1" then
+            assert(i==count-1,"Wait for the Video track's Audio Gate to settle at the end of the FX chain")
+            at=i
+          end
+        end
+      end
+      j=nativeFX("AddByName",bridgePlugin,false,at==count and -1 or -1000-at)
+    end
+    assert(j==at and nativeFX("GetCount")==count+1,"Could not create a ReaMier Video Control")
     bridgeIndex=nil
     local priorKeys,priorBase,priorRange=curve.keys,curve.base,curve.vector_range
     local ok,msg=pcall(function()
       assert(select(2,nativeFX("GetNamedConfigParm",j,"fx_ident"))==bridgePlugin,"Unexpected native control")
       local guid=nativeFX("GetFXGUID",j)
       assert(guid and guid~="","Native control has no identifier")
+      if onAppend then onAppend(guid) end
       nativeFX("SetNamedConfigParm",j,"renamed_name",entry.def.name.." / "..param.label)
       assert(nativeFX("SetParam",j,0,normalize(param,fallback)),"Cannot set native control")
       nativeFX("EndParamEdit",j,0)
@@ -2082,7 +2095,9 @@ local function loop()
     if item then object,kind,getChunk,setChunk=item,"ITEM",r.GetItemStateChunk,r.SetItemStateChunk
     else object,kind,getChunk,setChunk=track,"TRACK",r.GetTrackStateChunk,r.SetTrackStateChunk end
     local before=original
+    local compensations={}
     return {
+      compensate=function(fn) compensations[#compensations+1]=fn end,
       snapshot=function()
         if not getChunk or not setChunk or not Vec.current(scope) then return end
         local valid,chunk=getChunk(object,"",false)
@@ -2092,9 +2107,20 @@ local function loop()
       end,
       begin=function() r.Undo_BeginBlock2(project) end,
       restore=function(chunk)
-        assert(setChunk(object,chunk,false),"Could not restore native vector owner")
-        local valid,restored=getChunk(object,"",false)
-        assert(valid and fixedVector.sameOwnerChunk(chunk,restored,kind),"Restored vector owner does not match the snapshot")
+        local function matches()
+          local valid,restored=getChunk(object,"",false)
+          return valid and fixedVector.sameOwnerChunk(chunk,restored,kind)
+        end
+        -- REAPER can rewrite unrelated owner details during Set*StateChunk
+        -- (even on no-op errors). Roll back narrow operations first and audit
+        -- the entire owner before falling back to the full snapshot.
+        if not matches() then
+          for i=#compensations,1,-1 do pcall(compensations[i]) end
+          if not matches() then
+            assert(setChunk(object,chunk,false),"Could not restore native vector owner")
+            assert(matches(),"Restored vector owner does not match the snapshot")
+          end
+        end
         original=before
         bridgeIndex=nil
       end,
@@ -2203,6 +2229,17 @@ local function loop()
         local mode=r.GetEnvelopeScalingMode(env)
         local native=r.ScaleToEnvelopeMode(mode,normalize(c.param,value))
         local point=c.point
+        transaction.compensate(function()
+          bridgeIndex=nil
+          local current=assert(bridgeEnvelope(link(c.curve),false),"Could not find staged vector envelope")
+          local n,found=nativeAt(current)
+          if point then
+            assert(found and r.SetEnvelopePoint(current,n,point[1],point[2],point[3],point[4],point[5],true),"Could not restore vector key")
+          elseif found then
+            assert(r.DeleteEnvelopePointEx(current,-1,n),"Could not remove inserted vector key")
+          end
+          r.Envelope_SortPoints(current)
+        end)
         if point then
           assert(r.SetEnvelopePoint(env,point.index,nil,native,nil,nil,nil,true),"Could not update vector key")
           verifyPoint(env,point[1],c.count,native,point[3],point[4],point[5])
@@ -2216,7 +2253,16 @@ local function loop()
         local staged={keys={}}
         for n,k in ipairs(c.curve.keys) do staged.keys[n]={k[1],k[2]} end
         video.put(staged,pos,c.value)
-        prepareNative(entry,c.param,c.curve,staged.keys,c.value,true)
+        prepareNative(entry,c.param,c.curve,staged.keys,c.value,true,function(guid)
+          transaction.compensate(function()
+            bridgeIndex=nil
+            local index=link({bridge=guid})
+            if index then
+              assert(nativeFX("Delete",index),"Could not remove staged vector receiver")
+              bridgeIndex=nil
+            end
+          end)
+        end)
       end,
       publish=save,
     }
