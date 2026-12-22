@@ -7,6 +7,7 @@ extern "C" {
 #include <libavcodec/version.h>
 #include <libavformat/avformat.h>
 #include <libavformat/version.h>
+#include <libavutil/buffer.h>
 #include <libavutil/display.h>
 #include <libavutil/version.h>
 #include <libavutil/pixdesc.h>
@@ -103,9 +104,18 @@ private:
     X(swscale,sws_getCachedContext) X(swscale,sws_getCoefficients) X(swscale,sws_setColorspaceDetails) \
     X(swscale,sws_scale) X(swscale,sws_freeContext)
 
+// libswscale 9+ exposes the frame-aware dynamic conversion path used by
+// current FFmpeg CLI. Old ABIs use the established legacy matrix converter.
+#if LIBSWSCALE_VERSION_MAJOR >= 9
+#define FRAME_SCALER_APIS(X) X(avutil,av_frame_ref) X(avutil,av_buffer_create) \
+    X(swscale,sws_alloc_context) X(swscale,sws_scale_frame)
+#else
+#define FRAME_SCALER_APIS(X)
+#endif
 struct Api {
 #define FIELD(lib,fn) decltype(&::fn) fn=nullptr;
     DIRECT_APIS(FIELD)
+    FRAME_SCALER_APIS(FIELD)
 #undef FIELD
     Api() {
 #ifdef _WIN32
@@ -116,10 +126,12 @@ struct Api {
 #define BIND(lib,fn) fn=reinterpret_cast<decltype(fn)>(runtime.symbol(#lib,#fn)); if(!fn) fail("Original FFmpeg runtime API is incomplete");
 #endif
         DIRECT_APIS(BIND)
+        FRAME_SCALER_APIS(BIND)
 #undef BIND
     }
 };
 #undef DIRECT_APIS
+#undef FRAME_SCALER_APIS
 Rational ratio(AVRational value) {
     return value.num>0 && value.den>0?Rational(value.num,value.den):Rational(0);
 }
@@ -357,6 +369,9 @@ public:
     AVFrame *current=nullptr,*next=nullptr;
     AVPacket* packet=nullptr;
     SwsContext* sws=nullptr;
+#if LIBSWSCALE_VERSION_MAJOR >= 9
+    AVFrame *sws_source=nullptr,*sws_dest=nullptr;
+#endif
     MediaAsset asset;
     std::shared_ptr<const DecodedFrame> cached;
     std::optional<std::int64_t> last_request, cached_pts;
@@ -387,6 +402,14 @@ public:
             codec->pkt_timebase=stream.time_base;
             codec->err_recognition=AV_EF_EXPLODE;
             if(in.api.avcodec_open2(codec,decoder,nullptr)<0) fail("Could not open the original video codec");
+#if LIBSWSCALE_VERSION_MAJOR >= 9
+            sws=in.api.sws_alloc_context();
+            sws_source=in.api.av_frame_alloc();
+            sws_dest=in.api.av_frame_alloc();
+            if(!sws || !sws_source || !sws_dest) fail("Original video pixel conversion is unavailable");
+            sws->flags=SWS_BICUBIC|SWS_ACCURATE_RND|SWS_BITEXACT;
+            sws->threads=1;
+#endif
         } catch(...) { close(); throw; }
     }
     ~Impl(){ close(); }
@@ -394,6 +417,10 @@ public:
         for(auto& entry:reusable) in.api.av_frame_free(&entry.frame);
         reusable.clear();
         if(sws) in.api.sws_freeContext(sws);
+#if LIBSWSCALE_VERSION_MAJOR >= 9
+        if(sws_source) in.api.av_frame_free(&sws_source);
+        if(sws_dest) in.api.av_frame_free(&sws_dest);
+#endif
         if(packet) in.api.av_packet_free(&packet);
         if(current) in.api.av_frame_free(&current);
         if(next) in.api.av_frame_free(&next);
@@ -490,15 +517,20 @@ public:
         const auto out_width=q%2?h:w,out_height=q%2?w:h;
         if(out_width!=asset.width || out_height!=asset.height)
             fail("Original video dimensions changed during decoding");
+        const bool full=range==AVCOL_RANGE_JPEG || (desc->flags & AV_PIX_FMT_FLAG_RGB) ||
+            pf==AV_PIX_FMT_YUVJ420P || pf==AV_PIX_FMT_YUVJ422P || pf==AV_PIX_FMT_YUVJ444P;
+        const auto colors=matrix(space);
+#if LIBSWSCALE_VERSION_MAJOR < 9
         sws=in.api.sws_getCachedContext(sws,w,h,pf,w,h,AV_PIX_FMT_RGBA,
             SWS_BICUBIC|SWS_ACCURATE_RND|SWS_BITEXACT,nullptr,nullptr,nullptr);
         if(!sws) fail("Original video pixel conversion is unavailable");
-        const bool full=range==AVCOL_RANGE_JPEG || (desc->flags & AV_PIX_FMT_FLAG_RGB) ||
-            pf==AV_PIX_FMT_YUVJ420P || pf==AV_PIX_FMT_YUVJ422P || pf==AV_PIX_FMT_YUVJ444P;
-        const int* coeff=in.api.sws_getCoefficients(matrix(space));
+        const int* coeff=in.api.sws_getCoefficients(colors);
         if(in.api.sws_setColorspaceDetails(sws,coeff,int(full),coeff,1,0,1<<16,1<<16)<0 &&
            !(desc->flags & AV_PIX_FMT_FLAG_RGB))
             fail("Original video color conversion is unavailable");
+#else
+        (void)colors; // Validate allowed input matrices on both supported APIs.
+#endif
         auto result=std::make_shared<DecodedFrame>();
         result->width=out_width;
         result->height=out_height;
@@ -509,10 +541,44 @@ public:
         std::vector<std::uint8_t> temp;
         if(direct_rows) result->rgba.resize(image_bytes+64);
         else temp.resize(std::size_t(stride)*h+64);
-        std::uint8_t* output[]{direct_rows?result->rgba.data():temp.data(),nullptr,nullptr,nullptr};
+        auto* bytes=direct_rows?result->rgba.data():temp.data();
+#if LIBSWSCALE_VERSION_MAJOR >= 9
+        // Frame-aware conversion preserves matrix, range and chroma siting
+        // across current swscale's RGB pipeline. Our padded destination is
+        // borrowed for this call only: no second copy for aligned rows.
+        struct Unref {
+            Api& api;
+            AVFrame* input;
+            AVFrame* output;
+            ~Unref(){api.av_frame_unref(input);api.av_frame_unref(output);}
+        } cleanup{in.api,sws_source,sws_dest};
+        if(in.api.av_frame_ref(sws_source,&frame)<0) fail("Cannot retain original video frame");
+        sws_source->color_primaries=primaries;
+        sws_source->color_trc=transfer;
+        sws_source->colorspace=space;
+        sws_source->color_range=full?AVCOL_RANGE_JPEG:AVCOL_RANGE_MPEG;
+        if(sws_source->chroma_location==AVCHROMA_LOC_UNSPECIFIED)
+            sws_source->chroma_location=declared.chroma_location;
+        sws_dest->width=w;
+        sws_dest->height=h;
+        sws_dest->format=AV_PIX_FMT_RGBA;
+        sws_dest->colorspace=AVCOL_SPC_RGB;
+        sws_dest->color_range=AVCOL_RANGE_JPEG;
+        sws_dest->color_primaries=primaries;
+        sws_dest->color_trc=transfer;
+        sws_dest->buf[0]=in.api.av_buffer_create(bytes,std::size_t(stride)*h+64,
+            +[](void*,std::uint8_t*){},nullptr,0);
+        if(!sws_dest->buf[0]) fail("Cannot borrow original video output buffer");
+        sws_dest->data[0]=bytes;
+        sws_dest->linesize[0]=stride;
+        if(in.api.sws_scale_frame(sws,sws_dest,sws_source)<0 || sws_dest->data[0]!=bytes)
+            fail("Original video frame-aware pixel conversion failed");
+#else
+        std::uint8_t* output[]{bytes,nullptr,nullptr,nullptr};
         const int strides[]{stride,0,0,0};
         if(in.api.sws_scale(sws,frame.data,frame.linesize,0,h,output,strides)!=h)
             fail("Original video pixel conversion failed");
+#endif
         result->rgba.resize(image_bytes);
         if(!direct_rows) for(int y=0;y<h;++y){
             if(q==0) {
