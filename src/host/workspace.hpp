@@ -20,4 +20,25 @@ constexpr int panel_mode(bool audio,bool enabled,bool floating,bool supported){
 constexpr int dock_rank(int side,int id,int timeline){
     return id==timeline ? 9 : side==2 ? 0 : side==0 ? 1 : side==3 ? 2 : side==1 ? 3 : 8;
 }
+constexpr int slot_cost(int wanted,int side,bool used) {
+    if(side<0 || side>=4) return 32;
+    return (used?8:0)+(wanted==side?0:1+side);
+}
+constexpr bool keep_layout(bool same_epoch,bool resetting,bool valid) {
+    return same_epoch && !resetting && valid;
+}
+struct Layout { int project,controls,viewer,timeline; };
+inline Layout plan(const int (&sides)[16],bool comp) {
+    bool used[16]{};
+    auto pick=[&](int wanted) {
+        int best=32,slot=0;
+        for(int i=0;i<16;++i) {
+            const int score=slot_cost(wanted,sides[i],used[i]);
+            if(score<best){best=score;slot=i;}
+        }
+        used[slot]=true;
+        return slot;
+    };
+    return {pick(comp?3:1),pick(comp?1:3),pick(2),pick(2)};
+}
 }

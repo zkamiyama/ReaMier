@@ -3,19 +3,32 @@
 // surface is recreated when switching between the docker and a window.
 namespace rv {
 namespace {
-constexpr char panelSection[]="ReaMier.Viewer";
+constexpr char panelSection[]="ReaMier.UI";
+// One native Viewer session. The epoch belongs to the attached window,
+// including while another workspace is waiting for its first UI tick.
+std::string attachedEpoch;
+std::string panelPrefix(const std::string& layout){
+    return layout=="ReaMier.Viewer.Comp"?"layout2.Compositing.":"layout2.Video.";
+}
 std::string preference(const char* section,const char* key){
     const char* raw=GetExtState(section,key);
     return raw?raw:"";
 }
 int panelId(const std::string& layout){
-    auto saved=preference(panelSection,layout.c_str());
-    for(int i=0;i<16;++i) if(saved==std::to_string(i))return i;
+    for(const auto* field:{"viewer","default.viewer"}){
+        const auto saved=preference(panelSection,(panelPrefix(layout)+field).c_str());
+        for(int i=0;i<16;++i) if(saved==std::to_string(i)){
+            const int side=DockGetPosition(i);
+            if(side>=0 && side<4) return i;
+        }
+    }
     auto timeline=preference("ReaMier.UI","timelineDocker");
     int occupied=timeline.empty()?-1:std::atoi(timeline.c_str());
     int best=10,slot=0;
     for(int i=0;i<16;++i){
-        int rank=rm_workspace::dock_rank(DockGetPosition(i),i,occupied);
+        const int side=DockGetPosition(i);
+        if(side<0 || side>3) continue;
+        int rank=rm_workspace::dock_rank(side,i,occupied);
         if(rank<best){slot=i;best=rank;}
     }
     return slot;
@@ -41,7 +54,10 @@ void Window::release(){
         auto panel=HWND(wrapper);
         bool floating=false;
         int slot=DockIsChildOfDock(panel,&floating);
-        if(slot>=0 && slot<16) SetExtState(panelSection,layout.c_str(),std::to_string(slot).c_str(),true);
+        const auto base=panelPrefix(layout);
+        const auto epoch=preference(panelSection,(base+"epoch").c_str());
+        if(rm_workspace::keep_layout(epoch==attachedEpoch,false,slot>=0 && slot<16 && !floating))
+            SetExtState(panelSection,(base+"viewer").c_str(),std::to_string(slot).c_str(),true);
         place(0);
         DockWindowRemove(panel);
     }
@@ -50,7 +66,11 @@ void Window::release(){
 bool Window::arrange(bool audio,bool enabled,bool flip){
     const auto mode=preference("ReaMier.UI","mode");
     const std::string next=mode=="Compositing"?"ReaMier.Viewer.Comp":"ReaMier.Viewer.Video";
-    const auto key=next+".floating";
+    const auto base=panelPrefix(next);
+    const auto key=base+"floating";
+    const auto epoch=preference(panelSection,(base+"epoch").c_str());
+    const bool reset=epoch!=attachedEpoch;
+    if(reset || layout!=next) failed=false;
     bool floating=preference(panelSection,key.c_str())=="1";
     if(flip){
         floating=placement==2;
@@ -58,9 +78,10 @@ bool Window::arrange(bool audio,bool enabled,bool flip){
         failed=false;
     }
     int want=rm_workspace::panel_mode(audio,enabled,floating,!failed);
-    if(placement!=want || layout!=next){
+    if(placement!=want || layout!=next || reset){
         release();
         layout=next;
+        attachedEpoch=epoch;
         if(want==2){
 #ifdef _WIN32
             wrapper=handle;
@@ -72,11 +93,22 @@ bool Window::arrange(bool audio,bool enabled,bool flip){
 #endif
             if(wrapper){
                 auto panel=HWND(wrapper);
-                Dock_UpdateDockID(layout.c_str(),panelId(layout));
-                DockWindowAddEx(panel,"ReaMier Viewer",layout.c_str(),true);
-                DockWindowActivate(panel);
-                bool detached=false;
-                failed=DockIsChildOfDock(panel,&detached)<0;
+                const int preferred=panelId(layout);
+                failed=true;
+                for(int offset=0;offset<16;++offset){
+                    const int slot=(preferred+offset)%16;
+                    const int side=DockGetPosition(slot);
+                    if(offset && (side<0 || side>3)) continue;
+                    Dock_UpdateDockID(layout.c_str(),slot);
+                    DockWindowAddEx(panel,"ReaMier Viewer",layout.c_str(),true);
+                    DockWindowActivate(panel);
+                    bool detached=false;
+                    if(DockIsChildOfDock(panel,&detached)>=0 && !detached){
+                        failed=false;
+                        break;
+                    }
+                    DockWindowRemove(panel);
+                }
 #ifndef _WIN32
                 if(!failed && !bridge){
                     RECT r{};GetClientRect(panel,&r);
@@ -84,10 +116,10 @@ bool Window::arrange(bool audio,bool enabled,bool flip){
                     bridge=uintptr_t(SWELL_CreateXBridgeWindow(panel,&parent,&r));
                     embed=uintptr_t(parent);
                     if(bridge && embed)ShowWindow(HWND(bridge),SW_SHOW);
-                    else failed=true;
+                    else {failed=true;DockWindowRemove(panel);}
                 }
 #endif
-                if(failed)DockWindowRemove(panel);
+
             }else failed=true;
             if(failed) want=1;
         }

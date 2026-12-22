@@ -30,6 +30,16 @@ static Clip layer(int n, int parent=0) {
     return c;
 }
 int main() {
+    int sides[16]={0,1,2,3,4,4,4,4,4,4,4,4,4,4,4,4};
+    auto videoLayout=rm_workspace::plan(sides,false);
+    auto compLayout=rm_workspace::plan(sides,true);
+    if(videoLayout.project!=1 || videoLayout.controls!=3 || videoLayout.viewer!=2 ||
+       videoLayout.timeline!=0 || compLayout.project!=3 || compLayout.controls!=1 ||
+       compLayout.viewer!=2 || compLayout.timeline!=0) return 3;
+    for(auto& side:sides) side=-1;
+    sides[9]=0;
+    auto shared=rm_workspace::plan(sides,false);
+    if(shared.project!=9 || shared.controls!=9 || shared.timeline!=9 || shared.viewer!=9) return 4;
     std::string op;
     int cases=0, errors=0;
     while (std::cin>>op) {
@@ -472,6 +482,12 @@ int main() {
             int expected;
             std::cin>>a>>expected;
             ok=video::local_time(a,2,3)==expected;
+        } else if (op=="slotCost") {
+            std::cin>>a>>b>>c>>v;
+            ok=rm_workspace::slot_cost(a,b,c)==v;
+        } else if (op=="keepLayout") {
+            std::cin>>a>>b>>c>>v;
+            ok=rm_workspace::keep_layout(a,b,c)==v;
         } else if (op=="showScrub") {
             std::cin>>a>>b>>c>>v;
             ok=rm_workspace::show_scrub(a,b,c)==v;
@@ -488,5 +504,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21499;
+    return errors || cases!=21555;
 }

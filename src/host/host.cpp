@@ -2023,7 +2023,7 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { reset_workspace, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_SHOW_VIEWER","ReaMier: Show workspace Viewer",Command::show_viewer},
@@ -2032,6 +2032,7 @@ Action actions[] = {
     {"REAMIER_AUDIO","ReaMier: Workspace - Audio",Command::audio},
     {"REAMIER_VIDEO","ReaMier: Workspace - Video",Command::video},
     {"REAMIER_COMPOSITING","ReaMier: Workspace - Compositing",Command::compositing},
+    {"REAMIER_RESET_WORKSPACE","ReaMier: Reset Workspace",Command::reset_workspace},
     {"REAMIER_TABS","ReaMier: Show composition tabs",Command::tabs},
     {"REAMIER_LOCK_VIEWER","ReaMier: Toggle Viewer Lock",Command::lock_viewer},
     {"REAMIER_FEEDBACK","ReaMier: Set feedback decay on selected Video items",Command::feedback},
@@ -2149,6 +2150,7 @@ void on_custom_menu(const char* name,void* native,int phase) {
             add(sub,workspace_commands[0],"Audio");
             add(sub,workspace_commands[1],"Video");
             add(sub,workspace_commands[2],"Compositing");
+            add(sub,Command::reset_workspace,"Reset Workspace");
         });
         submenu("Panels",[&](HMENU sub) {
             add(sub,Command::show_viewer,"Show Viewer");
@@ -2169,12 +2171,45 @@ void on_custom_menu(const char* name,void* native,int phase) {
     if(!own)
         InsertMenu(menu,GetMenuItemCount(menu),MF_BYPOSITION|MF_POPUP,reinterpret_cast<UINT_PTR>(root),"ReaMier");
 }
+void prepare_workspace(const std::string& mode,bool reset) {
+    if(mode=="Audio") return;
+    int sides[16];
+    for(int i=0;i<16;++i) sides[i]=DockGetPosition(i);
+    const auto slots=rm_workspace::plan(sides,mode=="Compositing");
+    const std::string prefix="layout2."+mode+".";
+    auto put=[&](const std::string& key,const std::string& value,bool persist=false) {
+        SetExtState("ReaMier.UI",key.c_str(),value.c_str(),persist);
+    };
+    put(prefix+"default.project",std::to_string(slots.project));
+    put(prefix+"default.controls",std::to_string(slots.controls));
+    put(prefix+"default.timeline",std::to_string(slots.timeline));
+    put(prefix+"default.viewer",std::to_string(slots.viewer));
+    if(reset) {
+        for(const char* role:{"project","controls","timeline","viewer","floating"})
+            put(prefix+role,"",true);
+        put(mode+".slot","0",true);
+        // Invalidate outstanding saves before the next deferred UI callback.
+        static unsigned long long generation=0;
+        put(prefix+"epoch",std::to_string(++generation));
+    }
+}
+
 bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     Action* action = nullptr;
     for (auto& candidate : actions) if (candidate.numeric == command) action = &candidate;
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
-    const auto cmd=action->command;
+    auto cmd=action->command;
+    const bool reset=cmd==Command::reset_workspace;
+    if(reset) {
+        const char* raw=GetExtState("ReaMier.UI","mode");
+        const int mode=rm_workspace::menu_workspace(raw?raw:"");
+        if(mode<2) {
+            ShowMessageBox("Choose Video or Compositing first.","ReaMier",0);
+            return true;
+        }
+        cmd=mode==3?Command::compositing:Command::video;
+    }
     if(cmd==Command::viewer || cmd==Command::show_viewer || cmd==Command::dock_viewer) {
         try {
             if(cmd==Command::viewer) rv::toggle();
@@ -2188,7 +2223,9 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         try {
             switch_workspace(project,cmd==Command::audio);
             project=EnumProjects(-1,nullptr,0);
-            SetExtState("ReaMier.UI","mode",cmd==Command::audio?"Audio":cmd==Command::video?"Video":"Compositing",false);
+            const char* mode=cmd==Command::audio?"Audio":cmd==Command::video?"Video":"Compositing";
+            prepare_workspace(mode,reset);
+            SetExtState("ReaMier.UI","mode",mode,false);
             const char* running=GetExtState("ReaMier.UI","running");
             if(running && *running) return true;
         } catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier",0); return true; }

@@ -379,3 +379,11 @@ def main : IO Unit := do
     for c in [false,true] do
       for m in [false,true] do
         IO.println s!"showScrub {bit s} {bit c} {bit m} {bit (showScrub s c m)}"
+  for w in [0,1,2,3] do
+    for side in [0,1,2,3,4,5] do
+      for used in [false,true] do
+        IO.println s!"slotCost {w} {side} {bit used} {slotCost w side used}"
+  for s in [false,true] do
+    for r in [false,true] do
+      for v in [false,true] do
+        IO.println s!"keepLayout {bit s} {bit r} {bit v} {bit (keepLayout s r v)}"

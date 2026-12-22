@@ -174,6 +174,7 @@ reaper.EnumProjects=function(i) if i<3 then return i+100 end end
 reaper.DockGetPosition=function(i) return i==3 and 2 or -1 end
 local w=assert(loadfile("tools/workspace.lua"))("test")
 assert(w.dock(2)==769 and w.dock(3)==0)
+assert(w.docked("project","Video")==769,"missing side must fall back to attached docker")
 local tabs=w.rows("0\t1\t@root\n2\t0\tkey\n9\t0\tclosed\n",{key="煙"})
 assert(#tabs==2 and tabs[1].pin and tabs[1].name=="Root")
 assert(not tabs[2].pin and tabs[2].name=="煙" and tabs[2].project==102)
@@ -205,6 +206,44 @@ vars.mode="Compositing" vars["Compositing.slot"]="2" draw()
 assert(fx[40455]==1 and fx[7]==2)
 exit()
 assert(vars.running=="")
+-- Exercise the actual gfx controllers, including a reset racing the old exit callback.
+do
+  local layout=assert(loadfile("tools/workspace.lua"))("test")
+  local position
+  gfx.init=function(_,_,_,v) position=v end
+  gfx.dock=function(v) if v>=0 then position=v end return position end
+  vars.mode="Video"
+  for _,role in ipairs({"project","controls","timeline"}) do
+    local a="layout2.Video."
+    local b="layout2.Compositing."
+    vars[a.."default."..role]="1"
+    vars[b.."default."..role]="3"
+    vars[a..role]="1025" -- floating docker must never win over an attached one
+    local sync,save=layout.panel(role,"test",100,100)
+    assert(position==257)
+    position=513
+    vars.mode="Compositing"
+    sync()
+    assert(position==769 and vars[a..role]=="513")
+    position=0
+    vars.mode="Video"
+    sync()
+    assert(position==513 and vars[b..role]=="0")
+    vars[a..role]=""
+    vars[a.."epoch"]=role
+    save()
+    assert(vars[a..role]=="")
+    sync()
+    assert(position==257 and vars[b..role]=="0")
+    vars.mode="Compositing"
+    sync()
+    assert(position==0)
+    vars.mode="Video"
+    sync()
+    assert(position==257)
+  end
+end
+
 
 local controls=assert(loadfile("tools/effect_controls.lua"))("test")
 local catalog=assert(loadfile("tools/point_effects.lua"))()

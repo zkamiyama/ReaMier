@@ -11,6 +11,57 @@ local function dock(side)
   for i=0,15 do if r.DockGetPosition(i)==side then return 1+256*i end end
   return 0
 end
+-- Shared by the three gfx scripts. Store only the panel's own placement.
+local function prefix(mode) return "layout2."..mode.."." end
+local function attached(i)
+  if not i or i%1~=0 or i<0 or i>15 or not r.DockGetPosition then return false end
+  local side=r.DockGetPosition(i)
+  return side and side>=0 and side<=3
+end
+local function docked(role,mode)
+  local base=prefix(mode)
+  local saved=math.tointeger(get(base..role))
+  if saved and saved>=0 and saved<4096 and (saved&255)<=1 then
+    if saved&1==0 or attached(saved>>8) then return saved end
+  end
+  local slot=tonumber(get(base.."default."..role))
+  if attached(slot) then return 1+256*slot end
+  if not r.DockGetPosition then return 1 end
+  local side=role=="timeline" and 2 or ((role=="project")~=(mode=="Compositing") and 1 or 3)
+  local preferred=dock(side)
+  if preferred~=0 then return preferred end
+  for i=0,15 do if attached(i) then return 1+256*i end end
+  return 1
+end
+local function panel(role,title,width,height)
+  local mode,epoch,last
+  local function save()
+    if not mode or not gfx.dock or get(prefix(mode).."epoch")~=epoch then return end
+    local state=gfx.dock(-1)
+    if state and state>=0 and state~=last and (state&1==0 or attached(state>>8)) then
+      put(prefix(mode)..role,tostring(state),true)
+      last=state
+    end
+  end
+  local function sync()
+    local nextMode=get("mode")
+    if nextMode=="" then nextMode="Video" end
+    if nextMode=="Audio" and role~="timeline" then return false end
+    local nextEpoch=get(prefix(nextMode).."epoch")
+    if nextMode~=mode or nextEpoch~=epoch then
+      save()
+      local state=docked(role,nextMode)
+      if mode then gfx.dock(state) else gfx.init(title,width,height,state) end
+      mode,epoch,last=nextMode,nextEpoch,state
+    else
+      save()
+    end
+    return true
+  end
+  sync()
+  return sync,save
+end
+if ...=="layout" then return panel end
 local function rows(data,names)
   local tabs={}
   for i,pin,id in data:gmatch("(%d+)\t([01])\t([^\n]+)\n") do
@@ -22,21 +73,23 @@ local function rows(data,names)
   end
   return tabs
 end
-if ...=="test" then return {rows=rows,dock=dock} end
+if ...=="test" then return {rows=rows,dock=dock,docked=docked,panel=panel} end
 if get("running")=="1" then return end
-gfx.init("ReaMier Timeline",880,42,tonumber(get("dock")) or dock(2))
+local syncTimeline,saveTimeline=panel("timeline","ReaMier Timeline",880,42)
 gfx.setfont(1,"Arial",15)
 put("running","1")
 r.atexit(function()
   put("running","")
-  put("dock",tostring(gfx.dock(-1)),true)
+  saveTimeline()
   gfx.quit()
 end)
 local mode,down,drag,lastRoot,refresh=nil,false,nil,nil,0
 local names,order,offset={},{},0
 local modes={"Audio","Video","Compositing"}
+local layoutEpoch
 local function change(nextMode)
   mode=nextMode
+  layoutEpoch=get(prefix(mode).."epoch")
   local slot=tonumber(get(mode..".slot"))
   if slot and slot>=1 and slot<=3 then r.Main_OnCommand(40453+slot,0)
   else
@@ -65,7 +118,8 @@ local function loop()
   if key<0 then return end
   local nextMode=get("mode")
   if nextMode=="" then nextMode="Video" put("mode",nextMode) end
-  if mode~=nextMode then change(nextMode) end
+  syncTimeline()
+  if mode~=nextMode or layoutEpoch~=get(prefix(nextMode).."epoch") then change(nextMode) end
   local root=r.ReaMier_ProjectRoot(0)
   local active=r.EnumProjects(-1,"")
   if root~=lastRoot then order={} offset=0 refresh=0 lastRoot=root end
@@ -104,8 +158,9 @@ local function loop()
   end
   if button("Layout",false) and click then
     gfx.x=gfx.mouse_x gfx.y=gfx.mouse_y
-    local n=gfx.showmenu("Built-in|Window set 01|Window set 02|Window set 03|Dock or float")
-    if n==5 then gfx.dock(gfx.dock(-1)~1)
+    local n=gfx.showmenu("Built-in|Window set 01|Window set 02|Window set 03|Dock or float|Reset Workspace")
+    if n==6 then action("RESET_WORKSPACE")
+    elseif n==5 then gfx.dock(gfx.dock(-1)~1)
     elseif n>0 then put(mode..".slot",tostring(n-1),true) change(mode) end
   end
   if mode~="Audio" then

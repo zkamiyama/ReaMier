@@ -6,6 +6,14 @@ REAPER のメニューバーから **ReaMier → Workspace → Video** を選ぶ
 
 メニューバーへの追加が利用できない場合は **Extensions → ReaMier** を開きます。カスタマイズしたメニューに項目が見つからない場合は、Action List で `ReaMier: Workspace` または `ReaMier: Create Video track` を検索できます。
 
+## パネルの配置を変更する
+
+初回は Project、Effect Controls、Viewer、Timeline を自動でドッキングします。Video では Project を左、Effect Controls を右に置きます。Compositing では左右が入れ替わります。Viewer と Timeline は上部を優先し、できるだけ別々の Docker に置きます。
+
+希望の位置に Docker がない場合は、別の位置にある Docker を使います。空きが足りないときはタブで切り替えてください。Docker の位置と大きさは REAPER 側で管理します。
+
+パネルを移動すると、移動先の Docker とドッキングの状態がワークスペースごとに保存されます。**ReaMier → Workspace → Reset Workspace** または **Timeline → Layout → Reset Workspace** で、現在の配置を初期状態に戻せます。閉じたパネルも開き直します。選択していた Window set との関連付けは解除されますが、REAPER の Window set 自体は残ります。
+
 ## 数値を直接操作する
 
 Effect Controls の数値をクリックしてその場で入力します。Enter で確定し、Esc で取り消します。左右のドラッグでも値を調整でき、Shift は高速、Ctrl は精密調整です。編集中のタブを Viewer に表示している場合、ドラッグ中の値を映像で確認できます。マウスを離すと確定します。一度の確定が一つの Undo 操作になり、確定しない限りプロジェクトは変更しません。公開済みの Envelope は従来どおり Arrange で編集します。
