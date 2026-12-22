@@ -57,6 +57,10 @@ local function solidRGB(raw)
 end
 -- Only flip the sole top-level VIS bit in a complete FX envelope chunk.
 -- Preserve lane mode, selection, active/arm states and all event/nested bytes.
+local function toggleFxEnvelopeVisibility(present,visible)
+  if present then return not visible end
+  return visible
+end
 local function flipEnvelopeVisibility(chunk)
   if type(chunk)~="string" then return end
   local depth,bitAt,bit,root=0,nil,nil,false
@@ -74,7 +78,7 @@ local function flipEnvelopeVisibility(chunk)
       depth=depth-1
     elseif line:find("%S") then
       if depth==0 then return end
-      if depth==1 and line:match("^%s*VIS%s") then
+      if depth==1 and (line:match("^%s*VIS%s") or line:match("^%s*VIS$")) then
         if bitAt then return end
         local start,value=line:match("^%s*VIS%s+()([01])%s+[%d]+%s+[%d]+%s*$")
         if not start then return end
@@ -84,7 +88,8 @@ local function flipEnvelopeVisibility(chunk)
     at=at+#raw+1
   end
   if not (root and depth==0 and bitAt) then return end
-  return chunk:sub(1,bitAt-1)..(bit=="1" and "0" or "1")..chunk:sub(bitAt+1),bit=="0"
+  local visible=toggleFxEnvelopeVisibility(true,bit=="1")
+  return chunk:sub(1,bitAt-1)..(visible and "1" or "0")..chunk:sub(bitAt+1),visible
 end
 local function unitSuffix(param,timeRemap)
   if timeRemap then return " s" end
@@ -485,7 +490,7 @@ local function rgb(values,index)
 end
 if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,controlColumns=controlColumns,unitSuffix=unitSuffix,
-    flipEnvelopeVisibility=flipEnvelopeVisibility} end
+    flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility} end
 local clipboard,drag,numeric
 local tipLabel,tipTime,tipShown
 local function hoverTip(label)

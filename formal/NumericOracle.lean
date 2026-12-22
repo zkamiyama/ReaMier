@@ -14,3 +14,7 @@ def main : IO Unit := do
     let width := w + 220
     let (value, previous, next) := effectControlColumns width
     IO.println s!"width {width} {value} {previous} {next}"
+
+  for present in [false,true] do
+    for visible in [false,true] do
+      IO.println s!"envelope {bit present} {bit visible} {bit (toggleFxEnvelopeVisibility present visible)}"
