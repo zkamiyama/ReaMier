@@ -31,6 +31,7 @@ local function docked(role,mode)
   if role=="log" and slot==-1 then return 0 end
   if not r.DockGetPosition then return 1 end
   local side=(role=="timeline" or role=="log") and 0 or 1
+  if role=="timeline" and mode=="Audio" then side=2 end -- keep the Audio workspace unchanged
   local preferred=dock(side)
   if preferred~=0 then return preferred end
   for i=0,15 do if attached(i) then return 1+256*i end end

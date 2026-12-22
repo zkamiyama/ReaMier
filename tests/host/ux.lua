@@ -166,6 +166,9 @@ reaper.DockGetPosition=function(i) return i==3 and 2 or -1 end
 local w=assert(loadfile("tools/workspace.lua"))("test")
 assert(w.dock(2)==769 and w.dock(3)==0)
 assert(w.docked("project","Video")==769,"missing side must fall back to attached docker")
+reaper.DockGetPosition=function(i) return i==0 and 0 or i==3 and 2 or -1 end
+assert(w.docked("timeline","Audio")==769,"Audio keeps its existing top Timeline fallback")
+assert(w.docked("timeline","Video")==1,"Video prefers the native bottom footer")
 local tabs=w.rows("0\t1\t@root\n2\t0\tkey\n9\t0\tclosed\n",{key="煙"})
 assert(#tabs==2 and tabs[1].pin and tabs[1].name=="Root")
 assert(not tabs[2].pin and tabs[2].name=="煙" and tabs[2].project==102)
