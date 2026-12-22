@@ -394,3 +394,7 @@ def main : IO Unit := do
     for c in [false,true] do
       for m in [false,true] do
         IO.println s!"showScrub {bit s} {bit c} {bit m} {bit (showScrub s c m)}"
+  for i in [0, 1, 15, 51, 127, 255] do
+    for b in [0, 1, 15, 51, 127, 255] do
+      for a in [0, 1, 63, 127, 128, 254, 255] do
+        IO.println s!"viewerCoverage {i} {b} {a} {viewerCoverage i b a}"

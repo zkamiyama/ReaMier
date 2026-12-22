@@ -5,6 +5,7 @@
 #include "../src/render/spatial_footprint.hpp"
 #include "video_stack.hpp"
 #include "viewer_math.hpp"
+#include "viewer_chrome.hpp"
 #include "workspace.hpp"
 #include "release_policy.hpp"
 #include <cmath>
@@ -499,6 +500,9 @@ int main() {
             std::string workspace;
             std::cin>>workspace>>v;
             ok=rm_workspace::menu_workspace(workspace)==v;
+        } else if (op=="viewerCoverage") {
+            std::cin>>a>>b>>c>>v;
+            ok=rv::chrome::coverage_channel(a,b,c)==v;
         } else if (op=="present") {
             std::cin>>a>>v;
             ok=direct_preview(a&1,a&2,a&4)==v;
@@ -508,5 +512,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21563;
+    return errors || cases!=21815;
 }
