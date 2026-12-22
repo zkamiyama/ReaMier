@@ -2293,3 +2293,24 @@ theorem yuv_preview_active_bytes (luma chroma : Nat) (h : luma = 4 * chroma) :
     luma + 2 * chroma ≤ 4 * luma := by omega
 
 end ReaMier
+
+namespace ReaMier
+-- Preflight is only permission for a further experiment, not a working path.
+def d3dPreflight (physical valid same node ext image queue shared : Bool) : Bool :=
+  physical && valid && same && node && ext && image && queue && shared
+
+theorem d3d_preflight_not_software (a b c d e f g : Bool) :
+    d3dPreflight false a b c d e f g = false := rfl
+
+theorem d3d_preflight_no_luid (a b c d e f g : Bool) :
+    d3dPreflight a false b c d e f g = false := by simp [d3dPreflight]
+
+theorem d3d_preflight_wrong_adapter (a b c d e f g : Bool) :
+    d3dPreflight a b false c d e f g = false := by simp [d3dPreflight]
+
+theorem d3d_preflight_no_handoff (a b c d e f g : Bool) :
+    d3dPreflight a b c d e false f g = false := by simp [d3dPreflight]
+
+theorem d3d_preflight_all_required :
+    d3dPreflight true true true true true true true true = true := rfl
+end ReaMier
