@@ -6,6 +6,7 @@
 
 - [After Effects：コンポジションとパラメーター編集](after-effects.md)
 - [Premiere：素材選択とタイムライン編集](premiere.md)
+- [パネルの挙動とGUIデザイン：配置・フォーカス・情報量・狭幅](panel-design.md)
 
 ## 根拠の分類
 
