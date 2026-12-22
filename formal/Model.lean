@@ -1639,3 +1639,27 @@ theorem value_ladder_residual_bound (d r : Int) (c : Bool) :
     split <;> omega
   · simp [ladderPixels]
 end ReaMier
+
+namespace ReaMier
+
+-- A model of the UI-only mapping per selected track or take. An immutable
+-- numeric key abstracts the namespaced stable effect identity.
+def updateEffectLabels (readable : Bool) (before : Nat → Nat) (id label : Nat) : Nat → Nat :=
+  fun key => if readable && decide (label ≤ 16) && decide (key = id) then label else before key
+
+theorem effect_label_bad_metadata (before : Nat → Nat) (id label key : Nat) :
+    updateEffectLabels false before id label key = before key := by rfl
+
+theorem effect_label_out_of_palette (before : Nat → Nat) (id label key : Nat) (h : 16 < label) :
+    updateEffectLabels true before id label key = before key := by
+  simp [updateEffectLabels, Nat.not_le.mpr h]
+
+theorem effect_label_unrelated (readable : Bool) (before : Nat → Nat) (id label key : Nat) (h : key ≠ id) :
+    updateEffectLabels readable before id label key = before key := by
+  simp [updateEffectLabels, h]
+
+theorem effect_label_selected (before : Nat → Nat) (id label : Nat) (h : label ≤ 16) :
+    updateEffectLabels true before id label id = label := by
+  simp [updateEffectLabels, h]
+
+end ReaMier
