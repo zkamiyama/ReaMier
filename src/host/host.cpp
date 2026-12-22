@@ -3161,6 +3161,30 @@ void* ramp_preview_vararg(void** args,int count) {
     return const_cast<char*>(color_ramp_preview(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]),
         int(reinterpret_cast<intptr_t>(args[2])),*static_cast<const double*>(args[3])));
 }
+const char* preview_coverage(ReaProject* project,double left,double right,int pixels) {
+    static thread_local std::string result;
+    try {
+        if(!worker || !project || audio_workspace || project!=EnumProjects(-1,nullptr,0)) return "";
+        const auto route=std::atomic_load(&preview_route);
+        if(route && route->editor==project && (route->viewer!=project || route->scale!=1 || route->offset!=0))
+            return "locked";
+        const auto spans=worker->preview_coverage(project,left,right,pixels);
+        result.clear();
+        for(auto span:spans) {
+            result+=std::to_string(span.first);
+            result+='\t';
+            result+=std::to_string(span.second);
+            result+='\n';
+        }
+        return result.c_str();
+    } catch(...) { return ""; }
+}
+void* preview_coverage_vararg(void** args,int count) {
+    if(count!=4 || !args[1] || !args[2]) return const_cast<char*>("");
+    return const_cast<char*>(preview_coverage(static_cast<ReaProject*>(args[0]),
+        *static_cast<const double*>(args[1]),*static_cast<const double*>(args[2]),
+        int(reinterpret_cast<intptr_t>(args[3]))));
+}
 const char* get_composition_size(ReaProject* project) {
     static char dimensions[32]{};
     try {
@@ -3292,6 +3316,8 @@ ApiRegistration apis[] = {
         "bool\0const char*\0ascii\0Copy an explicit selection of ASCII Command Log diagnostics. Main thread only."},
     {"ReaMier_RecordPanelEvent",reinterpret_cast<void*>(record_panel_event),reinterpret_cast<void*>(record_panel_event_vararg),
         "bool\0int\0eventCode\0Record a predefined, path-free panel action. Main thread only."},
+    {"ReaMier_GetBridgePreviewCoverage",reinterpret_cast<void*>(preview_coverage),reinterpret_cast<void*>(preview_coverage_vararg),
+        "const char*\0ReaProject*,double,double,int\0project,visibleStart,visibleEnd,pixels\0Read covered pixel intervals of verified final bridge preview RAM frames, or locked. Main thread only."},
     {"ReaMier_GetCompositionSize",reinterpret_cast<void*>(get_composition_size),reinterpret_cast<void*>(composition_size_vararg),
         "const char*\0ReaProject*\0project\0Read the current active composition's render width and height, or an empty string if unavailable."},
     {"ReaMier_RampPreview",reinterpret_cast<void*>(color_ramp_preview),reinterpret_cast<void*>(ramp_preview_vararg),

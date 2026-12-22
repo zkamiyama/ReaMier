@@ -57,6 +57,7 @@ public:
     std::shared_ptr<const Frame> preview_now(void*,const std::shared_ptr<const PreparedProject>&,double);
     bool take_refresh(){return refresh_.exchange(false);}
     std::uint64_t preview_size();
+    std::vector<std::pair<int,int>> preview_coverage(void* project,double left,double right,int pixels);
     ~RenderWorker();
     RenderWorker(const RenderWorker&) = delete;
     RenderWorker& operator=(const RenderWorker&) = delete;
@@ -100,8 +101,8 @@ private:
     std::uint64_t configuration_generation_ = 1;
     RendererDiagnostics diagnostics_;
     void invalidate_preview();
-    void finish_preview(const Job&,std::shared_ptr<const Frame>,const std::string&);
-    struct Entry { std::shared_ptr<const Frame> frame; std::uint64_t touch; };
+    void finish_preview(const Job&,std::shared_ptr<const Frame>,const std::string&,bool completed_render=true);
+    struct Entry { std::shared_ptr<const Frame> frame; std::uint64_t touch; bool complete; };
     std::map<double,Entry> hot_;
     std::vector<std::pair<double,std::shared_ptr<const Frame>>> evicted_;
     const PreparedProject* active_=nullptr;

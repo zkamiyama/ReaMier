@@ -77,9 +77,56 @@ local function rows(data,names)
   end
   return tabs
 end
-if ...=="test" then return {rows=rows,dock=dock,docked=docked,panel=panel,showLogInWorkspace=showLogInWorkspace} end
+local function coveragePanel(host,G,palette)
+  local memo={}
+  local function color(v)
+    G.set(((v>>16)&255)/255,((v>>8)&255)/255,(v&255)/255)
+  end
+  return function(project,now)
+    if not host.ReaMier_GetBridgePreviewCoverage or not host.GetSet_ArrangeView2 or
+       not project or not G.h or G.h<42 then memo={} return 4 end
+    local left,right=host.GetSet_ArrangeView2(project,false,0,0,0,0)
+    local width=math.min(math.max(0,math.floor(G.w)-164),8192)
+    local revision=host.GetProjectStateChangeCount and host.GetProjectStateChangeCount(project)
+    if memo.project~=project or memo.left~=left or memo.right~=right or memo.width~=width or
+       memo.revision~=revision or now>=memo.next then
+      local ranges={}
+      local payload=width>0 and left and right and right>left and
+        host.ReaMier_GetBridgePreviewCoverage(project,left,right,width) or ""
+      if type(payload)=="string" and #payload<=65536 then
+        for a,b in payload:gmatch("(%d+)\t(%d+)\n") do
+          a,b=tonumber(a),tonumber(b)
+          if a>=0 and a<b and b<=width then ranges[#ranges+1]={a,b} end
+        end
+      end
+      memo={project=project,left=left,right=right,width=width,revision=revision,next=now+0.10,
+        ranges=ranges,locked=payload=="locked"}
+    end
+    local p=palette(host)
+    local desc=memo.locked and "Bridge RAM: Viewer pinned" or
+      #memo.ranges>0 and "Bridge RAM (visible range)" or "Bridge RAM: none in view"
+    color(p.surface_panel) G.rect(0,0,G.w,13,1)
+    G.setfont(2,"Arial",11)
+    color(p.text_secondary) G.x=4 G.y=0 G.drawstr(desc)
+    if width>0 then
+      color(p.line_divider) G.rect(160,4,width,5,1)
+      color(p.status_success)
+      for _,range in ipairs(memo.ranges) do G.rect(160+range[1],4,range[2]-range[1],5,1) end
+    end
+    G.setfont(1)
+    return 14
+  end
+end
+if ...=="test" then return {rows=rows,dock=dock,docked=docked,panel=panel,showLogInWorkspace=showLogInWorkspace,
+  coveragePanel=coveragePanel} end
 if get("running")=="1" then return end
 local syncTimeline,saveTimeline=panel("timeline","ReaMier Timeline",880,42)
+local coverageRow
+if r.ReaMier_GetBridgePreviewCoverage then
+  local dir=debug.getinfo(1,"S").source:sub(2):match("^(.*[/\\\\])") or ""
+  local loadTheme=loadfile(dir.."ui_theme_tokens.lua")
+  if loadTheme then coverageRow=coveragePanel(r,gfx,loadTheme().read) end
+end
 gfx.setfont(1,"Arial",15)
 put("running","1")
 r.atexit(function()
@@ -149,7 +196,7 @@ local function loop()
   gfx.set(.095,.10,.12) gfx.rect(0,0,gfx.w,gfx.h,1)
   local left=gfx.mouse_cap&1~=0
   local click=left and not down
-  local x,y=4,4
+  local x,y=4,coverageRow and coverageRow(mode~="Audio" and active or nil,now) or 4
   local function button(label,on)
     local w=gfx.measurestr(label)+18
     if x+w>gfx.w and x>4 then x=4 y=y+30 end

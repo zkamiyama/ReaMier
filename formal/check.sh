@@ -85,3 +85,8 @@ lean -DwarningAsError=true --run CommandLogOracle.lean > "$tmp/command-log"
 
 "${CXX:-c++}" -std=c++17 ../tests/host/media_log_policy.cpp -o "$tmp/media-log-policy"
 "$tmp/media-log-policy"
+
+lean -DwarningAsError=true --run PreviewCoverageOracle.lean > "$tmp/preview-coverage"
+"${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/preview_coverage.cpp -o "$tmp/preview-coverage-test"
+"$tmp/preview-coverage-test" < "$tmp/preview-coverage"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/timeline_preview_coverage.lua)

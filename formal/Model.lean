@@ -2221,4 +2221,27 @@ theorem viewer_decode_stale_stopped_frame (b a : Nat) :
     acceptedViewerReads true true false false b a = 0 := rfl
 theorem viewer_decode_lifetime_not_replayed (g s p f : Bool) (n : Nat) :
     acceptedViewerReads g s p f n n = 0 := by simp [acceptedViewerReads]
+
+def visiblePreviewCell (sameOwner ready complete onGrid : Bool) : Bool :=
+  sameOwner && ready && complete && onGrid
+
+theorem preview_coverage_wrong_owner (ready complete grid : Bool) :
+    visiblePreviewCell false ready complete grid = false := rfl
+theorem preview_coverage_unready (complete grid : Bool) :
+    visiblePreviewCell true false complete grid = false := rfl
+theorem preview_coverage_incomplete (grid : Bool) :
+    visiblePreviewCell true true false grid = false := rfl
+theorem preview_coverage_off_grid :
+    visiblePreviewCell true true true false = false := rfl
+theorem preview_coverage_ready :
+    visiblePreviewCell true true true true = true := rfl
+
+def boundPreviewPixel (x w : Int) :=
+  if w < max x 0 then w else max x 0
+
+theorem preview_coverage_pixel_upper (x w : Int) : boundPreviewPixel x w ≤ w := by
+  by_cases h : w < max x 0
+  · simp [boundPreviewPixel, h]
+  · simp only [boundPreviewPixel, if_neg h]
+    omega
 end ReaMier

@@ -124,6 +124,52 @@ int main() {
             live.publish(&project_identity,std::make_shared<PreparedProject>(*first));
             check(!lookup(2) && live.preview_size()==0 && latest->width==2,"stale result or invalid lease");
         }
+        {
+            // Zero history still retains exactly one completed frame for
+            // immediate display; the next completion has to clear that cell.
+            auto state=std::make_shared<PreparedProject>(*first);
+            state->scene.frame_rate={30,1};
+            int foreign=0;
+            RendererOptions cfg;
+            cfg.backend=RenderBackend::cpu;
+            cfg.preview_bytes=0;
+            RenderWorker live(cfg);
+            live.publish(&project_identity,state);
+            live.publish(&foreign,std::make_shared<PreparedProject>(*state));
+            auto paint=[&](double t) {
+                live.preview_now(&project_identity,state,t);
+                auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+                while(!live.take_refresh() && std::chrono::steady_clock::now()<limit)
+                    std::this_thread::yield();
+                check(live.preview_now(&project_identity,state,t)!=nullptr,"preview completed");
+            };
+            auto span=[&](void* project){return live.preview_coverage(project,0,4./30,40);};
+            check(span(&project_identity).empty(),"cache initially empty");
+            paint(0);
+            auto zero=span(&project_identity);
+            check(zero.size()==1 && zero[0].first==0 && zero[0].second==10,"completed first cell");
+            check(span(&foreign).empty(),"coverage leaked to unrelated project");
+            const auto before=live.diagnostics().preview_hits;
+            span(&project_identity);
+            check(live.diagnostics().preview_hits==before,"coverage touched LRU access counters");
+            check(live.preview_now(&project_identity,state,1e-10)!=nullptr,"same-grid timestamp did not reuse exact frame");
+            paint(2./30);
+            auto two=span(&project_identity);
+            check(two.size()==1 && two[0].first==20 && two[0].second>=30 && two[0].second<=31,
+                  "evicted frame still painted, or new frame absent");
+            check(live.preview_coverage(&project_identity,0,1./30,10).empty(),"zoom showed offscreen history");
+            paint(1./60); // Exact off-grid entries are not a complete grid cell.
+            check(span(&project_identity).empty(),"off-grid result filled a timeline cell");
+            paint(1./30);
+            check(!span(&project_identity).empty(),"active cache missing");
+            live.reset_renderer();
+            check(span(&project_identity).empty(),"settings reset left stale coverage");
+            paint(1./30);
+            auto replacement=std::make_shared<PreparedProject>(*state);
+            ++replacement->revision;
+            live.publish(&project_identity,replacement);
+            check(span(&project_identity).empty(),"scene replacement left stale coverage");
+        }
         auto with_comp=[&] {
             auto state=std::make_shared<PreparedProject>(*first);
             Clip c;
