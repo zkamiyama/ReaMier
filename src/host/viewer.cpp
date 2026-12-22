@@ -6,6 +6,7 @@
 #include <sstream>
 #include <iomanip>
 #include <cctype>
+#include <cstdlib>
 #ifdef REAMIER_VIEWER_OCIO
 #include <OpenColorIO/OpenColorIO.h>
 #endif
@@ -152,6 +153,8 @@ struct Engine {
         const bool surface=direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
         if(!renderer || opts.backend!=backend){
             backend=opts.backend;opts.viewer_surface=true;
+            const char* experiment=std::getenv("REAMIER_VIEWER_YUV_UPLOAD");
+            opts.viewer_original_yuv=experiment && std::string_view(experiment)=="1";
             opts.checkpoint_directory.clear();
             renderer=std::make_unique<Renderer>(opts);
             cache.reset();

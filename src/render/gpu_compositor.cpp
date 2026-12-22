@@ -6,6 +6,7 @@
 #include "spatial_footprint.hpp"
 #include "mlt_scene.hpp"
 #include "jobs.hpp"
+#include "yuv420_sample.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -121,9 +122,14 @@ public:
     void fit(const DecodedFrame& image, FitMode mode, unsigned target) {
         if (image.width <= 0 || image.height <= 0)
             throw GpuError("Source exceeds the Vulkan driver's supported texture dimensions");
+        const auto yuv=image.yuv420;
+        if(yuv && (!yuv->owner || image.width%16 || image.height%16 || !image.rgba.empty() ||
+                   !image.linear_premultiplied.empty() || !image.sample_token || yuv->mode==YuvPreviewMode::rgba))
+            throw GpuError("Invalid native YUV sample");
         const bool hdr=!image.linear_premultiplied.empty();
-        const auto bytes=hdr ? image.linear_premultiplied.size()*sizeof(float) : image.rgba.size();
-        if ((hdr?image.linear_premultiplied.size():image.rgba.size()) != static_cast<std::size_t>(image.width) * image.height * 4)
+        const auto packing=yuv?packed_yuv420(image.width,image.height,yuv->nv12):Yuv420Packing{};
+        const auto bytes=yuv ? packing.total : hdr ? image.linear_premultiplied.size()*sizeof(float) : image.rgba.size();
+        if (!yuv && (hdr?image.linear_premultiplied.size():image.rgba.size()) != static_cast<std::size_t>(image.width) * image.height * 4)
             throw RenderError(RenderErrorCode::decode_failed, "Decoded frame has an invalid RGBA byte count");
         // A second bounded staging slot lets two layers share one submission.
         unsigned slot=victim;
@@ -135,14 +141,27 @@ public:
         if(!image.sample_token || image.sample_token!=uploaded[slot]){
             uploaded[slot].reset();
             vk.allocate(source,bytes,hdr?4:1);
-            if(hdr) std::memcpy(vk.data(source),image.linear_premultiplied.data(),bytes);
-            else std::memcpy(vk.data(source),image.rgba.data(),bytes);
+            // data() waits for any previous shaders using this slot. The
+            // AVFrame clone lives through this synchronous copy; the coherent
+            // VkBuffer owns the copy and remains alive through GPU completion.
+            auto* mapped=static_cast<std::uint8_t*>(vk.data(source));
+            if(yuv) {
+                for(unsigned i=0;i<3 && packing.rows[i];++i)
+                    copy_yuv_rows(mapped+packing.offsets[i],yuv->data[i],yuv->stride[i],packing.row_bytes[i],packing.rows[i]);
+            } else if(hdr) std::memcpy(mapped,image.linear_premultiplied.data(),bytes);
+            else std::memcpy(mapped,image.rgba.data(),bytes);
             uploaded[slot]=image.sample_token;
-            vk.uploaded();
+            vk.uploaded(bytes,bool(yuv),hdr);
         }
         const auto managed=p.managed;
         p=fit_kernel(width,fullHeight,image.width,image.height,mode,0,row,width,height,hdr);
         p.managed=managed;
+        if(yuv){
+            // Spare fit-op push constants; no additional bindings or device
+            // features. Offsets are derivable without strides or padding.
+            p.parameter_span[2]=int(yuv->mode);
+            p.parameter_span[3]=(yuv->full?1:0)|(yuv->hd?2:0)|(yuv->nv12?4:0);
+        }
         pass(p.operation,source,0,target,1,hdr?4:depth);
     }
 

@@ -28,16 +28,17 @@ endif()
 file(GLOB package_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/effects/*/*.slang")
 set(kernels "${CMAKE_CURRENT_SOURCE_DIR}/src/render/slang")
 set(generated "${CMAKE_CURRENT_BINARY_DIR}/kernels")
-set(outputs "${generated}/compute_spv.h" "${generated}/kernel_layout.hpp" "${generated}/host.cpp")
+set(outputs "${generated}/compute_spv.h" "${generated}/yuv_spv.h" "${generated}/kernel_layout.hpp" "${generated}/host.cpp")
 add_custom_command(OUTPUT ${outputs}
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_kernels.py"
           "${REAMIER_SLANGC}" "${kernels}/composite.slang" "${generated}"
   DEPENDS ${package_sources} tools/compile_kernels.py "${REAMIER_SLANGC}" "${kernels}/composite.slang"
-          "${kernels}/pixel.slang" "${kernels}/storage.slang" "${kernels}/overlay.slang"
+          "${kernels}/pixel.slang" "${kernels}/storage.slang" "${kernels}/yuv420.slang" "${kernels}/overlay.slang"
           "${kernels}/packages.slang" "${kernels}/spatial_packages.slang" "${kernels}/point_effects.slang" "${kernels}/point_ids.slang" "${kernels}/spatial_effects.slang"
           "${kernels}/ramp_v2.slang" "${kernels}/procedural.slang" "${kernels}/warp.slang" "${kernels}/generate.slang" "${kernels}/extended.slang" "${kernels}/temporal.slang" "${kernels}/time_packages.slang"
   BYPRODUCTS "${generated}/device.slang-module" "${generated}/host.slang-module"
              "${generated}/device.spv" "${generated}/reflection.json"
+             "${generated}/yuv.spv" "${generated}/yuv_reflection.json"
   VERBATIM)
 set_source_files_properties("${generated}/host.cpp" PROPERTIES HEADER_FILE_ONLY TRUE)
 target_sources(reamier_render PRIVATE src/render/slang_cpu.cpp ${outputs})

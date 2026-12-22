@@ -56,6 +56,7 @@ jobs:
       - name: Validate Slang SPIR-V and CPU-only renderer
         run: |
           spirv-val --target-env vulkan1.0 build/kernels/device.spv
+          spirv-val --target-env vulkan1.0 build/kernels/yuv.spv
           cmake -S . -B cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DREAMIER_BUILD_HOST=OFF -DREAMIER_BUILD_BRIDGE=OFF -DREAMIER_BUILD_GPU=OFF -DREAMIER_SLANG_ROOT="$PWD/build/_deps/reamier_slang-src"
           cmake --build cpu --target reamier_render_tests --parallel 4
           ctest --test-dir cpu -R '^render$' --no-tests=error --output-on-failure
@@ -80,6 +81,11 @@ jobs:
           MLT_VULKAN_DEVICE_ID: "0"
           REAMIER_REQUIRE_MLT_VULKAN: "1"
         run: python3 tests/render/run_gpu_tests.py build/reamier_gpu_tests --device software --diagnostics build/gpu-software-diagnostics.json
+      - name: Require opt-in original YUV preview parity and payload on software Vulkan
+        run: |
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          python3 tests/render/run_yuv_preview.py build/src/host/reamier_yuv_preview_tests --device software
       - name: Benchmark Slang serial, parallel and Lavapipe
         run: |
           export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
@@ -214,6 +220,9 @@ jobs:
           ./build/reamier_windows_auto.exe installed
           if ($LASTEXITCODE) { throw 'Auto failed' }
           ./build/reamier_point_tests.exe --software-vulkan
+          Copy-Item build/src/host/reamier_yuv_preview_tests.exe build/reamier_yuv_preview_tests.exe
+          python tests/render/run_yuv_preview.py build/reamier_yuv_preview_tests.exe "$env:MLT_ROOT" --device software
+          if ($LASTEXITCODE) { throw 'Phase 5 software Vulkan original YUV preview failed' }
       - name: Build and exercise Windows resource installer from the tested package
         shell: pwsh
         timeout-minutes: 25

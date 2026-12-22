@@ -20,6 +20,9 @@ struct Constants {
 };
 [[vk::push_constant]] ConstantBuffer<Constants> p;
 #include "storage.slang"
+#ifdef RM_YUV_PREVIEW
+#include "yuv420.slang"
+#endif
 #include "ramp_v2.slang"
 #include "overlay.slang"
 #include "spatial_effects.slang"
@@ -31,6 +34,9 @@ float4 fetchPixel(int2 xy, int op) {
         return readA(xy.y*int(p.canvas.x)+xy.x);
     }
     xy = clamp(xy, int2(0), p.source_size-1);
+#ifdef RM_YUV_PREVIEW
+    if(op==0) return yuv420Pixel(xy);
+#endif
     float4 v = readSource(xy.y*p.source_size.x+xy.x,op);
     return op == 0 ? float4(v.rgb*v.a,v.a) : v;
 }
@@ -162,5 +168,17 @@ void reamierComposite(uint3 id : SV_DispatchThreadID) {
     } else {
         evaluatePixel(xy,i,specialized != 0 ? specialized : p.operation);
     }
+}
+#endif
+
+#ifdef RM_YUV_PREVIEW
+// A dedicated optional entry: the ordinary compositor binary and default
+// device JIT do not acquire any YUV path or storage changes.
+[shader("compute")]
+[numthreads(8,8,1)]
+void reamierYuvFit(uint3 id : SV_DispatchThreadID) {
+    int2 xy=int2(id.xy);
+    if(any(xy>=int2(p.canvas))) return;
+    writePixel(xy.y*int(p.canvas.x)+xy.x,sampleImage(xy,0));
 }
 #endif

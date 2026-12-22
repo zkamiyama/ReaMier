@@ -58,7 +58,20 @@ def build(compiler, source, dest):
     reflection = json.loads((dest / "reflection.json").read_text(encoding="utf8"))
     header = layout(reflection, (dest / "host.cpp").read_text(encoding="utf8"))
     (dest / "kernel_layout.hpp").write_text(header, encoding="utf8")
-    binary = (dest / "device.spv").read_bytes()
+    write_spirv(dest / "device.spv", dest / "compute_spv.h", "reamier_shader", True)
+    run(source, "-DRM_YUV_PREVIEW", "-entry", "reamierYuvFit", "-fp-mode", "precise",
+        "-target", "spirv", "-profile", "spirv_1_0", "-o", dest / "yuv.spv",
+        "-reflection-json", dest / "yuv_reflection.json")
+    yuv = json.loads((dest / "yuv_reflection.json").read_text(encoding="utf8"))
+    # Same generated UBO and descriptor layout as the build-checked default.
+    # Slang reflects all module parameters, including unused B/mask bindings.
+    if yuv["parameters"] != reflection["parameters"] or yuv["entryPoints"][0]["threadGroupSize"] != [8, 8, 1]:
+        raise ValueError("YUV pipeline layout differs from the compositor")
+    write_spirv(dest / "yuv.spv", dest / "yuv_spv.h", "reamier_yuv_shader", False)
+
+
+def write_spirv(spv, header, symbol, hash_default):
+    binary = spv.read_bytes()
     words = struct.unpack(f"<{len(binary)//4}I", binary)
     if words[0] != 0x07230203:
         raise ValueError("Invalid SPIR-V header")
@@ -69,10 +82,11 @@ def build(compiler, source, dest):
         if not count or (op == 17 and words[i+1] != 1):
             raise ValueError("Invalid instruction or optional Vulkan capability")
         i += count
-    with (dest / "compute_spv.h").open("w", encoding="ascii") as out:
+    with header.open("w", encoding="ascii") as out:
         print("#pragma once\n#include <cstdint>", file=out)
-        print(f'constexpr char kernel_hash[] = "{hashlib.sha256(binary).hexdigest()}";', file=out)
-        print("constexpr std::uint32_t reamier_shader[] = {", file=out)
+        if hash_default:
+            print(f'constexpr char kernel_hash[] = "{hashlib.sha256(binary).hexdigest()}";', file=out)
+        print(f"constexpr std::uint32_t {symbol}[] = {{", file=out)
         for i in range(0, len(words), 8):
             print(",".join(map(str, words[i:i+8])) + ",", file=out)
         print("};", file=out)

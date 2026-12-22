@@ -819,13 +819,14 @@ public:
         return stored->sample;
     }
 
-    std::shared_ptr<const DecodedFrame> decode_clip(const Scene& scene, const Clip& clip, Time time) {
+    std::shared_ptr<const DecodedFrame> decode_clip(const Scene& scene, const Clip& clip, Time time,
+                                                    original::PixelRoute route=original::PixelRoute::rgba) {
         const auto& asset = find_media(scene, clip.source_id);
         if (asset.state != MediaState::ready)
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
         if(asset.direct_original) {
             try {
-                return original_sources.sample(asset,asset.is_still_image?Time(0):video_source_time(scene,clip,time),scene.cancelled);
+                return original_sources.sample(asset,asset.is_still_image?Time(0):video_source_time(scene,clip,time),scene.cancelled,route);
             } catch(const RenderError& error) {
                 if(error.code()==RenderErrorCode::cancelled) throw;
                 throw SourceError(asset,error);
@@ -1344,6 +1345,7 @@ public:
     }
 
     Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={},Time following={},Frame* next=nullptr,std::vector<float>* capture=nullptr) {
+        diagnostic.gpu_original_yuv_uploads=diagnostic.gpu_yuv_upload_bytes=diagnostic.gpu_rgba_upload_bytes=0;
         const bool exr=std::any_of(scene.media.begin(),scene.media.end(),[](const auto& a){
             return direct_exr(true,a.state==MediaState::ready,a.is_still_image,!a.exr_path.empty());
         });
@@ -1387,6 +1389,8 @@ public:
                 const MediaAsset* still=nullptr;
                 std::shared_ptr<const DecodedFrame> stillSample;
 #endif
+                const auto pixels=options.viewer_surface && options.viewer_original_yuv && scene.preview_history &&
+                    (sink || capture) && !scene.speculative ? original::PixelRoute::viewer_yuv : original::PixelRoute::rgba;
                 auto frame = gpu->render(scene,time,[&](const Clip& clip,Time at){
 #ifdef REAMIER_EXR
                     const auto& asset=find_media(scene,clip.source_id);
@@ -1403,7 +1407,7 @@ public:
                         return stillSample;
                     }
 #endif
-                    return decode_clip(scene,clip,at);
+                    return decode_clip(scene,clip,at,pixels);
                 },bridge,sink,following,next,{worker_count,decode_limit,capture});
                 diagnostic.gpu_decode_jobs=gpu->info().decode_jobs;
                 diagnostic.gpu_timeline=gpu->info().timeline;
@@ -1411,6 +1415,9 @@ public:
                 diagnostic.hardware_accelerated = gpu->info().hardware;
                 diagnostic.gpu_node_hits=gpu->info().node_hits;
                 diagnostic.gpu_uploads=gpu->info().uploads;
+                diagnostic.gpu_original_yuv_uploads=gpu->info().original_yuv_uploads;
+                diagnostic.gpu_yuv_upload_bytes=gpu->info().yuv_upload_bytes;
+                diagnostic.gpu_rgba_upload_bytes=gpu->info().rgba_upload_bytes;
                 diagnostic.gpu_peak_bytes=gpu->info().peak_bytes;
                 diagnostic.gpu_spills=gpu->info().spills;
                 diagnostic.gpu_retries=gpu->info().retries;
@@ -1568,6 +1575,7 @@ RendererDiagnostics Renderer::diagnostics() const {
     result.cpu_tractor_builds=impl_->graphs.builds;
     result.cpu_decode_frames=impl_->cpu_decode_frames.load(std::memory_order_relaxed);
     result.original_decode_frames=impl_->original_sources.decoded();
+    result.original_swscale_frames=impl_->original_sources.swscaled();
     return result;
 }
 

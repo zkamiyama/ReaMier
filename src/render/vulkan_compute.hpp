@@ -4,6 +4,7 @@
 #include "private_driver.hpp"
 #include "vulkan_timeline.hpp"
 #include "compute_spv.h"
+#include "yuv_spv.h"
 #include "kernel_layout.hpp"
 #include "kernel_variants.hpp"
 #include "spatial_footprint.hpp"
@@ -99,7 +100,25 @@ class Compute {
     unsigned count=0;
     GpuInfo* stats=nullptr;
     VkPipelineLayout pipelineLayout{};
-    VkPipeline pipeline{};
+    VkPipeline pipeline{}, yuvPipeline{};
+    VkPipeline makeYuvPipeline() {
+        if(yuvPipeline) return yuvPipeline;
+        VkShaderModuleCreateInfo sc{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        sc.codeSize=sizeof(reamier_yuv_shader);sc.pCode=reamier_yuv_shader;
+        VkShaderModule module{};
+        check(vkCreateShaderModule(device,&sc,nullptr,&module));
+        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cp.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;cp.stage.module=module;cp.stage.pName="main";
+        cp.layout=pipelineLayout;
+        VkPipeline next{};
+        const auto result=vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&next);
+        vkDestroyShaderModule(device,module,nullptr);
+        if(result!=VK_SUCCESS && next) vkDestroyPipeline(device,next,nullptr);
+        check(result);
+        yuvPipeline=next;
+        return yuvPipeline;
+    }
     KernelVariants variants;
     std::array<VkPipeline,sizeof(point_effects)/sizeof(point_effects[0])> catalog{};
     VkPipeline effectPipeline(int key) {
@@ -195,6 +214,7 @@ public:
             variants.close();
             for(auto handle:catalog) if(handle) vkDestroyPipeline(device,handle,nullptr);
             vkDestroyPipeline(device,pipeline,nullptr);
+            if(yuvPipeline) vkDestroyPipeline(device,yuvPipeline,nullptr);
             vkDestroyPipeline(device,viewPipeline,nullptr);
             vkDestroyShaderModule(device,shader,nullptr);
             vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
@@ -339,7 +359,11 @@ public:
         reset();
         ++stats->retries;
     }
-    void uploaded(){ ++stats->uploads; }
+    void uploaded(std::uint64_t bytes,bool yuv,bool hdr){
+        ++stats->uploads;
+        if(yuv){ ++stats->original_yuv_uploads; stats->yuv_upload_bytes+=bytes; }
+        else if(!hdr) stats->rgba_upload_bytes+=bytes;
+    }
     void reused(){ ++stats->node_hits; }
     void releaseNodes(){
         flush();
@@ -366,6 +390,7 @@ public:
         if(count) check(vkResetCommandBuffer(cmd,0));
         count=0;
         stats->node_hits=stats->uploads=stats->spills=stats->retries=0;
+        stats->original_yuv_uploads=stats->yuv_upload_bytes=stats->rgba_upload_bytes=0;
         stats->peak_bytes=used();
         stats->fused=stats->specialized=0;
         stats->views=stats->tiles=stats->storage_mask=stats->submissions=stats->dispatches=0;
@@ -496,8 +521,9 @@ public:
     VulkanPreview preview(unsigned id){return {device,buffers.at(id).buffer,instance,physical,queue,family,windowed?&presentation:nullptr};}
     void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target,int depth){
         const int key=catalog_key(p.operation,p.depth_code);
-        const bool cold=key && !catalog[catalog_slot(p.depth_code)];
-        auto selected=key ? effectPipeline(key) : (p.operation==11 ? viewPipeline : pipeline);
+        const bool yuv=p.operation==0 && p.parameter_span[2]!=0;
+        const bool cold=yuv ? !yuvPipeline : key && !catalog[catalog_slot(p.depth_code)];
+        auto selected=yuv ? makeYuvPipeline() : key ? effectPipeline(key) : (p.operation==11 ? viewPipeline : pipeline);
         if(flush_batch(count,capacity,false)) submitBatch();
         // Target reallocation can flush and change the recording bank.
         allocate(target,VkDeviceSize(p.canvas[0])*VkDeviceSize(p.canvas[1])*pixel_bytes(depth),depth,target>=200);

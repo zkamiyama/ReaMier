@@ -2,6 +2,7 @@
 #include "reamier/original_media.hpp"
 #include "original_policy.hpp"
 #include "original_ahead_policy.hpp"
+#include "yuv420_sample.hpp"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -122,6 +123,8 @@ struct Api {
     DIRECT_APIS(FIELD)
     FRAME_SCALER_APIS(FIELD)
 #undef FIELD
+    decltype(&::av_frame_get_plane_buffer) plane_buffer=nullptr;
+    decltype(&::swscale_version) sws_version=nullptr;
     Api() {
 #ifdef _WIN32
         if(!resolver) fail("Original FFmpeg runtime is unavailable");
@@ -132,6 +135,14 @@ struct Api {
 #endif
         DIRECT_APIS(BIND)
         FRAME_SCALER_APIS(BIND)
+        // Optional experiment, not new hard requirements for existing decode.
+#ifdef _WIN32
+        plane_buffer=reinterpret_cast<decltype(plane_buffer)>(resolver("avutil","av_frame_get_plane_buffer"));
+        sws_version=reinterpret_cast<decltype(sws_version)>(resolver("swscale","swscale_version"));
+#else
+        plane_buffer=reinterpret_cast<decltype(plane_buffer)>(runtime.symbol("avutil","av_frame_get_plane_buffer"));
+        sws_version=reinterpret_cast<decltype(sws_version)>(runtime.symbol("swscale","swscale_version"));
+#endif
 #undef BIND
     }
 };
@@ -458,6 +469,7 @@ public:
     MediaAsset asset;
     std::shared_ptr<const DecodedFrame> cached;
     std::optional<std::int64_t> last_request, cached_pts;
+    PixelRoute cached_route=PixelRoute::rgba;
     bool current_valid=false,next_valid=false,eof=false,drained=false,has_packet=false;
     bool alpha_declared=false,packet_alpha=false,hevc=false;
     unsigned hevc_length_size=0;
@@ -466,7 +478,7 @@ public:
         rejected_alpha=reason;
         fail(reason);
     }
-    std::uint64_t count=0,reuse_count=0,demux_count=0,demux_ns=0,seek_count=0;
+    std::uint64_t count=0,reuse_count=0,demux_count=0,demux_ns=0,seek_count=0,swscale_count=0;
     bool time_demux=false;
     // Native (not converted RGBA) in-memory frames for short non-monotone
     // requests. Never infer an interval before observing its successor PTS.
@@ -608,7 +620,31 @@ public:
             reuse_bytes+=bytes;
         }
     }
-    std::shared_ptr<const DecodedFrame> pixels(const AVFrame& frame){
+    std::shared_ptr<const detail::Yuv420Sample> retain_yuv(const AVFrame& frame,detail::YuvPreviewMode mode,
+                                                            bool full,bool hd,bool nv12) {
+        const auto packing=detail::packed_yuv420(frame.width,frame.height,nv12);
+        if(!in.api.plane_buffer) return {};
+        auto* raw=in.api.av_frame_clone(&frame);
+        if(!raw) return {};
+        std::shared_ptr<const void> owner(raw,[free=in.api.av_frame_free](const void* pointer){
+            auto* frame=const_cast<AVFrame*>(static_cast<const AVFrame*>(pointer));
+            free(&frame);
+        });
+        auto sample=std::make_shared<detail::Yuv420Sample>();
+        sample->mode=mode;sample->full=full;sample->hd=hd;sample->nv12=nv12;
+        for(unsigned i=0;i<3 && packing.rows[i];++i) {
+            const auto* buf=in.api.plane_buffer(raw,int(i));
+            if(!buf || !buf->data || !raw->data[i]) return {};
+            const auto base=reinterpret_cast<std::uintptr_t>(buf->data);
+            const auto src=reinterpret_cast<std::uintptr_t>(raw->data[i]);
+            if(src<base || !detail::plane_inside(src-base,raw->linesize[i],packing.row_bytes[i],packing.rows[i],buf->size))
+                return {};
+            sample->data[i]=raw->data[i]; sample->stride[i]=raw->linesize[i];
+        }
+        sample->owner=std::move(owner);
+        return sample;
+    }
+    std::shared_ptr<const DecodedFrame> pixels(const AVFrame& frame,PixelRoute route){
         const auto pts=asset.is_still_image?0:frame.best_effort_timestamp;
         bool premultiplied=false;
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60,11,100)
@@ -616,7 +652,7 @@ public:
 #endif
         if(!alpha_can_present(premultiplied,alpha_declared,alpha_pixels(in.api,frame.format)))
             reject_alpha(premultiplied?premultiplied_alpha:packed_alpha_missing);
-        if(cached && cached_pts==pts) return cached;
+        if(cached && cached_pts==pts && cached_route==route) return cached;
         dimensions(frame.width,frame.height);
         if(frame.flags & AV_FRAME_FLAG_INTERLACED || !square(frame.sample_aspect_ratio))
             fail("Original video unexpectedly changed its scan or pixel geometry");
@@ -642,6 +678,27 @@ public:
         const bool full=range==AVCOL_RANGE_JPEG || (desc->flags & AV_PIX_FMT_FLAG_RGB) ||
             pf==AV_PIX_FMT_YUVJ420P || pf==AV_PIX_FMT_YUVJ422P || pf==AV_PIX_FMT_YUVJ444P;
         const auto colors=matrix(space);
+        const auto chroma=frame.chroma_location==AVCHROMA_LOC_UNSPECIFIED?declared.chroma_location:frame.chroma_location;
+        const bool nv12=pf==AV_PIX_FMT_NV12;
+        const int layout=nv12?2:(pf==AV_PIX_FMT_YUV420P || pf==AV_PIX_FMT_YUVJ420P)?1:0;
+        const bool checked_sdr=!alpha_declared && !q && !asset.is_still_image &&
+            !frame.crop_top && !frame.crop_bottom && !frame.crop_left && !frame.crop_right &&
+            primaries==AVCOL_PRI_BT709 && transfer==AVCOL_TRC_BT709 &&
+            (space==AVCOL_SPC_BT709 || space==AVCOL_SPC_BT470BG || space==AVCOL_SPC_SMPTE170M) &&
+            (range==AVCOL_RANGE_JPEG || (range==AVCOL_RANGE_MPEG && !full));
+        const unsigned sws_major=in.api.sws_version && route==PixelRoute::viewer_yuv ? in.api.sws_version()>>16 : 0;
+        const auto yuv=detail::yuv_preview_mode(route==PixelRoute::viewer_yuv,checked_sdr,
+            chroma==AVCHROMA_LOC_CENTER,int(sws_major),layout,w,h);
+        if(yuv!=detail::YuvPreviewMode::rgba) {
+            if(auto sample=retain_yuv(frame,yuv,full,space==AVCOL_SPC_BT709,nv12)) {
+                auto result=std::make_shared<DecodedFrame>();
+                result->width=out_width;result->height=out_height;
+                result->sample_token=std::make_shared<const int>(0);
+                result->yuv420=std::move(sample);
+                cached=result; cached_pts=pts; cached_route=route;
+                return result;
+            }
+        }
 #if LIBSWSCALE_VERSION_MAJOR < 9
         sws=in.api.sws_getCachedContext(sws,w,h,pf,w,h,AV_PIX_FMT_RGBA,
             SWS_BICUBIC|SWS_ACCURATE_RND|SWS_BITEXACT,nullptr,nullptr,nullptr);
@@ -701,6 +758,7 @@ public:
         if(in.api.sws_scale(sws,frame.data,frame.linesize,0,h,output,strides)!=h)
             fail("Original video pixel conversion failed");
 #endif
+        ++swscale_count;
         result->rgba.resize(image_bytes);
         if(!direct_rows) for(int y=0;y<h;++y){
             if(q==0) {
@@ -717,13 +775,14 @@ public:
         result->sample_token=std::make_shared<const int>(0);
         cached=result;
         cached_pts=pts;
+        cached_route=route;
         return result;
     }
-    std::shared_ptr<const DecodedFrame> sample(Time source,Cancel cancelled){
+    std::shared_ptr<const DecodedFrame> sample(Time source,Cancel cancelled,PixelRoute route){
         if(rejected_alpha) fail(rejected_alpha);
         in.arm(std::move(cancelled));
         if(Input::interrupt(&in)) in.failed("Original video sample was interrupted");
-        if(asset.is_still_image && current_valid) return pixels(*current);
+        if(asset.is_still_image && current_valid) return pixels(*current,route);
         const auto tb=asset.original_pts_base;
         auto target=asset.is_still_image?0:((source+asset.original_epoch)/tb).floor();
         if(!asset.is_still_image) {
@@ -742,7 +801,7 @@ public:
             if(hit!=reusable.rend()) {
                 ++reuse_count;
                 // The decoder cursor remains where it actually stopped.
-                return pixels(*hit->frame);
+                return pixels(*hit->frame,route);
             }
         }
         auto& stream=*in.media->streams[asset.video_stream_index];
@@ -795,18 +854,19 @@ public:
         // Cancellation must not hand off a late result. Render snapshots also
         // guard acceptance separately.
         if(Input::interrupt(&in)) in.failed("Original video sample was interrupted");
-        return pixels(*current);
+        return pixels(*current,route);
     }
 };
 
 Reader::Reader(const MediaAsset& asset,Cancel cancel,bool measure_demux):
     impl_(std::make_unique<Impl>(asset,std::move(cancel),measure_demux)) {}
 Reader::~Reader()=default;
-std::shared_ptr<const DecodedFrame> Reader::sample(Time source,Cancel cancel) {
-    return impl_->sample(source,std::move(cancel));
+std::shared_ptr<const DecodedFrame> Reader::sample(Time source,Cancel cancel,PixelRoute route) {
+    return impl_->sample(source,std::move(cancel),route);
 }
 std::uint64_t Reader::decoded() const { return impl_->count; }
 std::uint64_t Reader::reused() const { return impl_->reuse_count; }
+std::uint64_t Reader::swscaled() const { return impl_->swscale_count; }
 std::uint64_t Reader::demuxed() const { return impl_->demux_count; }
 std::uint64_t Reader::demux_wall_ns() const { return impl_->demux_ns; }
 std::uint64_t Reader::seeks() const { return impl_->seek_count; }
@@ -830,7 +890,7 @@ public:
     std::mutex registry;
     std::condition_variable available;
     std::list<Cursor> readers;
-    std::atomic<std::uint64_t> decoded{0},demuxed{0},demux_ns{0},seeks{0},secondary{0},waits{0};
+    std::atomic<std::uint64_t> decoded{0},demuxed{0},demux_ns{0},seeks{0},secondary{0},waits{0},swscaled{0};
     std::uint64_t pixels=0,closing_pixels=0;
     std::size_t peak=0,closing=0;
 
@@ -861,6 +921,7 @@ Pool::Pool():Pool(process_cursor_options()) {}
 Pool::Pool(CursorOptions options):impl_(std::make_unique<Impl>(options)) {}
 Pool::~Pool()=default;
 std::uint64_t Pool::decoded() const { return impl_->decoded.load(std::memory_order_relaxed); }
+std::uint64_t Pool::swscaled() const { return impl_->swscaled.load(std::memory_order_relaxed); }
 SourceWork Pool::work() const {
     std::lock_guard<std::mutex> lock(impl_->registry);
     return {decoded(),impl_->demuxed.load(std::memory_order_relaxed),impl_->demux_ns.load(std::memory_order_relaxed),
@@ -868,7 +929,7 @@ SourceWork Pool::work() const {
         impl_->secondary.load(std::memory_order_relaxed),impl_->waits.load(std::memory_order_relaxed),
         impl_->readers.size(),impl_->peak};
 }
-std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time time,Cancel cancelled) {
+std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time time,Cancel cancelled,PixelRoute route) {
     const auto identity=file_identity(asset.path);
     if(!identity) throw RenderError(RenderErrorCode::missing_media,"Original video is missing");
     if(!asset.original_file_identity.empty() && asset.original_file_identity!=*identity)
@@ -976,14 +1037,16 @@ std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time ti
     const auto packets=cursor->reader->demuxed();
     const auto demux_ns=cursor->reader->demux_wall_ns();
     const auto seeks=cursor->reader->seeks();
+    const auto scalings=cursor->reader->swscaled();
     try {
-        auto image=cursor->reader->sample(time,cancelled);
+        auto image=cursor->reader->sample(time,cancelled,route);
         if(identity!=file_identity(asset.path))
             throw RenderError(RenderErrorCode::media_changed,"Original video changed during frame read");
         impl_->decoded.fetch_add(cursor->reader->decoded()-before,std::memory_order_relaxed);
         impl_->demuxed.fetch_add(cursor->reader->demuxed()-packets,std::memory_order_relaxed);
         impl_->demux_ns.fetch_add(cursor->reader->demux_wall_ns()-demux_ns,std::memory_order_relaxed);
         impl_->seeks.fetch_add(cursor->reader->seeks()-seeks,std::memory_order_relaxed);
+        impl_->swscaled.fetch_add(cursor->reader->swscaled()-scalings,std::memory_order_relaxed);
         return image;
     } catch(...) {
         cursor->reader.reset();
