@@ -229,20 +229,53 @@ local function defaults(kind,p)
   if kind=="Time Remap" then return 0 end
   return (kind=="Transform" and p~=2 and p~=3) and 0 or 1
 end
-local function catalogMenu(entries,query)
-  local labels,index={},{}
-  for _,group in ipairs({"Color","Blur and detail","Transform","Generate","Stylize","Matte and transition","Time"}) do
-    local first=true
-    for _,entry in ipairs(entries) do
-      if entry.group==group and (group.." "..entry.name):lower():find(query,1,true) then
-        if first then labels[#labels+1]=">"..group first=false end
-        labels[#labels+1]=entry.name
-        index[#index+1]=entry
-      end
+local basicCatalog={
+  {name="Transform",plugin="reamier.transform",group="Basic",command="ADD_TRANSFORM"},
+  {name="Opacity",plugin="reamier.opacity",group="Basic",command="ADD_OPACITY"},
+  {name="Brightness",plugin="reamier.brightness",group="Basic",command="ADD_BRIGHTNESS"},
+  {name="Time Remap",plugin="reamier.time_remap",group="Basic / Time",command="ADD_TIME_REMAP"},
+}
+local function effectCatalog(entries,query,take)
+  local result,seen={},{}
+  query=query:lower()
+  local function append(entry,visible)
+    if not seen[entry.plugin] then
+      seen[entry.plugin]=true
+      if visible and (entry.group.." "..entry.name):lower():find(query,1,true) then result[#result+1]=entry end
     end
-    if not first then labels[#labels]="<"..labels[#labels] end
   end
-  return table.concat(labels,"|"),index
+  for i,entry in ipairs(basicCatalog) do append(entry,i<4 or take) end
+  for _,entry in ipairs(entries) do append(entry,true) end
+  return result
+end
+local function sameSelection(first,second)
+  if #first~=#second then return false end
+  for n,owner in ipairs(first) do if second[n]~=owner then return false end end
+  return true
+end
+local function effectCatalogActivation(sameScope,shown,requested)
+  return sameScope and shown and requested
+end
+local function effectChoiceTextRight(right) return math.max(0,right-18) end
+local function effectChoiceText(title,width,measure)
+  if not measure or measure(title)<=width then return title end
+  local suffix="…"
+  if measure(suffix)>width then return "" end
+  while title~="" and measure(title..suffix)>width do
+    title=title:sub(1,(utf8.offset(title,-1) or 1)-1)
+  end
+  return title..suffix
+end
+local function choiceMenu(options,current)
+  local checked={}
+  for n,label in ipairs(options) do checked[n]=(current==n-1 and "!" or "")..label end
+  return checked
+end
+local function trackChoiceTitle(options,index,missing)
+  if missing then return "Missing track" end
+  local title=options[index+1]
+  if not title then return "Video index "..index end
+  return title:gsub("^%d+  ","")
 end
 
 -- A 256-sample Hann window. Preserve the original eight logarithmic bins.
@@ -655,7 +688,8 @@ if ...=="test" then
   local function live(fn)
     return function(...) gfx=_G.gfx return fn(...) end
   end
-  return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,customGraph=live(customGraph),mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,toneValue=toneValue,graph=live(graph),rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+  return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,customGraph=live(customGraph),mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,toneValue=toneValue,graph=live(graph),rampValue=rampValue,effectCatalog=effectCatalog,choiceMenu=choiceMenu,sameSelection=sameSelection,
+    effectChoiceTextRight=effectChoiceTextRight,effectChoiceText=effectChoiceText,effectCatalogActivation=effectCatalogActivation,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
@@ -678,6 +712,7 @@ local function hoverTip(label)
 end
 local folded,scroll,query,wasDown,last={},0,"",false
 local searchFocus,searchSelected=false,false
+local addCatalog
 local wasRightDown,wasMiddle=false,false
 local envTarget,envProject,envRevision
 local envVisibility={}
@@ -730,9 +765,10 @@ local function edit(name,f)
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
 end
 local function loop()
-  if not panelVisible() then cancelColorPick() colorEditor=nil toneDrag=nil searchFocus=false hoverTip(nil) scrub("") return end
+  if not panelVisible() then addCatalog=nil cancelColorPick() colorEditor=nil toneDrag=nil searchFocus=false hoverTip(nil) scrub("") return end
   local key,unicode=gfx.getchar()
   if key<0 then
+    addCatalog=nil
     cancelColorPick()
     toneDrag=nil
     if numeric and numeric.phase=="ladder" then numeric=nil scrub("") end
@@ -775,7 +811,7 @@ local function loop()
     local hit=gfx.mouse_x>=x and gfx.mouse_x<right and gfx.mouse_y>=y and gfx.mouse_y<math.min(y+height,h)
     local hover=style~="context" and hit
     if hit and not down and (hover or tip) then tooltip=tip end
-    if style=="field" or style=="search" or style=="tone-tab" then
+    if style=="field" or style=="choice" or style=="search" or style=="tone-tab" then
       if (style=="search" or style=="tone-tab") and highlight then gfx.set(.19,.285,.41,1)
       else gfx.set(hover and .185 or .105,hover and .216 or .121,hover and .261 or .143,1) end
       gfx.rect(x+1,y+2,math.max(0,right-x-2),height-4)
@@ -787,7 +823,7 @@ local function loop()
       gfx.set(v,v+.013,v+.029,1)
       gfx.rect(x,y,right-x,height-1)
     end
-    local accent=style=="field" or (style=="key" and highlight)
+    local accent=style=="field" or style=="choice" or (style=="key" and highlight)
     gfx.set(accent and .56 or .90,accent and .75 or .92,accent and 1 or .95,1)
     if icon and right-x>=16 then
       local cx,cy=(x+right)//2+(shift or 0),y+height//2
@@ -850,8 +886,17 @@ local function loop()
         end
       end
     elseif right-x>=9 then
+      local textRight=style=="choice" and effectChoiceTextRight(right) or right-4
       gfx.x,gfx.y=x+5,y+3
-      gfx.drawstr(title,style=="tone-tab" and 1 or accent and 2 or 0,right-4,y+height-1)
+      if gfx.x<textRight then
+        local text=style=="choice" and effectChoiceText(title,textRight-gfx.x-1,gfx.measurestr) or title
+        gfx.drawstr(text,style=="tone-tab" and 1 or style=="field" and 2 or 0,textRight,y+height-1)
+      end
+      if style=="choice" and right-x>=22 then
+        local cy=y+height//2
+        gfx.set(.74,.80,.87,1)
+        gfx.triangle(right-12,cy-2,right-5,cy-2,right-8,cy+2)
+      end
     end
     return hover and click and style~="disabled"
   end
@@ -862,6 +907,7 @@ local function loop()
   if w<220 then
     cancelColorPick()
     searchFocus=false
+    addCatalog=nil
     numeric,drag=nil,nil
     scrub("")
     row(0,0,w,"Widen Effect Controls",false,"context")
@@ -887,7 +933,7 @@ local function loop()
     if flags>0 and flags&1~=0 and flags&6~=6 then searchFocus=false end
   end
   if click then
-    searchFocus=gfx.mouse_x>=4 and gfx.mouse_x<clearX and gfx.mouse_y>=0 and gfx.mouse_y<24
+    searchFocus=not addCatalog and gfx.mouse_x>=4 and gfx.mouse_x<clearX and gfx.mouse_y>=0 and gfx.mouse_y<24
     searchSelected=false
     if searchFocus then numeric=nil end
   end
@@ -927,6 +973,7 @@ local function loop()
   local take=item and r.GetActiveTake(item)
   local target=take or track
   if not track or (item and not take) or select(2,r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.kind","",false))~="video" then
+    addCatalog=nil
     cancelColorPick()
     clearOverlay()
     clearGuide()
@@ -1008,6 +1055,31 @@ local function loop()
       if item then r.UpdateItemInProject(item) end
       if r.MarkProjectDirty then r.MarkProjectDirty(r.EnumProjects(-1,"")) end
     end)
+  end
+  local function selectedOwner()
+    local now=r.GetSelectedMediaItem(0,0)
+    if now then return r.GetActiveTake(now) end
+    return r.GetSelectedTrack(0,0)
+  end
+  local function selectedVideoOwners(project)
+    -- Keep the command's actual selection precedence: eligible takes, otherwise
+    -- eligible tracks. Store pointer identity/order, not display names/counts.
+    local owners={project}
+    local function isVideo(t)
+      return t and select(2,r.GetSetMediaTrackInfo_String(t,"P_EXT:ReaMier.kind","",false))=="video"
+    end
+    for j=0,r.CountSelectedMediaItems(project)-1 do
+      local candidate=r.GetSelectedMediaItem(project,j)
+      local active=candidate and r.GetActiveTake(candidate)
+      if active and isVideo(r.GetMediaItemTrack(candidate)) then owners[#owners+1]=active end
+    end
+    if #owners==1 then
+      for j=0,r.CountSelectedTracks(project)-1 do
+        local t=r.GetSelectedTrack(project,j)
+        if isVideo(t) then owners[#owners+1]=t end
+      end
+    end
+    return owners
   end
   local numericSeen=false
   local request=""
@@ -1136,9 +1208,13 @@ local function loop()
     end
     if not exists or overlay.target~=target or overlay.project~=r.EnumProjects(-1,"") then clearOverlay() end
   end
-  local trackIds
+  local trackOptions,trackIds
+  local function projectTracks()
+    if not trackIds then trackOptions,trackIds=mapMenu(r,512) end
+    return trackOptions,trackIds
+  end
   local function resolve(c)
-    if not trackIds then trackIds=select(2,mapMenu(r,512)) end
+    projectTracks()
     local found
     for n,id in ipairs(trackIds) do
       if id==c.target then
@@ -1587,39 +1663,80 @@ local function loop()
     found[e.def.name]=true
     entries[#entries+1]={private=true,order=n,index=e,key=e.id,title=e.def.name,point=e.def,params=#e.def.values}
   end
-  local buttons={"TRANSFORM","OPACITY","BRIGHTNESS"}
-  local buttonLabels={"Transform","Opacity","Brightness"}
-  if take then buttons[4]="TIME_REMAP" buttonLabels[4]="Time Remap" end
-  local function chooseEffect()
-    local labels,index=catalogMenu(pointCatalog,"")
-    gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-    local pick=gfx.showmenu("Search...|"..labels)
-    local selected=index[pick-1]
-    if pick==1 then
-      local ok,q=r.GetUserInputs("Find effect",1,"Effect or category","")
-      if ok then
-        labels,index=catalogMenu(pointCatalog,q:lower())
-        if #index>0 then selected=index[gfx.showmenu(labels)]
-        else r.ShowMessageBox("No matching effect","Effect Controls",0) end
-      end
+  if addCatalog and (addCatalog.target~=target or addCatalog.project~=r.EnumProjects(-1,"")) then addCatalog=nil end
+  if row(4,50,w-8,addCatalog and "Close effect search" or "+ Add effect...",true,nil,nil,nil,
+      addCatalog and "Close effect search (Esc)" or "Search and add an effect") then
+    if addCatalog then addCatalog=nil
+    else
+      local project,revision=editScope()
+      addCatalog={target=target,project=project,revision=revision,original=original,owners=selectedVideoOwners(project),
+        query="",offset=0,active=1}
+      searchFocus=false
+      numeric,drag,toneDrag,colorEditor=nil,nil,nil,nil
+      cancelColorPick() scrub("")
+      key=0
     end
-    if selected then change("Add "..selected.name,function() addEffect(selected) end) end
-  end
-  if w<430 then
-    if row(4,50,w-8,"+ Add effect...",true) then
-      gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-      local pick=gfx.showmenu(table.concat(buttonLabels,"|").."|More effects...")
-      if buttons[pick] then action("ADD_"..buttons[pick])
-      elseif pick==#buttons+1 then chooseEffect() end
-    end
-  else
-    local width=w/(#buttons+1)
-    for j,cmd in ipairs(buttons) do
-      if row((j-1)*width,50,width,"+ "..buttonLabels[j]) then action("ADD_"..cmd) end
-    end
-    if row(#buttons*width,50,width,"+ More FX...") then chooseEffect() end
   end
   divider(74)
+  if addCatalog then
+    local state=addCatalog
+    local firstY,pitch=122,23
+    local slots=math.max(0,(h-firstY)//pitch)
+    local up,downKey=key==30064,key==1685026670 -- REAPER gfx up/down
+    local nextText,selected=state.query,state.selected
+    if not up and not downKey then nextText,selected=searchTextKey(state.query,state.selected,key,unicode,cap) end
+    if nextText~=state.query then state.query,state.offset,state.active=nextText,0,1 end
+    state.selected=selected
+    local matches=effectCatalog(pointCatalog,state.query,take~=nil)
+    local n=#matches
+    if (up or downKey) and n>0 then
+      state.active=clamp(state.active+(up and -1 or 1),1,n)
+      state.offset=clamp(state.offset,state.active-slots,state.active-1)
+    end
+    state.offset=clamp(state.offset-gfx.mouse_wheel//120*3,0,math.max(0,n-slots))
+    gfx.mouse_wheel=0
+    local caption=state.query=="" and "Find effect..." or state.query
+    while #caption>1 and gfx.measurestr and gfx.measurestr(caption)>w-24 do
+      caption=caption:sub(utf8.offset(caption,2) or #caption)
+    end
+    row(4,78,w-8,caption,state.selected,"search",24,nil,"Type to search by effect name or category")
+    gfx.set(.56,.75,1,1) gfx.rect(5,80,w-10,20,0)
+    if key==27 then addCatalog=nil end
+    local scope=take and "Selected video items" or "Selected video tracks"
+    local selectedEntry=matches[state.active]
+    local targetHint=selectedEntry and not selectedEntry.command and "Displayed owner" or scope
+    row(4,102,w-8,n==0 and "No matching effects" or (("%d results  /  %s"):format(n,targetHint)),false,"context",19)
+    local pick=nil
+    local resultWidth=n>slots and w-17 or w-8
+    for j=1,slots do
+      local index=state.offset+j
+      local entry=matches[index]
+      if not entry then break end
+      local label=entry.name.."   /   "..entry.group
+      local help=entry.name.." — "..(entry.command and scope or "Displayed owner")
+      local pressed=row(4,firstY+(j-1)*pitch,resultWidth,label,index==state.active,nil,pitch,nil,help)
+      if pressed or (key==13 and not nextText:find("[\128-\255]") and index==state.active) then pick=entry end
+    end
+    if n>slots and slots>0 then
+      local length=slots*pitch
+      local thumb=math.max(10,length*slots//n)
+      gfx.set(.22,.25,.29,1) gfx.rect(w-9,firstY,3,length)
+      gfx.set(.43,.48,.55,1) gfx.rect(w-9,firstY+(length-thumb)*state.offset//(n-slots),3,thumb)
+    end
+    -- A scroll that moves the active result out of view cannot activate a hidden row.
+    if pick then
+      addCatalog=nil
+      local project,revision=editScope()
+      local same=project==state.project and selectedOwner()==target and revision==state.revision and read()==state.original
+      if same and pick.command then same=sameSelection(state.owners,selectedVideoOwners(project)) end
+      if effectCatalogActivation(same,true,key~=27) then
+        if pick.command then action(pick.command)
+        else change("Add "..pick.name,function() addEffect(pick) end) end
+      end
+    end
+    hoverTip(tooltip)
+    gfx.update() r.defer(loop) return
+  end
   scroll=math.max(0,scroll-gfx.mouse_wheel//120*50) gfx.mouse_wheel=0
   local y=76-scroll
   -- Unchanged defaults are virtual. Merely selecting a clip must not dirty the RPP.
@@ -2615,12 +2732,14 @@ local function loop()
           else
           local param=e.point and e.point.values[p+1]
           local x=16
+          local choiceField=param and (param.kind=="track" or #(param.choices or {})>0)
+          local editX=valueX-(choiceField and not compact and 44 or 0)
           local handleAvailable=curve and e.point.values[p+2] and e.point.viewer and e.point.viewer[param.key]==e.point.values[p+2].key and
             i.params[e.point.values[p+2].key].bridge=="-"
           local handle=not compact and handleAvailable and w-x>330
           local dial=not compact and not handle and param and (param.kind=="angle" or param.key=="angle" or param.key=="rotation_degrees") and w-x>310
           local graphWidth=compact and 24 or 44
-          local graphX=valueX-graphWidth
+          local graphX=editX-graphWidth
           local guideX=graphX-56
           local pressed=y>=76 and row(x,y,graphX-x-(handle and 56 or dial and 30 or 0),label,false,nil,paramHeight,nil,label)
           if dial and y>=76 then
@@ -2672,9 +2791,24 @@ local function loop()
             end
           end
           local choices=param and param.choices or {}
-          local choice=choices[enumValue(param,value)+1] or ("%.5g"):format(value)
-          if param and param.kind=="toggle" then choice=enumValue(param,value)==1 and "[x] On" or "[ ] Off" end
-          if curve and curve.target then choice=resolve(curve) and ("ID "..value) or "Missing" end
+          local isTrack=param and param.kind=="track"
+          local isToggle=param and param.kind=="toggle"
+          local isChoice=isTrack or #choices>0
+          local selectedIndex=enumValue(param,value)
+          local choice=choices[selectedIndex+1] or ("%.5g"):format(value)
+          local options,ids
+          if isTrack and y>=76 and y<h then
+            local names
+            names,ids=projectTracks()
+            options={}
+            for n=1,math.min(#names,hi+1) do options[n]=names[n] end
+            if e.point and e.point.gradient then
+              options[1]=param.key=="map_track" and "0  Transparent" or "0  Destination or input"
+            end
+            local linked=curve and curve.target
+            if linked then selectedIndex=resolve(curve) end
+            choice=trackChoiceTitle(options,selectedIndex or 0,linked and not selectedIndex)
+          elseif isToggle then choice=selectedIndex==1 and "[x] On" or "[ ] Off" end
           if y>=76 then graphButton(graphX,y,env,e.private and not unified,graphWidth) end
           local function inRow(left,top,right)
             return top>=76 and gfx.mouse_x>=left and gfx.mouse_x<right and
@@ -2691,7 +2825,7 @@ local function loop()
             if fn[choice] then fn[choice]() return true end
             reset=choice==1
           end
-          local scalar=#choices==0 and (not param or (param.kind~="toggle" and param.kind~="track"))
+          local scalar=not isChoice and not isToggle
           if scalar and not reset then
             numericField(valueX,valueY,prevX-valueX-6,e.key..":"..(param and param.key or p),value,lo,hi,param,function(v)
               edit("Set "..label,function()
@@ -2699,32 +2833,35 @@ local function loop()
                 else fx("SetParam",i,p,v) fx("EndParamEdit",i,p) end
               end)
             end,e.private and i.def,e.private and i.id,unitSuffix(param,e.title=="Time Remap"),nil,paramHeight)
-          elseif reset or row(valueX,valueY,prevX-valueX-6,choice,false,"field",paramHeight) then
+          elseif reset or (not scalar and row(editX,valueY,prevX-editX-6,
+            compact and choice=="Effect input" and "Input" or choice,false,
+            isChoice and "choice" or "field",paramHeight,nil,isChoice and (label..": "..choice) or nil)) then
+            local project,revision=editScope()
             local selectedId
             local ok,v=true,param and param.initial or defaults(e.title,p)
             if not reset then
-              if param and param.kind=="toggle" then v=1-enumValue(param,value)
-              elseif param and param.kind=="track" then
+              if isToggle then v=1-selectedIndex
+              elseif isTrack then
                 gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-                local options,ids=mapMenu(r,hi)
-                if e.point and e.point.gradient then
-                  options[1]=param.key=="map_track" and "0  Transparent" or "0  Destination or input"
-                end
-                local pick=gfx.showmenu(table.concat(options,"|").."|Enter video index...")
-                if pick>#options then ok,v=r.GetUserInputs(label,1,"Video index",tostring(value))
+                local pick=gfx.showmenu(table.concat(choiceMenu(options,selectedIndex),"|").."|Enter video index...")
+                if pick==#options+1 then ok,v=r.GetUserInputs(label,1,"Video index",tostring(value))
                 else
-                  ok,v=pick>0,pick-1
+                  ok,v=pick>0 and pick<=#options,pick-1
                   if curve and #curve.keys==0 then selectedId=ids[v] end
                 end
               elseif #choices>0 then
                 gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-                local pick=gfx.showmenu(table.concat(choices,"|"))
-                ok,v=pick>0,pick-1
+                local pick=gfx.showmenu(table.concat(choiceMenu(choices,selectedIndex),"|"))
+                ok,v=pick>0 and pick<=#choices,pick-1
               end
             end
-            if ok and tonumber(v) then
+            local now,version=editScope()
+            if ok and tonumber(v) and now==project and version==revision and selectedOwner()==target and read()==original then
               local candidate=clamp(enumValue(param,tonumber(v)),lo,hi)
-              if not unified or candidate~=value then edit("Set "..label,function()
+              local sameChoice=isChoice and (not isTrack and candidate==value
+                or isTrack and (selectedId and curve and selectedId==curve.target
+                  or not selectedId and candidate==value and (not curve or not curve.target)))
+              if not sameChoice and (not unified or candidate~=value) then edit("Set "..label,function()
                 if unified then setScalar(i,param,curve,value,liveLink,env,idx,here,false,candidate)
                 else
                   fx("SetParam",i,p,candidate) fx("EndParamEdit",i,p)

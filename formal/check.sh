@@ -49,3 +49,6 @@ lean -DwarningAsError=true --run ProjectPanel.lean > "$tmp/project-panel"
 
 lean -DwarningAsError=true --run EffectScaleOracle.lean > "$tmp/effect-scale"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/effect_panel_scale.lua "$tmp/effect-scale"
+
+lean -DwarningAsError=true --run EffectCatalogOracle.lean > "$tmp/effect-catalog"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/effect_catalog.lua "$tmp/effect-catalog"
