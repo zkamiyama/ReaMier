@@ -39,6 +39,16 @@ local function clamp(v,a,b) return math.max(a,math.min(v,b)) end
 local function numericCommit(current,finished,valid,changed)
   return current and finished and valid and changed
 end
+-- Shared between paint and hit testing. Positions are in gfx logical coordinates.
+local function controlColumns(w)
+  local compact=w<360
+  return compact,compact and 12 or w-198,w-112,w-32
+end
+local function unitSuffix(param,timeRemap)
+  if timeRemap then return " s" end
+  if param and (param.kind=="angle" or param.key=="rotation_degrees") then return " deg" end
+  return ""
+end
 local function localTime(cursor,start,rate) return (cursor-start)*rate end
 local function projectTime(t,start,rate) return start+t/rate end
 local function defaults(kind,p)
@@ -432,7 +442,7 @@ local function rgb(values,index)
     and values[index+2].key==prefix.."b"
 end
 if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
-  pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit} end
+  pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,controlColumns=controlColumns,unitSuffix=unitSuffix} end
 local clipboard,drag,numeric
 local folded,scroll,filter,wasDown,last={},0,"",false
 local section="ReaMier.Controls"
@@ -456,7 +466,7 @@ local function clearGuide()
 end
 local openPanel=assert(loadfile(directory.."workspace.lua"))("layout")
   local panelVisible,savePanel=openPanel("controls","ReaMier Effect Controls",490,520)
-  gfx.setfont(1,"Arial",15)
+  gfx.setfont(1,"Arial",14)
 r.SetExtState("ReaMier.UI","controls","1",false)
   r.atexit(function() scrub("") clearOverlay() clearGuide() r.SetExtState("ReaMier.UI","controls","",false) savePanel() gfx.quit() end)
 local function action(name)
@@ -481,27 +491,46 @@ local function loop()
   local w,h=gfx.w,gfx.h
   if numeric and (key==27 or (click and (gfx.mouse_x<numeric.left or gfx.mouse_x>=numeric.right
       or gfx.mouse_y<numeric.y or gfx.mouse_y>=numeric.y+24))) then numeric=nil end
-  local function row(x,y,width,title,highlight)
-    if width<1 or y<0 or y>=h then return false end
-    local hover=gfx.mouse_x>=x and gfx.mouse_x<x+width and gfx.mouse_y>=y and gfx.mouse_y<y+24
-    local v=hover and .32 or highlight and .23 or .15
-    gfx.set(v,v+.025,v+.06,1)
-    gfx.rect(x,y,width-1,23)
-    gfx.set(.87,.92,1,1)
-    gfx.x,gfx.y=x+5,y+3
-    gfx.drawstr(title,0,x+width-3,y+23)
+  local function row(x,y,width,title,highlight,style)
+    if width<1 or y<0 or y>=h or x>=w or x+width<=0 then return false end
+    local right=math.min(x+width,w)
+    x=math.max(0,x)
+    local hit=gfx.mouse_x>=x and gfx.mouse_x<right and gfx.mouse_y>=y and gfx.mouse_y<math.min(y+24,h)
+    local hover=style~="context" and hit
+    if style=="field" then
+      gfx.set(hover and .185 or .105,hover and .216 or .121,hover and .261 or .143,1)
+      gfx.rect(x+1,y+2,math.max(0,right-x-2),20)
+    elseif hover or highlight or style=="heading" or style=="context" then
+      local v=hover and .19 or highlight and .15 or .13
+      gfx.set(v,v+.013,v+.029,1)
+      gfx.rect(x,y,right-x,23)
+    end
+    local accent=style=="field" or style=="key"
+    gfx.set(accent and .56 or .90,accent and .75 or .92,accent and 1 or .95,1)
+    if right-x>=9 then
+      gfx.x,gfx.y=x+5,y+3
+      gfx.drawstr(title,accent and 2 or 0,right-4,y+23)
+    end
     return hover and click
   end
-  gfx.set(.095,.106,.135,1) gfx.rect(0,0,w,h)
-  if row(0,0,58,"Dock") then local d=gfx.dock(-1) gfx.dock(d~1) end
-  if row(58,0,80,"FX Chain") then action("FX_CHAIN") end
-  if row(w-76,0,76,"Reload UI") then
-    clearGuide()
-    clearOverlay()
-    local errors=loadPanels()
-    if #errors>0 then r.ShowMessageBox(table.concat(errors,"\n"),"Invalid layouts",0) end
+  local function divider(y)
+    if y>=0 and y<h then gfx.set(.24,.26,.29,1) gfx.rect(0,y,w,1) end
   end
-  if row(138,0,w-214,filter=="" and "Find parameter..." or filter) then
+  gfx.set(.125,.137,.153,1) gfx.rect(0,0,w,h)
+  -- Keep search wide instead of competing with three text buttons.
+  if row(w-34,0,34,"...",true) then
+    gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+    local pick=gfx.showmenu("Dock / Float|FX Chain|Reload UI")
+    if pick==1 then local d=gfx.dock(-1) gfx.dock(d~1)
+    elseif pick==2 then action("FX_CHAIN")
+    elseif pick==3 then
+      clearGuide()
+      clearOverlay()
+      local errors=loadPanels()
+      if #errors>0 then r.ShowMessageBox(table.concat(errors,"\n"),"Invalid layouts",0) end
+    end
+  end
+  if row(4,0,w-42,filter=="" and "Find parameter..." or filter,true) then
     local ok,s=r.GetUserInputs("Filter",1,"Search",filter)
     if ok then filter=s:lower() scroll=0 end
   end
@@ -514,14 +543,14 @@ local function loop()
     clearGuide()
     numeric=nil
     scrub("")
-    row(0,28,w,"Select a Video item or track")
+    row(0,25,w,"Select a Video item or track",false,"context")
     gfx.update() r.defer(loop) return
   end
   local prefix=take and "TakeFX_" or "TrackFX_"
   local function fx(op,...) return r[prefix..op](target,...) end
   local _,solo=r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.solo","",false)
   local name=take and r.GetTakeName(take) or select(2,r.GetTrackName(track))
-  row(0,25,w,(solo=="1" and "[VIDEO SOLO] " or "")..(take and "Take   " or "Track   ")..name,true)
+  row(0,25,w,(solo=="1" and "[VIDEO SOLO] " or "")..(take and "Take   " or "Track   ")..name,false,"context")
   if last~=target then scroll=0 last=target end
   local start=item and r.GetMediaItemInfo_Value(item,"D_POSITION") or 0
   local rate=take and r.GetMediaItemTakeInfo_Value(take,"D_PLAYRATE") or 1
@@ -543,7 +572,7 @@ local function loop()
       and n.original==original and n.pos==pos
   end
   if numeric and not currentNumeric(numeric) then numeric=nil end
-  local function numericField(left,y,width,id,value,lo,hi,param,commit,definition,instance,prefix)
+  local function numericField(left,y,width,id,value,lo,hi,param,commit,definition,instance,suffix,prefix)
     local active=numeric and numeric.id==id and numeric
     local title=("%.5g"):format(value)
     if active then
@@ -598,7 +627,7 @@ local function loop()
         title=("%.5g"):format(clamp(enumValue(param,active.value),lo,hi))
       end
     end
-    if row(left,y,width,(prefix or "")..title,true) and not active then
+    if row(left,y,width,(prefix or "")..title..((not active or active.phase~="text") and (suffix or "") or ""),false,"field") and not active then
       local project,revision=editScope()
       numeric={id=id,target=target,project=project,revision=revision,original=original,pos=pos,
         left=left,right=left+width,y=y,press=gfx.mouse_x,last=gfx.mouse_x,phase="press",
@@ -838,44 +867,50 @@ local function loop()
     entries[#entries+1]={private=true,order=n,index=e,key=e.id,title=e.def.name,point=e.def,params=#e.def.values}
   end
   local buttons={"TRANSFORM","OPACITY","BRIGHTNESS"}
-  if take then buttons[4]="TIME_REMAP" end
-  buttons[#buttons+1]="POINT"
-  for j,cmd in ipairs(buttons) do
-    local width=w/#buttons
-    local tag=cmd=="TIME_REMAP" and "Remap" or cmd=="POINT" and "More FX..." or cmd
-    if row((j-1)*width,50,width,"+ "..tag) then
-      if cmd~="POINT" then action("ADD_"..cmd)
-      else
-        local labels,index=catalogMenu(pointCatalog,"")
-        gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-        local pick=gfx.showmenu("Search...|"..labels)
-        local selected=index[pick-1]
-        if pick==1 then
-          local ok,q=r.GetUserInputs("Find effect",1,"Effect or category","")
-          if ok then
-            labels,index=catalogMenu(pointCatalog,q:lower())
-            if #index>0 then selected=index[gfx.showmenu(labels)]
-            else r.ShowMessageBox("No matching effect","Effect Controls",0) end
-          end
-        end
-        if selected then change("Add "..selected.name,function()
-          addEffect(selected)
-        end) end
+  local buttonLabels={"Transform","Opacity","Brightness"}
+  if take then buttons[4]="TIME_REMAP" buttonLabels[4]="Time Remap" end
+  local function chooseEffect()
+    local labels,index=catalogMenu(pointCatalog,"")
+    gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+    local pick=gfx.showmenu("Search...|"..labels)
+    local selected=index[pick-1]
+    if pick==1 then
+      local ok,q=r.GetUserInputs("Find effect",1,"Effect or category","")
+      if ok then
+        labels,index=catalogMenu(pointCatalog,q:lower())
+        if #index>0 then selected=index[gfx.showmenu(labels)]
+        else r.ShowMessageBox("No matching effect","Effect Controls",0) end
       end
     end
+    if selected then change("Add "..selected.name,function() addEffect(selected) end) end
   end
+  if w<430 then
+    if row(4,50,w-8,"+ Add effect...",true) then
+      gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+      local pick=gfx.showmenu(table.concat(buttonLabels,"|").."|More effects...")
+      if buttons[pick] then action("ADD_"..buttons[pick])
+      elseif pick==#buttons+1 then chooseEffect() end
+    end
+  else
+    local width=w/(#buttons+1)
+    for j,cmd in ipairs(buttons) do
+      if row((j-1)*width,50,width,"+ "..buttonLabels[j]) then action("ADD_"..cmd) end
+    end
+    if row(#buttons*width,50,width,"+ More FX...") then chooseEffect() end
+  end
+  divider(74)
   scroll=math.max(0,scroll-gfx.mouse_wheel//120*50) gfx.mouse_wheel=0
   local y=76-scroll
   -- Unchanged defaults are virtual. Merely selecting a clip must not dirty the RPP.
   local fields={Transform={"Position X","Position Y","Scale X","Scale Y","Rotation"},Opacity={"Opacity"}}
   for _,kind in ipairs({"Transform","Opacity"}) do
     if not found[kind] then
-      if y>=76 then row(0,y,w,kind.."   /   Default",true) end
+      if y>=76 then row(0,y,w,kind.."   /   Default",false,"heading") divider(y+23) end
       y=y+25
       for n,label in ipairs(fields[kind]) do
         if (kind.." "..label):lower():find(filter,1,true) then
           if y>=76 and y<h then
-            row(12,y,w-120,label)
+            row(16,y,w-128,label)
             local initial=defaults(kind,n-1)
             local definition=definitions["reamier."..kind:lower()]
             local param=definition.values[n]
@@ -885,12 +920,25 @@ local function loop()
                 fx("SetParam",i,n-1,value)
                 fx("EndParamEdit",i,n-1)
               end)
-            end,definition)
+            end,definition,nil,unitSuffix(param,false))
           end
           y=y+25
         end
       end
     end
+  end
+  local function header(e,enabled)
+    local hasGrip=not e.private
+    local arrow=hasGrip and 24 or 0
+    row(0,y,w,"",false,"context")
+    local grip=hasGrip and row(0,y,24,"::")
+    local fold=row(arrow,y,24,folded[e.key] and "›" or "⌄")
+    local bypass=row(arrow+24,y,42,enabled and "On" or "Off",enabled)
+    local name=row(arrow+66,y,w-(arrow+100),e.title)
+    local more=row(w-34,y,34,"...")
+    if fold or name then folded[e.key]=not folded[e.key] end
+    divider(y+23)
+    return bypass,more,grip
   end
   local function draw(e)
     local i=e.index
@@ -899,9 +947,9 @@ local function loop()
     if e.private then
       local n=e.order
       if y>=76 then
-        if row(0,y,w-130,(folded[e.key] and "+  " or "-  ")..e.title,true) then folded[e.key]=not folded[e.key] end
-        if row(w-130,y,58,enabled and "On" or "Off") then edit("Toggle FX",function() i.enabled=not enabled end) end
-        if row(w-72,y,72,"Options") then
+        local bypass,more=header(e,enabled)
+        if bypass then edit("Toggle FX",function() i.enabled=not enabled end) end
+        if more then
           gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
           local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
             (e.point and e.point.editor=="audio" and "|Bake audio" or ""))
@@ -942,7 +990,8 @@ local function loop()
         end
       end
     elseif y>=76 then
-      if row(0,y,28,"::",true) then drag={target=target,key=e.key,y=gfx.mouse_y} end
+      local bypass,more,grip=header(e,enabled)
+      if grip then drag={target=target,key=e.key,y=gfx.mouse_y} end
       if drag and not down and gfx.mouse_y>=y and gfx.mouse_y<y+24 and drag.target==target then
         for _,other in ipairs(entries) do
           if other.key==drag.key and other.index~=i then
@@ -952,9 +1001,8 @@ local function loop()
           end
         end
       end
-      if row(28,y,w-158,(folded[e.key] and "+  " or "-  ")..e.title,true) then folded[e.key]=not folded[e.key] end
-      if row(w-130,y,58,enabled and "On" or "Off") then edit("Toggle FX",function() fx("SetEnabled",i,not enabled) end) end
-      if row(w-72,y,72,"Options") then
+      if bypass then edit("Toggle FX",function() fx("SetEnabled",i,not enabled) end) end
+      if more then
         gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
         local audio=e.point and e.point.editor=="audio"
         local pick=gfx.showmenu("Open|Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
@@ -1240,7 +1288,7 @@ local function loop()
                   fx("SetParam",i,index,v)
                   fx("EndParamEdit",i,index)
                 end)
-              end,e.private and i.def,e.private and i.id,d.label.."  ")
+              end,e.private and i.def,e.private and i.id,nil,d.label.."  ")
             end
           end
           y=y+25
@@ -1359,6 +1407,7 @@ local function loop()
         if not extra or i.stops then y=y+height+5 end
       end
     end
+    local compact,valueX,prevX,nextX=controlColumns(w)
     for p=0,math.min(fx("GetNumParams",i),e.params)-1 do
       local _,label=fx("GetParamName",i,p,"")
       local inactive=e.private and i.stops and ((widget=="curve" and p<3) or
@@ -1374,7 +1423,10 @@ local function loop()
         y=y+25
       end
       if not inactive and (e.title.." "..label):lower():find(filter,1,true) then
-        if y>=76 and y<h then
+        -- A later row can stay visible while the label row scrolls under the header.
+        local layout=compact and not (e.private and i.params[e.point.values[p+1].key].bridge~="-")
+        local valueY=y+(layout and 24 or 0)
+        if valueY>=76 and y<h then
           local value,lo,hi=fx("GetParam",i,p)
           local d=e.point and e.point.values[p+1]
           local curve=e.private and i.params[d.key]
@@ -1391,7 +1443,7 @@ local function loop()
           end
           if curve then
             local bound=curve.bridge~="-"
-            if row(0,y,46,bound and (link(curve) and "EXT" or "Lost") or "Pub") then
+            if y>=76 and row(0,y,46,bound and (link(curve) and "EXT" or "Lost") or "Pub") then
               if curve.target then r.ShowMessageBox("Select a numeric index before publishing","Map Track",0)
               elseif not bound then edit("Publish envelope",function() publish(i,d,curve) end)
               elseif r.ShowMessageBox("Remove external envelope and restore internal keys?","ReaMier",4)==6 then
@@ -1416,12 +1468,14 @@ local function loop()
           else
           local param=e.point and e.point.values[p+1]
           local colorGroup=param and widget~="matrix" and rgb(e.point.values,p+1)
-          local x=curve and 46 or 12
+          local x=curve and 46 or 16
           local handle=curve and e.point.values[p+2] and e.point.viewer and e.point.viewer[param.key]==e.point.values[p+2].key and
-            i.params[e.point.values[p+2].key].bridge=="-" and w-x>300
-          local dial=param and (param.kind=="angle" or param.key=="angle" or param.key=="rotation_degrees") and w-x>286
-          local pressed=row(x,y,w-x-242-(handle and 56 or dial and 30 or 0),label)
-          if dial then
+            i.params[e.point.values[p+2].key].bridge=="-" and (layout or w-x>330)
+          local dial=not layout and not handle and param and (param.kind=="angle" or param.key=="angle" or param.key=="rotation_degrees") and w-x>310
+          local resetX=layout and w-44 or w-242
+          local guideX=resetX-56
+          local pressed=y>=76 and row(x,y,resetX-x-(handle and 56 or dial and 30 or 0),label)
+          if dial and y>=76 then
             wheels.dial(gfx,w-258,y+11,value,click,function(v)
               if v>hi and v-360>=lo then v=v-360 elseif v<lo and v+360<=hi then v=v+360 end
               edit("Set angle",function()
@@ -1432,7 +1486,7 @@ local function loop()
           end
           if handle then
             local showing=guide and guide.id==i.id and guide.index==p
-            if row(w-298,y,56,showing and "Hide" or "View",showing) then
+            if y>=76 and row(guideX,y,56,showing and "Hide" or "View",showing) then
               clearGuide()
               if not showing then
                 guide={target=target,project=r.EnumProjects(-1,""),id=i.id,index=p,token=r.genGuid(""),original=original,pos=pos}
@@ -1448,7 +1502,7 @@ local function loop()
               end
             end
           end
-          if colorGroup and w-x>=286 then
+          if colorGroup and not layout and not handle and not dial and y>=76 and w-x>=286 then
             gfx.set(clamp(value,0,1),clamp(fx("GetParam",i,p+1),0,1),clamp(fx("GetParam",i,p+2),0,1),1)
             gfx.rect(w-278,y+4,30,15)
           end
@@ -1535,13 +1589,13 @@ local function loop()
           local choice=choices[enumValue(param,value)+1] or ("%.5g"):format(value)
           if param and param.kind=="toggle" then choice=enumValue(param,value)==1 and "[x] On" or "[ ] Off" end
           if curve and curve.target then choice=resolve(curve) and ("ID "..value) or "Missing" end
-          local reset=row(w-242,y,44,"Reset")
+          local reset=y>=76 and row(resetX,y,44,"Reset")
           local scalar=#choices==0 and (not param or (param.kind~="toggle" and param.kind~="track"))
           if scalar and not reset then
-            numericField(w-198,y,86,e.key..":"..(param and param.key or p),value,lo,hi,param,function(v)
+            numericField(valueX,valueY,prevX-valueX,e.key..":"..(param and param.key or p),value,lo,hi,param,function(v)
               edit("Set "..label,function() fx("SetParam",i,p,v) fx("EndParamEdit",i,p) end)
-            end,e.private and i.def,e.private and i.id)
-          elseif reset or row(w-198,y,86,choice,true) then
+            end,e.private and i.def,e.private and i.id,unitSuffix(param,e.title=="Time Remap"))
+          elseif reset or row(valueX,valueY,prevX-valueX,choice,false,"field") then
             local selectedId
             local ok,v=true,param and param.initial or defaults(e.title,p)
             if not reset then
@@ -1569,13 +1623,13 @@ local function loop()
               if curve then curve.target=selectedId end
             end) end
           end
-          local prev=row(w-112,y,32,"<")
-          local nextKey=row(w-32,y,32,">")
+          local prev=row(prevX,valueY,32,"<")
+          local nextKey=row(nextX,valueY,32,">")
           if prev or nextKey then
             local at=time(prev and (here and idx-1 or idx) or idx+1)
             if at and rate>0 then r.SetEditCurPos(projectTime(at,start,rate),true,false) end
           end
-          if row(w-80,y,48,here and "- K" or "+ K",here) then
+          if row(prevX+32,valueY,48,here and "◆" or "◇",here,here and "key" or nil) then
             edit("Toggle key",function()
               assert(not item or (pos>=0 and pos<=r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate),"Cursor outside item")
               if curve then
@@ -1601,7 +1655,7 @@ local function loop()
           end
           end
         end
-        y=y+25
+        y=y+(layout and 49 or 25)
       end
     end
   end
