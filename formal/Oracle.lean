@@ -193,6 +193,10 @@ def emitCoreCases : IO Unit := do
       IO.println s!"bits {d} {s} {proxyBits d s}"
 
 def emitWorkspaceCases : IO Unit := do
+  for o in [false,true] do
+    for v in [false,true] do
+      for c in [false,true] do
+        IO.println s!"updaterLaunch {bit o} {bit v} {bit c} {bit (updaterLaunchAllowed o v c)}"
   for w in [0,1,2,3] do
     for side in [0,1,2,3,4,5] do
       for used in [false,true] do

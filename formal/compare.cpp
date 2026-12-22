@@ -7,6 +7,7 @@
 #include "viewer_math.hpp"
 #include "viewer_chrome.hpp"
 #include "workspace.hpp"
+#include "release_policy.hpp"
 #include <cmath>
 #include "composition_graph.hpp"
 #include "edit_policy.hpp"
@@ -492,6 +493,9 @@ int main() {
         } else if (op=="showScrub") {
             std::cin>>a>>b>>c>>v;
             ok=rm_workspace::show_scrub(a,b,c)==v;
+        } else if (op=="updaterLaunch") {
+            std::cin>>a>>b>>c>>v;
+            ok=update::permit_launch(a,b,c)==bool(v);
         } else if (op=="workspaceMenu") {
             std::string workspace;
             std::cin>>workspace>>v;
@@ -508,5 +512,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21807;
+    return errors || cases!=21815;
 }
