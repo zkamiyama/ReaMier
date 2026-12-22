@@ -36,11 +36,14 @@ class CompletedPreview {
     unsigned family_{};
     std::shared_ptr<void>* presentation_{};
     int width_{},height_{};
-    bool history_hit_=false;
-    CompletedPreview(std::shared_ptr<void> anchor,VulkanPreview handles,int w,int h,bool history_hit=false):
+    bool history_hit_=false,ram_hit_=false;
+    std::function<void()> offer_after_present_;
+    CompletedPreview(std::shared_ptr<void> anchor,VulkanPreview handles,int w,int h,bool history_hit=false,
+                     bool ram_hit=false,std::function<void()> offer={}):
         anchor_(std::move(anchor)),device_(handles.device),buffer_(handles.buffer),
         instance_(handles.instance),physical_(handles.physical),queue_(handles.queue),
-        family_(handles.family),presentation_(handles.presentation),width_(w),height_(h),history_hit_(history_hit) {}
+        family_(handles.family),presentation_(handles.presentation),width_(w),height_(h),history_hit_(history_hit),ram_hit_(ram_hit),
+        offer_after_present_(std::move(offer)) {}
 public:
     CompletedPreview()=default;
     CompletedPreview(CompletedPreview&&) noexcept=default;
@@ -49,12 +52,20 @@ public:
     CompletedPreview& operator=(const CompletedPreview&)=delete;
     explicit operator bool() const noexcept {return bool(anchor_);}
     bool replayed() const noexcept {return bool(anchor_) && history_hit_;}
+    bool replayed_from_ram() const noexcept {return bool(anchor_) && ram_hit_;}
     // The caller must finish all native reads of the buffer before returning.
     // Unused, rejected and exceptional paths release the same one-slot lease.
     bool consume(const std::function<bool(VulkanPreview,int,int)>& present) && {
         auto owner=std::move(anchor_);
-        return preview_ownership::consumable(bool(owner),bool(present)) &&
+        const bool shown=preview_ownership::consumable(bool(owner),bool(present)) &&
             present({device_,buffer_,instance_,physical_,queue_,family_,presentation_},width_,height_);
+        // Only the completed WSI owner (after its final read and present
+        // acceptance) may offer this immutable frame. The anchor still pins
+        // the renderer while offering a job; the job itself never owns it.
+        if(shown && offer_after_present_) {
+            try {offer_after_present_();} catch(...) {} // optional history never invalidates output
+        }
+        return shown;
     }
 };
 
@@ -106,6 +117,7 @@ struct RendererOptions {
     std::uint64_t parallel_bytes=256ULL<<20;
     std::string checkpoint_directory{};
     bool viewer_surface=false;
+    bool viewer_ram_history=false; // experimental; separate from the Bridge store
 };
 
 struct RendererDiagnostics {
@@ -132,6 +144,8 @@ struct RendererDiagnostics {
     std::uint64_t gpu_frames = 0, cpu_frames = 0, gpu_attempts = 0;
     std::uint64_t direct_presentations = 0;
     std::uint64_t resident_viewer_hits=0,resident_viewer_copies=0,resident_viewer_bytes=0,resident_viewer_evictions=0;
+    std::uint64_t viewer_ram_hits=0,viewer_ram_copies=0,viewer_ram_ready_bytes=0,viewer_ram_pending_bytes=0;
+    std::uint64_t viewer_ram_host_peak=0,viewer_ram_gpu_retiring_bytes=0;
 };
 
 enum class RenderErrorCode {
@@ -194,7 +208,7 @@ public:
     bool preview_busy() const noexcept;
     // History scope zero disables residency. Viewer supplies a stable nonzero
     // scope only for independently verified, immutable display inputs.
-    CompletedPreview complete_preview(const Scene&,Time,std::uint64_t history_scope=0);
+    CompletedPreview complete_preview(const Scene&,Time,std::uint64_t history_scope=0,bool ram_if_shown=false);
     // A preview may omit unavailable sources. The supplied scene is a private
     // per-frame copy. Export and callers of render() remain strict.
     Frame preview(Scene& scene, Time time, std::string& warning);

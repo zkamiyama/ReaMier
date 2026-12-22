@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "reamier/renderer.hpp"
+#include "viewer_ram_policy.hpp"
 #include "reamier/viewer_perf.hpp"
 #include "kernel_plan.hpp"
 #include "time_graph.hpp"
@@ -1371,7 +1372,8 @@ public:
                     std::lock_guard<std::mutex> factory(mlt_mutex);
                     gpu = std::make_unique<detail::GpuCompositor>(
                         software_stage || options.software_only || (options.backend == RenderBackend::gpu && options.allow_software_vulkan),
-                        software_stage || options.software_only,options.tile_rows,options.buffer_limit,options.viewer_surface);
+                        software_stage || options.software_only,options.tile_rows,options.buffer_limit,options.viewer_surface,
+                        options.viewer_surface && options.viewer_ram_history ? detail::viewer_ram::pool_limit(options.preview_bytes) : 0);
                     const auto& info = gpu->info();
                     diagnostic.vk_vendor = info.vendor; diagnostic.vk_renderer = info.renderer;
                     diagnostic.vk_version = info.version; diagnostic.software_vulkan = info.software;
@@ -1542,7 +1544,7 @@ bool Renderer::present(const Scene& scene,Time time,const PreviewSink& sink) {
 bool Renderer::preview_busy() const noexcept {
     return impl_->preview_reserved.load(std::memory_order_acquire);
 }
-CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::uint64_t history_scope) {
+CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::uint64_t history_scope,bool ram_if_shown) {
     auto impl=impl_;
     if(!impl->options.viewer_surface || impl->options.backend==RenderBackend::cpu) return {};
     std::lock_guard<std::mutex> guard(impl->frame_mutex);
@@ -1571,17 +1573,28 @@ CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::ui
         if(history_scope)history_scope=impl->resident_namespace;
     }
     if(!history_scope)impl->resident_caller=0;
+    std::function<void()> offer;
 #if defined(REAMIER_BUILD_GPU)
+    if(history_scope && ram_if_shown && impl->options.viewer_ram_history && !scene.speculative) {
+        try {
+            // Only invoked while CompletedPreview still owns its Pin.
+            offer=[owner=impl.get(),stamp=detail::GpuRamOffer{history_scope,time,scene.width,scene.height}]{
+                if(owner->gpu) owner->gpu->offer_ram(stamp);
+            };
+        } catch(const std::bad_alloc&) {}
+    }
     if(history_scope && impl->gpu) {
         check_current(scene);
-        VulkanPreview retained{};
+        detail::GpuReplay retained{};
         try {retained=impl->gpu->replay(history_scope,time,scene.width,scene.height);}
         catch(const std::bad_alloc&){} // optional replay bookkeeping, demand wins
         catch(const std::system_error&){}
         check_current(scene);
-        if(retained.buffer && retained.presentation) {
+        if(retained.view.buffer && retained.view.presentation) {
             ++impl->diagnostic.resident_viewer_hits;
-            return CompletedPreview(pin,retained,scene.width,scene.height,true);
+            if(retained.ram) ++impl->diagnostic.viewer_ram_hits;
+            return CompletedPreview(pin,retained.view,scene.width,scene.height,true,retained.ram,
+                                    retained.ram?std::function<void()>{}:std::move(offer));
         }
     }
 #endif
@@ -1589,7 +1602,7 @@ CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::ui
     // Compute::flush has completed this exact buffer before the callback.
     // Surface configurations use a private queue, not MLT's borrowed device.
     impl->preview_frame(scene,time,[&](VulkanPreview handles,int w,int h){
-        if(handles.presentation) out=CompletedPreview(pin,handles,w,h);
+        if(handles.presentation) out=CompletedPreview(pin,handles,w,h,false,false,std::move(offer));
     },history_scope);
     return out;
 }
@@ -1651,6 +1664,11 @@ RendererDiagnostics Renderer::diagnostics() const {
         result.resident_viewer_copies=gpu.resident_copies;
         result.resident_viewer_bytes=gpu.resident_bytes;
         result.resident_viewer_evictions=gpu.resident_evictions;
+        result.viewer_ram_copies=gpu.ram_copies;
+        result.viewer_ram_ready_bytes=gpu.ram_ready;
+        result.viewer_ram_pending_bytes=gpu.ram_pending;
+        result.viewer_ram_host_peak=gpu.ram_peak;
+        result.viewer_ram_gpu_retiring_bytes=gpu.ram_retiring;
     }
 #endif
     return result;

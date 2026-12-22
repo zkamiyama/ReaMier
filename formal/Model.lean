@@ -2325,4 +2325,35 @@ theorem viewer_resident_scope_no_use (t f ready current : Bool) :
 theorem viewer_resident_stale_no_use (s t f ready : Bool) :
     viewerResidentHit s t f ready false = false := by
   simp [viewerResidentHit]
+
+-- Phase 8a is independent of WSI acceptance and never grants reuse early.
+-- "spent" already includes the host bytes of ready, pending and stale/retiring buffers.
+def viewerRamAdmit (spent alloc limit frameMax slots slotMax : Nat) (accepted playing pending : Bool) : Bool :=
+  accepted && !playing && !pending && decide (slots < slotMax ∧ alloc > 0 ∧ alloc ≤ frameMax ∧
+                                                spent ≤ limit ∧ alloc ≤ limit-spent)
+
+def viewerRamPublish (same signaled retained : Bool) : Bool := same && signaled && retained
+
+theorem viewer_ram_bound (u a b f n m : Nat) (accepted playing pending : Bool)
+    (h : viewerRamAdmit u a b f n m accepted playing pending = true) : u+a ≤ b ∧ n+1 ≤ m := by
+  simp [viewerRamAdmit] at h
+  omega
+
+theorem viewer_ram_no_playback (u a b f n m : Nat) (accepted pending : Bool) :
+    viewerRamAdmit u a b f n m accepted true pending = false := by
+  simp [viewerRamAdmit]
+theorem viewer_ram_one_pending (u a b f n m : Nat) (accepted playing : Bool) :
+    viewerRamAdmit u a b f n m accepted playing true = false := by
+  simp [viewerRamAdmit]
+theorem viewer_ram_no_unaccepted (u a b f n m : Nat) (playing pending : Bool) :
+    viewerRamAdmit u a b f n m false playing pending = false := by rfl
+theorem viewer_ram_needs_completion (same retained : Bool) : viewerRamPublish same false retained = false := by
+  simp [viewerRamPublish]
+theorem viewer_ram_stale_not_published (signaled retained : Bool) : viewerRamPublish false signaled retained = false := by rfl
+
+def viewerRamRetireSource (submitted sourceMatches : Bool) : Bool := submitted && sourceMatches
+theorem viewer_ram_source_held : viewerRamRetireSource true true = true := rfl
+theorem viewer_ram_other_source_free (submitted : Bool) : viewerRamRetireSource submitted false = false := by
+  simp [viewerRamRetireSource]
+
 end ReaMier

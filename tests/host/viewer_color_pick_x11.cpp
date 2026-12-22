@@ -32,7 +32,7 @@ Renderer::Renderer(RendererOptions opts,std::string):impl_(std::make_unique<Impl
 Renderer::~Renderer()=default;
 RendererDiagnostics Renderer::diagnostics() const {return impl_->diagnostic;}
 bool Renderer::preview_busy() const noexcept {return false;}
-CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::uint64_t){
+CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::uint64_t,bool){
     present(scene,time,{});
     return {};
 }
