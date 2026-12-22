@@ -2166,12 +2166,14 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { command_log, ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { trace_start, trace_save, command_log, ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
     {"REAMIER_APPEARANCE_DARK","ReaMier: Appearance: Studio Dark",Command::ui_dark},
     {"REAMIER_APPEARANCE_LIGHT","ReaMier: Appearance: Studio Light",Command::ui_light},
+    {"REAMIER_VIEWER_TRACE_START","ReaMier: Start Viewer performance capture",Command::trace_start},
+    {"REAMIER_VIEWER_TRACE_SAVE","ReaMier: Save Viewer performance capture",Command::trace_save},
     {"REAMIER_SHOW_COMMAND_LOG","ReaMier: Show Command Log",Command::command_log},
     {"REAMIER_SHOW_VIEWER","ReaMier: Show workspace Viewer",Command::show_viewer},
     {"REAMIER_DOCK_VIEWER","ReaMier: Dock or float Viewer",Command::dock_viewer},
@@ -2469,6 +2471,18 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     auto* project = EnumProjects(-1, nullptr, 0);
     auto cmd=action->command;
     clog::emit(LogLevel::info,"command","invoked",std::string_view(action->id).substr(8));
+    if(cmd==Command::trace_start || cmd==Command::trace_save) {
+        try {
+            if(cmd==Command::trace_start) {
+                rv::start_performance_capture();
+                clog::emit(LogLevel::info,"viewer","performance capture started","8 seconds; Status > Save Viewer performance capture");
+            } else {
+                const auto result=rv::save_performance_capture(GetResourcePath());
+                ShowMessageBox(result.c_str(),"ReaMier Viewer performance capture",0);
+            }
+        } catch(const std::exception& error) {ShowMessageBox(error.what(),"ReaMier Viewer performance capture",0);}
+        return true;
+    }
     if(cmd==Command::command_log) {
         const auto* mode=GetExtState("ReaMier.UI","mode");
         if(mode && std::strcmp(mode,"Audio")==0) {

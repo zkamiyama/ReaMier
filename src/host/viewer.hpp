@@ -52,6 +52,8 @@ void disposePanel(Window&);
 bool active();
 std::string hdr_color_chips(void* project,const std::array<double,6>& working);
 void shutdown();
+void start_performance_capture();
+std::string save_performance_capture(const char* resource);
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,
           std::string request={},std::string* response=nullptr,bool playing=false,std::string overlay={},std::string pick={});

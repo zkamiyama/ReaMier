@@ -85,3 +85,7 @@ lean -DwarningAsError=true --run CommandLogOracle.lean > "$tmp/command-log"
 
 "${CXX:-c++}" -std=c++17 ../tests/host/media_log_policy.cpp -o "$tmp/media-log-policy"
 "$tmp/media-log-policy"
+
+lean -DwarningAsError=true --run ViewerPerfOracle.lean > "$tmp/viewer-perf"
+"${CXX:-c++}" -std=c++17 -pthread -I../include -I../src/host ../tests/host/viewer_perf.cpp -o "$tmp/viewer-perf-test"
+"$tmp/viewer-perf-test" < "$tmp/viewer-perf"

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "reamier/viewer_perf.hpp"
 #include "windows_loader.hpp"
 #include "gpu_compositor.hpp"
 #include "vulkan_compute.hpp"
@@ -133,6 +134,7 @@ public:
         const unsigned source=slot?203:6;
         victim=1-slot;
         if(!image.sample_token || image.sample_token!=uploaded[slot]){
+            perf::Scope upload(perf::Stage::upload_cpu);
             uploaded[slot].reset();
             vk.allocate(source,bytes,hdr?4:1);
             if(hdr) std::memcpy(vk.data(source),image.linear_premultiplied.data(),bytes);
@@ -575,6 +577,7 @@ public:
                         // Future media can be unavailable or out of range.
                         vk.abandon();
                     }
+                    perf::Scope readback(perf::Stage::gpu_readback_copy);
                     std::memcpy(result.rgba.data(),vk.data(204),cost);
                 } else renderStrip(scene,time,decode,callback,sink,result);
                 if(!nodes.empty() || !timeCache.empty() || !vectors.empty() || visibleGuide) vk.releaseNodes();
@@ -612,6 +615,7 @@ public:
             vk.flush();
             if(needed<=halo) {
                 auto pixels=static_cast<const float*>(vk.data(200));
+                perf::Scope readback(perf::Stage::gpu_readback_copy);
                 std::memcpy(work.capture->data()+std::size_t(outputRow)*width*4,
                             pixels+std::size_t(outputRow-row)*width*4,std::size_t(width)*outputRows*16);
             }
@@ -641,6 +645,7 @@ public:
         }
         if(needed>halo) return;
         auto* pixels=static_cast<const std::uint8_t*>(vk.data(201));
+        perf::Scope readback(perf::Stage::gpu_readback_copy);
         std::memcpy(result.rgba.data()+std::size_t(outputRow)*width*4,
                     pixels+std::size_t(outputRow-row)*width*4,std::size_t(width)*outputRows*4);
     }
@@ -689,8 +694,13 @@ public:
     }
     Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next,GpuWork dispatch) {
         if (!info.available) throw GpuError(info.error);
+        auto* request_trace=perf::current;
         auto task = std::make_shared<std::packaged_task<Frame(Engine&)>>(
-            [&](Engine& engine) { return engine.render(scene, time, decode,callback,sink,following,next,dispatch); });
+            [&,request_trace](Engine& engine) {
+                perf::Binding bind(request_trace);
+                perf::Scope render_cpu_wall(perf::Stage::compose_gpu_host);
+                return engine.render(scene, time, decode,callback,sink,following,next,dispatch);
+            });
         auto result = task->get_future();
         { std::lock_guard<std::mutex> lock(mutex); jobs.emplace_back([task](Engine& engine) { (*task)(engine); }); }
         changed.notify_one();

@@ -2,6 +2,9 @@
 #include "viewer.hpp"
 #include "command_log.hpp"
 #include "viewer_decode_trace.hpp"
+#include "viewer_perf_export.hpp"
+#include <fstream>
+#include <filesystem>
 #include <chrono>
 #include <sstream>
 #include <iomanip>
@@ -13,6 +16,7 @@ namespace rv {
 using namespace reamier;
 namespace {
 using Snapshot=std::shared_ptr<const host::PreparedProject>;
+perf::Capture trace;
 // Map final canvas coordinates back to the selected effect input.
 std::optional<Affine> guideMatrix(const host::PreparedProject& project,Time time,const std::string& id) {
     const auto& scene=project.scene;
@@ -144,6 +148,7 @@ struct Engine {
     Settings last;
     RenderBackend backend=RenderBackend::automatic;
     Result draw(Snapshot snap,Time time,RendererOptions opts,Target target,Settings s,std::shared_ptr<Image> b){
+        perf::Scope worker(perf::Stage::worker);
         Result result;
         if(!snap->error.empty()) throw std::runtime_error(snap->error);
         const bool neutral=!s.raw && s.path.empty() && snap->scene.ocio_config.empty() && !s.roi &&
@@ -151,6 +156,7 @@ struct Engine {
             snap->scene.profile(snap->scene.bake_owner).space!=4;
         const bool surface=direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
         if(!renderer || opts.backend!=backend){
+            perf::Scope setup(perf::Stage::renderer_init);
             backend=opts.backend;opts.viewer_surface=true;
             opts.checkpoint_directory.clear();
             renderer=std::make_unique<Renderer>(opts);
@@ -177,15 +183,20 @@ struct Engine {
             for(auto& fx:effects) for(auto& a:snap->automation) if(a.effect_id==fx.id)
                 if(auto v=a.sample(time.to_double()*fps)) fx.parameters[a.parameter_id]=*v;
         };
+        {perf::Scope prepare(perf::Stage::scene_prepare);
         for(auto& track:scene.tracks){
             apply(track.effects);
             for(auto& c:track.clips) if(c.owner.empty() && c.range.contains(time)) apply(c.effects);
+        }
         }
         if(surface){
             result.surface_attempt=true;
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
-            renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
+            renderer->present(scene,time,[&](VulkanPreview v,int w,int h){
+                perf::Scope display_call(perf::Stage::direct_present_api);
+                result.gpu=present(target,v,w,h);
+            });
             // Observe direct work even if its presentation failed, then take
             // a separate delta if the same request renders a readback fallback.
             observe();
@@ -208,6 +219,7 @@ struct Engine {
         result.image=cache;
         if(s.mode && (!b || b->w!=a.w || b->h!=a.h || b->space!=a.space))
             throw std::runtime_error("Capture B again at the same dimensions and working space");
+        perf::Scope display_work(perf::Stage::display_cpu);
         if(!display || s.path!=last.path || s.display!=last.display || s.view!=last.view ||
             s.look!=last.look || s.raw!=last.raw || s.exposure!=last.exposure || s.channel!=last.channel ||
             s.colorRevision!=last.colorRevision){
@@ -252,6 +264,9 @@ struct Session {
     Settings settings;
     DisplayChips chips;
     std::string projectPath,projectDisplay,projectView;
+    // The future destructor joins before these tracing fields are destroyed.
+    perf::Sample measured;
+    perf::Row pendingTrace;
     std::future<Result> pending;
     std::shared_ptr<Image> image,b;
     void* owner=nullptr;
@@ -413,31 +428,49 @@ void show(bool flip){
     session->dirty=true;
 }
 void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing,std::string overlay,std::string pick){
-    if(!session)return;
+    const auto ticket=trace.tick();
+    perf::Row point;point.ticket=ticket;point.playing=playing;
+    const auto event=[&](perf::Event kind) noexcept {
+        if(!ticket.id) return;
+        point.event=kind;point.at=perf::ns();trace.append(point);
+    };
+    if(!session){event(perf::Event::viewer_closed);return;}
     auto& v=*session;auto& w=v.window;
     w.poll();
+    point.viewer_w=w.w;point.viewer_h=w.h;
+    if(snap){point.width=snap->scene.width;point.height=snap->scene.height;}
     auto pressed=std::exchange(w.leftPress,std::nullopt);
 #ifdef REAMIER_DOCK
     if(!w.close){
         bool visible=w.arrange(hidden,true,v.flip);
         v.flip=false;
-        if(!visible){v.trace_scope(0);v.dirty=true;return;}
+        if(!visible){event(perf::Event::hidden);v.trace_scope(0);v.dirty=true;return;}
     }
 #else
     if(hidden) w.close=true;
 #endif
     if(w.close){
+        event(perf::Event::closing);
         v.trace_scope(1);
-        if(!v.pending.valid() || v.pending.wait_for(std::chrono::seconds(0))==std::future_status::ready) shutdown();
+        if(!v.pending.valid()) shutdown();
+        else if(v.pending.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+            if(v.pendingTrace.ticket.id) {
+                auto discarded=v.pendingTrace;
+                discarded.event=perf::Event::discarded_on_close;discarded.at=perf::ns();
+                discarded.phases=v.measured.read();trace.append(discarded);
+            }
+            shutdown();
+        }
         return;
     }
     if(!root || !snap){
+        event(perf::Event::no_snapshot);
         v.trace_scope(2);
         if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();++v.generation;}
         if(w.chromeDirty)v.paint();
         return;
     }
-    if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds)){v.trace_scope(3);return;}
+    if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds)){event(perf::Event::invalid);v.trace_scope(3);return;}
     v.trace_scope(locked?5:4);
     if(v.owner!=root){
         v.presented=-1;v.have_decode=false;v.have_gpu_decode=false;v.last_render_backend.clear();
@@ -606,9 +639,24 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     auto rate=snap->scene.frame_rate;
     const auto time=frame_time(std::llround(seconds*rate.to_double()),rate);
     if(v.pending.valid()){
-        if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready){event(perf::Event::busy);return;}
+        perf::Row completed;
+        const auto finish=[&](perf::Event result) noexcept {
+            if(!completed.ticket.id) return;
+            completed.event=result;completed.at=perf::ns();
+            completed.newer_frame_requested=v.shown!=snap || v.stamp!=time;
+            completed.phases=v.measured.read();trace.append(completed);
+        };
         try{
             auto r=v.pending.get();
+            completed=v.pendingTrace;
+            if(completed.ticket.id) {
+                completed.result_observed=true;
+                completed.direct_api_ok=r.gpu;completed.surface_attempt=r.surface_attempt;
+                completed.route=r.diagnostic.active_backend=="vulkan-hardware"?perf::Route::vulkan_hardware:
+                                r.diagnostic.active_backend=="vulkan-software"?perf::Route::vulkan_software:
+                                r.diagnostic.active_backend=="cpu"?perf::Route::cpu:perf::Route::unreported;
+            }
             if(v.submitted==v.generation){
                 const int route=r.gpu?1:0;
                 if(route!=v.presented || v.have_failure) clog::emit(clog::Level::info,"viewer",
@@ -635,9 +683,15 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
                 }
                 v.error.clear();v.image=r.image;v.gpu=r.gpu;v.chips=std::move(r.chips);
                 if(v.freeze && r.image){v.b=r.image;v.freeze=false;v.settings.mode=1;v.dirty=true;}
-                v.paint(r.pixels);
-            }
+                completed.frame_to_paint=!r.pixels.empty();
+                {
+                    perf::Scope paint_call(perf::Stage::native_paint_api,completed.ticket.id?&v.measured:nullptr);
+                    v.paint(r.pixels);
+                }
+                finish(perf::completion(true,true));
+            }else finish(perf::completion(false,true));
         }catch(const std::exception& e){
+            completed=v.pendingTrace;finish(perf::completion(false,false));
             if(!v.have_failure) clog::emit(clog::Level::error,"viewer","frame failed",
                 snap->error.empty()?"Renderer or viewing transform failed; see Viewer footer":"Current snapshot is invalid; see Status");
             v.have_failure=true;
@@ -645,14 +699,43 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         }
     }
     if(moved && v.settings.inspect)v.paint();
-    if(v.shown==snap && v.stamp==time)return;
+    if(v.shown==snap && v.stamp==time){event(perf::Event::repeat);return;}
     v.shown=snap;v.stamp=time;v.submitted=v.generation;
     auto settings=v.settings;
     if(picking) settings.inspect=true; // CPU pixels only while explicitly armed.
     if(v.freeze){settings.inspect=true;settings.mode=0;}
     Target target{w.platform,w.canvas,w.w,w.h,v.guide};
-    v.pending=std::async(std::launch::async,[&v,snap,time,options,target,settings,b=v.b]{
-        return v.engine.draw(snap,time,options,target,settings,b);
-    });
+    if(ticket.id){v.measured.reset();point.submitted=perf::ns();}
+    v.pendingTrace=point;
+    auto* sample=ticket.id?&v.measured:nullptr;
+    try {
+        v.pending=std::async(std::launch::async,[&v,snap,time,options,target,settings,b=v.b,sample]{
+            perf::Binding bind(sample);
+            struct Timing {
+                perf::Row* row;
+                explicit Timing(perf::Row* p):row(p){if(row) row->begin=perf::ns();}
+                ~Timing(){if(row) row->finished=perf::ns();}
+            } timing(sample?&v.pendingTrace:nullptr);
+            return v.engine.draw(snap,time,options,target,settings,b);
+        });
+    } catch (...) {event(perf::Event::submit_failed);throw;}
+    event(perf::Event::submitted);
+}
+void start_performance_capture(){trace.start();}
+std::string save_performance_capture(const char* resource) {
+    trace.stop();
+    if(!trace.size()) return "No Viewer trace captured. Use Start Viewer performance capture first.";
+    const auto dir=std::filesystem::u8path(resource)/"ReaMier"/"ViewerTraces";
+    std::filesystem::create_directories(dir);
+    const auto name=std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    auto destination=dir/("viewer-"+name);
+    for(unsigned i=1;!std::filesystem::create_directory(destination);++i)
+        destination=dir/("viewer-"+name+"-"+std::to_string(i));
+    const auto file=destination/"trace.csv";
+    std::ofstream out(file,std::ios::out);
+    if(!out) throw std::runtime_error("Cannot open a new Viewer trace file");
+    out.imbue(std::locale::classic());perf::csv(trace,out);out.close();
+    if(!out) throw std::runtime_error("Failed to write Viewer trace");
+    return "Saved "+std::to_string(trace.size())+(trace.full()?" bounded entries (capture reached capacity):\n":" entries:\n")+file.u8string();
 }
 }
