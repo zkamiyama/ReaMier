@@ -303,6 +303,69 @@ local function text(x,y,s,c,w)
   gfx.x,gfx.y=x,y
   gfx.drawstr(s,0,x+math.max(0,w or gfx.w-x),y+22)
 end
+local style={panel=0x202327,raised=0x262a2f,divider=0x363c45,primary=0xe7ebf0,
+  secondary=0xb2bac6,accent=0x82b8ff,hover=0x2d333c,selected=0x304966,focus=0x9cc8ff,error=0xff9d9a}
+local topBar,folderBar,rowsTop,rowH,statusH=27,54,78,24,24
+local function toolbar(w)
+  local out,x={},4
+  local function button(id,label,width)
+    width=math.min(width,math.max(0,w-4-x))
+    if width>0 then
+      out[#out+1]={id=id,label=label,x=x,w=width}
+      x=x+width+3
+    end
+  end
+  -- Keep both search and overflow reachable when ordinary commands no longer fit.
+  if w>=268 then
+    button("root","Root",42) button("folder","+ Folder",66) button("find","Find",44)
+    button("import","Import",55) button("more","…",28)
+  elseif w>=128 then
+    button("root","Root",42) button("find","Find",44) button("more","…",28)
+  elseif w>=56 then
+    button("find","Find",math.floor((w-11)/2)) button("more","…",w)
+  else button("more","…",w) end
+  return out
+end
+local function buttonAt(buttons,x,y)
+  if y<2 or y>=topBar-2 then return nil end
+  for _,b in ipairs(buttons) do if x>=b.x and x<b.x+b.w then return b end end
+end
+local function folderPath(data,id)
+  local parts,seen={},{}
+  while id and id~="" and not seen[id] do
+    seen[id]=true
+    local e=data.entries[id]
+    if not e or not e.folder then break end
+    parts[#parts+1]=e.name
+    id=e.parent
+  end
+  local path={"Root"}
+  for i=#parts,1,-1 do path[#path+1]=parts[i] end
+  return table.concat(path," / ")
+end
+local function typeIcon(e,x,y)
+  color(style.secondary)
+  if e.folder then
+    gfx.rect(x,y+5,13,8,0)
+    gfx.line(x,y+4,x+4,y+4)
+    gfx.line(x+4,y+4,x+6,y+6)
+  elseif e.path then
+    gfx.rect(x,y+3,13,10,0)
+    if Panel.previewType(e.path)=="audio" then
+      gfx.line(x+2,y+8,x+4,y+6)
+      gfx.line(x+4,y+6,x+7,y+11)
+      gfx.line(x+7,y+11,x+10,y+7)
+    else
+      gfx.line(x+4,y+5,x+4,y+11)
+      gfx.line(x+4,y+5,x+9,y+8)
+      gfx.line(x+9,y+8,x+4,y+11)
+    end
+  else
+    gfx.rect(x,y+3,13,10,0)
+    gfx.rect(x+3,y+5,7,6,0)
+  end
+end
+Panel.toolbar,Panel.buttonAt=toolbar,buttonAt
 local function input(title,initial)
   local ok,value=r.GetUserInputs("ReaMier Project",1,title..",extrawidth=18",initial or "")
   if ok then return value end
@@ -314,6 +377,29 @@ end
 function UI:go(id)
   self.multi={}
   self.path,self.scroll,self.query,self.selected=id,0,"",nil
+  self.searchContext=nil
+end
+function UI:setQuery(query)
+  if query==nil or query==self.query then return end
+  if query=="" then
+    local old=self.searchContext
+    self.query,self.searchContext="",nil
+    if not old then return end
+    local folder=self.data.entries[old.path]
+    self.path=folder and folder.folder and old.path or ""
+    self.scroll=old.path==self.path and old.scroll or 0
+    self.selected,self.multi=nil,{}
+    for id in pairs(old.multi) do
+      local e=self.data.entries[id]
+      if e and e.parent==self.path then self.multi[id]=true end
+    end
+    local selected=self.data.entries[old.selected]
+    if selected and selected.parent==self.path then self.selected=selected.id end
+  else
+    if self.query=="" then self.searchContext={path=self.path,scroll=self.scroll,selected=self.selected,multi=self.multi} end
+    self.query,self.scroll,self.selected,self.multi=query,0,nil,{}
+  end
+  self.click,self.drag=0,nil
 end
 function UI:show(error)
   self.status=error~="" and error or nil
@@ -338,15 +424,26 @@ function UI:open(e)
     self:show("Use Insert at cursor or drag onto Arrange")
   else self:show(command("open",e.id)) end
 end
+function UI:dropTarget(e,hover,index,buttons,x,y)
+  if x<0 or y<0 or x>=gfx.w or y>=gfx.h then return nil end
+  local b=buttonAt(buttons,x,y)
+  local folder,box
+  if b and b.id=="root" then folder,box="",{b.x,2,b.w,topBar-4}
+  elseif self.query=="" and y>=topBar and y<folderBar and self.path~="" then
+    local current=self.data.entries[self.path]
+    if current then folder,box=current.parent,{4,topBar+1,gfx.w-8,folderBar-topBar-2} end
+  elseif hover and hover.folder then
+    folder,box=hover.id,{4,rowsTop+(index-1)*rowH+1,gfx.w-8,rowH-2}
+  end
+  if folder==nil then return nil end
+  local ids=self.multi[e.id] and self.multi or {[e.id]=true}
+  return {folder=folder,box=box,ids=ids,allowed=self.data:canMoveAll(ids,folder)}
+end
 function UI:drop(e,target,x,y)
   if x>=0 and y>=0 and x<gfx.w and y<gfx.h then
-    local folder
-    if y<30 then folder=""
-    elseif y<58 then folder=self.data.entries[self.path] and self.data.entries[self.path].parent or ""
-    elseif target and target.folder then folder=target.id end
-    if folder then
-      local ids=self.multi[e.id] and self.multi or {[e.id]=true}
-      if not self.data:canMoveAll(ids,folder) then self:show("Invalid folder selection") return end
+    if target then
+      if not target.allowed then self:show("Invalid folder selection") return end
+      local ids,folder=target.ids,target.folder
       for id in pairs(ids) do self.data:move(id,folder) end
       self.multi={}
     end
@@ -418,46 +515,59 @@ local function dock()
   if state&1~=0 then gfx.dock(0) else gfx.dock(state|1) end
 end
 local sortKeys={"name","label","duration","uses"}
-function UI:press(e,x,y,now)
-  self.status=nil
-  if y<30 then
-    if x<74 then self:go("")
-    elseif x<148 then self.data:folder(input("Folder name","New folder"),self.path)
-    elseif x<209 then self.query=input("Search all",self.query) or self.query self.scroll=0
-    elseif x<267 then dock()
-    elseif x>=332 then
-      local n=menu(x,y,"Link selected pair|Unlink selected pair|Show sync offset|Sync Sound to Video||Attach preview proxy to selected Video|Detach preview proxy|Toggle automatic dissolves|Show status")
-      if n>=1 and n<=4 then self:show(pairCommand(n))
-      elseif n==5 or n==6 then
-        local item=r.GetSelectedMediaItem(0,0)
-        local take=item and r.GetActiveTake(item)
-        if r.CountSelectedMediaItems(0)~=1 or not take or not video(r.GetMediaItemTrack(item)) then
-          self:show("Select one Video item") return
-        end
-        local ok,path=true,""
-        if n==5 then ok,path=r.GetUserFileNameForRead("","Choose matching proxy (timing and aspect must match)","") end
-        if ok then
-          r.Undo_BeginBlock2(0)
-          r.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.preview_proxy",path,true)
-          r.Undo_EndBlock2(0,"Change preview proxy",-1)
-          r.UpdateArrange()
-          self:show("Check active proxy count in Status")
-        end
-      elseif n==7 or n==8 then
-        local cmd=r.NamedCommandLookup(n==7 and "_REAMIER_TOGGLE_AUTO_DISSOLVE" or "_REAMIER_STATUS")
-        if cmd>0 then r.Main_OnCommand(cmd,0) end
-      end
-    else
-      local ok,file=r.GetUserFileNameForRead("","Import footage","")
-      if ok and not self.data:import(file,self.path) then self:show("Unsupported footage") end
+function UI:av(x,y)
+  local n=menu(x,y,"Link selected pair|Unlink selected pair|Show sync offset|Sync Sound to Video||Attach preview proxy to selected Video|Detach preview proxy|Toggle automatic dissolves|Show status")
+  if n>=1 and n<=4 then self:show(pairCommand(n))
+  elseif n==5 or n==6 then
+    local item=r.GetSelectedMediaItem(0,0)
+    local take=item and r.GetActiveTake(item)
+    if r.CountSelectedMediaItems(0)~=1 or not take or not video(r.GetMediaItemTrack(item)) then
+      self:show("Select one Video item") return
     end
-  elseif y<58 then self:go(self.data.entries[self.path] and self.data.entries[self.path].parent or "")
-  elseif y<84 then
+    local ok,path=true,""
+    if n==5 then ok,path=r.GetUserFileNameForRead("","Choose matching proxy (timing and aspect must match)","") end
+    if ok then
+      r.Undo_BeginBlock2(0)
+      r.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.preview_proxy",path,true)
+      r.Undo_EndBlock2(0,"Change preview proxy",-1)
+      r.UpdateArrange()
+      self:show("Check active proxy count in Status")
+    end
+  elseif n==7 or n==8 then
+    local cmd=r.NamedCommandLookup(n==7 and "_REAMIER_TOGGLE_AUTO_DISSOLVE" or "_REAMIER_STATUS")
+    if cmd>0 then r.Main_OnCommand(cmd,0) end
+  end
+end
+function UI:action(id,x,y)
+  if id=="root" then self:go("")
+  elseif id=="folder" then self.data:folder(input("Folder name","New folder"),self.path)
+  elseif id=="find" then self:setQuery(input("Search all",self.query))
+  elseif id=="import" then
+    local ok,file=r.GetUserFileNameForRead("","Import footage","")
+    if ok and not self.data:import(file,self.path) then self:show("Unsupported footage") end
+  elseif id=="more" then
+    local pick=menu(x,y,"Root|New folder|Find|Import footage|"..
+      (gfx.dock(-1)&1==1 and "Float" or "Dock").."|A/V and proxy")
+    if pick>=1 and pick<=4 then self:action(({"root","folder","find","import"})[pick],x,y)
+    elseif pick==5 then dock() elseif pick==6 then self:av(x,y) end
+  end
+end
+function UI:press(e,x,y,now,buttons)
+  self.status=nil
+  local button=buttonAt(buttons,x,y)
+  if button then self:action(button.id,x,y)
+  elseif y>=topBar and y<folderBar then
+    if self.query~="" then self:setQuery("")
+    else
+      local folder=self.data.entries[self.path]
+      if folder then self:go(folder.parent) end
+    end
+  elseif y>=folderBar and y<rowsTop then
     local n=menu(x,y,"Name|Label|Duration|Uses||Reverse order")
     if n==5 then self.desc=not self.desc elseif n>0 then self.key=sortKeys[n] end
     self.scroll=0
   elseif e then
-    if x<26 then self:label(e,x,y)
+    if x>=4 and x<22 then self:label(e,x,y)
     elseif gfx.mouse_cap&4~=0 then
       self.multi[e.id]=not self.multi[e.id] or nil
       self.selected=nil
@@ -496,40 +606,62 @@ function UI:draw()
   local w,h=gfx.w,gfx.h
   local preview=self.data.entries[self.selected]
   local footer=preview and preview.path and h>=280 and 76 or 0
-  local limit=math.max(0,(h-112-footer)//26)
+  local limit=math.max(0,(h-rowsTop-statusH-footer)//rowH)
   self.scroll=math.max(0,math.min(math.max(0,#rows-limit),self.scroll-gfx.mouse_wheel//120*3))
   gfx.mouse_wheel=0
   local x,y,cap=gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap
-  local index=(y-84)//26+1
+  local index=(y-rowsTop)//rowH+1
   local hover=x>=0 and x<w and index>0 and index<=limit and rows[index+self.scroll] or nil
-  rect(0,0,w,h,0x202328)
-  rect(0,0,w,30,0x333840)
-  text(10,6,"Project",0x90caff) text(79,6,"+ Folder") text(155,6,"Find") text(213,6,gfx.dock(-1)&1==1 and "Float" or "Dock")
-  text(270,6,"Import") text(336,6,"A/V")
+  local buttons=toolbar(w)
+  local hot=buttonAt(buttons,x,y)
+  local wide=w>=480
+  rect(0,0,w,h,style.panel)
+  rect(0,0,w,topBar,style.raised)
+  for _,b in ipairs(buttons) do
+    if hot==b then rect(b.x,2,b.w,topBar-4,style.hover) end
+    text(b.x+4,5,b.label,b.id=="find" and style.accent or style.primary,b.w-6)
+  end
   local folder=self.data.entries[self.path]
+  if self.query~="" then
+    text(8,topBar+5,"Search: "..self.query,style.primary,w-74)
+    text(math.max(w-63,6),topBar+5,"Clear",style.accent,60)
+  else
+    text(8,topBar+5,(folder and "<  " or "")..folderPath(self.data,self.path),style.secondary,w-16)
+  end
   local editor=r.EnumProjects(-1,"")~=root
-  if w>310 then text(w-148,36,editor and "Editor / Save Root" or "Root / 8-bit SDR",0xffd797) end
-  text(10,36,self.query~="" and "Clear search   /   "..self.query or folder and "<  "..folder.name or "Root",0xa8bdd4,w-166)
-  rect(0,58,w,26,0x2b3037)
-  text(10,62,"Sort   "..self.key..(self.desc and "  v" or "  ^"),0xb8c6d6)
-  if w>300 then text(w-132,62,"Seconds      Uses",0xb8c6d6) end
+  rect(0,folderBar,w,rowsTop-folderBar,style.raised)
+  rect(0,rowsTop-1,w,1,style.divider)
+  text(8,folderBar+3,"Sort: "..self.key..(self.desc and "  v" or "  ^"),style.secondary,w-16)
+  if wide then text(w-122,folderBar+3,"Seconds     Uses",style.secondary,118) end
   for i=1,limit do
     local e=rows[i+self.scroll]
     if not e then break end
-    local top=84+(i-1)*26
-    if hover==e or self.selected==e.id or self.multi[e.id] then rect(0,top,w,25,hover==e and 0x394553 or 0x295279) end
-    rect(10,top+7,12,12,colors[1+e.label])
-    text(32,top+4,e.folder and "+  "..e.name or e.path and (e.offline and "[Offline] " or ">  ")..e.name or e.name,e.folder and 0xffd797 or 0xe1e5ed,w-(w>300 and 172 or 36))
-    if w>300 and not e.folder then text(w-132,top+4,("%.2f"):format(e.duration)) text(w-47,top+4,tostring(e.uses)) end
+    local top=rowsTop+(i-1)*rowH
+    if self.selected==e.id or self.multi[e.id] then
+      rect(0,top,w,rowH-1,style.selected)
+      rect(0,top,2,rowH-1,style.accent)
+    elseif hover==e then rect(0,top,w,rowH-1,style.hover) end
+    rect(8,top+8,8,8,colors[1+e.label])
+    typeIcon(e,24,top+4)
+    local available=w-(wide and 176 or 47)
+    local unavailable=e.offline and available>=116
+    if unavailable then text(w-(wide and 186 or 60),top+4,"Offline",style.error,56) end
+    text(42,top+4,(e.offline and not unavailable and "! " or "")..e.name,style.primary,available-(unavailable and 58 or 0))
+    if wide and not e.folder then
+      text(w-122,top+4,("%.2f"):format(e.duration),style.secondary,73)
+      text(w-42,top+4,tostring(e.uses),style.secondary,38)
+    end
   end
-  if #rows==0 then text(12,100,"Pre-compose items or add a folder.",0x97a5b5) end
+  if #rows==0 then
+    text(8,rowsTop+7,self.query~="" and "No matching assets." or "Import footage or create a folder.",style.secondary,w-16)
+  end
   if footer>0 then
     local kind=Panel.previewType(preview.path)
     if self.previewPath~=preview.path then
       self.previewPath=preview.path
       self.image=kind=="image" and gfx.loadimg(0,preview.path)==0
     end
-    local top=h-100
+    local top=h-statusH-footer
     rect(0,top,w,72,0x272c32)
     if self.image then
       local iw,ih=gfx.getimgdim(0)
@@ -542,24 +674,40 @@ function UI:draw()
     text(104,top+26,preview.path,0xbac7d5)
     text(104,top+48,"Root items: "..preview.uses.."   /   "..(preview.offline and "Offline" or "Online"))
   end
-  rect(0,h-27,w,27,0x30363e)
-  text(10,h-22,self.status or (#rows.." items   /   Drag to folder or Arrange"),self.status and 0xffb5a0 or 0xbac7d5)
-  if cap&1==1 and self.cap&1==0 then self:press(hover,x,y,now) end
-  if cap&2==2 and self.cap&2==0 and hover then self:context(hover,x,y) end
   local drag=self.drag
-  if drag then
+  local target
+  if key~=27 and drag and (math.abs(x-drag.x)+math.abs(y-drag.y)>5) then
     local e=self.data.entries[drag.id]
-    if e and (math.abs(x-drag.x)+math.abs(y-drag.y)>5) then
-      if cap&1==0 then self:drop(e,hover,x,y)
-      else text(x+10,y+10,e.name,0xffd797) end
+    if e then
+      target=self:dropTarget(e,hover,index,buttons,x,y)
+      if cap&1==0 then self:drop(e,target,x,y)
+      elseif target and target.box[3]>2 then
+        local b=target.box
+        color(target.allowed and style.focus or style.error)
+        gfx.rect(b[1],b[2],b[3],b[4],0)
+      end
     end
-    if cap&1==0 then self.drag=nil end
   end
+  local info=target and (target.allowed and ("Move to "..folderPath(self.data,target.folder)) or "Cannot move to this folder")
+  if not info and self.query~="" and hover then info=folderPath(self.data,hover.parent) end
+  if not info and hover then
+    local kind=hover.folder and "Folder" or hover.path and Panel.previewType(hover.path) or "Composition"
+    info=kind.." / "..hover.name..(hover.offline and " / Offline" or "")
+  end
+  rect(0,math.max(0,h-statusH),w,math.min(h,statusH),style.raised)
+  text(8,math.max(0,h-statusH)+3,self.status or info or
+    (#rows.." items"..(editor and " / Editor: save Root" or "")),
+    (self.status or target and not target.allowed) and style.error or style.secondary,w-16)
+  if cap&1==1 and self.cap&1==0 then self:press(hover,x,y,now,buttons) end
+  if cap&2==2 and self.cap&2==0 and hover then self:context(hover,x,y) end
+  if cap&1==0 then self.drag=nil end
   local selected=self.data.entries[self.selected]
   if key==13 and selected then self:open(selected)
-  elseif key==27 then self:go(self.path) self.drag=nil
+  elseif key==27 and self.drag then self.drag=nil
+  elseif (key==27 or key==8) and self.query~="" then self:setQuery("")
+  elseif key==6 then self:action("find",x,y)
   elseif key==19 then r.Main_OnCommand(40026,0)
-  elseif key==8 then self:go(folder and folder.parent or "") end
+  elseif key==8 and folder then self:go(folder.parent) end
   self.cap=cap
   gfx.update()
   return true
@@ -578,5 +726,5 @@ function Panel.start(run)
   end
   return self
 end
-if ...=="test" then return Panel end
+if ...=="test" then Panel.UI=UI return Panel end
 Panel.start(true)

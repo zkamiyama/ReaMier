@@ -28,4 +28,5 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nlohmann-json3-dev lua5.4
       - run: lua5.4 tests/host/ux.lua
+      - run: lua5.4 tests/host/project_panel.lua
       - run: bash formal/check.sh
