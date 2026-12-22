@@ -1430,12 +1430,14 @@ local function loop()
       end
       if not inactive and (e.title.." "..label):lower():find(filter,1,true) then
         -- A later row can stay visible while the label row scrolls under the header.
-        local layout=compact and not (e.private and i.params[e.point.values[p+1].key].bridge~="-")
+        local d=e.point and e.point.values[p+1]
+        local curve=e.private and i.params[d.key]
+        local bound=curve and curve.bridge~="-"
+        local layout=compact or bound
         local valueY=y+(layout and 24 or 0)
         if valueY>=76 and y<h then
           local value,lo,hi=fx("GetParam",i,p)
-          local d=e.point and e.point.values[p+1]
-          local curve=e.private and i.params[d.key]
+          local liveLink=bound and link(curve)
           local env,idx,here
           local function envelope(create)
             if take then return fx("GetEnvelope",i,p,create) end
@@ -1448,8 +1450,7 @@ local function loop()
             if ok then return t end
           end
           if curve then
-            local bound=curve.bridge~="-"
-            if y>=76 and row(0,y,46,bound and (link(curve) and "EXT" or "Lost") or "Pub") then
+            if y>=76 and row(0,y,46,bound and (liveLink and "EXT" or "Lost") or "Pub") then
               if curve.target then r.ShowMessageBox("Select a numeric index before publishing","Map Track",0)
               elseif not bound then edit("Publish envelope",function() publish(i,d,curve) end)
               elseif r.ShowMessageBox("Remove external envelope and restore internal keys?","ReaMier",4)==6 then
@@ -1469,8 +1470,12 @@ local function loop()
             local t=time(idx)
             here=t and math.abs(t-pos)<1e-7
           end
-          if curve and curve.bridge~="-" then
-            row(46,y,w-46,label.." / Arrange envelope (internal fallback "..("%.5g"):format(value)..")")
+          if bound then
+            -- Keep the routing visible even if the parameter name is too long.
+            -- The source value is edited only in Arrange; this is the stored internal fallback.
+            if y>=76 then row(46,y,w-46,label,false,"context") end
+            row(12,valueY,122,liveLink and "Edit in Arrange" or "Envelope missing",false,"context")
+            row(138,valueY,w-138,"Internal fallback: "..("%.5g"):format(value),false,"context")
           else
           local param=e.point and e.point.values[p+1]
           local colorGroup=param and widget~="matrix" and rgb(e.point.values,p+1)
