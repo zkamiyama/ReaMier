@@ -3,6 +3,7 @@
   "section": "ReaMier.Appearance",
   "field": "theme",
   "default": "dark",
+  "inspector_label_tint": {"header": 10, "body": 5},
   "palette": {
     "dark": {
       "surface_app": "#181A1D", "surface_panel": "#202327", "surface_raised": "#262A2F", "surface_input": "#171A1E",

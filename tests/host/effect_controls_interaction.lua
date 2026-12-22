@@ -1,6 +1,13 @@
 -- Run the actual deferred Effect Controls loop with a scratch REAPER/gfx facade.
 -- Nothing in this test drives a real REAPER process or accesses user projects.
 local realLoad=loadfile
+local appearance=assert(realLoad("../tools/ui_theme_tokens.lua"))()
+local function rgb(rgb24)
+  return {(rgb24>>16&255)/255,(rgb24>>8&255)/255,(rgb24&255)/255,1}
+end
+local function equalRGB(a,b)
+  return a and b and a[1]==b[1] and a[2]==b[2] and a[3]==b[3] and a[4]==b[4]
+end
 local video=assert(realLoad("../tools/video_stack.lua"))()
 local field="P_EXT:ReaMier.videoStack"
 local envelopeChunk="<PARMENV 0 0 1 0.5\nACT 1 -1\nVIS 0 1 1\nARM 0\nPT 0 0.5 0\n>\n"
@@ -40,6 +47,7 @@ local defs={[curveDef.plugin]=curveDef,[opacity.plugin]=opacity,[transform.plugi
 
 local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate)
   local selected,revision,writes,begins,ends=1,200,0,0,0
+  local appearanceRaw,focusFlags="",0
   local text=virtual and "" or binding=="fixed" and video.encode({video.new(checkerDef,"checkerboard-1")}) or binding=="choices" and video.encode({video.new(choiceDef,"choices")})
     or binding and withEnvelope or keyFixture and withKeys or initial
   local cursor,clock,tip=keyFixture and 1 or (clipStart or 0),0,""
@@ -253,7 +261,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       end
       return true,""
     end,
-    GetExtState=function(_,k) return scratch[k] or "" end,
+    GetExtState=function(section,k) return section==appearance.section and appearanceRaw or scratch[k] or "" end,
     SetExtState=function(_,k,v) scratch[k]=v end,
     Undo_BeginBlock2=function(p) assert(p==project) begins=begins+1 end,
     Undo_EndBlock2=function(p,label,flags)
@@ -305,8 +313,8 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     circle=function() end,
     line=function(x1,y1,x2,y2,aa) lines[#lines+1]={x1,y1,x2,y2,aa} end,
     triangle=function(...) fills[#fills+1]={coords={...},color=color} end,
-    drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom,_} end,
-    getchar=function() local k=key key=0 return k end,
+    drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom,_,color} end,
+    getchar=function(flag) if flag==65537 then return focusFlags end local k=key key=0 return k end,
     showmenu=function(text)
       if text:find("Film",1,true) or text:find("Enter video index...",1,true) then
         parameterMenu=text
@@ -344,6 +352,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       nextFrame()
     end,
     select=function(track) selected=track end,
+    setTheme=function(raw,flags) appearanceRaw,focusFlags=raw,flags or 0 end,
     width=function(px) gfx.w=px end,
     height=function(px) gfx.h=px end,
     wheel=function(ticks) gfx.mouse_wheel=120*ticks end,
@@ -710,7 +719,7 @@ assert(black.drawn["Solid   Layer fixture"])
 local color=assert(swatch(black,9,32,14,10))
 assert(color[1]==0 and color[2]==0 and color[3]==0 and color[4]==1)
 local outline=assert(swatch(black,8,31,16,12))
-assert(outline[1]>.6 and outline[2]>.6 and outline[3]>.6)
+assert(equalRGB(outline,rgb(appearance.palette.dark.line_control)))
 black.check(0,0,0)
 local orange=fixture(490,nil,false,'{"kind":"solid","rgb":16744448}')
 assert(orange.drawn["Solid   Layer fixture"])
@@ -727,6 +736,50 @@ for _,metadata in ipairs({
   invalid.check(0,0,0)
 end
 print("Solid swatch reads typed selected-take color, preserves dark outline and ignores malformed metadata")
+
+for _,width in ipairs({220,255,530}) do
+  local p=fixture(width,"choices",false,'{"kind":"solid","rgb":16744448}')
+  local scale=width<270 and width/270 or 1
+  local function point(x,y) return math.ceil(x*scale),math.ceil(y*scale) end
+  local function paint(x,y,w,h)
+    local xx,yy=point(x,y)
+    local lastX,lastY=point(x+w,y+h)
+    return swatch(p,xx,yy,lastX-xx,lastY-yy)
+  end
+  local callout=rgb(0xff8000)
+  local before=p.raw()
+  local labelBox,enumBox
+  for _,name in ipairs({"dark","light"}) do
+    p.setTheme("1:"..name,7)
+    p.frame(0,0,false)
+    local palette=appearance.palette[name]
+    assert(equalRGB(paint(0,0,width<270 and 270 or width,2),rgb(palette.state_focus)))
+    assert(equalRGB(paint(9,32,14,10),callout),"profile changed the actual Solid swatch")
+    local currentLabel=p.boxes["Choice mode"]
+    local currentEnum=p.boxes.Film
+    assert(equalRGB(currentLabel[6],rgb(palette.text_primary)))
+    assert(equalRGB(currentEnum[6],rgb(palette.accent_action)))
+    if labelBox then
+      for j=1,5 do
+        assert(currentLabel[j]==labelBox[j] and currentEnum[j]==enumBox[j],"theme changed layout or clipping")
+      end
+    end
+    labelBox,enumBox=currentLabel,currentEnum
+    assert(p.raw()==before)
+    p.check(0,0,0)
+  end
+  local v=fixture(width)
+  local val=assert(v.boxes["0.5"])
+  local x,y=val[1]+2,val[2]+2
+  v.frame(x,y,true) v.frame(x,y,false)
+  v.setTheme("1:light",7) v.frame(x,y,false)
+  local edit=assert(v.boxes["0.5|"])
+  assert(equalRGB(edit[6],rgb(appearance.palette.light.accent_action)),"theme lost inline numeric edit")
+  v.frame(x,y,false,27)
+  v.check(0,0,0)
+end
+print("Inspector Dark/Light focus, actual swatch color, choice ink, layout, and in-progress numeric edit preserved at 220/255/530")
+
 
 do
   local narrow=fixture(280)
@@ -1066,7 +1119,7 @@ do
   p.frame(red[1]+1,red[2]+1,false)
   local activeTab
   for _,r in ipairs(p.rects) do
-    if r.color[1]==.19 and r.color[2]==.285 and r[1]<red[1] and r[1]+r[3]>red[1] and r[2]<red[2] then activeTab=true end
+    if equalRGB(r.color,rgb(appearance.palette.dark.state_selected)) and r[1]<red[1] and r[1]+r[3]>red[1] and r[2]<red[2] then activeTab=true end
   end
   assert(activeTab,"Selected Red channel must be visually distinct")
   assert(p.boxes.Red[5]==1 and p.boxes.Green[5]==1,"Tabs must remain centered regardless of selection")
