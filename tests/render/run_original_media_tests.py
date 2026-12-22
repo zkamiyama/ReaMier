@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Build a finite color-coded PTS/chroma oracle without using ReaMier's reader."""
 import json
+import math
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
+import wave
 
 
 def make(root, ffmpeg, ffprobe):
@@ -20,12 +22,24 @@ def make(root, ffmpeg, ffprobe):
                 for x in range(96):
                     raw.write(bytes((255, 255, 255) if x < 12 and y < 12 else color))
 
+    # Packaged FFmpeg on Windows has no libavdevice/lavfi input. Use exact
+    # raw RGB and PCM inputs, not build-dependent source generators.
+    def tone(path, seconds):
+        with wave.open(str(path), "wb") as output:
+            output.setparams((1, 2, 48000, 0, "NONE", ""))
+            output.writeframes(b"".join(struct.pack("<h", round(8000 * math.sin(2*math.pi*997*i/48000)))
+                                       for i in range(round(48000*seconds))))
+
+    native_audio = root / "audio-tail.wav"
+    tone(native_audio, 2.4)
+    tone(root / "sound.wav", 0.5)
+
     def encode(name, offset=0, transfer="bt709"):
         # Native MPEG-4 encoder exists even in redistributed FFmpeg variants
         # that deliberately omit x264. Local H.264 compatibility is tested
         # separately against the same explicit PTS table.
         ff("-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "96x64", "-framerate", "10",
-           "-i", fixture, "-f", "lavfi", "-i", "sine=997:d=2.4",
+           "-i", fixture, "-i", native_audio,
            "-vf", f"setpts=N+3*gte(N\\,4)+2*gte(N\\,8)+{offset}",
            "-fps_mode", "vfr", "-c:v", "mpeg4", "-q:v", "2", "-bf", "2", "-g", "12",
            "-video_track_timescale", "90000", "-pix_fmt", "yuv420p",
@@ -45,12 +59,13 @@ def make(root, ffmpeg, ffprobe):
     matrix = header + (56 if rotated[header + 4] == 1 else 44)
     struct.pack_into(">9i", rotated, matrix, 0, -65536, 0, 65536, 0, 0, 0, 0, 1073741824)
     (root / "回転.mp4").write_bytes(rotated)
-    ff("-f", "lavfi", "-i", "sine=997:d=0.5", root / "sound.wav")
     (root / "broken.mp4").write_bytes(b"not a movie")
     for name in ("same-a", "same-b"):
         (root / name).mkdir(exist_ok=True)
-    ff("-f", "lavfi", "-i", "color=blue:size=96x64:rate=10:d=2",
-       "-c:v", "mpeg4", "-pix_fmt", "yuv420p", root / "blue.mp4")
+    blue_raw = root / "blue.rgb"
+    blue_raw.write_bytes(bytes((0,0,255)) * 96 * 64 * 20)
+    ff("-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "96x64", "-framerate", "10",
+       "-i", blue_raw, "-c:v", "mpeg4", "-pix_fmt", "yuv420p", root / "blue.mp4")
     # Append harmless 'free' atoms so the two different valid originals
     # can be swapped without changing recorded size or mtime.
     copies = [((root / item).read_bytes(), root / variant / "clip.mp4")
