@@ -39,6 +39,68 @@ local function clamp(v,a,b) return math.max(a,math.min(v,b)) end
 local function numericCommit(current,finished,valid,changed)
   return current and finished and valid and changed
 end
+-- Decimal ladder: one signed tick per four logical pixels. Rebase on a
+-- rung change so choosing a different scale cannot change the value.
+local function ladderPixels(delta,remainder,changed)
+  if changed then return 0,0 end
+  local distance=delta+remainder
+  local ticks=(distance<0 and -1 or 1)*(math.abs(distance)//4)
+  return ticks,distance-ticks*4
+end
+local ladderSteps={100,10,1,.1,.01,.001,.0001}
+local function openLadder(w,h,mouseX,mouseY,range,discrete)
+  local count=discrete and 3 or #ladderSteps
+  local pitch=math.max(18,(gfx.texth or 14)+3)
+  local width,footer=104,22
+  local height=count*pitch+footer+2
+  if width+4>w or height+4>h then return end
+  local start=count
+  local nominal=discrete and 1 or math.min(1,range/100)
+  local scale=not discrete and nominal<.0001 and 10^math.floor(math.log(range,10)+2) or 1
+  local steps={}
+  for i=1,count do
+    local step=ladderSteps[i]*scale
+    if step>0 then
+      steps[#steps+1]=step
+      if start==count and nominal>=step then start=i end
+    end
+  end
+  count=#steps
+  if count==0 then return end
+  start=math.min(start,count)
+  height=count*pitch+footer+2
+  return {x=clamp(mouseX+16,2,w-width-2),y=clamp(mouseY-(start-.5)*pitch,2,h-height-2),
+    width=width,height=height,count=count,pitch=pitch,start=start,rung=start,steps=steps,
+    originY=mouseY,lastX=math.floor(mouseX),remaining=0}
+end
+local function drawLadder(ladder,value,suffix)
+  local x,y,w,h=ladder.x,ladder.y,ladder.width,ladder.height
+  gfx.set(.105,.113,.13,1)
+  gfx.rect(x,y,w,h)
+  gfx.set(.39,.42,.47,1)
+  gfx.rect(x,y,w,h,0)
+  for j=1,ladder.count do
+    local top=y+1+(j-1)*ladder.pitch
+    if j==ladder.rung then
+      gfx.set(.30,.23,.15,1)
+      gfx.rect(x+1,top,w-2,ladder.pitch)
+      gfx.set(1,.77,.43,1)
+      local mid=top+ladder.pitch//2
+      gfx.line(x+8,mid,x+15,mid,1)
+      gfx.line(x+w-15,mid,x+w-8,mid,1)
+    else
+      gfx.set(.79,.81,.85,1)
+    end
+    gfx.x,gfx.y=x+17,top
+    gfx.drawstr(("%g"):format(ladder.steps[j]),5,x+w-17,top+ladder.pitch)
+  end
+  local footer=y+1+ladder.count*ladder.pitch
+  gfx.set(.39,.42,.47,1)
+  gfx.line(x+1,footer,x+w-2,footer,1)
+  gfx.set(.68,.82,1,1)
+  gfx.x,gfx.y=x+3,footer+1
+  gfx.drawstr(value..(suffix or ""),5,x+w-3,y+h-1)
+end
 -- Shared between paint and hit testing. Positions are in gfx logical coordinates.
 local keyWidth, keyInset, paramHeight=24,8,22
 local function controlColumns(w)
@@ -489,8 +551,8 @@ local function rgb(values,index)
     and values[index+2].key==prefix.."b"
 end
 if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
-  pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,controlColumns=controlColumns,unitSuffix=unitSuffix,
-    flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility} end
+  pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
+  unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility} end
 local clipboard,drag,numeric
 local tipLabel,tipTime,tipShown
 local function hoverTip(label)
@@ -506,7 +568,7 @@ local function hoverTip(label)
   end
 end
 local folded,scroll,filter,wasDown,last={},0,"",false
-local wasRightDown=false
+local wasRightDown,wasMiddle=false,false
 local envTarget,envProject,envRevision
 local envVisibility={}
 local section="ReaMier.Controls"
@@ -548,14 +610,28 @@ end
 local function loop()
   if not panelVisible() then hoverTip(nil) scrub("") return end
   local key=gfx.getchar()
-  if key<0 then hoverTip(nil) return end
-  local down=gfx.mouse_cap&1==1
+  if key<0 then
+    if numeric and numeric.phase=="ladder" then numeric=nil scrub("") end
+    hoverTip(nil) return
+  end
+  local cap=gfx.mouse_cap
+  local leftDown,middle=cap&1~=0,cap&64~=0
+  local middleClick=middle and not wasMiddle and cap&3==0 and key~=27
+  local previousLadder=numeric and numeric.phase=="ladder"
+  local down=leftDown and not middle and not previousLadder and not wasMiddle
   local click=down and not wasDown
-  wasDown=down
-  local rightDown=gfx.mouse_cap&2==2
-  local rightClick=rightDown and not wasRightDown
-  wasRightDown=rightDown
+  local rightDown=cap&2~=0
+  local rightClick=rightDown and not wasRightDown and not previousLadder and not wasMiddle and not middle
+  wasDown,wasMiddle,wasRightDown=leftDown,middle,rightDown
   local w,h=gfx.w,gfx.h
+  if previousLadder then
+    local flags=gfx.getchar(65537)
+    local lostFocus=flags>0 and flags&1~=0 and flags&6~=6
+    if lostFocus or cap&3~=0 or w~=numeric.panelWidth or h~=numeric.panelHeight then numeric=nil end
+    gfx.mouse_wheel=0
+  elseif middle and numeric then
+    numeric=nil -- mid-gesture left/text edits cannot be committed by MMB
+  end
   if numeric and (key==27 or (click and (gfx.mouse_x<numeric.left or gfx.mouse_x>=numeric.right
       or gfx.mouse_y<numeric.y or gfx.mouse_y>=numeric.y+numeric.height))) then numeric=nil end
   local tooltip
@@ -712,6 +788,14 @@ local function loop()
     height=height or 24
     local active=numeric and numeric.id==id and numeric
     local title=("%.5g"):format(value)
+    local function preview(candidate)
+      if definition and param and active.revision then
+        local owner=take and select(2,ext(target,"GUID","",false)) or r.GetTrackGUID(track)
+        local id=item and select(2,r.GetSetMediaItemInfo_String(item,"GUID","",false)) or owner
+        request=table.concat({active.revision,item and "clip" or "track",id,owner,
+          instance or "-",definition.plugin,param.key,("%.17g"):format(candidate)}," ")
+      end
+    end
     if active then
       numericSeen=true
       active.left,active.right,active.y,active.height=left,left+width,y,height
@@ -726,13 +810,7 @@ local function loop()
             if cap&4~=0 then step=step*.1
             elseif cap&8~=0 then step=step*10 end
             active.value=clamp(active.value+dx*step,lo,hi)
-            if definition and param and active.revision then
-              local owner=take and select(2,ext(target,"GUID","",false)) or r.GetTrackGUID(track)
-              local id=item and select(2,r.GetSetMediaItemInfo_String(item,"GUID","",false)) or owner
-              local v=clamp(enumValue(param,active.value),lo,hi)
-              request=table.concat({active.revision,item and "clip" or "track",id,owner,
-                instance or "-",definition.plugin,param.key,("%.17g"):format(v)}," ")
-            end
+            preview(clamp(enumValue(param,active.value),lo,hi))
           end
         elseif active.phase=="drag" then
           local v=clamp(enumValue(param,active.value),lo,hi)
@@ -743,7 +821,27 @@ local function loop()
           active.phase="text"
         end
       end
-      if active.phase=="text" then
+      if active.phase=="ladder" then
+        local ladder=active.ladder
+        if y<0 or y+height>h or left<0 or left+width>w or active.initial~=value then
+          numeric=nil
+          return
+        end
+        if not middle then
+          local v=clamp(enumValue(param,active.value),lo,hi)
+          numeric=nil
+          if numericCommit(currentNumeric(active),true,true,v~=value) then commit(v) end
+          return
+        end
+        local rung=clamp(ladder.start+math.floor((gfx.mouse_y-ladder.originY)/ladder.pitch+.5),1,ladder.count)
+        local x=math.floor(gfx.mouse_x)
+        local ticks,remaining=ladderPixels(x-ladder.lastX,ladder.remaining,rung~=ladder.rung)
+        ladder.rung,ladder.lastX,ladder.remaining=rung,x,remaining
+        active.value=clamp(active.value+ticks*ladder.steps[rung],lo,hi)
+        local v=clamp(enumValue(param,active.value),lo,hi)
+        if v~=value then preview(v) end
+        title=("%.8g"):format(v)
+      elseif active.phase=="text" then
         if key==13 then
           local v=tonumber(active.text)
           if v and math.abs(v)<math.huge then
@@ -764,11 +862,21 @@ local function loop()
         title=("%.5g"):format(clamp(enumValue(param,active.value),lo,hi))
       end
     end
-    if row(left,y,width,(prefix or "")..title..((not active or active.phase~="text") and (suffix or "") or ""),false,"field",height) and not active then
+    local mouseX,mouseY=gfx.mouse_x,gfx.mouse_y
+    local hit=mouseX>=left and mouseX<left+width and mouseY>=y and mouseY<y+height
+    local leftClick=row(left,y,width,(prefix or "")..title..((not active or active.phase~="text") and (suffix or "") or ""),false,
+      "field",height,nil,"Click to type; drag sideways; middle-drag for Value Ladder")
+    local ladder
+    if not numeric and middleClick and hit and y>=0 and y+height<=h and left>=0 and left+width<=w
+        and math.abs(value)<math.huge and lo<hi and hi-lo<math.huge then
+      ladder=openLadder(w,h,mouseX,mouseY,hi-lo,param and param.discrete)
+    end
+    if (leftClick and not active) or ladder then
       local project,revision=editScope()
       numeric={id=id,target=target,project=project,revision=revision,original=original,pos=pos,
-        left=left,right=left+width,y=y,height=height,press=gfx.mouse_x,last=gfx.mouse_x,phase="press",
-        value=value,text=tostring(value),replace=true}
+        left=left,right=left+width,y=y,height=height,press=mouseX,last=mouseX,phase=ladder and "ladder" or "press",
+        value=value,text=tostring(value),replace=true,ladder=ladder,initial=value,
+        panelWidth=w,panelHeight=h,suffix=suffix}
       numericSeen=true
     end
   end
@@ -1866,6 +1974,10 @@ local function loop()
   if not numericSeen then numeric=nil end
   scrub(request)
   if not down then drag=nil end
+  if numeric and numeric.phase=="ladder" then
+    drawLadder(numeric.ladder,("%.8g"):format(numeric.value),numeric.suffix)
+    tooltip=nil
+  end
   hoverTip(tooltip)
   scroll=math.min(scroll,math.max(0,y+scroll-h+24))
   gfx.update() r.defer(loop)

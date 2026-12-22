@@ -26,3 +26,5 @@ lean -DwarningAsError=true --run NumericOracle.lean > "$tmp/numeric"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/numeric_contract.lua "$tmp/numeric"
 
 "${REAMIER_LUA:-lua5.4}" ../tests/host/effect_controls_interaction.lua
+
+"${REAMIER_LUA:-lua5.4}" ../tests/host/value_ladder_interaction.lua

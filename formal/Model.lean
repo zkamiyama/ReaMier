@@ -1590,3 +1590,27 @@ theorem updater_only_official (v c : Bool) : updaterLaunchAllowed false v c = fa
 theorem updater_verified (o c : Bool) : updaterLaunchAllowed o false c = false := by simp [updaterLaunchAllowed]
 theorem updater_confirmed (o v : Bool) : updaterLaunchAllowed o v false = false := by simp [updaterLaunchAllowed]
 end ReaMier
+
+namespace ReaMier
+
+-- Physical coordinate differences are signed integer logical pixels.
+def ladderTicks (distance : Int) : Int :=
+  if distance < 0 then -((-distance) / 4) else distance / 4
+def ladderPixels (delta residual : Int) (changed : Bool) : Int × Int :=
+  if changed then (0,0)
+  else
+    let distance := delta + residual
+    let ticks := ladderTicks distance
+    (ticks,distance-ticks*4)
+
+theorem value_ladder_rebase (d r : Int) : ladderPixels d r true = (0,0) := by rfl
+theorem value_ladder_conserves_pixels (d r : Int) :
+    (ladderPixels d r false).1 * 4 + (ladderPixels d r false).2 = d + r := by
+  simp [ladderPixels] <;> omega
+theorem value_ladder_residual_bound (d r : Int) (c : Bool) :
+    -4 < (ladderPixels d r c).2 ∧ (ladderPixels d r c).2 < 4 := by
+  cases c
+  · simp [ladderPixels, ladderTicks]
+    split <;> omega
+  · simp [ladderPixels]
+end ReaMier
