@@ -2295,3 +2295,34 @@ theorem preview_lease_return_reclaims_last_owner (id : Nat) :
     previewLeaseKeepsStorage false (previewLeaseReturn (some id) id) = false := by
   simp [previewLeaseReturn, previewLeaseKeepsStorage]
 end ReaMier
+
+namespace ReaMier
+-- Actual Vulkan completion and destruction order still require native tests.
+-- Bytes include all allocated history slots, pending copies and retirement.
+def viewerResidentRoom (used pending retiring allocation budget live maxSlots : Nat) : Bool :=
+  decide (allocation > 0 ∧ used + pending + retiring + allocation ≤ budget ∧ live < maxSlots)
+def viewerResidentHit (sameScope sameTime sameShape complete current : Bool) : Bool :=
+  sameScope && sameTime && sameShape && complete && current
+
+theorem viewer_resident_bound (u p r a b l m : Nat)
+    (h : viewerResidentRoom u p r a b l m = true) : u + p + r + a ≤ b := by
+  simp [viewerResidentRoom] at h
+  omega
+theorem viewer_resident_slots (u p r a b l m : Nat)
+    (h : viewerResidentRoom u p r a b l m = true) : l < m := by
+  simp [viewerResidentRoom] at h
+  omega
+theorem viewer_resident_retiring_not_reusable (u p r a b l m : Nat)
+    (h : b < u + p + r + a) : viewerResidentRoom u p r a b l m = false := by
+  have no : ¬ u + p + r + a ≤ b := by omega
+  simp [viewerResidentRoom, no]
+theorem viewer_resident_pending_no_use (s t f c : Bool) :
+    viewerResidentHit s t f false c = false := by
+  simp [viewerResidentHit]
+theorem viewer_resident_scope_no_use (t f ready current : Bool) :
+    viewerResidentHit false t f ready current = false := by
+  simp [viewerResidentHit]
+theorem viewer_resident_stale_no_use (s t f ready : Bool) :
+    viewerResidentHit s t f ready false = false := by
+  simp [viewerResidentHit]
+end ReaMier

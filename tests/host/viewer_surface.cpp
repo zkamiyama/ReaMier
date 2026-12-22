@@ -292,6 +292,156 @@ colorspaces:
         throw std::runtime_error("A live lease lost its renderer or was consumed twice");
     std::cout<<"Vulkan surface, detached lease/reuse/teardown, FP32, difference and ROI passed\n";
 }
+void viewerHistory(){
+    namespace fs=std::filesystem;
+    auto path=fs::temp_directory_path()/("reamier-viewer-resident-"+std::to_string(perf::ns()));
+    if(!fs::create_directory(path))throw std::runtime_error("Cannot create synthetic media directory");
+    struct Cleanup { fs::path path;~Cleanup(){std::error_code ec;fs::remove_all(path,ec);} } cleanup{path};
+    rv::Window window;window.open();window.poll();
+    auto* d=static_cast<::Display*>(window.platform);
+    Target target{window.platform,window.canvas,window.w,window.h};
+    auto snap=std::make_shared<host::PreparedProject>();
+    snap->revision=1; snap->scene.width=96;snap->scene.height=64;
+    const auto write=[&](const fs::path& dest,int channel) {
+        std::ofstream out(dest,std::ios::binary);
+        out<<"P6\n96 64\n255\n";
+        for(int i=0;i<96*64;++i)for(int c=0;c<3;++c)
+            out.put(char(c==channel?(240+(i%4)):0));
+        if(!out)throw std::runtime_error("Synthetic PPM write");
+    };
+    VideoTrack track;track.id="resident-track";
+    for(int i=0;i<2;++i){
+        const auto p=path/("original-"+std::to_string(i)+".ppm");
+        write(p,i?2:0);
+        MediaAsset a;a.id="prepared:resident-"+std::to_string(i);a.path=p.u8string();
+        a.width=96;a.height=64;a.frame_rate=25;a.is_still_image=true;
+        a.content_hash=std::string(64,i?'a':'b');
+        a.verified_mtime=fs::last_write_time(p).time_since_epoch().count();
+        snap->scene.media.push_back(a);
+        Clip c;c.kind=LayerKind::media;c.source_id=a.id;c.id=c.take_id=c.participant_id=a.id;
+        c.range={reamier::Time(i,25),i?reamier::Time(1):reamier::Time(1,25)};track.clips.push_back(c);
+    }
+    snap->scene.tracks={track};
+    Engine engine{true};
+    RendererOptions opts;opts.backend=RenderBackend::gpu;opts.allow_software_vulkan=opts.software_only=true;
+    requests::Admission admission;
+    requests::Count seq=0;
+    Settings settings;
+    int root=0,project=1,other=2;
+    auto draw=[&](const Snapshot& input,int frame,void* editor,void* source){
+        Work w{input,reamier::Time(frame,25),opts,target,settings,{},{admission.epoch(),++seq,0,false},{}};
+        w.root=editor;w.project=source;
+        return engine.draw(w,admission);
+    };
+    const auto submit=[&](Result& result,const PresentAdmission& gate={}) {
+        return std::move(result.completed).consume([&](VulkanPreview v,int w,int h){return present(target,v,w,h,gate);});
+    };
+    const auto pixels=[&] {
+        XSync(d,False);
+        auto* img=XGetImage(d,window.canvas,0,0,window.w,window.h,AllPlanes,ZPixmap);
+        if(!img)throw std::runtime_error("Cannot read X11 validation canvas");
+        std::vector<unsigned long> result;
+        for(int y=0;y<window.h;++y)for(int x=0;x<window.w;++x)result.push_back(XGetPixel(img,x,y)&0xffffff);
+        XDestroyImage(img);
+        return result;
+    };
+    const auto channel_pixel=[&](unsigned shift) {
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(std::chrono::steady_clock::now()<limit) {
+            XSync(d,False);
+            auto image=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
+            if(image) {
+                const auto px=XGetPixel(image,0,0)&0xffffff;XDestroyImage(image);
+                const auto primary=(px>>shift)&255u;
+                const auto second=(px>>((shift+8)%24))&255u;
+                const auto third=(px>>((shift+16)%24))&255u;
+                if(primary>195 && second<=16 && third<=16)return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+    auto a=draw(snap,0,&root,&project);
+    if(!a.completed || a.completed.replayed() || !a.diagnostic.resident_viewer_copies ||
+       !a.diagnostic.cpu_decode_frames || a.diagnostic.resident_viewer_bytes<96*64*16 ||
+       a.diagnostic.active_backend!="vulkan-software" || !submit(a) || !channel_pixel(16))
+        throw std::runtime_error("First resident capture was not a real decoded Vulkan picture");
+    const auto red=pixels();
+    auto b=draw(snap,1,&root,&project);
+    if(!b.completed || b.completed.replayed() || !submit(b) || !channel_pixel(0))
+        throw std::runtime_error("Second native request did not present blue");
+    const auto blue=pixels();
+    if(red==blue)throw std::runtime_error("History fixture did not change pixels");
+    const auto prior=engine.renderer->diagnostics();
+    auto hit=draw(snap,0,&root,&project);
+    const auto actual=hit.diagnostic;
+    if(!hit.completed.replayed() || !engine.renderer->preview_busy() || hit.decode.cpu || hit.decode.gpu ||
+       actual.cpu_decode_frames!=prior.cpu_decode_frames || actual.gpu_decode_jobs!=prior.gpu_decode_jobs ||
+       actual.gpu_dispatches!=prior.gpu_dispatches || actual.gpu_submissions!=prior.gpu_submissions ||
+       actual.direct_presentations!=prior.direct_presentations || actual.cpu_frames!=prior.cpu_frames ||
+       actual.gpu_frames!=prior.gpu_frames || actual.resident_viewer_copies!=prior.resident_viewer_copies ||
+       actual.resident_viewer_hits!=prior.resident_viewer_hits+1)
+        throw std::runtime_error("Resident Viewer hit repeated composition or source decode");
+    bool held=false;
+    try {(void)draw(snap,1,&root,&project);}catch(const ViewerLeaseBusy&){held=true;}
+    if(!held)throw std::runtime_error("Cached presentation did not retain the short WSI reservation");
+    const requests::Stamp stale{admission.epoch(),seq,0,false};
+    if(submit(hit,[&]{admission.invalidate();return admission.commit(stale,perf::ns());}) ||
+       pixels()!=blue || engine.renderer->preview_busy())throw std::runtime_error("Stale resident transfer modified the actual canvas");
+    hit=draw(snap,0,&root,&project);
+    if(!hit.completed.replayed() || !submit(hit) || !channel_pixel(16) || pixels()!=red)
+        throw std::runtime_error("Resident replay changed displayed native pixels");
+
+    // Move the cache past its four-slot budget. New times intentionally use
+    // the same blue source, so frame identity cannot be inferred from pixels.
+    for(int i=2;i<=5;++i){
+        auto f=draw(snap,i,&root,&project);
+        if(!f.completed || f.completed.replayed() || !submit(f))throw std::runtime_error("Uncached frame was substituted");
+    }
+    auto evicted=draw(snap,0,&root,&project);
+    if(evicted.completed.replayed() || !evicted.diagnostic.resident_viewer_evictions || !submit(evicted))
+        throw std::runtime_error("Evicted frame was incorrectly replayed");
+    auto other_root=draw(snap,0,&other,&project);
+    if(other_root.completed.replayed() || !submit(other_root))throw std::runtime_error("Root identity reused the old scope");
+    auto other_owner=draw(snap,0,&other,&other);
+    if(other_owner.completed.replayed() || !submit(other_owner))throw std::runtime_error("Source owner reused the old scope");
+    auto new_revision=std::make_shared<host::PreparedProject>(*snap);
+    new_revision->revision=2;
+    auto edited=draw(new_revision,0,&other,&other);
+    if(edited.completed.replayed() || !submit(edited))throw std::runtime_error("Edited snapshot reused the old scope");
+    settings.colorRevision=1;
+    auto display_changed=draw(new_revision,0,&other,&other);
+    if(display_changed.completed.replayed() || !submit(display_changed))
+        throw std::runtime_error("Display revision reused the old scope");
+    settings.roi=true;settings.x1=settings.y1=2;
+    auto roi=draw(new_revision,0,&other,&other);
+    if(roi.completed || !roi.image || roi.pixels[size_t(window.h/2)*window.w+window.w/2]!=0x121417)
+        throw std::runtime_error("ROI reused display-referred storage");
+    settings.roi=false;
+
+    auto prime=draw(new_revision,0,&other,&other);
+    if(prime.completed.replayed() || !submit(prime) || !channel_pixel(16))
+        throw std::runtime_error("Neutral view failed to reset its scope");
+    const auto original=fs::u8path(new_revision->scene.media[0].path);
+    const auto timestamp=fs::last_write_time(original);
+    const auto replacement=path/"replacement.ppm";write(replacement,1);
+    fs::last_write_time(replacement,timestamp);
+    if(fs::file_size(original)!=fs::file_size(replacement))throw std::runtime_error("Incorrect media identity negative control");
+    fs::rename(replacement,original);
+    auto replaced=draw(new_revision,0,&other,&other);
+    if(!replaced.completed || replaced.completed.replayed() || replaced.diagnostic.resident_viewer_bytes ||
+       !submit(replaced) || !channel_pixel(8))throw std::runtime_error("Same-size/same-mtime replacement reused old pixels");
+
+    opts.backend=RenderBackend::cpu;
+    const auto cpu=draw(new_revision,0,&other,&other);
+    if(cpu.completed || !cpu.image || cpu.diagnostic.active_backend!="cpu")
+        throw std::runtime_error("Forced CPU depended on history");
+    opts.backend=RenderBackend::gpu;
+    const auto fresh=draw(new_revision,0,&other,&other);
+    if(!fresh.completed || fresh.completed.replayed())throw std::runtime_error("New device reused old device storage");
+    std::cout<<"Resident X11: decoded cold red/blue, exact canvas replay with zero extra decode/dispatch, stale gate, LRU, roots, owners, revision, ROI, replacement and CPU/device passed\n";
+}
+
 void viewerRails(){
     auto fixture=std::make_shared<host::PreparedProject>();
     fixture->scene.width=96;fixture->scene.height=64;fixture->scene.frame_rate=25;
@@ -303,12 +453,15 @@ void viewerRails(){
     struct Close {~Close(){rv::shutdown();}} close;
     RendererOptions opt;opt.backend=RenderBackend::gpu;opt.allow_software_vulkan=opt.software_only=true;
     int owner=0;
+    setenv("REAMIER_VIEWER_GPU_HISTORY","1",1);
+    trace.start();
     show();
-    const auto visible=[&](const Snapshot& snap,unsigned long rgb){
+    const auto visible=[&](const Snapshot& snap,int frame,unsigned long rgb){
         const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(12);
         do {
-            tick(&owner,&owner,snap,0,opt,false,false);
-            if(session && session->gpu && session->shown==snap){
+            tick(&owner,&owner,snap,double(frame)/25,opt,false,false);
+            if(session && session->gpu && session->shown==snap &&
+               session->stamp==reamier::Time(frame,25)){
                 const auto& window=session->window;
                 auto* display=static_cast<::Display*>(window.platform);
                 XSync(display,False);
@@ -322,7 +475,17 @@ void viewerRails(){
         }while(std::chrono::steady_clock::now()<limit);
         throw std::runtime_error("Production Viewer did not accept the detached native presentation");
     };
-    visible(fixture,0xff0000);visible(changed,0x00ff00);
+    visible(fixture,0,0xff0000);visible(fixture,1,0xff0000);visible(fixture,0,0xff0000);
+    bool replay=false;
+    for(std::size_t i=0;i<trace.size();++i){
+        const auto& row=trace[i];
+        if(row.event==perf::Event::accepted && row.direct_api_ok && row.frame==0 && row.resident_viewer_hit)
+            replay=true;
+    }
+    trace.stop();
+    unsetenv("REAMIER_VIEWER_GPU_HISTORY");
+    if(!replay)throw std::runtime_error("Production Viewer native seek did not accept a resident frame");
+    visible(changed,0,0x00ff00);
     toggle();
     const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(4);
     while(active() && std::chrono::steady_clock::now()<limit){
@@ -330,8 +493,8 @@ void viewerRails(){
         std::this_thread::sleep_for(std::chrono::milliseconds(4));
     }
     if(active())throw std::runtime_error("Detached Viewer failed to finish asynchronous close");
-    std::cout<<"Production Viewer tick: detached native red/green handoff and asynchronous close passed\n";
+    std::cout<<"Production Viewer tick: resident seek, detached revision handoff and asynchronous close passed\n";
 }
 
 }
-int main(){try{rv::smoke();rv::viewerRails();}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+int main(){try{rv::smoke();rv::viewerHistory();rv::viewerRails();}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

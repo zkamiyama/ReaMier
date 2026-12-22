@@ -507,6 +507,8 @@ public:
         } finish{*this};
         // Drop only the presentation surface when the viewer switches to an FP32 readout.
         if(work.capture) vk.presentation.reset();
+        vk.select_history_scope(sink && !work.capture ? work.history_scope : 0);
+        vk.shed_history_under_pressure();
         vk.beginFrame();
         if(vk.pressured()) width=0;
         active=&scene;
@@ -637,7 +639,16 @@ public:
         pass(fused?13:5,output,visibleGuide?177:0,defer?204:201,1,sink?4:1);
         p.parameter_span[2]=p.parameter_span[3]=0;
         if(defer){ vk.submitBatch(); return; }
+        if(sink && work.history_scope && !visibleGuide && width==scene.width && height==scene.height){
+            check_current(scene);
+            vk.stage_history(201,time,width,height);
+        }
         vk.flush();
+        if(sink && work.history_scope) {
+            try {check_current(scene);}
+            catch(...) {vk.finish_history(false);throw;}
+            vk.finish_history(true);
+        }
 
         if(direct_preview(bool(sink),true,true)){
             sink(vk.preview(201),width,height);
@@ -706,6 +717,15 @@ public:
         changed.notify_one();
         return result.get();
     }
+    VulkanPreview replay(std::uint64_t scope,Time time,int w,int h) {
+        if(!info.available) return {};
+        auto task=std::make_shared<std::packaged_task<VulkanPreview(Engine&)>>(
+            [=](Engine& engine){return engine.vk.replay_history(scope,time,w,h);});
+        auto result=task->get_future();
+        { std::lock_guard<std::mutex> lock(mutex);jobs.emplace_back([task](Engine& e){(*task)(e);}); }
+        changed.notify_one();
+        return result.get();
+    }
     GpuInfo info;
     std::thread worker;
     std::mutex mutex;
@@ -717,5 +737,6 @@ public:
 GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface) : impl_(std::make_unique<Impl>(allow_software,force,rows,limit,surface)) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
+VulkanPreview GpuCompositor::replay(std::uint64_t scope,Time time,int w,int h) {return impl_->replay(scope,time,w,h);}
 Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next,GpuWork dispatch) { return impl_->render(scene, time, decode,callback,sink,following,next,dispatch); }
 } // namespace reamier::detail

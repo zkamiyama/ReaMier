@@ -4,6 +4,7 @@
 #include "gpu_compositor.hpp"
 #include "private_driver.hpp"
 #include "vulkan_timeline.hpp"
+#include "viewer_resident_policy.hpp"
 #include "compute_spv.h"
 #include "kernel_layout.hpp"
 #include "kernel_variants.hpp"
@@ -160,6 +161,36 @@ class Compute {
         bool referenced=false;
     };
     std::deque<Buffer> buffers;
+    // Only the compositor owner may mutate these allocations. #84's short
+    // presentation reservation prevents a competing queue user from replay
+    // or eviction until the present worker's final transfer fence.
+    struct HistoryEntry { Buffer data{}; Time time{}; int w=0,h=0; };
+    std::array<HistoryEntry,viewer_resident::slots> history{};
+    HistoryEntry staging_history{};
+    std::uint64_t history_scope=0,history_bytes=0;
+    unsigned history_count=0;
+    void report_history() noexcept {
+        stats->resident_bytes=history_bytes+staging_history.data.allocation;
+    }
+    void evict_history() noexcept {
+        if(!history_count)return;
+        auto& old=history[--history_count];
+        // Quiescent: destructor follows the compute fence, or an owning
+        // request has returned from the WSI final-read fence. There is no
+        // reusable-but-retiring slot or separate async destruction queue.
+        const auto charge=old.data.allocation;
+        release(old.data);
+        history_bytes-=charge;
+        ++stats->resident_evictions;
+        report_history();
+    }
+    void drop_history() noexcept {while(history_count) evict_history();}
+    std::uint64_t history_limit() const noexcept {return std::min<std::uint64_t>(viewer_resident::cap,limit/8);}
+    void reserve_working_over_history(VkDeviceSize live,VkDeviceSize requested) noexcept {
+        while(history_count && (!can_reserve(live,history_bytes,limit) ||
+            !can_reserve(live+history_bytes,requested,limit)))evict_history();
+    }
+
     // One persistently mapped, append-only parameter page per command bank.
     // IDs follow the last staging slot (204); allocation counts against vk.limit.
     static constexpr unsigned paramBase=205;
@@ -193,6 +224,8 @@ public:
                 if(auto target=pending_signal(issued,completed)) waitForSignal(target,UINT64_MAX);
             } else if(pending) vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX);
             vkDestroySemaphore(device,timeline,nullptr);
+            release(staging_history.data);
+            drop_history();
             for(auto& b:buffers) release(b);
             vkDestroyFence(device,fence,nullptr);
             vkDestroyCommandPool(device,pool,nullptr);
@@ -439,6 +472,7 @@ public:
         if(id>=buffers.size()) buffers.resize(id+1);
         auto& b=buffers[id];
         if(b.size==bytes && (b.mapped||!host)){ b.format=format; return; }
+        reserve_working_over_history(used()-b.allocation,bytes);
         if(!can_reserve(used()-b.allocation,bytes,limit))
             throw GpuCapacity("Vulkan working buffer budget exceeded");
         if(wait_resource(count!=0,pending,b.referenced)) flush();
@@ -448,6 +482,7 @@ public:
         check(vkCreateBuffer(device,&bc,nullptr,&b.buffer));
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(device,b.buffer,&req);
+        reserve_working_over_history(used(),req.size);
         if(!can_reserve(used(),req.size,limit)) {
             release(b);
             throw GpuCapacity("Aligned Vulkan allocation exceeds budget");
@@ -480,6 +515,10 @@ public:
             ma.allocationSize=req.size; ma.memoryTypeIndex=i;
             VkDeviceMemory memory{};
             auto result=vkAllocateMemory(device,&ma,nullptr,&memory);
+            if((result==VK_ERROR_OUT_OF_DEVICE_MEMORY || result==VK_ERROR_OUT_OF_HOST_MEMORY) && history_count) {
+                drop_history();
+                result=vkAllocateMemory(device,&ma,nullptr,&memory);
+            }
             if(result==VK_ERROR_OUT_OF_DEVICE_MEMORY || result==VK_ERROR_OUT_OF_HOST_MEMORY) continue;
             check(result);
             b.memory=memory;
@@ -497,7 +536,97 @@ public:
         if(!buffers.at(id).mapped) throw GpuError("Unmapped Vulkan transfer");
         return buffers[id].mapped;
     }
-    VulkanPreview preview(unsigned id){return {device,buffers.at(id).buffer,instance,physical,queue,family,windowed?&presentation:nullptr};}
+    VulkanPreview preview(unsigned id){return view_of(buffers.at(id).buffer);}
+    VulkanPreview view_of(VkBuffer buffer) {return {device,buffer,instance,physical,queue,family,windowed?&presentation:nullptr};}
+    void select_history_scope(std::uint64_t scope) noexcept {
+        if(history_scope!=scope) {drop_history();history_scope=scope;}
+    }
+    void shed_history_under_pressure() {
+        if(history_count && pressured()) drop_history();
+    }
+    VulkanPreview replay_history(std::uint64_t scope,Time time,int w,int h) {
+        select_history_scope(scope);
+        shed_history_under_pressure();
+        if(!windowed || !scope || staging_history.data.buffer) return {};
+        for(unsigned i=0;i<history_count;++i) {
+            const auto& entry=history[i];
+            if(!viewer_resident::hit(history_scope==scope,entry.time==time,entry.w==w && entry.h==h,
+                                    entry.data.buffer!=VK_NULL_HANDLE,true)) continue;
+            std::rotate(history.begin(),history.begin()+i,history.begin()+i+1);
+            return view_of(history.front().data.buffer);
+        }
+        return {};
+    }
+    void stage_history(unsigned source,Time at,int w,int h) {
+        // Only windowed dedicated queues may replay. On hardware without a
+        // reliable heap-budget query, leave existing memory policy untouched.
+        if(!windowed || context || !history_scope || !count || staging_history.data.buffer ||
+           (!getHeaps && !stats->software) || pressured()) return;
+        const auto expected=16ULL*std::uint64_t(w)*std::uint64_t(h);
+        const auto& src=buffers.at(source);
+        if(!src.buffer || src.size!=expected || src.format!=4 ||
+           !viewer_resident::room(0,0,0,expected,history_limit(),0) ||
+           !can_reserve(used(),expected,limit)) return;
+        Buffer copy{};
+        VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        info.size=expected;
+        info.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if(vkCreateBuffer(device,&info,nullptr,&copy.buffer)!=VK_SUCCESS)return;
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device,copy.buffer,&req);
+        if(!can_reserve(used(),req.size,limit) ||
+           !viewer_resident::room(0,0,0,req.size,history_limit(),0)) {release(copy);return;}
+        while(history_count && (!viewer_resident::room(history_bytes,0,0,req.size,history_limit(),history_count) ||
+              !can_reserve(used(),history_bytes+req.size,limit))) evict_history();
+        if(!viewer_resident::room(history_bytes,staging_history.data.allocation,0,req.size,history_limit(),history_count) ||
+           !can_reserve(used(),history_bytes+req.size,limit)) {release(copy);return;}
+        VkPhysicalDeviceMemoryProperties mem{};
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        if(getHeaps) {
+            VkPhysicalDeviceMemoryProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+            props.pNext=&budget;
+            getHeaps(physical,&props);
+            mem=props.memoryProperties;
+        } else vkGetPhysicalDeviceMemoryProperties(physical,&mem);
+        for(std::uint32_t type=0;type<mem.memoryTypeCount;++type) {
+            const auto& mt=mem.memoryTypes[type];
+            if(!(req.memoryTypeBits&(1U<<type)) || !(mt.propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
+               (getHeaps && (!budget.heapBudget[mt.heapIndex] ||
+                   !allow_local(budget.heapUsage[mt.heapIndex],budget.heapBudget[mt.heapIndex],req.size))))continue;
+            VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocate.allocationSize=req.size;allocate.memoryTypeIndex=type;
+            if(vkAllocateMemory(device,&allocate,nullptr,&copy.memory)==VK_SUCCESS)break;
+            copy.memory={};
+        }
+        if(!copy.memory || vkBindBufferMemory(device,copy.buffer,copy.memory,0)!=VK_SUCCESS) {release(copy);return;}
+        copy.allocation=req.size;copy.size=expected;
+        staging_history={copy,at,w,h};
+        report_history();
+        VkBufferMemoryBarrier ready{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        ready.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;ready.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+        ready.srcQueueFamilyIndex=ready.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        ready.buffer=src.buffer;ready.size=expected;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0,0,nullptr,1,&ready,0,nullptr);
+        VkBufferCopy region{0,0,expected};
+        vkCmdCopyBuffer(cmd,src.buffer,copy.buffer,1,&region);
+        // Same private queue. The existing submission fence completes this
+        // before a later transfer reads it; the presenter declares transfer
+        // writes as a source access alongside compute writes.
+    }
+    void finish_history(bool current) noexcept {
+        if(!staging_history.data.buffer)return;
+        // Called only after flush. An exception before that is handled by
+        // destruction after the accepted compute fence/timeline value retires.
+        if(current) {
+            std::move_backward(history.begin(),history.begin()+history_count,history.begin()+history_count+1);
+            history.front()=staging_history;
+            history_bytes+=staging_history.data.allocation;
+            ++history_count;++stats->resident_copies;
+        } else release(staging_history.data);
+        staging_history={};
+        report_history();
+    }
     void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target,int depth){
         const int key=catalog_key(p.operation,p.depth_code);
         const bool cold=key && !catalog[catalog_slot(p.depth_code)];
