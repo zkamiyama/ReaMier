@@ -2157,18 +2157,24 @@ local function loop()
       if box then
         local state=toneSelection[e.key] or {channel=1}
         toneSelection[e.key]=state
-        local channelWidth=box.size//4
+        local channelWidth=box.size//5
         if y>=76 then
-          for c,label in ipairs({"RGB","Red","Green","Blue"}) do
+          for c,label in ipairs({"RGB","Red","Green","Blue","Alpha"}) do
+            local tip=c==1 and "RGB master (applied before R/G/B)" or c==5 and "Alpha (opacity)" or label.." channel"
             if channelWidth<52 and c>1 then label=label:sub(1,1) end
             if row(box.x+(c-1)*channelWidth,y,channelWidth,label,c==state.channel,"tone-tab",22,nil,
-                   c==1 and "RGB master (applied before R/G/B)" or label.." channel") then
+                   tip) then
               state.channel,state.selected,toneDrag=c,nil,nil
             end
           end
         end
         local channel=state.channel
         local knots=i.tones[channel]
+        if not knots then
+          -- Merely selecting Alpha never migrates a four-channel project.
+          state.virtualAlpha=state.virtualAlpha or toneEditor.identity(r.genGuid)
+          knots=state.virtualAlpha
+        end
         local project,revision=editScope()
         if toneDrag and toneDrag.id==i.id then
           local f=toneDrag

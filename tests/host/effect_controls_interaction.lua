@@ -930,6 +930,20 @@ do
   p.check(6,6,6)
   local clean=p.state(1,3).tones[2]
   assert(clean[1].id==bottom.id and clean[1].y==0 and clean[2].y==1)
+  local old=p.raw()
+  local alpha=assert(p.boxes.Alpha)
+  p.frame(alpha[1]+1,alpha[2]+1,true)
+  p.frame(alpha[1]+1,alpha[2]+1,false)
+  p.check(6,6,6)
+  assert(p.raw()==old and #p.state(1,3).tones==4,"Selecting identity Alpha must not migrate an RGB project")
+  b=box()
+  p.frame(b.x+90,b.y+180,true)
+  p.check(6,6,6)
+  p.frame(b.x+90,b.y+180,false)
+  p.check(7,7,7)
+  local all=p.state(1,3).tones
+  assert(#all==5 and all[5][2].x==250000 and all[5][2].y==.5)
+  for c=1,4 do assert(#all[c]==2 and all[c][1].y==0 and all[c][2].y==1) end
 
   p.width(220)
   p.height(280)
@@ -943,6 +957,6 @@ do
     assert(r[3]==179 and r[2]>=76 and r[2]+r[4]<=280,"square plot must scroll without overlaying header")
   end end
   assert(visible,"Curves canvas must be reachable while scrolling")
-  p.check(6,6,6)
+  p.check(7,7,7)
 end
-print("Curves editor: new identity, RGB isolation, add/drag/remove/reset, stale/Esc and one Undo, square dock clipping")
+print("Curves editor: new identity, RGB/Alpha isolation, lazily persisted alpha, add/drag/remove/reset, stale/Esc and one Undo, square dock clipping")

@@ -293,9 +293,10 @@ function M.decode(text,defs,pos,nested)
     elseif token=="C" then
       assert(e and e.def.plugin=="reamier.curves")
       local channel=assert(math.tointeger(number()))+1
-      assert(channel>=1 and channel<=4)
+      assert(channel>=1 and channel<=5)
       e.tones=e.tones or {{},{},{},{}}
-      local a=e.tones[channel]
+      local a=e.tones[channel] or {}
+      e.tones[channel]=a
       local k={id=assert(nextWord()),x=assert(math.tointeger(number())),y=number()}
       assert(not points[k.id] and #a<64 and k.y>=0 and k.y<=1 and k.x<=1000000 and
         (#a==0 and k.x==0 or #a>0 and k.x>a[#a].x))

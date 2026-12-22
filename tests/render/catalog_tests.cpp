@@ -180,6 +180,61 @@ static void tone_channels(Renderer& renderer,bool gpu) {
         <<(gpu?"on software Vulkan":"on CPU")<<"\n";
 }
 
+static std::map<std::string,double> alpha_packet(double black=0,double white=1) {
+    auto p=tone_packet();
+    p["tone_4_0_x"]=0;
+    p["tone_4_1_x"]=1;
+    p["tone_4_0_y"]=black;
+    p["tone_4_1_y"]=white;
+    return p;
+}
+
+static void tone_alpha(Renderer& renderer,bool gpu) {
+    // Exercise the renderer in both linear and encoded working formats.
+    for(int working:{1,2}) {
+        auto scene=point_fixture::source(working);
+        for(int variant=0;variant<6;++variant) {
+            auto p=alpha_packet();
+            double start=.5, alpha=start, redWeight=1;
+            if(variant==1) { p["tone_4_1_y"]=.5; alpha=.25; }
+            if(variant==2) { p["tone_4_0_y"]=.4; alpha=.7; }
+            if(variant==3) {
+                p["tone_4_1_y"]=.5;
+                p["tone_1_1_y"]=0;
+                p["mix"]=.25;
+                alpha=.4375;
+                redWeight=(.75*start)/alpha; // noncommuting straight vs premul blend
+            }
+            if(variant==4) { p["tone_4_1_y"]=0; alpha=0; }
+            if(variant==5) {
+                scene.tracks.front().clips.front().opacity=0;
+                p["tone_4_0_y"]=.4;
+                p["tone_0_0_y"]=.2;
+                alpha=.4; // No hidden straight RGB survives zero input alpha.
+            }
+            scene.tracks.front().effects={point_fixture::effect("reamier.curves",p)};
+            const auto count=renderer.diagnostics().gpu_frames;
+            const auto values=point_fixture::capture(renderer,scene);
+            if(gpu && renderer.diagnostics().gpu_frames!=count+1)
+                throw std::runtime_error("Alpha Curves software Vulkan fallback");
+            const int color[]{0x80,0x40,0x20};
+            for(std::size_t i=0;i<values.size();++i) {
+                const int c=i%4;
+                double expected=alpha;
+                if(c<3) {
+                    const double straight=variant==5?0:point_fixture::decode(color[c])*(c==0?redWeight:1);
+                    expected=(working==1?point_fixture::encode(straight):straight)*alpha;
+                }
+                if(!std::isfinite(values[i]) || std::abs(values[i]-expected)>1e-5)
+                    throw std::runtime_error("Alpha Curves coverage, straight color, or Mix at variant "+std::to_string(variant)+
+                        " ch "+std::to_string(c)+" expected "+std::to_string(expected)+" got "+std::to_string(values[i]));
+            }
+        }
+    }
+    std::cout<<"Alpha Curves: identity, reduction/increase, zero, zero lift to black and premultiplied Mix "
+        <<(gpu?"on software Vulkan":"on CPU")<<"\n";
+}
+
 static void variable_payload(Renderer& renderer,bool gpu) {
     auto checkPackage=[&](const char* service,unsigned rgb,std::array<double,4> expected) {
         auto scene=point_fixture::source();
@@ -401,6 +456,7 @@ static int parity() {
     variable_payload(pointRenderer,true);
     tone_curves(pointRenderer,true);
     tone_channels(pointRenderer,true);
+    tone_alpha(pointRenderer,true);
     return frames!=149;
 }
 
@@ -419,6 +475,7 @@ int main(int argc,char** argv) {
     variable_payload(cpu,false);
     tone_curves(cpu,false);
     tone_channels(cpu,false);
+    tone_alpha(cpu,false);
     Pixels image;
     for(int i=0;i<width*height;++i) {
         float a=i%9==0 ? 0.f : (i%11==0 ? .8f : .5f);
@@ -472,6 +529,32 @@ int main(int argc,char** argv) {
        !same(sample("reamier.luma_to_alpha",quarter),Pixel{.03125f,.03125f,.03125f,.125f}) ||
        !same(sample("reamier.alpha_convert",quarter,{{"premultiply",0}}),Pixel{.25f,.25f,.25f,.5f}))
         throw std::runtime_error("Independent color and matte samples");
+    const Pixel alphaSource{.4f,.2f,.1f,.5f}, transparent{0.f,0.f,0.f,0.f};
+    const auto identityAlpha=sample("reamier.curves",alphaSource,alpha_packet());
+    const auto identityClear=sample("reamier.curves",transparent,alpha_packet());
+    if(identityAlpha.x!=alphaSource.x || identityAlpha.y!=alphaSource.y || identityAlpha.z!=alphaSource.z ||
+       identityAlpha.w!=alphaSource.w || !same(identityClear,transparent))
+        throw std::runtime_error("Identity Alpha must preserve input and transparent black");
+    auto premul=alpha_packet(0,.5);
+    premul["tone_1_1_y"]=0;
+    premul["mix"]=.25;
+    auto raised=alpha_packet(.4,1);
+    raised["tone_0_0_y"]=.2;
+    if(!same(sample("reamier.curves",alphaSource,alpha_packet(0,.5)),Pixel{.2f,.1f,.05f,.25f}) ||
+       !same(sample("reamier.curves",alphaSource,alpha_packet(.4,1)),Pixel{.56f,.28f,.14f,.7f}) ||
+       !same(sample("reamier.curves",alphaSource,alpha_packet(0,0)),transparent) ||
+       !same(sample("reamier.curves",alphaSource,premul),Pixel{.3f,.175f,.0875f,.4375f}) ||
+       !same(sample("reamier.curves",transparent,raised),Pixel{0,0,0,.4f}))
+        throw std::runtime_error("Alpha Curves scalar premultiplied oracle");
+    raised["mix"]=0;
+    if(!same(sample("reamier.curves",transparent,raised),transparent))
+        throw std::runtime_error("Alpha Curves Mix=0 must not raise alpha");
+    auto broken=alpha_packet();
+    broken.erase("tone_4_1_y");
+    bool alphaRejected=false;
+    try { standalone_point(point_fixture::effect("reamier.curves",broken),*point_effect("reamier.curves")); }
+    catch(const RenderError&) { alphaRejected=true; }
+    if(!alphaRejected) throw std::runtime_error("Incomplete Alpha curve accepted");
     auto channels=tone_packet();
     if(!same(sample("reamier.curves",Pixel{-.125f,.625f,.125f,.5f},channels),
              Pixel{-.125f,.625f,.125f,.5f}))
