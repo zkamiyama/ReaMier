@@ -187,6 +187,15 @@ jobs:
         run: cmake --build build --parallel 4
       - name: Test
         run: ctest --test-dir build --output-on-failure --output-junit test-results.xml
+      - name: Check isolated D3D11VA preflight without a system Vulkan loader
+        shell: pwsh
+        run: |
+          ./build/reamier_d3d11va_preflight.exe --expect-no-system-loader
+          if ($LASTEXITCODE) { throw "Expected an absent system Vulkan loader" }
+          $Outcome = ./build/reamier_d3d11va_preflight.exe 0 96 64
+          if ($LASTEXITCODE -ne 3 -or $Outcome -notmatch "system Vulkan loader absent") { throw "Preflight did not fail closed" }
+          python tests/render/run_d3d11va_reference.py --ffmpeg "$env:MLT_ROOT/bin/ffmpeg.exe" --expect-build-9-1
+          if ($LASTEXITCODE) { throw "Pinned FFmpeg software reference failed" }
       - name: Load plugin and render without any Vulkan loader
         shell: pwsh
         run: |

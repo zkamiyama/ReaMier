@@ -94,3 +94,7 @@ lean -DwarningAsError=true --run OriginalAheadPolicy.lean > "$tmp/original-ahead
 lean -DwarningAsError=true --run YuvPreviewOracle.lean > "$tmp/yuv-preview"
 "${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/yuv_preview_policy.cpp -o "$tmp/yuv-preview-test"
 "$tmp/yuv-preview-test" < "$tmp/yuv-preview"
+
+lean -DwarningAsError=true --run D3DPreflightOracle.lean > "$tmp/d3d-preflight"
+"${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/d3d11va_preflight_policy.cpp -o "$tmp/d3d-preflight-test"
+"$tmp/d3d-preflight-test" < "$tmp/d3d-preflight"
