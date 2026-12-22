@@ -3,6 +3,8 @@
 local realLoad=loadfile
 local video=assert(realLoad("../tools/video_stack.lua"))()
 local field="P_EXT:ReaMier.videoStack"
+local envelopeChunk="<PARMENV 0 0 1 0.5\nACT 1 -1\nVIS 0 1 1\nARM 0\nPT 0 0.5 0\n>\n"
+local trackEnvelope,takeEnvelope={},{}
 local opacity={plugin="reamier.opacity",values={{key="value",initial=.5}}}
 local transform={plugin="reamier.transform",values={
   {key="translate_x",initial=0},{key="translate_y",initial=0},
@@ -31,7 +33,8 @@ local function fixture(width,binding,keyFixture,takeMetadata)
   local color
   local key,menu,deletes=0,0,0
   local hostBridge=binding=="linked"
-  local confirmed=false
+  local confirmed,confirmReset=false,false
+  local chunk,nativeWrites,queries=envelopeChunk,0,{}
   local project={}
   reaper={
     GetSelectedMediaItem=function() if takeMetadata then return "item" end end,
@@ -43,10 +46,32 @@ local function fixture(width,binding,keyFixture,takeMetadata)
     GetSetMediaItemTakeInfo_String=function(take,k,_,write)
       assert(take=="take" and not write)
       if k=="P_EXT:ReaMier.layer" then return true,takeMetadata end
-      if k==field then return true,initial end
+      if k==field then return true,binding and withEnvelope or initial end
       return true,""
     end,
-    TakeFX_GetCount=function() return 0 end,
+    TakeFX_GetCount=function() return hostBridge and 1 or 0 end,
+    TakeFX_GetFXGUID=function() return bridge end,
+    TakeFX_GetNamedConfigParm=function() return true,"ReaMier/video_control_v1.jsfx" end,
+    TakeFX_GetEnvelope=function(take,i,p,create)
+      assert(take=="take" and i==0 and p==0 and create==false)
+      queries[#queries+1]="take"
+      return takeEnvelope
+    end,
+    GetFXEnvelope=function(track,i,p,create)
+      assert(track==selected and i==0 and p==0 and create==false)
+      queries[#queries+1]="track"
+      return trackEnvelope
+    end,
+    GetEnvelopeStateChunk=function(env,_,undo)
+      assert(env==(takeMetadata and takeEnvelope or trackEnvelope) and undo==false)
+      return true,chunk
+    end,
+    SetEnvelopeStateChunk=function(env,updated,undo)
+      assert(env==(takeMetadata and takeEnvelope or trackEnvelope) and undo==true)
+      chunk,nativeWrites=updated,nativeWrites+1
+      return true
+    end,
+    UpdateItemInProject=function(item) assert(item=="item") end,
     GetSelectedTrack=function() return selected end,
     GetTrackName=function(track) return true,("素材 %d"):format(track) end,
     GetTrackGUID=function(track) return "track-"..track end,
@@ -92,7 +117,10 @@ local function fixture(width,binding,keyFixture,takeMetadata)
     triangle=function(...) fills[#fills+1]={coords={...},color=color} end,
     drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom} end,
     getchar=function() local k=key key=0 return k end,
-    showmenu=function(text) assert(text:find("Transform",1,true)) menu=menu+1 return 0 end,
+    showmenu=function(text)
+      if text=="Reset parameter to default" then return confirmReset and 1 or 0 end
+      assert(text:find("Transform",1,true)) menu=menu+1 return 0
+    end,
   }
   loadfile=function(path,...)
     if path:match("workspace%.lua$") then return function(mode)
@@ -107,7 +135,7 @@ local function fixture(width,binding,keyFixture,takeMetadata)
   assert(ok,err)
   return {
     frame=function(x,y,down,k)
-      gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap,key=x,y,down and 1 or 0,k or 0
+      gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap,key=x,y,type(down)=="number" and down or (down and 1 or 0),k or 0
       for k in pairs(drawn) do drawn[k],boxes[k]=nil,nil end
       for i=#lines,1,-1 do lines[i]=nil end
       for i=#fills,1,-1 do fills[i]=nil end
@@ -126,6 +154,9 @@ local function fixture(width,binding,keyFixture,takeMetadata)
     drawn=drawn,boxes=boxes,lines=lines,fills=fills,rects=rects,menus=function() return menu end,
     cursor=function(t) if t then cursor=t end return cursor end,
     tip=function() return tip end,
+    confirmReset=function() confirmReset=true end,
+    native=function() return chunk,nativeWrites,queries[#queries] end,
+    loadChunk=function(value) chunk=value end,
     approve=function() confirmed=true end,deletes=function() return deletes end,
   }
 end
@@ -292,3 +323,68 @@ for _,metadata in ipairs({
   invalid.check(0,0,0)
 end
 print("Solid swatch reads typed selected-take color, preserves dark outline and ignores malformed metadata")
+
+do
+  local narrow=fixture(280)
+  assert(narrow.drawn.Fx and not narrow.drawn.On and not narrow.drawn.Off)
+  assert(narrow.state(1).enabled)
+  narrow.frame(45,87,true)
+  assert(not narrow.state(1).enabled)
+  narrow.check(1,1,1)
+  narrow.frame(45,87,false)
+  narrow.frame(28,87,true)
+  assert(narrow.state(1).enabled)
+  narrow.check(2,2,2)
+  narrow.frame(260,106,false)
+  narrow.frame(260,106,true) -- No native envelope: left click does not publish.
+  narrow.check(2,2,2)
+  assert(select(2,narrow.native())==0)
+  narrow.frame(260,106,false)
+  narrow.frame(80,131,true)
+  narrow.frame(93,131,true)
+  assert(narrow.scrub()~="")
+  narrow.frame(93,131,false)
+  narrow.check(3,3,3)
+  assert(narrow.state(1).params.value.base>.5)
+  narrow.frame(92,131,2)
+  narrow.frame(92,131,0)
+  narrow.check(3,3,3)
+  narrow.confirmReset()
+  narrow.frame(92,131,2)
+  narrow.frame(92,131,2)
+  narrow.frame(92,131,0)
+  narrow.check(4,4,4)
+  assert(narrow.state(1).params.value.base==1) -- widget's catalog default (not fixture baseline).
+end
+
+for _,isTake in ipairs({false,true}) do
+  local graph=fixture(280,"linked",false,isTake and "" or nil)
+  local original=graph.native()
+  graph.frame(259,107,true)
+  local change,writes,scope=graph.native()
+  assert(change==original:gsub("VIS 0","VIS 1") and writes==1 and scope==(isTake and "take" or "track"))
+  graph.check(0,1,1)
+  graph.frame(259,107,false)
+  graph.frame(259,107,true)
+  assert(graph.native()==original and select(2,graph.native())==2)
+  graph.check(0,2,2)
+  graph.frame(259,107,false)
+  graph.loadChunk(original:gsub("VIS 0", "VIS 4"))
+  graph.frame(259,107,true)
+  assert(select(2,graph.native())==2)
+  graph.check(0,2,2)
+end
+local malformed=fixture(280,"missing")
+malformed.frame(259,107,true)
+malformed.check(0,0,0)
+assert(select(2,malformed.native())==0)
+local flip=assert(realLoad("../tools/effect_controls.lua"))("test").flipEnvelopeVisibility
+local nested=envelopeChunk:gsub("PT 0", "<AI\r\nVIS 0 1 1\r\n>\r\nPT 0")
+local visible,on=flip(nested)
+assert(on and visible==nested:gsub("VIS 0","VIS 1",1))
+local hidden,off=flip(visible)
+assert(not off and hidden==nested)
+assert(not flip(envelopeChunk:gsub("VIS 0 1 1","VIS 0 1 1\nVIS 1 1 1")))
+assert(not flip(envelopeChunk:gsub("<PARMENV","<VOLENV")))
+assert(not flip(envelopeChunk:sub(1,-3)))
+print("Fx checkbox, right-click reset, strict read-only envelope scope and independent visibility toggles passed")

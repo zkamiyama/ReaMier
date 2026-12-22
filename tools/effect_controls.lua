@@ -55,6 +55,37 @@ local function solidRGB(raw)
   if rgb>0xffffff or tostring(rgb)~=decimal then return end
   return (rgb>>16)/255,((rgb>>8)&0xff)/255,(rgb&0xff)/255
 end
+-- Only flip the sole top-level VIS bit in a complete FX envelope chunk.
+-- Preserve lane mode, selection, active/arm states and all event/nested bytes.
+local function flipEnvelopeVisibility(chunk)
+  if type(chunk)~="string" then return end
+  local depth,bitAt,bit,root=0,nil,nil,false
+  local at=1
+  for raw in (chunk.."\n"):gmatch("([^\n]*)\n") do
+    local line=raw:gsub("\r$","")
+    if line:match("^%s*<") then
+      if depth==0 then
+        if root or not line:match("^%s*<PARMENV[%s>]") then return end
+        root=true
+      end
+      depth=depth+1
+    elseif line:match("^%s*>%s*$") then
+      if depth==0 then return end
+      depth=depth-1
+    elseif line:find("%S") then
+      if depth==0 then return end
+      if depth==1 and line:match("^%s*VIS%s") then
+        if bitAt then return end
+        local start,value=line:match("^%s*VIS%s+()([01])%s+[%d]+%s+[%d]+%s*$")
+        if not start then return end
+        bitAt,bit=at+start-1,value
+      end
+    end
+    at=at+#raw+1
+  end
+  if not (root and depth==0 and bitAt) then return end
+  return chunk:sub(1,bitAt-1)..(bit=="1" and "0" or "1")..chunk:sub(bitAt+1),bit=="0"
+end
 local function unitSuffix(param,timeRemap)
   if timeRemap then return " s" end
   if param and (param.kind=="angle" or param.key=="rotation_degrees") then return " deg" end
@@ -453,7 +484,8 @@ local function rgb(values,index)
     and values[index+2].key==prefix.."b"
 end
 if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
-  pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,controlColumns=controlColumns,unitSuffix=unitSuffix} end
+  pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,controlColumns=controlColumns,unitSuffix=unitSuffix,
+    flipEnvelopeVisibility=flipEnvelopeVisibility} end
 local clipboard,drag,numeric
 local tipLabel,tipTime,tipShown
 local function hoverTip(label)
@@ -469,6 +501,9 @@ local function hoverTip(label)
   end
 end
 local folded,scroll,filter,wasDown,last={},0,"",false
+local wasRightDown=false
+local envTarget,envProject,envRevision
+local envVisibility={}
 local section="ReaMier.Controls"
 local guide,overlay
 local lastScrub=""
@@ -512,6 +547,9 @@ local function loop()
   local down=gfx.mouse_cap&1==1
   local click=down and not wasDown
   wasDown=down
+  local rightDown=gfx.mouse_cap&2==2
+  local rightClick=rightDown and not wasRightDown
+  wasRightDown=rightDown
   local w,h=gfx.w,gfx.h
   if numeric and (key==27 or (click and (gfx.mouse_x<numeric.left or gfx.mouse_x>=numeric.right
       or gfx.mouse_y<numeric.y or gfx.mouse_y>=numeric.y+numeric.height))) then numeric=nil end
@@ -553,6 +591,27 @@ local function loop()
         gfx.line(cx,cy-4,cx+4,cy,1)
         gfx.line(cx+4,cy,cx,cy+4,1)
         gfx.line(cx,cy+4,cx-4,cy,1)
+      elseif icon=="fx" then
+        -- Keep the checkbox state distinguishable without relying on color.
+        local bx=cx-11
+        gfx.set(.60,.65,.72,1) gfx.rect(bx-5,cy-5,11,11,0)
+        if highlight then
+          gfx.set(.56,.75,1,1)
+          gfx.line(bx-3,cy,bx-1,cy+2,1)
+          gfx.line(bx-1,cy+2,bx+3,cy-3,1)
+        end
+        gfx.set(.89,.91,.94,1)
+        gfx.x,gfx.y=cx, y+3
+        gfx.drawstr("Fx",0,right-2,y+height-1)
+      elseif icon=="graph" then
+        if style=="disabled" then gfx.set(.52,.56,.62,1)
+        elseif highlight then gfx.set(.56,.75,1,1)
+        else gfx.set(.72,.77,.83,1) end
+        gfx.line(cx-6,cy-5,cx-6,cy+5,1)
+        gfx.line(cx-6,cy+5,cx+6,cy+5,1)
+        gfx.line(cx-4,cy+2,cx,cy-2,1)
+        gfx.line(cx,cy-2,cx+2,cy,1)
+        gfx.line(cx+2,cy,cx+6,cy-4,1)
       elseif icon=="more" then
         for j=-1,1 do gfx.circle(cx+j*4,cy,1,1,1) end
       elseif icon=="grip" then
@@ -565,7 +624,7 @@ local function loop()
       gfx.x,gfx.y=x+5,y+3
       gfx.drawstr(title,accent and 2 or 0,right-4,y+height-1)
     end
-    return hover and click
+    return hover and click and style~="disabled"
   end
   local function divider(y)
     if y>=0 and y<h then gfx.set(.24,.26,.29,1) gfx.rect(0,y,w,1) end
@@ -1007,12 +1066,48 @@ local function loop()
     local grip=hasGrip and row(0,y,24,"",false,nil,paramHeight,"grip","Drag effect to reorder")
     local fold=row(arrow,y,24,"",false,nil,paramHeight,folded[e.key] and "right" or "down",
       folded[e.key] and "Expand effect" or "Collapse effect")
-    local bypass=row(arrow+24,y,42,enabled and "On" or "Off",enabled,nil,paramHeight)
+    local bypass=row(arrow+24,y,42,"",enabled,nil,paramHeight,"fx",enabled and "Bypass effect" or "Enable effect")
     local name=row(arrow+66,y,w-(arrow+100),e.title,false,nil,paramHeight)
     local more=row(w-34,y,34,"",false,nil,paramHeight,"more","Effect options")
     if fold or name then folded[e.key]=not folded[e.key] end
     divider(y+paramHeight)
     return bypass,more,grip
+  end
+  local function graphButton(x,y,envelope,private)
+    if y>=h then return end
+    local supported=envelope and r.GetEnvelopeStateChunk and r.SetEnvelopeStateChunk
+    local revision
+    if supported then
+      local project
+      project,revision=editScope()
+      if envTarget~=target or envProject~=project or envRevision~=revision then
+        envTarget,envProject,envRevision,envVisibility=target,project,revision,{}
+      end
+    end
+    if supported and (envVisibility[envelope]==nil or revision==nil) then
+      local ok,chunk=r.GetEnvelopeStateChunk(envelope,"",false)
+      local changed,willShow
+      if ok then changed,willShow=flipEnvelopeVisibility(chunk) end
+      envVisibility[envelope]=changed and (willShow and "hidden" or "visible") or false
+    end
+    local state=supported and envVisibility[envelope]
+    local label
+    if state=="visible" then label="Hide envelope in Arrange"
+    elseif state=="hidden" then label="Show envelope in Arrange"
+    elseif private and not envelope then label="No native envelope. Use Pub to edit internal keys in Arrange."
+    else label="No editable native envelope in Arrange" end
+    if not row(x,y,44,"",state=="visible",not state and "disabled" or nil,paramHeight,"graph",label) then return end
+    -- Read current state rather than applying the cached display value.
+    local ok,chunk=r.GetEnvelopeStateChunk(envelope,"",false)
+    if not ok then envVisibility[envelope]=nil return end
+    local updated,visible=flipEnvelopeVisibility(chunk)
+    if not updated then envVisibility[envelope]=nil return end
+    edit(visible and "Show FX envelope" or "Hide FX envelope",function()
+      assert(r.SetEnvelopeStateChunk(envelope,updated,true),"Could not change envelope visibility")
+      envVisibility[envelope]=visible and "visible" or "hidden"
+      if r.TrackList_AdjustWindows then r.TrackList_AdjustWindows(false) end
+      if item then r.UpdateItemInProject(item) end
+    end)
   end
   local function draw(e)
     local i=e.index
@@ -1508,8 +1603,14 @@ local function loop()
           local liveLink=bound and link(curve)
           local env,idx,here
           local function envelope(create)
-            if take then return fx("GetEnvelope",i,p,create) end
-            return r.GetFXEnvelope(track,i,p,create)
+            if take then
+              if r.TakeFX_GetEnvelope then return fx("GetEnvelope",i,p,create) end
+            elseif r.GetFXEnvelope then return r.GetFXEnvelope(track,i,p,create) end
+          end
+          local arrangeEnvelope
+          if bound and liveLink then
+            if take and r.TakeFX_GetEnvelope then arrangeEnvelope=fx("GetEnvelope",liveLink,0,false)
+            elseif not take and r.GetFXEnvelope then arrangeEnvelope=r.GetFXEnvelope(track,liveLink,0,false) end
           end
           local function time(n)
             if curve then return curve.keys[n] and curve.keys[n][1] end
@@ -1541,7 +1642,10 @@ local function loop()
           if bound then
             -- Keep the routing visible even if the parameter name is too long.
             -- The source value is edited only in Arrange; this is the stored internal fallback.
-            if y>=76 then row(46,y,w-46,label,false,"context",paramHeight) end
+            if y>=76 then
+              row(46,y,w-90,label,false,"context",paramHeight)
+              graphButton(w-44,y,arrangeEnvelope,false)
+            end
             row(12,valueY,122,liveLink and "Edit in Arrange" or "Envelope missing",false,"context",paramHeight)
             row(138,valueY,w-138,"Internal fallback: "..("%.5g"):format(value),false,"context",paramHeight)
           else
@@ -1668,7 +1772,16 @@ local function loop()
           local choice=choices[enumValue(param,value)+1] or ("%.5g"):format(value)
           if param and param.kind=="toggle" then choice=enumValue(param,value)==1 and "[x] On" or "[ ] Off" end
           if curve and curve.target then choice=resolve(curve) and ("ID "..value) or "Missing" end
-          local reset=y>=76 and row(resetX,y,44,"Reset",false,nil,paramHeight)
+          if y>=76 then graphButton(resetX,y,env,e.private) end
+          local function inRow(left,top,right)
+            return top>=76 and gfx.mouse_x>=left and gfx.mouse_x<right and
+              gfx.mouse_y>=top and gfx.mouse_y<math.min(top+paramHeight,h)
+          end
+          local reset=false
+          if rightClick and not down and gfx.mouse_cap&64==0 and (inRow(x,y,resetX+44) or inRow(valueX,valueY,prevX-6)) then
+            gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+            reset=gfx.showmenu("Reset parameter to default")==1
+          end
           local scalar=#choices==0 and (not param or (param.kind~="toggle" and param.kind~="track"))
           if scalar and not reset then
             numericField(valueX,valueY,prevX-valueX-6,e.key..":"..(param and param.key or p),value,lo,hi,param,function(v)

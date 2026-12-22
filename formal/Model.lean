@@ -1535,6 +1535,15 @@ theorem effect_controls_keys_partition (w : Nat) (h : 220 ≤ w) :
     (effectControlColumns w).2.2 + 24 + 8 = w := by
   simp only [effectControlColumns]
   omega
+-- A visibility switch targets only an existing, recognized FX envelope.
+def toggleFxEnvelopeVisibility (present visible : Bool) : Bool :=
+  if present then !visible else visible
+theorem fx_envelope_visibility_absent (visible : Bool) :
+    toggleFxEnvelopeVisibility false visible = visible := by rfl
+theorem fx_envelope_visibility_roundtrip (visible : Bool) :
+    toggleFxEnvelopeVisibility true (toggleFxEnvelopeVisibility true visible) = visible := by
+  cases visible <;> rfl
+
 def showScrub (same current moving : Bool) := same && current && moving
 theorem scrub_stale (s m : Bool) : showScrub s false m = false := by simp [showScrub]
 theorem scrub_other (c m : Bool) : showScrub false c m = false := by rfl
