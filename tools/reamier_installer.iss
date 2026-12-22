@@ -1,0 +1,133 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Compile from an already-tested package via tools/build_windows_installer.ps1.
+#ifndef PackageDir
+  #error Pass PackageDir (the staged Windows package)
+#endif
+#ifndef ReleaseVersion
+  #error Pass ReleaseVersion (the CMake project version)
+#endif
+#ifndef InnoLicense
+  #error Pass InnoLicense (the verified compiler license)
+#endif
+#ifndef SetupOutput
+  #error Pass SetupOutput (the installer output directory)
+#endif
+
+[Setup]
+AppId=ReaMier.REAPER.ResourceInstaller
+AppName=ReaMier
+AppVersion={#ReleaseVersion}
+VersionInfoVersion={#ReleaseVersion}
+AppPublisher=ReaMier project
+AppPublisherURL=https://github.com/zkamiyama/ReaMier
+DefaultDirName={userappdata}\REAPER
+UsePreviousAppDir=no
+DisableDirPage=no
+DisableProgramGroupPage=yes
+AppendDefaultDirName=no
+AllowUNCPath=no
+DisableWelcomePage=no
+Uninstallable=no
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
+CloseApplications=no
+RestartApplications=no
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+OutputDir={#SetupOutput}
+OutputBaseFilename=ReaMier-windows-x64-setup
+
+[Messages]
+SelectDirDesc=Choose the REAPER resource folder.
+SelectDirLabel3=Setup will install ReaMier into the folder below. Use Options > Show REAPER resource path in REAPER to find your standard or portable resource folder.
+
+[Files]
+; Update the extension, support runtime and effect markers together. No project
+; files, host preferences, or other extensions are installed or removed.
+Source: "{#PackageDir}\UserPlugins\reaper_reamier.dll"; DestDir: "{app}\UserPlugins"; Flags: ignoreversion
+Source: "{#PackageDir}\UserPlugins\FX\ReaMier.clap"; DestDir: "{app}\UserPlugins\FX"; Flags: ignoreversion
+Source: "{#PackageDir}\UserPlugins\ReaMier\*"; DestDir: "{app}\UserPlugins\ReaMier"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PackageDir}\Effects\ReaMier\*"; DestDir: "{app}\Effects\ReaMier"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Keep the full tested distribution's notices and corresponding source alongside
+; the installed runtime without cluttering REAPER's own resource root.
+Source: "{#PackageDir}\LICENSE"; DestDir: "{app}\ReaMier\Distribution"; Flags: ignoreversion
+Source: "{#PackageDir}\README.md"; DestDir: "{app}\ReaMier\Distribution"; Flags: ignoreversion
+Source: "{#PackageDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}\ReaMier\Distribution"; Flags: ignoreversion
+Source: "{#PackageDir}\licenses\*"; DestDir: "{app}\ReaMier\Distribution\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PackageDir}\docs\*"; DestDir: "{app}\ReaMier\Distribution\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PackageDir}\tools\*"; DestDir: "{app}\ReaMier\Distribution\tools"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PackageDir}\DependencySources\*"; DestDir: "{app}\ReaMier\Distribution\DependencySources"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Compiler license from the verified Inno Setup installation.
+Source: "{#InnoLicense}"; DestDir: "{app}\ReaMier\Distribution\licenses\InnoSetup"; DestName: "LICENSE"; Flags: ignoreversion
+
+[Code]
+function ResourceDirectoryProblem: String;
+begin
+  Result := '';
+  if not FileExists(AddBackslash(WizardDirValue) + 'reaper.ini') then
+    Result := 'This does not look like an initialized REAPER resource folder (reaper.ini is missing). Run REAPER once and use Options > Show REAPER resource path.';
+end;
+
+function ReaperProcessState: Integer;
+var
+  Locator, Services, Processes: Variant;
+begin
+  { 0: no REAPER process; 1: REAPER is running; -1: could not establish safety.
+    A running process is not terminated, restarted, or asked to save by Setup. }
+  Result := -1;
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Services := Locator.ConnectServer('.', 'root\CIMV2');
+    Processes := Services.ExecQuery('SELECT Name FROM Win32_Process WHERE Name = ''reaper.exe''');
+    if Processes.Count > 0 then
+      Result := 1
+    else
+      Result := 0;
+  except
+    Log('Could not check whether REAPER is running: ' + GetExceptionMessage);
+  end;
+end;
+
+function ReaperProcessProblem: String;
+begin
+  case ReaperProcessState of
+    0: Result := '';
+    1: Result := 'REAPER is still running. Save your projects and exit REAPER normally before continuing.';
+  else
+    Result := 'Setup could not check whether REAPER is running. No files have been changed.';
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Problem: String;
+begin
+  Result := True;
+  if CurPageID = wpSelectDir then begin
+    Problem := ResourceDirectoryProblem;
+    if Problem <> '' then begin
+      if not WizardSilent then MsgBox(Problem, mbError, MB_OK);
+      Result := False;
+    end;
+  end;
+  if (CurPageID = wpReady) and not WizardSilent then begin
+    Problem := ReaperProcessProblem;
+    while Problem <> '' do begin
+      if MsgBox(Problem, mbError, MB_RETRYCANCEL) <> IDRETRY then begin
+        Result := False;
+        Exit;
+      end;
+      Problem := ReaperProcessProblem;
+    end;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  NeedsRestart := False;
+  Result := ResourceDirectoryProblem;
+  if Result = '' then
+    Result := ReaperProcessProblem;
+end;

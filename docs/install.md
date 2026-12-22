@@ -17,7 +17,13 @@ macOS向けの配布と実機試験はまだ用意していません。Windows�
 
 Sound側の映像と最終的な書き出しにはREAPER標準の動画機能を使います。REAPER側でも、使用する素材のデコードと出力形式が利用できる環境が必要です。
 
-## インストール
+## Windowsインストーラー
+
+配布ページに `ReaMier-windows-x64-setup.exe` のある版では、これを実行してインストール・更新できます。REAPERを一度起動しておき、保存して終了してからセットアップを進めてください。通常はユーザーの `%APPDATA%\REAPER` が選ばれます。ポータブル版は REAPER の Options → Show REAPER resource path in explorer/finder に出るフォルダーを指定します（`reaper.ini` が必要です）。管理者権限を要求せず、実行中の REAPER を閉じたり、WindowsにVulkanやPythonを導入したりしません。
+
+拡張、専用ランタイム、JSFXを一緒に更新します。REAPERの設定やプロジェクトは変更せず、配布ライセンスと対応ソースはリソースフォルダー内の `ReaMier/Distribution` に置きます。ZIPでの手動導入も引き続き可能です。
+
+## ZIPで手動インストール
 
 REAPER の Options → Show REAPER resource path in explorer/finder でリソースフォルダーを開き、REAPER を終了します。配布版の `UserPlugins` と `Effects` をフォルダーごと同じ名前のフォルダーに統合してください。Lua スクリプトやランタイムも一緒に更新します。主なファイルを以下に示します。
 
