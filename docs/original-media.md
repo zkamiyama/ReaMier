@@ -36,6 +36,33 @@ multi-request-generation and cancellation rules. This change does not add
 that process or claim hardware-assisted video decoding; the current Vulkan
 compositor can still upload a frame decoded by the CPU.
 
+## Alpha and multilayer inputs
+
+An ordinary RGBA conversion cannot establish that the original decoder
+preserved alpha: swscale also emits A=255 when its input has no alpha plane.
+Only the selected picture stream is examined; MP4/MOV cover art does not
+change that stream's mode. Tested 8-bit straight RGBA PNG and packed ARGB
+QuickTime Animation retain their decoded plane. This is not general
+transparency support:
+
+* Matroska/WebM track AlphaMode, and VP8/VP9's alpha BlockAdditional ID 1
+  even without a track flag, are rejected rather than shown as opaque.
+  The package does not select a separately installed libvpx decoder.
+* Layered HEVC declarations in hvcC/VPS or in-band HEVC NAL layers are
+  conservatively rejected; this includes Apple's single-track HEVC alpha
+  and other multilayer constructs, not ordinary single-layer HEVC and not
+  all MOV files. Do not infer alpha from a MOV filename, an HEVC or ProRes
+  sample-entry type alone, or the presence of an audio/artwork stream.
+* Modern FFmpeg-provided straight declarations require a decoded plane;
+  reported premultiplied input is rejected. Explicit alpha-bearing Avid
+  MJPEG tags also require a plane. Older runtimes do not export all MOV
+  graphics modes or arbitrary auxiliary-track associations. Unexposed or
+  nonstandard metadata is not exhaustive alpha detection. Use a compatible
+  manually selected source when alpha handling cannot be verified.
+
+These checks use selected stream metadata and packets already read for a
+request. They do not scan a full file, change it, or create a fallback.
+
 The Windows extension binds the previously validated private FFmpeg set.
 Linux has no new eager ELF dependency on libav: it binds the FFmpeg ABI
 it was built against only on the first original read. The CI package is built
