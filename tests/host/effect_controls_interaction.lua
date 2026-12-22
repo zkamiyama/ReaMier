@@ -240,7 +240,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     circle=function() end,
     line=function(x1,y1,x2,y2,aa) lines[#lines+1]={x1,y1,x2,y2,aa} end,
     triangle=function(...) fills[#fills+1]={coords={...},color=color} end,
-    drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom} end,
+    drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom,_} end,
     getchar=function() local k=key key=0 return k end,
     showmenu=function(text)
       if chooseTone and text:find("More effects...",1,true) and not text:find("Search...",1,true) then return takeMetadata and 5 or 4 end
@@ -884,6 +884,7 @@ do
     if r.color[1]==.19 and r.color[2]==.285 and r[1]<red[1] and r[1]+r[3]>red[1] and r[2]<red[2] then activeTab=true end
   end
   assert(activeTab,"Selected Red channel must be visually distinct")
+  assert(p.boxes.Red[5]==1 and p.boxes.Green[5]==1,"Tabs must remain centered regardless of selection")
   p.check(1,1,1)
   b=box()
   local ax,ay=b.x+90,b.y+90

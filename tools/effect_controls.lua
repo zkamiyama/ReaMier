@@ -735,8 +735,8 @@ local function loop()
     local hit=gfx.mouse_x>=x and gfx.mouse_x<right and gfx.mouse_y>=y and gfx.mouse_y<math.min(y+height,h)
     local hover=style~="context" and hit
     if hit and not down and (hover or tip) then tooltip=tip end
-    if style=="field" or style=="search" then
-      if style=="search" and highlight then gfx.set(.19,.285,.41,1)
+    if style=="field" or style=="search" or style=="tone-tab" then
+      if (style=="search" or style=="tone-tab") and highlight then gfx.set(.19,.285,.41,1)
       else gfx.set(hover and .185 or .105,hover and .216 or .121,hover and .261 or .143,1) end
       gfx.rect(x+1,y+2,math.max(0,right-x-2),height-4)
     elseif style=="key" and highlight then
@@ -799,7 +799,7 @@ local function loop()
       end
     elseif right-x>=9 then
       gfx.x,gfx.y=x+5,y+3
-      gfx.drawstr(title,accent and 2 or 0,right-4,y+height-1)
+      gfx.drawstr(title,style=="tone-tab" and 1 or accent and 2 or 0,right-4,y+height-1)
     end
     return hover and click and style~="disabled"
   end
@@ -2161,7 +2161,7 @@ local function loop()
         if y>=76 then
           for c,label in ipairs({"RGB","Red","Green","Blue"}) do
             if channelWidth<52 and c>1 then label=label:sub(1,1) end
-            if row(box.x+(c-1)*channelWidth,y,channelWidth,label,c==state.channel,c==state.channel and "search" or "field",22,nil,
+            if row(box.x+(c-1)*channelWidth,y,channelWidth,label,c==state.channel,"tone-tab",22,nil,
                    c==1 and "RGB master (applied before R/G/B)" or label.." channel") then
               state.channel,state.selected,toneDrag=c,nil,nil
             end
