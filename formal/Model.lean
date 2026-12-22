@@ -1501,4 +1501,27 @@ def splitControl (old : Nat) (copies : List (Nat × Nat)) : Nat :=
 theorem split_control_unmodified (old : Nat) : splitControl old [] = old := by rfl
 theorem split_control_rebound (old fresh : Nat) :
     splitControl old [(old,fresh)] = fresh := by simp [splitControl, List.lookup]
+def menuWorkspace (workspace : String) : Nat :=
+  if workspace == "Audio" then 1 else if workspace == "Video" then 2
+  else if workspace == "Compositing" then 3 else 0
+
+theorem workspace_menu_empty : menuWorkspace "" = 0 := by rfl
+theorem workspace_menu_bounded (workspace : String) : menuWorkspace workspace ≤ 3 := by
+  unfold menuWorkspace
+  split <;> try omega
+  split <;> try omega
+  split <;> omega
+
+def numericCommit (current finished valid changed : Bool) :=
+  current && finished && valid && changed
+
+theorem numeric_stale (f v c : Bool) : numericCommit false f v c = false := by rfl
+theorem numeric_preview (s v c : Bool) : numericCommit s false v c = false := by simp [numericCommit]
+theorem numeric_invalid (s f c : Bool) : numericCommit s f false c = false := by simp [numericCommit]
+theorem numeric_noop (s f v : Bool) : numericCommit s f v false = false := by simp [numericCommit]
+theorem numeric_ready : numericCommit true true true true = true := by rfl
+def showScrub (same current moving : Bool) := same && current && moving
+theorem scrub_stale (s m : Bool) : showScrub s false m = false := by simp [showScrub]
+theorem scrub_other (c m : Bool) : showScrub false c m = false := by rfl
+theorem scrub_end (s c : Bool) : showScrub s c false = false := by simp [showScrub]
 end ReaMier

@@ -472,6 +472,13 @@ int main() {
             int expected;
             std::cin>>a>>expected;
             ok=video::local_time(a,2,3)==expected;
+        } else if (op=="showScrub") {
+            std::cin>>a>>b>>c>>v;
+            ok=rm_workspace::show_scrub(a,b,c)==v;
+        } else if (op=="workspaceMenu") {
+            std::string workspace;
+            std::cin>>workspace>>v;
+            ok=rm_workspace::menu_workspace(workspace)==v;
         } else if (op=="present") {
             std::cin>>a>>v;
             ok=direct_preview(a&1,a&2,a&4)==v;
@@ -481,5 +488,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21486;
+    return errors || cases!=21499;
 }
