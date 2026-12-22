@@ -1,155 +1,90 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../src/host/media_preparation.hpp"
 
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
-#include <iterator>
 #include <stdexcept>
 #include <thread>
 
 using namespace reamier;
 using namespace reamier::host;
-namespace fs = std::filesystem;
+using Clock=std::chrono::steady_clock;
+namespace fs=std::filesystem;
 
 namespace {
-void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
-std::string bytes(const fs::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+void require(bool ok,const char* what){if(!ok)throw std::runtime_error(what);}
+void await(const std::function<bool()>& predicate,const char* what){
+    const auto until=Clock::now()+std::chrono::seconds(8);
+    while(!predicate() && Clock::now()<until)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    require(predicate(),what);
 }
 }
-
-int main(int argc, char** argv) {
+int main(int argc,char** argv){
     try {
-        if (argc != 4) throw std::runtime_error("usage: media_preparation_tests FIXTURES SCRIPT PYTHON");
-        const auto root = fs::u8path(argv[1]);
-        const auto source = (root / "red.mkv").u8string();
-        const auto original = bytes(fs::u8path(source));
-        {
-            const std::string reason = "Explicit FFmpeg tool selection is invalid; no native video fallback is available";
-            MediaPreparation unavailable("not-executed.py", (root / "unavailable cache").u8string(),
-                "not-executed-python", "not-executed-ffmpeg", "not-executed-ffprobe", std::chrono::seconds(1), reason);
-            const auto failed = unavailable.request(source, Rational(25));
-            require(failed.asset.state == MediaState::failed && failed.error == reason,
-                    "backend-unavailable must fail the media request with its exact diagnostic");
-            unavailable.wait_until_idle();
-            require(unavailable.query(source, Rational(25))->error == reason,
-                    "backend-unavailable diagnostic must remain queryable");
-            require(!fs::exists(root / "unavailable cache"), "backend-unavailable must not run a fallback command");
-            require(bytes(fs::u8path(source)) == original, "backend-unavailable must preserve original Sound media");
-        }
-        MediaPreparation queue(argv[2], (root / "prepared cache").u8string(), argv[3]);
-        require(!queue.query(source, Rational(25)), "query should not implicitly enqueue");
-        require(queue.request(source, Rational(25)).asset.state == MediaState::preparing,
-                "initial request must enqueue without waiting for media");
-        queue.request(source, Rational(25));
-        queue.wait_until_idle();
-        const auto result = queue.query(source, Rational(25));
-        require(result.has_value(), "completed result missing");
-        if (result->asset.state != MediaState::ready) throw std::runtime_error(result->error);
-        require(queue.generation() == 1, "duplicate requests must share a single job");
-        require(result->asset.width == 16 && result->asset.height == 16, "prepared dimensions wrong");
-        require(result->asset.frame_rate == Rational(25), "stored frame rate wrong");
-        require(result->asset.normalized_frame_count == 25, "stored frame count was lost while loading the manifest");
-        require(!result->asset.hold_last_frame_until, "video-only media gained an unbounded trailing hold");
-        require(!result->asset.is_still_image, "ordinary video was misclassified as a still image");
-        require(result->asset.normalization_start == Time(0), "normalization origin wrong");
-        require(result->asset.logical_extent == std::optional<TimeRange>(TimeRange{0, 1}), "logical extent wrong");
-        require(result->asset.content_hash.size() == 64 && result->original_content_hash.size() == 64, "content hashes missing");
-        require(result->asset.path != source && fs::is_regular_file(fs::u8path(result->asset.path)), "derived file wrong");
-        require(result->original_path == fs::absolute(fs::u8path(source)).lexically_normal().u8string(), "original reference changed");
-        require(bytes(fs::u8path(source)) == original, "preparation mutated original Sound media");
-        require(queue.request(source, Rational(25)).asset.state == MediaState::ready, "ready job reran unexpectedly");
-        require(queue.generation() == 1, "ready request changed completion generation");
-        queue.retry(source, Rational(25));
-        queue.wait_until_idle();
-        require(queue.generation() == 2, "explicit retry did not complete");
-        require(queue.query(source, Rational(25))->manifest_path == result->manifest_path, "identical preparation did not reuse immutable derivative");
-        const auto missing = (root / "missing.mov").u8string();
-        queue.request(missing, Rational(25));
-        queue.wait_until_idle();
-        const auto failure = queue.query(missing, Rational(25));
-        require(failure && failure->asset.state == MediaState::failed && !failure->error.empty(), "missing file failure not reported");
-        require(queue.request(missing, Rational(25)).asset.state == MediaState::failed, "failure retried automatically");
-        require(queue.generation() == 3, "failed request started an implicit retry loop");
-        queue.retry(missing, Rational(25));
-        queue.wait_until_idle();
-        require(queue.generation() == 4, "explicit failed-job retry did not run");
-        const auto old_time = fs::last_write_time(fs::u8path(source));
-        fs::copy_file(root / "blue.mkv", fs::u8path(source), fs::copy_options::overwrite_existing);
-        fs::last_write_time(fs::u8path(source), old_time + std::chrono::seconds(2));
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        bool changed = false;
-        while (std::chrono::steady_clock::now() < deadline) {
-            const auto update = queue.query(source, Rational(25));
-            if (update && update->asset.state == MediaState::failed) throw std::runtime_error(update->error);
-            if (update && update->asset.state == MediaState::ready && update->asset.content_hash != result->asset.content_hash) {
-                require(update->asset.path != result->asset.path, "changed original reused an old immutable derivative");
-                changed = true;
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        require(changed, "background source watcher did not prepare changed media");
-        require(queue.generation() >= 6, "source change must invalidate before publishing a new ready derivative");
-        const auto tail_path = (root / "audio-tail.mkv").u8string();
-        queue.request(tail_path, Rational(25));
-        queue.wait_until_idle();
-        const auto tail = queue.query(tail_path, Rational(25));
-        if (!tail || tail->asset.state != MediaState::ready)
-            throw std::runtime_error(tail ? tail->error : "Prepared audio-tail result is missing");
-        require(tail->asset.normalization_start == Time(1, 2), "audio-tail normalization origin changed");
-        require(tail->asset.logical_extent == std::optional<TimeRange>(TimeRange{Time(1, 2), Time(3, 2)}),
-                "audio-tail extended the actual video presentation extent");
-        require(tail->asset.hold_first_frame_before_start, "audio-tail lost its explicit leading hold");
-        require(tail->asset.hold_last_frame_until == std::optional<Time>(Time(2)),
-                "audio-tail finite source end was lost while loading the manifest");
-        require(tail->asset.normalized_frame_count == 25, "audio-tail stored count incorrectly includes the held region");
-        const auto still_path = (root / "still.png").u8string();
-        const auto still_before = bytes(fs::u8path(still_path));
-        queue.request(still_path, Rational(25));
-        queue.wait_until_idle();
-        const auto still = queue.query(still_path, Rational(25));
-        if (!still || still->asset.state != MediaState::ready)
-            throw std::runtime_error(still ? still->error : "Prepared PNG result is missing");
-        require(still->asset.is_still_image, "verified PNG still semantics were lost while loading the manifest");
-        require(still->asset.normalized_frame_count == 1 && !still->asset.hold_last_frame_until,
-                "static image must retain its separate whole-Clip hold semantics");
-        require(bytes(fs::u8path(still_path)) == still_before, "preparation changed the original still image");
-        const auto audio_path = (root / "silence.wav").u8string();
-        queue.request(audio_path, Rational(25));
-        queue.wait_until_idle();
-        const auto audio = queue.query(audio_path, Rational(25));
-        require(audio && audio->audio_only && audio->error.empty() && !failure->audio_only,
-                "Readable audio must be distinguished from missing or corrupt video");
-        const auto stamp = queue.generation();
-        fs::remove(fs::u8path(still->asset.path));
-        const auto repair_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-        while (queue.generation() < stamp + 2 && std::chrono::steady_clock::now() < repair_deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
-        queue.wait_until_idle();
-        const auto repaired = queue.query(still_path, Rational(25));
-        require(repaired && repaired->asset.state == MediaState::ready && fs::exists(fs::u8path(repaired->asset.path))
-                && repaired->asset.content_hash == still->asset.content_hash, "Removed cache did not self-heal");
-        queue.retain({repaired->asset.id});
-        require(!queue.query(audio_path, Rational(25)) && queue.query(still_path, Rational(25)),
-                "Closing a project must release unused watches and keep shared assets");
-        const auto slow_cache = root / "slow-cache";
-        auto slow = std::make_unique<MediaPreparation>((root / "slow_normalizer.py").u8string(),
-            slow_cache.u8string(), argv[3], "ffmpeg", "ffprobe", std::chrono::seconds(60));
-        slow->request(source, Rational(25));
-        const auto started_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!fs::exists(slow_cache / "started") && std::chrono::steady_clock::now() < started_deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        require(fs::exists(slow_cache / "started"), "cancellation fixture did not start");
-        const auto stopped = std::chrono::steady_clock::now();
+        require(argc==2,"Needs isolated path");
+        const auto dir=fs::absolute(fs::u8path(argv[1]));
+        const auto red=(dir/"red.mp4").u8string(), blue=(dir/"blue.mp4").u8string();
+        const auto audio=(dir/"only.wav").u8string(),missing=(dir/"not-here.mp4").u8string();
+        for(const auto& name:{red,blue,audio})std::ofstream(fs::u8path(name),std::ios::binary)<<"stub source";
+        std::atomic<int> invocations{0}, revision{0};
+        std::atomic<bool> stalled{true};
+        MediaPreparation sources([&](const std::string& path,int ordinal,const std::atomic<bool>& cancel){
+            ++invocations;
+            while(stalled && !cancel)std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            if(cancel)throw std::runtime_error("Canceled");
+            PreparationResult r;
+            r.asset.path=path;
+            r.asset.direct_original=true;
+            r.asset.width=16; r.asset.height=16;
+            r.asset.video_stream_index=ordinal;
+            r.asset.original_file_identity=std::to_string(revision.load());
+            r.audio_only=path==audio;
+            return r;
+        },[&](const std::string&){return std::optional<std::string>(std::to_string(revision.load()));});
+
+        require(!sources.query(red),"Query must not open media");
+        auto first=sources.request(red);
+        await([&]{return first.loading->stage.load()==source_loading::Stage::opening;},"Source did not enter opening stage");
+        auto wait=sources.request(blue);
+        require(wait.loading->stage.load()==source_loading::Stage::queued,"Second source must remain queued");
+        require(sources.request(red).loading==first.loading && invocations.load()==1,"Duplicate opened another decoder");
+        stalled=false;
+        sources.wait_until_idle();
+        auto ready=sources.query(red);
+        require(ready && ready->asset.path==red && ready->asset.direct_original &&
+                ready->asset.verified_size && ready->asset.verified_mtime,"Ready should be the unchanged original");
+        require(first.loading->stage.load()==source_loading::Stage::ready,"Readiness was not published");
+        auto silent=sources.request(audio);
+        sources.request(missing);
+        sources.wait_until_idle();
+        require(silent.loading->stage.load()==source_loading::Stage::audio_only && sources.query(audio)->audio_only,
+                "Audio-only source was not distinguished");
+        require(!sources.query(missing)->error.empty() && invocations.load()==3,"Missing source should fail before open");
+        require(sources.request(missing).asset.state==MediaState::failed,"Failure should not be retried without trigger");
+
+        revision=1; // Filesystem size and mtime remain unchanged; identity observation does not.
+        await([&]{auto r=sources.query(red);return r && r->asset.original_file_identity=="1";},"Same-stamp source change not detected");
+        sources.wait_until_idle();
+        require(sources.query(red)->loading!=first.loading,"Invalidation must replace old observation");
+        sources.retain({ready->asset.id});
+        require(!sources.query(blue) && sources.query(red),"Closed roots leaked unrelated watches");
+        require(fs::directory_iterator(dir)!=fs::directory_iterator{},"Synthetic originals unexpectedly removed");
+        for(const auto& e:fs::directory_iterator(dir))
+            require(e.path().extension()!=".mkv","Worker created an automatic intermediate");
+
+        std::atomic<bool> started{false};
+        auto slow=std::make_unique<MediaPreparation>([&](const std::string&,int,const std::atomic<bool>& cancel) -> PreparationResult {
+            started=true;
+            while(!cancel)std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            throw std::runtime_error("Cancelled");
+        });
+        slow->request(red);
+        await([&]{return started.load();},"Cancellation fixture never started an open");
+        const auto shutdown=Clock::now();
         slow.reset();
-        require(std::chrono::steady_clock::now() - stopped < std::chrono::seconds(5),
-                "destruction did not cancel and join its own normalization process");
-        std::cout << "Media preparation queue, metadata, duplicate, retry, source-change, cancellation, and original-preservation checks passed\n";
-        return 0;
-    } catch (const std::exception& error) {
-        std::cerr << "Media preparation test failed: " << error.what() << '\n';
-        return 1;
-    }
+        require(Clock::now()-shutdown<std::chrono::seconds(2),"Shutdown did not cancel the blocked open");
+        std::cout<<"Original worker queue, duplicate, audio-only, file identity, retention, shutdown and no output passed\n";
+    }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

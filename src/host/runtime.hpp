@@ -2,6 +2,7 @@
 #include "reamier/bridge_api.h"
 #include "reamier/model.hpp"
 #include "reamier/renderer.hpp"
+#include "source_loading.hpp"
 #include <condition_variable>
 #include <deque>
 #include <future>
@@ -32,6 +33,8 @@ struct PreparedProject {
     bool native_background = true;
     std::set<std::string> watched_sources;
     std::map<std::string, std::string> media_errors;
+    std::map<std::string,std::shared_ptr<const source_loading::Job>> source_loading_jobs;
+    std::vector<source_loading::Range> viewer_sources;
     std::string export_error;
     std::size_t non_visual_items = 0;
     bool pending = false;

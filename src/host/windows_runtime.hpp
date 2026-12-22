@@ -39,6 +39,9 @@ public:
     // FFmpeg DLLs may be shared with the host only as a coherent, compatible
     // set. This describes the actual loaded modules, not the CLI tool search.
     WindowsRuntimeDiagnostics diagnostics() const;
+    // Never resolve arbitrary modules: only the six owned, validated FFmpeg
+    // handles selected during construction.
+    void* ffmpeg_symbol(const char* library,const char* symbol) const;
 
 private:
     class Impl;

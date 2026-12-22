@@ -1,0 +1,562 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "reamier/original_media.hpp"
+#include "original_policy.hpp"
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/display.h>
+#include <libavutil/pixdesc.h>
+#include <libswscale/swscale.h>
+}
+
+#include <algorithm>
+#include <atomic>
+#include <list>
+#include <mutex>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <utility>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
+
+namespace reamier::original {
+namespace {
+using Clock=std::chrono::steady_clock;
+ResolveSymbol resolver;
+[[noreturn]] void fail(const char* reason) {
+    throw RenderError(RenderErrorCode::decode_failed,reason);
+}
+#define DIRECT_APIS(X) \
+    X(avformat,avformat_alloc_context) X(avformat,avformat_open_input) X(avformat,avformat_close_input) \
+    X(avformat,avformat_find_stream_info) X(avformat,av_read_frame) X(avformat,av_seek_frame) \
+    X(avcodec,avcodec_find_decoder) X(avcodec,avcodec_alloc_context3) X(avcodec,avcodec_free_context) \
+    X(avcodec,avcodec_parameters_to_context) X(avcodec,avcodec_open2) X(avcodec,avcodec_receive_frame) \
+    X(avcodec,avcodec_send_packet) X(avcodec,avcodec_flush_buffers) X(avcodec,av_packet_alloc) \
+    X(avcodec,av_packet_free) X(avcodec,av_packet_unref) \
+    X(avutil,av_dict_set) X(avutil,av_dict_free) X(avutil,av_dict_get) X(avutil,av_frame_alloc) \
+    X(avutil,av_frame_free) X(avutil,av_frame_unref) X(avutil,av_frame_move_ref) \
+    X(avutil,av_pix_fmt_desc_get) X(avutil,av_display_rotation_get) X(avutil,av_frame_get_side_data) \
+    X(swscale,sws_getCachedContext) X(swscale,sws_getCoefficients) X(swscale,sws_setColorspaceDetails) \
+    X(swscale,sws_scale) X(swscale,sws_freeContext)
+
+struct Api {
+#define FIELD(lib,fn) decltype(&::fn) fn=nullptr;
+    DIRECT_APIS(FIELD)
+#undef FIELD
+    Api() {
+#ifdef _WIN32
+        if(!resolver) fail("Original FFmpeg runtime is unavailable");
+#define BIND(lib,fn) fn=reinterpret_cast<decltype(fn)>(resolver(#lib,#fn)); if(!fn) fail("Original FFmpeg runtime API is incomplete");
+#else
+#define BIND(lib,fn) fn=&::fn;
+#endif
+        DIRECT_APIS(BIND)
+#undef BIND
+    }
+};
+#undef DIRECT_APIS
+Rational ratio(AVRational value) {
+    return value.num>0 && value.den>0?Rational(value.num,value.den):Rational(0);
+}
+bool square(AVRational value) {
+    return value.num==0 || (value.num>0 && value.num==value.den);
+}
+bool expected_primaries(AVColorPrimaries value) {
+    return value==AVCOL_PRI_UNSPECIFIED || value==AVCOL_PRI_BT709;
+}
+bool expected_transfer(AVColorTransferCharacteristic value) {
+    return value==AVCOL_TRC_UNSPECIFIED || value==AVCOL_TRC_BT709 || value==AVCOL_TRC_IEC61966_2_1 ||
+        value==AVCOL_TRC_GAMMA22 || value==AVCOL_TRC_SMPTE170M;
+}
+// Input exactly one already established local regular path, not a URL, device,
+// playlist, image sequence or FFmpeg demuxer with external references.
+const char* formats="mov,matroska,webm,avi,png_pipe,jpeg_pipe,bmp_pipe,tiff_pipe,exr_pipe,wav,flac,mp3,ogg,aac,aiff";
+struct Input {
+    Api api;
+    AVFormatContext* media=nullptr;
+    Cancel cancel;
+    Clock::time_point deadline{};
+    Input(const Input&)=delete;
+    Input& operator=(const Input&)=delete;
+    explicit Input(const std::string& path,Cancel cancelled) {
+        try {
+            arm(std::move(cancelled));
+            media=api.avformat_alloc_context();
+            if(!media) fail("Cannot allocate original media input");
+            media->interrupt_callback={interrupt,this};
+            media->probesize=4*1024*1024;
+            media->max_analyze_duration=AV_TIME_BASE;
+            media->max_probe_packets=256;
+            AVDictionary* opts=nullptr;
+            api.av_dict_set(&opts,"protocol_whitelist","file",0);
+            api.av_dict_set(&opts,"format_whitelist",formats,0);
+            api.av_dict_set(&opts,"enable_drefs","0",0);
+            const int opened=api.avformat_open_input(&media,path.c_str(),nullptr,&opts);
+            api.av_dict_free(&opts);
+            if(opened<0 || api.avformat_find_stream_info(media,nullptr)<0)
+                failed("Could not open or inspect this original video");
+            cancel={};
+        } catch(...) { if(media) api.avformat_close_input(&media); throw; }
+    }
+    ~Input(){ if(media) api.avformat_close_input(&media); }
+    static int interrupt(void* p) noexcept {
+        const auto& in=*static_cast<const Input*>(p);
+        return Clock::now()>=in.deadline || (in.cancel && in.cancel());
+    }
+    void arm(Cancel requested) {
+        cancel=std::move(requested);
+        deadline=Clock::now()+std::chrono::seconds(15);
+    }
+    [[noreturn]] void failed(const char* reason) {
+        if(cancel && cancel()) throw RenderError(RenderErrorCode::cancelled,"Original video request superseded");
+        if(Clock::now()>=deadline) fail("Original video open/seek exceeded its time budget");
+        fail(reason);
+    }
+};
+
+int turn(Api& api,const std::uint8_t* data,std::size_t size) {
+    if(size!=9*sizeof(std::int32_t)) fail("Unsupported original video display transform");
+    std::int32_t m[9];
+    std::memcpy(m,data,sizeof(m));
+    // Only unscaled, unmirrored right-angle rotation. No reinterpretation of
+    // an arbitrary affine matrix or non-square sample geometry.
+    constexpr std::int32_t one=1<<16;
+    if(m[2] || m[5] || m[6] || m[7] || m[8]!=(1<<30) ||
+       (m[0]!=0 && std::abs(std::int64_t(m[0]))!=one) ||
+       (m[1]!=0 && std::abs(std::int64_t(m[1]))!=one) ||
+       (m[3]!=0 && std::abs(std::int64_t(m[3]))!=one) ||
+       (m[4]!=0 && std::abs(std::int64_t(m[4]))!=one) ||
+       (std::int64_t(m[0])*m[4]-std::int64_t(m[1])*m[3])!=std::int64_t(one)*one)
+        fail("Unsupported original video display transform");
+    const double angle=api.av_display_rotation_get(m);
+    if(!std::isfinite(angle)) fail("Invalid original video display rotation");
+    return (int(std::lround(angle/90))+4)%4;
+}
+int rotation(Api& api,const AVStream& stream) {
+    for(int i=0;i<stream.codecpar->nb_coded_side_data;++i) {
+        const auto& s=stream.codecpar->coded_side_data[i];
+        if(s.type==AV_PKT_DATA_DISPLAYMATRIX) return turn(api,s.data,s.size);
+    }
+#if LIBAVFORMAT_VERSION_MAJOR < 62
+    // Some older libavformat builds still expose rotation on the stream.
+    for(int i=0;i<stream.nb_side_data;++i) {
+        const auto& s=stream.side_data[i];
+        if(s.type==AV_PKT_DATA_DISPLAYMATRIX) return turn(api,s.data,s.size);
+    }
+#endif
+    if(const auto* rotate=api.av_dict_get(stream.metadata,"rotate",nullptr,0);
+       rotate && rotate->value && std::string_view(rotate->value)!="0")
+        fail("Original video rotation metadata needs a display matrix");
+    return 0;
+}
+void dimensions(int width,int height) {
+    if(width<=0 || height<=0 || width>RendererLimits::max_source_dimension ||
+        height>RendererLimits::max_source_dimension ||
+        std::uint64_t(width)*height>RendererLimits::max_source_pixels)
+        fail("Original video dimensions exceed the decoding limit");
+}
+void color_policy(AVColorPrimaries primaries,AVColorTransferCharacteristic transfer) {
+    if(!expected_primaries(primaries) || !expected_transfer(transfer))
+        fail("Original video color format requires explicit conversion (HDR or unsupported SDR profile)");
+}
+int matrix(AVColorSpace space) {
+    switch(space) {
+    case AVCOL_SPC_BT709: return SWS_CS_ITU709;
+    case AVCOL_SPC_FCC: return SWS_CS_FCC;
+    case AVCOL_SPC_SMPTE240M: return SWS_CS_SMPTE240M;
+    case AVCOL_SPC_RGB: case AVCOL_SPC_UNSPECIFIED: case AVCOL_SPC_BT470BG: case AVCOL_SPC_SMPTE170M:
+        return SWS_CS_ITU601;
+    default: fail("Original video color matrix is unsupported");
+    }
+}
+bool video(const AVStream& s) {
+    return s.codecpar->codec_type==AVMEDIA_TYPE_VIDEO && !(s.disposition & AV_DISPOSITION_ATTACHED_PIC);
+}
+Inspection describe(Input& in,const std::string& path,int ordinal) {
+    auto& media=*in.media;
+    const AVStream* s=nullptr;
+    bool audio=false;
+    int seen=0;
+    for(unsigned i=0;i<media.nb_streams;++i){
+        const auto& stream=*media.streams[i];
+        if(video(stream) && seen++==ordinal) s=&stream;
+        if(stream.codecpar->codec_type==AVMEDIA_TYPE_AUDIO) audio=true;
+    }
+    if(!s) {
+        if(!seen && audio && ordinal==0) return {{},true};
+        fail("The selected original video stream does not exist");
+    }
+    const auto& c=*s->codecpar;
+    dimensions(c.width,c.height);
+    if(!square(c.sample_aspect_ratio) || !square(s->sample_aspect_ratio))
+        fail("Non-square original video pixels are not supported by direct input");
+    if(c.field_order!=AV_FIELD_UNKNOWN && c.field_order!=AV_FIELD_PROGRESSIVE)
+        fail("Interlaced original video requires an explicit progressive source");
+    color_policy(c.color_primaries,c.color_trc);
+    (void)matrix(c.color_space);
+    MediaAsset a;
+    a.path=path;
+    a.state=MediaState::ready;
+    a.video_stream_index=s->index;
+    a.original_pts_base=ratio(s->time_base);
+    a.original_epoch=media.start_time!=AV_NOPTS_VALUE?Time(media.start_time,AV_TIME_BASE):Time(0);
+    a.original_rotation=rotation(in.api,*s);
+    a.width=a.original_rotation%2?c.height:c.width;
+    a.height=a.original_rotation%2?c.width:c.height;
+    const auto rate=ratio(s->avg_frame_rate);
+    a.frame_rate=rate>Rational(0)?rate:Rational(25); // Display metadata only; never source selection.
+    a.direct_original=true;
+    if(a.original_pts_base<=Rational(0)) fail("Original video has no usable presentation time base");
+    const std::string_view demuxer=media.iformat?media.iformat->name:"";
+    a.is_still_image=demuxer.size()>=5 && demuxer.substr(demuxer.size()-5)=="_pipe";
+    if(!a.is_still_image) {
+        if(s->start_time==AV_NOPTS_VALUE) fail("Original video has no stream presentation origin");
+        const auto start=Rational(s->start_time)*a.original_pts_base-a.original_epoch;
+        a.normalization_start=start;
+        a.hold_first_frame_before_start=start>Time(0);
+        if(s->duration>0) a.logical_extent=TimeRange{start,start+Rational(s->duration)*a.original_pts_base};
+        // MOV-family headers expose edit-list adjusted finite stream lengths.
+        // Do not infer a hold from format.duration or from nominal frame rate.
+        if(a.logical_extent && demuxer.substr(0,4)=="mov,") {
+            const auto end=a.logical_extent->end;
+            auto audio_end=end;
+            for(unsigned i=0;i<media.nb_streams;++i) {
+                const auto& astream=*media.streams[i];
+                const auto tb=ratio(astream.time_base);
+                if(astream.codecpar->codec_type==AVMEDIA_TYPE_AUDIO && astream.start_time!=AV_NOPTS_VALUE &&
+                   astream.duration>0 && tb>Rational(0))
+                    audio_end=std::max(audio_end,(Rational(astream.start_time)+Rational(astream.duration))*tb-a.original_epoch);
+            }
+            if(audio_end>end) a.hold_last_frame_until=audio_end;
+        }
+    }
+    return {std::move(a),false};
+}
+}
+
+void set_resolver(ResolveSymbol symbols) { resolver=std::move(symbols); }
+
+SourceStamp file_identity(const std::string& path) {
+    const auto local=std::filesystem::u8path(path);
+    if(!local.is_absolute()) return {};
+#ifdef _WIN32
+    const auto h=CreateFileW(local.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                             nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(h==INVALID_HANDLE_VALUE) return {};
+    BY_HANDLE_FILE_INFORMATION info{};
+    FILE_BASIC_INFO basic{};
+    const bool read=GetFileType(h)==FILE_TYPE_DISK && GetFileInformationByHandle(h,&info) &&
+        GetFileInformationByHandleEx(h,FileBasicInfo,&basic,sizeof(basic));
+    CloseHandle(h);
+    if(!read || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return {};
+    return std::to_string(info.dwVolumeSerialNumber)+":"+std::to_string(info.nFileIndexHigh)+":"+
+           std::to_string(info.nFileIndexLow)+":"+std::to_string(basic.ChangeTime.QuadPart)+":"+
+           std::to_string(basic.LastWriteTime.QuadPart)+":"+std::to_string(info.nFileSizeHigh)+":"+
+           std::to_string(info.nFileSizeLow);
+#else
+    struct stat s{};
+    if(stat(local.c_str(),&s)!=0 || !S_ISREG(s.st_mode)) return {};
+#ifdef __APPLE__
+    const auto changed=s.st_ctimespec;
+    const auto modified=s.st_mtimespec;
+#else
+    const auto changed=s.st_ctim;
+    const auto modified=s.st_mtim;
+#endif
+    return std::to_string(s.st_dev)+":"+std::to_string(s.st_ino)+":"+std::to_string(s.st_size)+":"+
+           std::to_string(changed.tv_sec)+":"+std::to_string(changed.tv_nsec)+":"+
+           std::to_string(modified.tv_sec)+":"+std::to_string(modified.tv_nsec);
+#endif
+}
+
+Inspection inspect(const std::string& path,int ordinal,Cancel cancel) {
+    if(ordinal<0 || path.empty() || path.find('\0')!=std::string::npos)
+        fail("Invalid original video request");
+    std::error_code ec;
+    const auto local=std::filesystem::u8path(path);
+    if(!local.is_absolute() || !std::filesystem::is_regular_file(local,ec) || ec)
+        throw RenderError(RenderErrorCode::missing_media,"Original video is missing or is not a regular local file");
+    const auto before=file_identity(path);
+    if(!before) throw RenderError(RenderErrorCode::missing_media,"Original video identity cannot be read");
+    Input input(path,std::move(cancel));
+    auto out=describe(input,path,ordinal);
+    if(before!=file_identity(path)) throw RenderError(RenderErrorCode::media_changed,"Original video changed while opening");
+    out.asset.original_file_identity=*before;
+    return out;
+}
+
+class Reader::Impl {
+public:
+    Input in;
+    AVCodecContext* codec=nullptr;
+    AVFrame *current=nullptr,*next=nullptr;
+    AVPacket* packet=nullptr;
+    SwsContext* sws=nullptr;
+    MediaAsset asset;
+    std::shared_ptr<const DecodedFrame> cached;
+    std::optional<std::int64_t> last_request, cached_pts;
+    bool current_valid=false,next_valid=false,eof=false,drained=false,has_packet=false;
+    std::uint64_t count=0;
+
+    explicit Impl(const MediaAsset& a,Cancel cancelled):in(a.path,std::move(cancelled)),asset(a) {
+        try {
+            if(a.video_stream_index<0 || a.video_stream_index>=int(in.media->nb_streams))
+                fail("Original video stream changed");
+            auto& stream=*in.media->streams[a.video_stream_index];
+            if(!video(stream) || ratio(stream.time_base)!=a.original_pts_base || rotation(in.api,stream)!=a.original_rotation)
+                fail("Original video stream metadata changed");
+            const auto* decoder=in.api.avcodec_find_decoder(stream.codecpar->codec_id);
+            if(!decoder) fail("Original video codec is not available");
+            codec=in.api.avcodec_alloc_context3(decoder);
+            current=in.api.av_frame_alloc(); next=in.api.av_frame_alloc(); packet=in.api.av_packet_alloc();
+            if(!codec || !current || !next || !packet ||
+               in.api.avcodec_parameters_to_context(codec,stream.codecpar)<0)
+                fail("Could not initialize the original video decoder");
+            codec->thread_count=1;
+            codec->pkt_timebase=stream.time_base;
+            codec->err_recognition=AV_EF_EXPLODE;
+            if(in.api.avcodec_open2(codec,decoder,nullptr)<0) fail("Could not open the original video codec");
+        } catch(...) { close(); throw; }
+    }
+    ~Impl(){ close(); }
+    void close(){
+        if(sws) in.api.sws_freeContext(sws);
+        if(packet) in.api.av_packet_free(&packet);
+        if(current) in.api.av_frame_free(&current);
+        if(next) in.api.av_frame_free(&next);
+        if(codec) in.api.avcodec_free_context(&codec);
+    }
+    void seek(std::int64_t ticks) {
+        in.api.av_packet_unref(packet);
+        in.api.av_frame_unref(current);
+        in.api.av_frame_unref(next);
+        current_valid=next_valid=eof=drained=has_packet=false;
+        last_request.reset();
+        if(in.api.av_seek_frame(in.media,asset.video_stream_index,ticks,AVSEEK_FLAG_BACKWARD)<0)
+            in.failed("Original video cannot seek to this presentation time");
+        in.api.avcodec_flush_buffers(codec);
+    }
+    bool receive(int& remaining) {
+        if(drained) return false;
+        for(;;){
+            if(--remaining<0 || Input::interrupt(&in)) in.failed("Original video exceeds its bounded seek; use an explicit seekable source");
+            const int received=in.api.avcodec_receive_frame(codec,next);
+            if(received==0){
+                if(next->flags & AV_FRAME_FLAG_CORRUPT) fail("Original video returned a corrupt frame");
+                if(!asset.is_still_image && next->best_effort_timestamp==AV_NOPTS_VALUE)
+                    fail("Original video frame has no presentation timestamp");
+                ++count;
+                return true;
+            }
+            if(received==AVERROR_EOF){drained=true;return false;}
+            if(received!=AVERROR(EAGAIN)) in.failed("Original video frame decode failed");
+            if(!has_packet && !eof) {
+                const int read=in.api.av_read_frame(in.media,packet);
+                if(read==AVERROR_EOF) eof=true;
+                else if(read==AVERROR(EAGAIN)) continue;
+                else if(read<0) in.failed("Original video packet read failed");
+                else if(packet->stream_index!=asset.video_stream_index) {
+                    in.api.av_packet_unref(packet);
+                    continue;
+                } else has_packet=true;
+            }
+            const int sent=in.api.avcodec_send_packet(codec,has_packet?packet:nullptr);
+            if(sent==0 && has_packet){
+                in.api.av_packet_unref(packet);
+                has_packet=false;
+            } else if(sent<0 && sent!=AVERROR(EAGAIN) && sent!=AVERROR_EOF)
+                in.failed("Original video rejected a packet");
+        }
+    }
+    std::shared_ptr<const DecodedFrame> pixels(){
+        const auto& frame=*current;
+        const auto pts=asset.is_still_image?0:frame.best_effort_timestamp;
+        if(cached && cached_pts==pts) return cached;
+        dimensions(frame.width,frame.height);
+        if(frame.flags & AV_FRAME_FLAG_INTERLACED || !square(frame.sample_aspect_ratio))
+            fail("Original video unexpectedly changed its scan or pixel geometry");
+        if(const auto* transform=in.api.av_frame_get_side_data(current,AV_FRAME_DATA_DISPLAYMATRIX);
+           transform && turn(in.api,transform->data,transform->size)!=asset.original_rotation)
+            fail("Original video changed its frame display transform");
+        color_policy(frame.color_primaries,frame.color_trc);
+        const auto pf=static_cast<AVPixelFormat>(frame.format);
+        const auto* desc=in.api.av_pix_fmt_desc_get(pf);
+        if(!desc || (desc->flags & AV_PIX_FMT_FLAG_HWACCEL) || desc->comp[0].depth!=8)
+            fail("Original video is not a supported 8-bit software-decoded source");
+        const int w=frame.width,h=frame.height,q=asset.original_rotation;
+        const auto out_width=q%2?h:w,out_height=q%2?w:h;
+        if(out_width!=asset.width || out_height!=asset.height)
+            fail("Original video dimensions changed during decoding");
+        sws=in.api.sws_getCachedContext(sws,w,h,pf,w,h,AV_PIX_FMT_RGBA,
+            SWS_BICUBIC|SWS_ACCURATE_RND|SWS_BITEXACT,nullptr,nullptr,nullptr);
+        if(!sws) fail("Original video pixel conversion is unavailable");
+        const bool full=frame.color_range==AVCOL_RANGE_JPEG || (desc->flags & AV_PIX_FMT_FLAG_RGB) ||
+            pf==AV_PIX_FMT_YUVJ420P || pf==AV_PIX_FMT_YUVJ422P || pf==AV_PIX_FMT_YUVJ444P;
+        const int* coeff=in.api.sws_getCoefficients(matrix(frame.colorspace));
+        if(in.api.sws_setColorspaceDetails(sws,coeff,int(full),coeff,1,0,1<<16,1<<16)<0 &&
+           !(desc->flags & AV_PIX_FMT_FLAG_RGB))
+            fail("Original video color conversion is unavailable");
+        auto result=std::make_shared<DecodedFrame>();
+        result->width=out_width;
+        result->height=out_height;
+        // Pad/align converted rows before handing their ownership to consumers.
+        const int stride=(w*4+63)&~63;
+        std::vector<std::uint8_t> temp(std::size_t(stride)*h+64);
+        std::uint8_t* output[]{temp.data(),nullptr,nullptr,nullptr};
+        const int strides[]{stride,0,0,0};
+        if(in.api.sws_scale(sws,frame.data,frame.linesize,0,h,output,strides)!=h)
+            fail("Original video pixel conversion failed");
+        result->rgba.resize(std::size_t(out_width)*out_height*4);
+        for(int y=0;y<h;++y){
+            if(q==0) {
+                std::memcpy(result->rgba.data()+std::size_t(y)*w*4,temp.data()+std::size_t(y)*stride,std::size_t(w)*4);
+                continue;
+            }
+            for(int x=0;x<w;++x){
+                const int X=q==1?y:q==2?w-1-x:h-1-y;
+                const int Y=q==1?w-1-x:q==2?h-1-y:x;
+                std::memcpy(result->rgba.data()+(std::size_t(Y)*out_width+X)*4,
+                            temp.data()+std::size_t(y)*stride+x*4,4);
+            }
+        }
+        result->sample_token=std::make_shared<const int>(0);
+        cached=result;
+        cached_pts=pts;
+        return result;
+    }
+    std::shared_ptr<const DecodedFrame> sample(Time source,Cancel cancelled){
+        in.arm(std::move(cancelled));
+        if(Input::interrupt(&in)) in.failed("Original video sample was interrupted");
+        if(asset.is_still_image && current_valid) return pixels();
+        const auto tb=asset.original_pts_base;
+        auto target=asset.is_still_image?0:((source+asset.original_epoch)/tb).floor();
+        if(!asset.is_still_image) {
+            if(source<asset.normalization_start) {
+                if(!asset.hold_first_frame_before_start || source<Time(0)) return {};
+                target=((asset.normalization_start+asset.original_epoch)/tb).floor();
+            }
+            // Stream duration is only a seek hint. Some MP4 files report a
+            // duration ending at the last presentation start, excluding that
+            // frame's duration. Never clamp frame selection to that header.
+        }
+        auto& stream=*in.media->streams[asset.video_stream_index];
+        // A fresh input already retains the packets read during header analysis.
+        // Re-seek only for nonlocal requests or when we went behind the retained
+        // interval. Every seek starts with keyframe preroll and reorder.
+        if(!asset.is_still_image &&
+           ((last_request && (target<*last_request && (!current_valid || target<current->best_effort_timestamp))) ||
+            (Rational(target)-Rational(last_request.value_or(stream.start_time)))*tb>Time(2))) {
+            auto anchor=target;
+            if(asset.logical_extent)
+                anchor=std::min(anchor,((asset.logical_extent->end+asset.original_epoch)/tb).floor());
+            seek(anchor);
+        }
+        int budget=16384;
+        for (;;) {
+            if(!next_valid) next_valid=receive(budget);
+            if(!next_valid) break;
+            if(!asset.is_still_image && !presentation_arrived(target,next->best_effort_timestamp)) break;
+            if(!asset.is_still_image && current_valid && !presentation_advances(current->best_effort_timestamp,next->best_effort_timestamp))
+                fail("Original video timestamps are not strictly increasing");
+            in.api.av_frame_unref(current);
+            in.api.av_frame_move_ref(current,next);
+            current_valid=true; next_valid=false;
+            if(asset.is_still_image) break;
+        }
+        last_request=target;
+        if(!current_valid) fail("Original video had no frame at or before this presentation time");
+        if(!asset.is_still_image && drained && target>current->best_effort_timestamp) {
+            const auto start=Rational(current->best_effort_timestamp)*tb-asset.original_epoch;
+            Time end;
+            if(current->duration>0) end=start+Rational(current->duration)*tb;
+            else if(asset.logical_extent && asset.logical_extent->end>start) end=asset.logical_extent->end;
+            else fail("Original video terminal frame has no usable duration");
+            if(source>=end && (!asset.hold_last_frame_until || source>=*asset.hold_last_frame_until)) return {};
+        }
+        // Cancellation must not hand off a late result. Render snapshots also
+        // guard acceptance separately.
+        if(Input::interrupt(&in)) in.failed("Original video sample was interrupted");
+        return pixels();
+    }
+};
+
+Reader::Reader(const MediaAsset& asset,Cancel cancel):impl_(std::make_unique<Impl>(asset,std::move(cancel))) {}
+Reader::~Reader()=default;
+std::shared_ptr<const DecodedFrame> Reader::sample(Time source,Cancel cancel) {
+    return impl_->sample(source,std::move(cancel));
+}
+std::uint64_t Reader::decoded() const { return impl_->count; }
+
+class Pool::Impl {
+public:
+    struct Entry {
+        std::mutex use;
+        std::shared_ptr<Reader> reader;
+        std::string path,file;
+        int stream;
+        std::uint64_t pixels;
+    };
+    std::mutex registry;
+    std::list<std::unique_ptr<Entry>> readers;
+    std::atomic<std::uint64_t> work{0};
+    std::uint64_t pixels=0;
+};
+Pool::Pool():impl_(std::make_unique<Impl>()) {}
+Pool::~Pool()=default;
+std::uint64_t Pool::decoded() const { return impl_->work.load(std::memory_order_relaxed); }
+std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time time,Cancel cancelled) {
+    const auto identity=file_identity(asset.path);
+    if(!identity) throw RenderError(RenderErrorCode::missing_media,"Original video is missing");
+    if(!asset.original_file_identity.empty() && asset.original_file_identity!=*identity)
+        throw RenderError(RenderErrorCode::media_changed,"Original video changed before frame read");
+    if(cancelled && cancelled()) throw RenderError(RenderErrorCode::cancelled,"Original video request superseded");
+    dimensions(asset.width,asset.height);
+    const auto pixels=std::uint64_t(asset.width)*asset.height;
+    std::unique_lock<std::mutex> gate(impl_->registry);
+    auto& readers=impl_->readers;
+    auto found=std::find_if(readers.begin(),readers.end(),[&](const auto& r){
+        return r->path==asset.path && r->stream==asset.video_stream_index && r->file==*identity;
+    });
+    if(found==readers.end()) {
+        while(!readers.empty() && (readers.size()>=8 || pixels+impl_->pixels>RendererLimits::max_cached_source_pixels)) {
+            auto& last=*readers.back();
+            { std::lock_guard<std::mutex> drain(last.use); }
+            impl_->pixels-=last.pixels;
+            readers.pop_back();
+        }
+        auto r=std::make_unique<Impl::Entry>();
+        r->path=asset.path;
+        r->file=*identity;
+        r->stream=asset.video_stream_index;
+        r->pixels=pixels;
+        readers.push_front(std::move(r));
+        impl_->pixels+=pixels;
+    } else readers.splice(readers.begin(),readers,found);
+    auto& reader=*readers.front();
+    std::unique_lock<std::mutex> lease(reader.use);
+    gate.unlock();
+    if(!reader.reader) reader.reader=std::make_shared<Reader>(asset,cancelled);
+    const auto before=reader.reader->decoded();
+    try {
+        auto image=reader.reader->sample(time,cancelled);
+        if(identity!=file_identity(asset.path))
+            throw RenderError(RenderErrorCode::media_changed,"Original video changed during frame read");
+        impl_->work.fetch_add(reader.reader->decoded()-before,std::memory_order_relaxed);
+        return image;
+    } catch(...) {
+        // A failed/cancelled libav seek may not be reusable.
+        reader.reader.reset();
+        throw;
+    }
+}
+bool allows_persistent_feedback(const Scene& scene) {
+    return std::none_of(scene.media.begin(),scene.media.end(),[](const auto& input){ return input.direct_original; });
+}
+}

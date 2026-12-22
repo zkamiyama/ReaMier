@@ -2222,3 +2222,27 @@ theorem viewer_decode_stale_stopped_frame (b a : Nat) :
 theorem viewer_decode_lifetime_not_replayed (g s p f : Bool) (n : Nat) :
     acceptedViewerReads g s p f n n = 0 := by simp [acceptedViewerReads]
 end ReaMier
+
+namespace ReaMier
+def originalPresentationArrived (target next : Int) : Bool := decide (next ≤ target)
+
+theorem original_presentation_on_boundary (pts : Int) :
+    originalPresentationArrived pts pts = true := by simp [originalPresentationArrived]
+
+theorem original_presentation_before_boundary (target next : Int) (h : target < next) :
+    originalPresentationArrived target next = false := by
+  have outside : ¬ next ≤ target := by omega
+  simp [originalPresentationArrived, outside]
+
+theorem original_presentation_advancing_target (target next later : Int)
+    (h : originalPresentationArrived target next = true) (g : target ≤ later) :
+    originalPresentationArrived later next = true := by
+  have h' : next ≤ target := of_decide_eq_true h
+  exact decide_eq_true (Int.le_trans h' g)
+
+inductive MediaOpenPolicy where | normalOriginal | explicitDerivative deriving DecidableEq
+def mayStartDerivative (p : MediaOpenPolicy) : Bool := decide (p = .explicitDerivative)
+
+theorem original_media_no_automatic_derivative :
+    mayStartDerivative .normalOriginal = false := by decide
+end ReaMier

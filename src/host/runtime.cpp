@@ -1,4 +1,5 @@
 #include "runtime.hpp"
+#include "reamier/original_media.hpp"
 #include "command_log.hpp"
 #include "reamier/point_registry.hpp"
 #include "../render/spatial_footprint.hpp"
@@ -123,6 +124,10 @@ void PreparedProject::isolate_unavailable_media() {
         for (auto& clip : track.clips) {
             if (!clip.enabled || clip.kind != LayerKind::media) continue;
             const auto& asset = find_media(scene, clip.source_id);
+            if(clip.owner==scene.viewed_source) {
+                const auto loading=source_loading_jobs.find(asset.id);
+                if(loading!=source_loading_jobs.end()) viewer_sources.push_back({clip.range,loading->second});
+            }
             if (asset.state == MediaState::ready) continue;
             clip.enabled = false;
             if (asset.state == MediaState::preparing) pending = true;
@@ -132,6 +137,10 @@ void PreparedProject::isolate_unavailable_media() {
             }
         }
     }
+    std::stable_sort(viewer_sources.begin(),viewer_sources.end(),[](const auto& a,const auto& b) {
+        return a.timeline.start<b.timeline.start;
+    });
+    source_loading_jobs.clear();
 }
 
 void RenderWorker::invalidate_preview(){
@@ -356,6 +365,8 @@ static bool current_sources(const Scene& scene) {
         std::error_code ec;
         auto stamp=std::filesystem::last_write_time(std::filesystem::u8path(asset.path),ec);
         if(ec || stamp.time_since_epoch().count()!=*asset.verified_mtime) return false;
+        if(asset.verified_size && (std::filesystem::file_size(std::filesystem::u8path(asset.path),ec)!=*asset.verified_size || ec)) return false;
+        if(asset.direct_original && original::file_identity(asset.path)!=asset.original_file_identity) return false;
     }
     return true;
 }
@@ -584,10 +595,11 @@ void RenderWorker::run() {
                         last_backend=backend;
                         last_fallback=fallback;
                     }
-                    if(!decode_seen && (report.cpu_decode_frames || report.gpu_decode_jobs)) {
+                    if(!decode_seen && (report.cpu_decode_frames || report.original_decode_frames || report.gpu_decode_jobs)) {
                         decode_seen=true;
-                        render_event(Level::info,"worker-source-read","mlt-decoded-frames=%llu gpu-decode-jobs=%llu",
+                        render_event(Level::info,"worker-source-read","mlt-decoded-frames=%llu original-decoded-frames=%llu gpu-decode-jobs=%llu",
                           static_cast<unsigned long long>(report.cpu_decode_frames),
+                          static_cast<unsigned long long>(report.original_decode_frames),
                           static_cast<unsigned long long>(report.gpu_decode_jobs));
                     }
                     const bool omitted=!warning.empty(); // Only Renderer::preview sets this on source omission.

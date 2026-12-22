@@ -163,6 +163,8 @@ struct Engine {
             auto next=renderer->diagnostics();
             result.decode.add(result.diagnostic.cpu_decode_frames,next.cpu_decode_frames,
                               result.diagnostic.gpu_decode_jobs,next.gpu_decode_jobs);
+            result.decode.original=decode_trace::sum(result.decode.original,
+                decode_trace::delta(result.diagnostic.original_decode_frames,next.original_decode_frames));
             result.diagnostic=std::move(next);
         };
         Scene scene=snap->scene;
@@ -237,6 +239,14 @@ struct Engine {
 struct Session {
     int scope_status=-1, presented=-1;
     bool last_surface_fallback=false, have_decode=false, have_gpu_decode=false, have_failure=false;
+    bool have_original_decode=false;
+    std::string source_status;
+    bool source_failed=false;
+    void set_source_status(std::string status,bool failed=false) {
+        if(status!=source_status || failed!=source_failed) window.chromeDirty=true;
+        source_status=std::move(status);
+        source_failed=failed;
+    }
     std::string last_render_backend;
     void trace_scope(int next) {
         if(scope_status==next) return;
@@ -322,6 +332,9 @@ struct Session {
             status<<(pickStatus.empty()?"Pick RGB: click the current image   Esc: cancel":pickStatus.c_str());
             ui.issue=true; // The pending action instruction takes precedence over hover help.
         }
+        else if(!source_status.empty() && source_status!="Original: Ready") {
+            status<<source_status; ui.pin_status=true; ui.issue=source_failed;
+        }
         else if(s.inspect && image && inside(0,w.w,w.mx) && inside(0,w.h,w.my)){
             View view{w.w,w.h,image->w,image->h,s.zoom,s.panX,s.panY,s.overscan};
             auto [x,y]=view.source(w.mx,w.my);
@@ -329,10 +342,11 @@ struct Session {
             status<<x<<", "<<y<<"  "<<spaces[image->space]<<" premult  A";
             for(float c:image->at(x,y))status<<" "<<std::setprecision(9)<<c;
             if(b){status<<"   B";for(float c:b->at(x,y))status<<" "<<c;}
-        }else if(s.raw)status<<"Raw display";
+        }else if(!source_status.empty()) status<<source_status;
+        else if(s.raw)status<<"Raw display";
         else if(!s.path.empty())status<<s.display<<" / "<<s.view<<(s.look.empty()?"":" / "+s.look);
         else status<<"sRGB display";
-        meta<<int(s.zoom*100)<<"%   |   "<<(gpu?"Vulkan":"FP32");
+        if(!ui.pin_status) meta<<int(s.zoom*100)<<"%   |   "<<(gpu?"Vulkan":"FP32");
         ui.status=status.str();ui.meta=meta.str();
         w.paint(pixels,"ReaMier Viewer",ui);
     }
@@ -433,6 +447,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }
     if(!root || !snap){
         v.trace_scope(2);
+        v.set_source_status({});
         if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();++v.generation;}
         if(w.chromeDirty)v.paint();
         return;
@@ -440,7 +455,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds)){v.trace_scope(3);return;}
     v.trace_scope(locked?5:4);
     if(v.owner!=root){
-        v.presented=-1;v.have_decode=false;v.have_gpu_decode=false;v.last_render_backend.clear();
+        v.presented=-1;v.have_decode=false;v.have_gpu_decode=false;v.have_original_decode=false;v.last_render_backend.clear();
         v.owner=root;v.b.reset();v.image.reset();v.freeze=false;v.settings={};
         v.projectPath.clear();v.projectDisplay.clear();v.projectView.clear();
         v.dirty=true;
@@ -456,6 +471,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(v.source!=project || options.backend!=v.currentBackend) {
         v.have_decode=false;
         v.have_gpu_decode=false;
+        v.have_original_decode=false;
     }
     if(v.source!=project || w.dirty || v.locked!=locked || options.backend!=v.currentBackend){
         v.currentBackend=options.backend;
@@ -602,9 +618,21 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(next.points!=v.guide.points) v.dirty=true;
     v.guide=std::move(next);
     if(v.dirty){++v.generation;v.dirty=false;v.shown.reset();}
-    if(w.chromeDirty)v.paint(); // Repaint UI only; no canvas pixel payload.
     auto rate=snap->scene.frame_rate;
     const auto time=frame_time(std::llround(seconds*rate.to_double()),rate);
+    using namespace reamier::host::source_loading;
+    if(const auto loading=at(snap->viewer_sources,time,Clock::now())) {
+        const auto elapsed="  "+std::to_string(std::max(0LL,loading->seconds))+" s";
+        const bool seeking=!playing && (v.shown!=snap || v.stamp!=time || v.pending.valid());
+        switch(loading->stage) {
+        case Stage::queued: v.set_source_status("Original: Queued"+elapsed); break;
+        case Stage::opening: v.set_source_status("Opening original"+elapsed); break;
+        case Stage::ready: v.set_source_status(seeking?"Reading original frame":"Original: Ready"); break;
+        case Stage::failed: v.set_source_status("Original: Failed - see Status",true); break;
+        case Stage::audio_only: v.set_source_status({}); break;
+        }
+    } else v.set_source_status({});
+    if(w.chromeDirty)v.paint(); // Source changes repaint chrome only.
     if(v.pending.valid()){
         if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         try{
@@ -627,6 +655,11 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
                     clog::emit(clog::Level::info,"viewer","MLT source frames decoded",
                         "Accepted Viewer request read count="+std::to_string(r.decode.cpu));
                     v.have_decode=true;
+                }
+                if(current_trace && r.decode.original && !v.have_original_decode) {
+                    clog::emit(clog::Level::info,"viewer","Original frames decoded",
+                        "Accepted Viewer request read count="+std::to_string(r.decode.original));
+                    v.have_original_decode=true;
                 }
                 if(current_trace && r.decode.gpu && !v.have_gpu_decode) {
                     clog::emit(clog::Level::trace,"viewer","GPU decode work observed",
