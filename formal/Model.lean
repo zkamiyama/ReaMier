@@ -1544,6 +1544,31 @@ theorem fx_envelope_visibility_roundtrip (visible : Bool) :
     toggleFxEnvelopeVisibility true (toggleFxEnvelopeVisibility true visible) = visible := by
   cases visible <;> rfl
 
+-- A bound scalar has one native source or is blocked; static fields stay
+-- static unless the user animates explicitly or edits an existing legacy curve.
+inductive NumericCurveRoute where
+  | blocked | native | create | static
+  deriving DecidableEq, Repr
+
+def numericCurveRoute (bound active legacy keyAction : Bool) : NumericCurveRoute :=
+  if bound then if active then .native else .blocked
+  else if legacy || keyAction then .create else .static
+
+theorem scalar_curve_bound_exclusive (legacy keyAction : Bool) :
+    numericCurveRoute true true legacy keyAction = .native := by rfl
+
+theorem scalar_curve_missing_blocked (legacy keyAction : Bool) :
+    numericCurveRoute true false legacy keyAction = .blocked := by rfl
+
+theorem scalar_curve_static_no_bridge (active : Bool) :
+    numericCurveRoute false active false false = .static := by rfl
+
+theorem scalar_curve_first_key (active : Bool) :
+    numericCurveRoute false active false true = .create := by rfl
+
+theorem scalar_curve_legacy_edit (active : Bool) :
+    numericCurveRoute false active true false = .create := by rfl
+
 def showScrub (same current moving : Bool) := same && current && moving
 theorem scrub_stale (s m : Bool) : showScrub s false m = false := by simp [showScrub]
 theorem scrub_other (c m : Bool) : showScrub false c m = false := by rfl

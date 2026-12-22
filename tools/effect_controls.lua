@@ -933,7 +933,7 @@ local function loop()
     local text=video.encode(stack)
     if text==original then return end
     if not ext(target,field,text,true) or read()~=text then
-      ext(target,field,original,true)
+      assert(ext(target,field,original,true) and read()==original,"Could not restore video stack after write failure")
       error("Could not persist video stack. Edit cancelled.")
     end
     original=text
@@ -950,18 +950,21 @@ local function loop()
   end
   local bridgePlugin="ReaMier/video_control_v1.jsfx"
   local remap=take and select(2,ext(target,"P_EXT:ReaMier.timeRemap","",false))
+  local bridgeIndex
   local function link(c)
     if c.bridge=="-" or c.bridge==remap then return end
-    local found
-    for j=0,fx("GetCount")-1 do
-      if fx("GetFXGUID",j)==c.bridge then
-        if found then return end
-        local ok,id=fx("GetNamedConfigParm",j,"fx_ident")
-        if not ok or id~=bridgePlugin then return end
-        found=j
+    if not bridgeIndex then
+      bridgeIndex={}
+      for j=0,fx("GetCount")-1 do
+        local guid=fx("GetFXGUID",j)
+        if guid and guid~="" then
+          local ok,id=fx("GetNamedConfigParm",j,"fx_ident")
+          if bridgeIndex[guid]~=nil or not ok or id~=bridgePlugin then bridgeIndex[guid]=false
+          else bridgeIndex[guid]=j end
+        end
       end
     end
-    return found
+    return bridgeIndex[c.bridge] or nil
   end
   local nativeFX=fx
   local function bridgeEnvelope(j,create)
@@ -1018,6 +1021,7 @@ local function loop()
     if take then j=nativeFX("AddByName",bridgePlugin,-1)
     else j=nativeFX("AddByName",bridgePlugin,false,-1) end
     assert(j==count and nativeFX("GetCount")==count+1,"Append a new ReaMier Video Control")
+    bridgeIndex=nil
     local priorKeys,priorBase=curve.keys,curve.base
     local ok,msg=pcall(function()
       assert(select(2,nativeFX("GetNamedConfigParm",j,"fx_ident"))==bridgePlugin,"Unexpected native control")
@@ -1057,9 +1061,11 @@ local function loop()
       error(msg)
     end
   end
-  local function editNative(entry,param,curve,j,env,index,here,value,nextValue)
+  local function editNative(param,curve,j,env,index,here,value,nextValue)
     assertLocalTime()
-    assert(read()==original and link(curve)==j and activeBridge(j,env),"REAPER envelope changed. Retry the edit.")
+    bridgeIndex=nil
+    assert(read()==original and link(curve)==j and bridgeEnvelope(j,false)==env and activeBridge(j,env),
+      "REAPER envelope changed. Retry the edit.")
     assert(r.CountAutomationItems(env)==0,"Edit automation items in Arrange")
     local count=r.CountEnvelopePoints(env)
     if nextValue==nil and here and count==1 then
@@ -1075,6 +1081,7 @@ local function loop()
         original=before
         error("Could not remove native envelope. The original binding was restored.")
       end
+      bridgeIndex=nil
       return
     end
     local readOK,chunk=r.GetEnvelopeStateChunk(env,"",false)
@@ -1114,7 +1121,7 @@ local function loop()
   end
   local function unlink(c)
     local j=link(c)
-    if j then assert(fx("Delete",j)) end
+    if j then assert(fx("Delete",j)) bridgeIndex=nil end
     c.bridge="-"
   end
   local function publish(e,p,c)
@@ -1122,6 +1129,7 @@ local function loop()
     local j
     if take then j=fx("AddByName",plugin,-1) else j=fx("AddByName",plugin,false,-1) end
     assert(j>=0,"Install ReaMier Video Control")
+    bridgeIndex=nil
     local ok,msg=pcall(function()
       assert(select(2,fx("GetNamedConfigParm",j,"fx_ident"))==plugin)
       c.bridge=assert(fx("GetFXGUID",j))
@@ -1170,7 +1178,7 @@ local function loop()
     local route=numericCurveRoute(curve.bridge~="-",env~=nil,#curve.keys>0,keyAction)
     if route=="blocked" then error("Native envelope is missing or inactive") end
     if route=="native" then
-      return editNative(entry,param,curve,j,env,index,here,value,nextValue)
+      return editNative(param,curve,j,env,index,here,value,nextValue)
     elseif route=="static" then
       curve.base=nextValue
       return save()

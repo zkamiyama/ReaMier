@@ -111,23 +111,8 @@ local function frame()
   reaper.InsertEnvelopePoint=function(_,t,v) assert(t==0 and v==1) return true end
   reaper.Envelope_SortPoints=noop
   fn()
-  local function click(x)
-    gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=x,255,1
-    draw()
-    gfx.mouse_cap=0
-    draw()
-  end
-  click(gfx.w-44) -- Diamond center in the compact key group.
-  assert(after and after:find("P value 1 %- 1 0 1") and not proxy)
-  data=before
-  draw()
-  data=after
-  draw()
-  local saved=data
-  click(10)
-  assert(proxy and data:find("guid"))
-  click(10)
-  assert(not proxy and data==saved)
+  -- Direct scalar key/bridge/undo behavior is now exercised with a native
+  -- envelope facade in effect_controls_interaction.lua, not internal points.
   local ext,button={},nil
   reaper.SetExtState=function(_,k,v) ext[k]=v end
   reaper.GetExtState=function(_,k)return ext[k] or "" end
@@ -518,14 +503,14 @@ local function numericPanel()
   dofile("tools/effect_controls.lua")
   assert(data=="" and undoCount==0)
   -- Default Position X row; click starts an inline edit, not a real effect or Undo.
-  input(420,110,1) input(440,110,1)
+  input(390,110,1) input(410,110,1)
   assert(preview:find("reamier.transform translate_x") and data=="" and undoCount==0)
-  input(440,110,1,27) input(440,110,0)
+  input(410,110,1,27) input(410,110,0)
   assert(preview=="" and data=="")
-  input(420,110,1) input(420,110,0)
-  input(420,110,0,52) input(420,110,0,50) -- 42
+  input(390,110,1) input(390,110,0)
+  input(390,110,0,52) input(390,110,0,50) -- 42
   assert(data=="" and undoCount==0)
-  input(420,110,0,13)
+  input(390,110,0,13)
   assert(data:find("translate_x 42") and writeCount==1 and undoCount==1)
   -- Find this now-materialized Position X value row via its rendered text.
   local numericRow

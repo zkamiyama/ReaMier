@@ -3,6 +3,12 @@ open ReaMier
 
 def bit (b : Bool) : Nat := if b then 1 else 0
 
+def routeLabel : NumericCurveRoute → String
+  | .blocked => "blocked"
+  | .native => "native"
+  | .create => "create"
+  | .static => "static"
+
 def main : IO Unit := do
   for current in [false,true] do
     for finished in [false,true] do
@@ -26,3 +32,9 @@ def main : IO Unit := do
       for changed in [false,true] do
         let (ticks, residual) := ladderPixels delta old changed
         IO.println s!"ladder {delta} {old} {bit changed} {ticks} {residual}"
+
+  for bound in [false,true] do
+    for active in [false,true] do
+      for legacy in [false,true] do
+        for keyAction in [false,true] do
+          IO.println s!"curve {bit bound} {bit active} {bit legacy} {bit keyAction} {routeLabel (numericCurveRoute bound active legacy keyAction)}"

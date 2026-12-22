@@ -60,6 +60,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
   local confirmed,confirmReset=false,false
   local project={}
   reaper={
+    genGuid=function() return "materialized-fixture" end,
     GetSelectedMediaItem=function() if takeMetadata then return "item" end end,
     GetMediaItemTrack=function(item) assert(item=="item") return selected end,
     GetActiveTake=function(item) assert(item=="item") return "take" end,
@@ -268,7 +269,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     storageFails=function() refuseStorage=true end,
     error=function() return lastError end,
     revision=function() revision=revision+1 end,
-    raw=function() return states[selected] end,
+    raw=function(value) if value then states[selected]=value revision=revision+1 end return states[selected] end,
     loadChunk=function(value) chunk=value end,
     approve=function() confirmed=true end,deletes=function() return deletes end,
   }
@@ -514,3 +515,137 @@ assert(not flip(envelopeChunk:gsub("<PARMENV","<VOLENV")))
 assert(not flip(envelopeChunk:gsub("ACT 1 %-1","ACT 1 -1\nVIS")))
 assert(not flip(envelopeChunk:sub(1,-3)))
 print("Fx checkbox, right-click reset, strict read-only envelope scope and independent visibility toggles passed")
+
+-- Real REAPER host semantics mocked here: creating a native envelope introduces
+-- a t=0 point, last-point deletion removes the envelope, TakeFX time differs.
+local function tap(panel,x,y,button)
+  panel.frame(x,y,button or true)
+  panel.frame(x,y,false)
+end
+local function typeValue(panel,x,y,text)
+  tap(panel,x,y)
+  for i=1,#text do panel.frame(x,y,false,text:byte(i)) end
+  panel.frame(x,y,false,13)
+end
+local function near(a,b) return math.abs(a-b)<1e-10 end
+for _,take in ipairs({false,true}) do
+  local panel=fixture(490,nil,false,take and "" or nil,false,take and 4 or nil,take and 2 or nil)
+  local curveX,keyX,y=330,446,110
+  local at=take and 4.375 or 1.375
+  local localAt=take and .75 or at
+  panel.cursor(at)
+  typeValue(panel,curveX,y,"0.65")
+  assert(panel.fxCount()==0 and panel.state(1).params.value.base==.65)
+  panel.check(1,1,1)
+  tap(panel,keyX,y)
+  assert(panel.fxCount()==1 and #panel.proxy().env.points==1)
+  local env=panel.proxy().env
+  local originalGUID=panel.proxy().guid
+  assert(near(env.points[1][1],localAt) and near(env.points[1][2],1.3),"implicit zero was not reused")
+  assert(panel.state(1).params.value.bridge==originalGUID and #panel.state(1).params.value.keys==0)
+  panel.check(2,2,2)
+  -- Simulate editing the native envelope in Arrange, including original hard
+  -- selection and interpolation metadata. Panel must read .30, never .65.
+  env.points[1]={localAt,.6,5,-.25,true}
+  panel.revision()
+  panel.frame(0,0,false)
+  assert(panel.drawn["0.3"] and not panel.drawn["0.65"])
+  typeValue(panel,curveX,y,"0.3")
+  panel.check(2,2,2) -- equal value is not an edit
+  typeValue(panel,curveX,y,"0.45")
+  assert(#env.points==1 and near(env.points[1][2],.9) and env.points[1][3]==5
+    and env.points[1][4]==-.25 and env.points[1][5]==true and panel.fxCount()==1)
+  panel.check(2,3,3)
+  -- At a non-key, typing and Reset write to this same native curve.
+  panel.cursor(at+.5)
+  typeValue(panel,curveX,y,"0.75")
+  assert(#env.points==2 and near(env.points[2][1],localAt+(take and 1 or .5)))
+  panel.confirmReset()
+  tap(panel,curveX,y,2)
+  assert(#env.points==2 and near(env.points[2][2],2) and panel.proxy().guid==originalGUID)
+  panel.check(2,5,5)
+  tap(panel,427,y)
+  assert(near(panel.cursor(),at))
+  tap(panel,465,y)
+  assert(near(panel.cursor(),at+.5))
+  -- Left and middle drags preview only while held; Escape/stale cancel.
+  panel.frame(curveX,y,true) panel.frame(curveX-20,y,true)
+  assert(#env.points==2 and near(env.points[2][2],2) and panel.scrub()~="")
+  panel.frame(curveX-20,y,true,27) panel.frame(curveX-20,y,false)
+  assert(panel.scrub()=="" and near(env.points[2][2],2))
+  panel.frame(curveX,y,64) panel.frame(curveX-12,y,64)
+  assert(near(env.points[2][2],2) and panel.scrub()~="")
+  panel.revision()
+  panel.frame(curveX-12,y,0)
+  assert(panel.scrub()=="" and near(env.points[2][2],2))
+  panel.frame(curveX,y,64) panel.frame(curveX-12,y,64)
+  panel.frame(curveX-12,y,0)
+  assert(env.points[2][2]<2)
+  panel.check(2,6,6)
+  local value=env.points[2][2]/2
+  env.items=1 panel.revision()
+  panel.frame(0,0,false)
+  assert(panel.drawn["Edit items in Arrange"])
+  tap(panel,keyX,y)
+  assert(#env.points==2)
+  panel.check(2,6,6)
+  env.items=0
+  env.active=false panel.revision()
+  panel.frame(0,0,false)
+  assert(panel.drawn["Envelope inactive"] and not panel.drawn[("%.5g"):format(value)])
+  typeValue(panel,curveX,y,"0.2")
+  panel.check(2,6,6)
+  env.active=true
+  panel.proxy().offline=true panel.revision()
+  panel.frame(0,0,false)
+  assert(panel.drawn["Envelope inactive"])
+  panel.proxy().offline=false
+  panel.revision()
+  panel.frame(0,0,false)
+  tap(panel,keyX,y)
+  assert(#env.points==1 and panel.proxy().guid==originalGUID)
+  panel.check(2,7,7)
+  panel.cursor(at)
+  panel.fails("delete")
+  tap(panel,keyX,y)
+  assert(panel.error() and panel.state(1).params.value.bridge==originalGUID and #env.points==1 and panel.fxCount()==1)
+  tap(panel,keyX,y)
+  assert(panel.fxCount()==0 and panel.state(1).params.value.bridge=="-" and near(panel.state(1).params.value.base,.45))
+end
+
+local legacy=fixture(490,nil,true)
+local old=legacy.raw()
+legacy.fails("insert")
+tap(legacy,446,110)
+assert(legacy.fxCount()==0 and legacy.raw()==old and legacy.error())
+legacy.storageFails()
+tap(legacy,446,110)
+assert(legacy.fxCount()==0 and legacy.raw()==old)
+-- Editing at a nonkey is also an explicit edit of a legacy curve.
+typeValue(legacy,330,110,"0.75")
+assert(legacy.fxCount()==1 and #legacy.proxy().env.points==3)
+local points=legacy.proxy().env.points
+assert(points[1][1]==0 and near(points[1][2],.5) and points[2][1]==1 and near(points[2][2],1.5)
+  and points[3][1]==2 and near(points[3][2],1.5))
+local owned=legacy.proxy()
+local old=legacy.raw()
+legacy.fails("point")
+typeValue(legacy,330,110,"0.80")
+assert(legacy.raw()==old and legacy.proxy()==owned and near(owned.env.points[2][2],1.5))
+owned.env=nil -- User deleted the curve in Arrange, leaving only the proxy.
+legacy.revision()
+legacy.frame(0,0,false)
+assert(legacy.drawn["Envelope missing"])
+typeValue(legacy,330,110,"0.2")
+assert(legacy.proxy()==owned and legacy.raw()==old)
+
+-- Clicking a virtual default's diamond creates an owning effect and its curve
+-- in one edit. Selecting and drawing it alone is still sterile.
+local virtual=fixture(490,nil,false,nil,true)
+virtual.cursor(2)
+virtual.frame(0,0,false)
+assert(virtual.raw()=="" and virtual.fxCount()==0)
+tap(virtual,446,106)
+assert(virtual.fxCount()==1 and #virtual.proxy().env.points==1 and virtual.proxy().env.points[1][1]==2)
+virtual.check(1,1,1)
+print("Unified native scalar curves: track/take, first key, Arrange edits, typed/Reset/MMB, migration and rollback passed")

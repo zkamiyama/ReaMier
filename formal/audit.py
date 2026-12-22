@@ -16,7 +16,8 @@ submit_failure_preserves accepted_advances no_signal_wrap signal_bounded await_o
 no_early_recycle increasing_signal strict_survives stale_stops replay_suffix
 ordered_parallel intact_proxy no_stale_history playback_progress drop_old_queue identical_exports capture_not_shared
 terminal_progress bounded_fanout expanding_needs_fuel suffix_preserved canonical_replay prior_is_canonical cpu_stripe_progress stripe_disjoint stripe_cover fallback_order fallback_terminates fallback_explicit hardware_first software_second cpu_last loader_absent loader_partial loader_preserves_order
-fx_envelope_visibility_absent fx_envelope_visibility_roundtrip""".split())
+fx_envelope_visibility_absent fx_envelope_visibility_roundtrip
+scalar_curve_bound_exclusive scalar_curve_missing_blocked scalar_curve_static_no_bridge scalar_curve_first_key scalar_curve_legacy_edit""".split())
 if not required.issubset(names):
     sys.exit(f"Missing proofs: {required.difference(names)}")
 for file in pathlib.Path(".").glob("*.lean"):

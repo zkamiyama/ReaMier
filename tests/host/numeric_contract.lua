@@ -1,12 +1,16 @@
 -- Compare the production Lua gates and paint/hit columns to the Lean oracle.
 reaper={}
 local impl=assert(loadfile("../tools/effect_controls.lua"))("test")
-local count,widths,envelopes,ladder=0,0,0,0
+local count,widths,envelopes,ladder,curves=0,0,0,0,0
 for line in io.lines(arg[1]) do
   local w,value,previous,nextKey=line:match("^width (%d+) (%d+) (%d+) (%d+)$")
   local native,shown,result=line:match("^envelope ([01]) ([01]) ([01])$")
   local d,old,changed,ticks,residual=line:match("^ladder (%-?%d+) (%-?%d+) ([01]) (%-?%d+) (%-?%d+)$")
-  if native then
+  local bound,active,legacy,keyAction,route=line:match("^curve ([01]) ([01]) ([01]) ([01]) (%l+)$")
+  if bound then
+    assert(impl.numericCurveRoute(bound=="1",active=="1",legacy=="1",keyAction=="1")==route,line)
+    curves=curves+1
+  elseif native then
     assert(impl.toggleFxEnvelopeVisibility(native=="1",shown=="1")==(result=="1"),line)
     envelopes=envelopes+1
   elseif d then
@@ -28,7 +32,7 @@ for line in io.lines(arg[1]) do
     count=count+1
   end
 end
-assert(count==16 and widths==805 and envelopes==4 and ladder==1806)
+assert(count==16 and widths==805 and envelopes==4 and ladder==1806 and curves==16)
 assert(impl.unitSuffix({key="rotation_degrees"},false)==" deg")
 assert(impl.unitSuffix(nil,true)==" s" and impl.unitSuffix({key="unknown"},false)=="")
-print("16 numeric editor cases, 4 envelope cases, 805 Effect Controls widths and 1806 ladder cases, 0 differences")
+print("16 numeric editor cases, 4 envelope cases, 805 Effect Controls widths, 1806 ladder cases and 16 scalar curve routes, 0 differences")
