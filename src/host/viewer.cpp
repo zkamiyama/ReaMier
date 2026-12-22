@@ -206,12 +206,12 @@ struct Session {
     bool flip=false;
     bool dirty=true,freeze=false,gpu=false,locked=false;
     int oldX=0,oldY=0,buttons=0,anchorX=0,anchorY=0;
-    std::string error,guideRequest,sampleStatus;
+    std::string error,guideRequest,sampleStatus,pickToken,pickStatus;
     Guide guide;
     bool dragging=false;
     int dragIndex=-1;
     unsigned generation=0,submitted=0;
-    void input(int iw,int ih){
+    void input(int iw,int ih,bool picking){
         auto& s=settings;auto& w=window;
         for(char key:w.keys){
             switch(std::tolower(static_cast<unsigned char>(key))){
@@ -237,7 +237,7 @@ struct Session {
             dirty=true;
         }
         w.keys.clear();
-        if(w.buttons && w.my>=0 && w.my<w.h){
+        if(!picking && w.buttons && w.my>=0 && w.my<w.h){
             if((w.buttons&2) && (buttons&2)){s.panX+=w.mx-oldX;s.panY+=w.my-oldY;dirty=true;}
             if((w.buttons&1) && !dragging){
                 if(s.roi){
@@ -262,6 +262,7 @@ struct Session {
             <<(s.raw?"Raw":s.path.empty()?"sRGB":s.display+" / "+s.view+" / "+s.look)
             <<(b?"  B stored":"  V: capture B")<<(s.roi?"  ROI":"");
         if(!error.empty())status<<error;
+        else if(!pickToken.empty()) status<<(pickStatus.empty()?"Pick RGB: click the current image   Esc: cancel":pickStatus.c_str());
         else if(s.inspect && image){
             View view{w.w,w.h,image->w,image->h,s.zoom,s.panX,s.panY,s.overscan};
             auto [x,y]=view.source(w.mx,w.my);
@@ -287,10 +288,11 @@ void show(bool flip){
     session->flip=flip;
     session->dirty=true;
 }
-void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing,std::string overlay){
+void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing,std::string overlay,std::string pick){
     if(!session)return;
     auto& v=*session;auto& w=v.window;
     w.poll();
+    auto pressed=std::exchange(w.leftPress,std::nullopt);
 #ifdef REAMIER_DOCK
     if(!w.close){
         bool visible=w.arrange(hidden,true,v.flip);
@@ -318,11 +320,49 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.currentBackend=options.backend;
         v.source=project;v.locked=locked;w.dirty=false;v.dirty=true;
     }
+    if(v.pickToken!=pick) {
+        v.pickToken=std::move(pick);
+        v.pickStatus.clear();
+        v.dirty=true;
+        pressed.reset(); // Never consume a click queued before arming a new token.
+    }
+    const bool picking=!v.pickToken.empty();
     bool moved=w.mx!=v.oldX || w.my!=v.oldY;
     if(moved) v.sampleStatus.clear();
-    if(w.keys=="p" || w.keys=="P") {
-        const bool current=!playing && !v.dirty && !v.pending.valid() && v.error.empty() &&
-            v.shown==snap && v.image && v.stamp==frame_time(std::llround(seconds*snap->scene.frame_rate.to_double()),snap->scene.frame_rate);
+    const bool current=!playing && !v.dirty && !v.pending.valid() && v.error.empty() &&
+        v.shown==snap && v.image && v.stamp==frame_time(std::llround(seconds*snap->scene.frame_rate.to_double()),snap->scene.frame_rate);
+    if(picking) {
+        const auto& s=v.settings;
+        if(w.keys.find(char(27))!=std::string::npos) {
+            w.keys.erase(std::remove(w.keys.begin(),w.keys.end(),char(27)),w.keys.end());
+            if(response) *response="@pick cancel";
+        } else if(pressed) {
+            // Only a native button-down event inside the Viewer canvas can
+            // sample. No screen/clipboard paths or queued delayed click.
+            auto [x,y]=*pressed;
+            const bool canvas=inside(0,w.w,x) && inside(0,w.h,y);
+            const bool single=!locked && !s.roi && !s.mode && !s.overlayMode && overlay.empty() && w.keys.empty();
+            std::optional<std::array<float,3>> rgb;
+            if(current && canvas && single) {
+                View image{w.w,w.h,v.image->w,v.image->h,s.zoom,s.panX,s.panY,s.overscan};
+                auto uv=image.source(x,y);
+                rgb=sample_rgb(v.image->at(uv.first,uv.second));
+            }
+            if(response && allow_color_pick(picking,current,single,canvas,bool(rgb))) {
+                std::ostringstream color;
+                color.imbue(std::locale::classic());
+                color<<"@pick "<<spaces[v.image->space]<<std::setprecision(9);
+                for(auto value:*rgb) color<<" "<<value;
+                *response=color.str();
+            } else {
+                v.pickStatus=!single ? "Pick RGB: use Viewer A without ROI or an overlay   Esc: cancel" :
+                    !current ? "Pick RGB: wait for the current frame and click again   Esc: cancel" :
+                    "Pick RGB: click a non-transparent pixel inside the image   Esc: cancel";
+                v.paint();
+            }
+        }
+    }
+    if(!picking && (w.keys=="p" || w.keys=="P")) {
         const auto& s=v.settings;
         std::optional<std::array<float,3>> rgb;
         if(current) {
@@ -357,7 +397,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         settingsRef.overlayMode=mode;
         v.dirty=true;
     }
-    if(!guide_edit(!request.empty(),locked,playing,settingsRef.roi || settingsRef.mode!=0))
+    if(picking || !guide_edit(!request.empty(),locked,playing,settingsRef.roi || settingsRef.mode!=0))
         request.clear();
     if(v.guideRequest!=request) {
         v.guideRequest=request;
@@ -395,11 +435,11 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         }
         return result;
     };
-    if(!(v.buttons&1) && (w.buttons&1)) {
+    if(!picking && !(v.buttons&1) && (w.buttons&1)) {
         v.dragIndex=projectHandles().hit(w.mx,w.my);
         v.dragging=v.dragIndex>=0;
     }
-    v.input(snap->scene.width,snap->scene.height);
+    v.input(snap->scene.width,snap->scene.height,picking);
     view={w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
     if(settingsRef.roi || settingsRef.mode!=0) coords.clear();
     Guide next=projectHandles();
@@ -438,6 +478,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(v.shown==snap && v.stamp==time)return;
     v.shown=snap;v.stamp=time;v.submitted=v.generation;
     auto settings=v.settings;
+    if(picking) settings.inspect=true; // CPU pixels only while explicitly armed.
     if(v.freeze){settings.inspect=true;settings.mode=0;}
     Target target{w.platform,w.canvas,w.w,w.h,v.guide};
     v.pending=std::async(std::launch::async,[&v,snap,time,options,target,settings,b=v.b]{

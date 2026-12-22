@@ -18,7 +18,8 @@ ordered_parallel intact_proxy no_stale_history playback_progress drop_old_queue 
 terminal_progress bounded_fanout expanding_needs_fuel suffix_preserved canonical_replay prior_is_canonical cpu_stripe_progress stripe_disjoint stripe_cover fallback_order fallback_terminates fallback_explicit hardware_first software_second cpu_last loader_absent loader_partial loader_preserves_order
 fx_envelope_visibility_absent fx_envelope_visibility_roundtrip
 scalar_curve_bound_exclusive scalar_curve_missing_blocked scalar_curve_static_no_bridge scalar_curve_first_key scalar_curve_legacy_edit
-effect_label_bad_metadata effect_label_out_of_palette effect_label_unrelated effect_label_selected""".split())
+effect_label_bad_metadata effect_label_out_of_palette effect_label_unrelated effect_label_selected
+color_pick_requires_arm color_pick_rejects_stale color_pick_rejects_outside color_pick_requires_image""".split())
 if not required.issubset(names):
     sys.exit(f"Missing proofs: {required.difference(names)}")
 for file in pathlib.Path(".").glob("*.lean"):

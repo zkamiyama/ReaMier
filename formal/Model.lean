@@ -1737,3 +1737,20 @@ theorem effect_label_selected (before : Nat → Nat) (id label : Nat) (h : label
   simp [updateEffectLabels, h]
 
 end ReaMier
+
+namespace ReaMier
+def allowColorPick (armed current single onCanvas covered : Bool) : Bool :=
+  armed && current && single && onCanvas && covered
+
+theorem color_pick_requires_arm (c s x a : Bool) :
+    allowColorPick false c s x a = false := by rfl
+
+theorem color_pick_rejects_stale (armed s x a : Bool) :
+    allowColorPick armed false s x a = false := by simp [allowColorPick]
+
+theorem color_pick_rejects_outside (armed c s a : Bool) :
+    allowColorPick armed c s false a = false := by simp [allowColorPick]
+
+theorem color_pick_requires_image (armed c s x : Bool) :
+    allowColorPick armed c s x false = false := by simp [allowColorPick]
+end ReaMier

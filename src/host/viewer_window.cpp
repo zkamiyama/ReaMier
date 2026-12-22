@@ -43,6 +43,7 @@ LRESULT CALLBACK handleMessage(HWND hwnd,UINT msg,WPARAM k,LPARAM a){
     case WM_RBUTTONDOWN:case WM_RBUTTONUP:case WM_MOUSEMOVE:
         if(msg==WM_LBUTTONDOWN || msg==WM_MBUTTONDOWN || msg==WM_RBUTTONDOWN) {SetFocus(hwnd);SetCapture(hwnd);}
         if(!(k&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON)) && GetCapture()==hwnd) ReleaseCapture();
+        if(msg==WM_LBUTTONDOWN) s->leftPress=std::make_pair(GET_X_LPARAM(a),GET_Y_LPARAM(a)-bar);
         point(*s,GET_X_LPARAM(a),GET_Y_LPARAM(a)-bar,(k&MK_LBUTTON?1:0)|(k&(MK_MBUTTON|MK_RBUTTON)?2:0));
         return 0;
     }
@@ -149,7 +150,11 @@ void Window::poll(){
         if(e.type==MotionNotify) point(*this,e.xmotion.x,e.xmotion.y-bar,buttons);
         if(e.type==ButtonPress || e.type==ButtonRelease){
             if(e.xbutton.button>3){if(e.type==ButtonPress)keys+=e.xbutton.button==4?'+':'-';}
-            else point(*this,e.xbutton.x,e.xbutton.y-bar,e.type==ButtonRelease?0:e.xbutton.button==1?1:2);
+            else {
+                if(e.type==ButtonPress && e.xbutton.button==1)
+                    leftPress=std::make_pair(e.xbutton.x,e.xbutton.y-bar);
+                point(*this,e.xbutton.x,e.xbutton.y-bar,e.type==ButtonRelease?0:e.xbutton.button==1?1:2);
+            }
         }
     }
 }

@@ -617,7 +617,8 @@ if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
   ownedScalarCurves=ownedScalarCurves,parameterOffset=parameterOffset} end
-local clipboard,drag,numeric
+local clipboard,drag,numeric,colorPick
+local colorExpanded={}
 local tipLabel,tipTime,tipShown
 local function hoverTip(label)
   if not (r.TrackCtl_SetToolTip and r.time_precise and gfx.clienttoscreen) then return end
@@ -638,6 +639,16 @@ local envTarget,envProject,envRevision
 local envVisibility={}
 local section="ReaMier.Controls"
 local guide,overlay
+local function cancelColorPick()
+  if not colorPick then return end
+  if r.GetExtState(section,"viewerPick")==colorPick.token then
+    r.SetExtState(section,"viewerPick","",false)
+  end
+  if r.GetExtState(section,"viewerPickReply"):sub(1,#colorPick.token+1)==colorPick.token.." " then
+    r.SetExtState(section,"viewerPickReply","",false)
+  end
+  colorPick=nil
+end
 local lastScrub=""
 local function scrub(request)
   if request~=lastScrub then
@@ -659,7 +670,7 @@ local openPanel=assert(loadfile(directory.."workspace.lua"))("layout")
   local panelVisible,savePanel=openPanel("controls","ReaMier Effect Controls",490,520)
   gfx.setfont(1,"Arial",14)
 r.SetExtState("ReaMier.UI","controls","1",false)
-  r.atexit(function() hoverTip(nil) scrub("") clearOverlay() clearGuide() r.SetExtState("ReaMier.UI","controls","",false) savePanel() gfx.quit() end)
+  r.atexit(function() cancelColorPick() hoverTip(nil) scrub("") clearOverlay() clearGuide() r.SetExtState("ReaMier.UI","controls","",false) savePanel() gfx.quit() end)
 local function action(name)
   local cmd=r.NamedCommandLookup("_REAMIER_"..name)
   if cmd>0 then r.Main_OnCommand(cmd,0) end
@@ -673,12 +684,14 @@ local function edit(name,f)
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
 end
 local function loop()
-  if not panelVisible() then searchFocus=false hoverTip(nil) scrub("") return end
+  if not panelVisible() then cancelColorPick() searchFocus=false hoverTip(nil) scrub("") return end
   local key,unicode=gfx.getchar()
   if key<0 then
+    cancelColorPick()
     if numeric and numeric.phase=="ladder" then numeric=nil scrub("") end
     hoverTip(nil) return
   end
+  if key==27 then cancelColorPick() end
   local cap=gfx.mouse_cap
   local leftDown,middle=cap&1~=0,cap&64~=0
   local middleClick=middle and not wasMiddle and cap&3==0 and key~=27
@@ -759,6 +772,18 @@ local function loop()
         gfx.line(cx-4,cy+2,cx,cy-2,1)
         gfx.line(cx,cy-2,cx+2,cy,1)
         gfx.line(cx+2,cy,cx+6,cy-4,1)
+      elseif icon=="pipette" then
+        if style=="disabled" then gfx.set(.48,.52,.58,1)
+        elseif highlight then gfx.set(.56,.75,1,1)
+        else gfx.set(.81,.85,.91,1) end
+        gfx.line(cx-5,cy+5,cx-4,cy+2,1)
+        gfx.line(cx-4,cy+2,cx+2,cy-4,1)
+        gfx.line(cx-5,cy+5,cx-2,cy+4,1)
+        gfx.line(cx-2,cy+4,cx+4,cy-2,1)
+        gfx.line(cx+1,cy-5,cx+5,cy-1,1)
+        gfx.line(cx+2,cy-4,cx+5,cy-7,1)
+        gfx.line(cx+4,cy-2,cx+7,cy-5,1)
+        gfx.line(cx+5,cy-7,cx+7,cy-5,1)
       elseif icon=="clear" then
         gfx.line(cx-4,cy-4,cx+4,cy+4,1)
         gfx.line(cx+4,cy-4,cx-4,cy+4,1)
@@ -781,6 +806,7 @@ local function loop()
   end
   gfx.set(.125,.137,.153,1) gfx.rect(0,0,w,h)
   if w<220 then
+    cancelColorPick()
     searchFocus=false
     numeric,drag=nil,nil
     scrub("")
@@ -847,6 +873,7 @@ local function loop()
   local take=item and r.GetActiveTake(item)
   local target=take or track
   if not track or (item and not take) or select(2,r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.kind","",false))~="video" then
+    cancelColorPick()
     clearOverlay()
     clearGuide()
     numeric=nil
@@ -870,7 +897,7 @@ local function loop()
   else
     row(0,25,w,marker..(take and "Take   " or "Track   ")..name,false,"context")
   end
-  if last~=target then scroll=0 last=target end
+  if last~=target then scroll=0 colorExpanded={} last=target end
   local start=item and r.GetMediaItemInfo_Value(item,"D_POSITION") or 0
   local rate=take and r.GetMediaItemTakeInfo_Value(take,"D_PLAYRATE") or 1
   local pos=localTime(r.GetCursorPosition(),start,rate)
@@ -941,6 +968,8 @@ local function loop()
       and n.original==original and n.pos==pos
   end
   if numeric and not currentNumeric(numeric) then numeric=nil end
+  if colorPick and not currentNumeric(colorPick) then cancelColorPick() end
+  local pickedSeen=false
   local function numericField(left,y,width,id,value,lo,hi,param,commit,definition,instance,suffix,prefix,height)
     height=height or 24
     local active=numeric and numeric.id==id and numeric
@@ -1646,6 +1675,118 @@ local function loop()
         (widget=="profile" and e.point.values[p+1].key:match("^color_"))) then return false end
     return not ((i.caption and p<2) or (i.path and p==4) or (i.weights and p>=2) or (i.grid and p<9*i.grid.channels))
   end
+  local function visibleColor(e,p,widget)
+    return parameterActive(e,p,widget) and parameterActive(e,p+1,widget) and parameterActive(e,p+2,widget)
+  end
+  local function colorContext()
+    local project,revision=editScope()
+    return {target=target,project=project,revision=revision,original=original,pos=pos,cursor=r.GetCursorPosition()}
+  end
+  local function drawColor(e,p,title,key,expanded,color)
+    local i=e.index
+    local values,minimum,maximum={},{},{}
+    local animated=false
+    for j=1,3 do
+      local k=p+j-1
+      local d=e.point.values[k+1]
+      local curve=i.params[d.key]
+      values[j],minimum[j],maximum[j]=fx("GetParam",i,k)
+      local linkIndex=curve.bridge~="-" and link(curve)
+      if linkIndex then
+        local env=bridgeEnvelope(linkIndex,false)
+        if activeBridge(linkIndex,env) then values[j]=evaluateBridge(env,d) or values[j] end
+      end
+      animated=animated or curve.bridge~="-" or #curve.keys>0 or curve.target~=nil
+    end
+    local function apply(channels,context)
+      -- Modal dialog and Viewer input can change the active tab or owner before
+      -- we receive RGB. Never commit against the formerly selected effect.
+      local chosenItem=r.GetSelectedMediaItem(0,0)
+      local chosen=chosenItem and r.GetActiveTake(chosenItem) or (not chosenItem and r.GetSelectedTrack(0,0))
+      if animated or chosen~=target or not currentNumeric(context) or context.cursor~=r.GetCursorPosition()
+          or read()~=context.original then return end
+      local changed=false
+      for j=1,3 do
+        local v=channels[j]
+        if not v or not (math.abs(v)<math.huge) then return end
+        channels[j]=clamp(v,minimum[j],maximum[j])
+        changed=changed or channels[j]~=values[j]
+      end
+      if changed then
+        change("Set "..title,function()
+          for j=1,3 do
+            local k=p+j-1
+            fx("SetParam",i,k,channels[j])
+            fx("EndParamEdit",i,k)
+          end
+        end)
+      end
+    end
+    local picking=colorPick and colorPick.key==key
+    if picking then
+      pickedSeen=true
+      local prefix=colorPick.token.." "
+      local message=r.GetExtState(section,"viewerPickReply")
+      if message:sub(1,#prefix)==prefix then
+        local context=colorPick
+        local channels=sampledRGB(message:sub(#prefix+1))
+        cancelColorPick()
+        if channels then apply(channels,context) end
+        picking=false
+      end
+    end
+    local swatch,eye=w-79,w-37
+    if color then
+      local t=.045
+      gfx.set(.125*(1-t)+color.r*t,.137*(1-t)+color.g*t,.153*(1-t)+color.b*t,1)
+      gfx.rect(0,y,w,paramHeight)
+    end
+    local expandTip=animated and "Expand RGB components and their existing keyframes" or "Expand RGB components"
+    local fold=row(0,y,22,"",false,nil,paramHeight,expanded and "down" or "right",expandTip)
+    local name=row(22,y,swatch-22,title..(animated and "  [Keys]" or ""),false,nil,paramHeight,nil,expandTip)
+    if fold or name then colorExpanded[key]=not expanded return not expanded end
+    local swatchPress=row(swatch,y,39,"",false,"field",paramHeight,nil,
+      animated and expandTip or "Choose a color (8-bit picker); expand for exact RGB")
+    gfx.set(.46,.52,.58,1) gfx.rect(swatch+3,y+2,33,paramHeight-4)
+    gfx.set(clamp(values[1],0,1),clamp(values[2],0,1),clamp(values[3],0,1),1)
+    gfx.rect(swatch+4,y+3,31,paramHeight-6)
+    if swatchPress then
+      if animated then colorExpanded[key]=not expanded return not expanded end
+      cancelColorPick()
+      local context=colorContext()
+      if r.GR_SelectColor and r.ColorToNative and r.ColorFromNative then
+        local function byte(j) return math.floor(clamp(values[j],0,1)*255+.5) end
+        local ok,rgb=r.GR_SelectColor(0,r.ColorToNative(byte(1),byte(2),byte(3)))
+        if ok==1 then
+          local a,b,c=r.ColorFromNative(rgb)
+          apply({a/255,b/255,c/255},context)
+        end
+      elseif r.GetUserInputs then
+        local ok,raw=r.GetUserInputs(title,3,"Red,Green,Blue",table.concat(values,","))
+        if ok then
+          local a,b,c=raw:match("^([^,]+),([^,]+),([^,]+)$")
+          apply({tonumber(a),tonumber(b),tonumber(c)},context)
+        end
+      end
+    end
+    local canPick=not animated and r.ReaMier_BeginViewerPick and r.genGuid
+    local tip=animated and "Use each animated RGB channel separately" or
+      (picking and "Click a pixel in the ReaMier Viewer, or click again to cancel" or "Sample from the active ReaMier Viewer")
+    if row(eye,y,32,"",picking,not canPick and "disabled" or nil,paramHeight,"pipette",tip) then
+      cancelColorPick()
+      if not picking then
+        local context=colorContext()
+        local token=r.genGuid("")
+        if context.revision~=nil and r.ReaMier_BeginViewerPick(context.project,token) then
+          context.token,context.key=token,key
+          colorPick=context pickedSeen=true
+        else
+          r.ShowMessageBox("Open the ReaMier Viewer on the active project, pause playback and turn off Viewer Lock.","Viewer eyedropper",0)
+        end
+      end
+    end
+    return expanded
+  end
   local editorUndo=edit
   local function draw(e)
     local i=e.index
@@ -1661,7 +1802,13 @@ local function loop()
           filteredLabels[p]=label
         end
       end
-      if not next(filteredLabels) then return end
+      local colorMatch=false
+      if e.private and ui and ui.colors then
+        for j,title in pairs(ui.colors) do
+          if labelMatches(title) and visibleColor(e,j-1,widget) then colorMatch=true break end
+        end
+      end
+      if not colorMatch and not next(filteredLabels) then return end
     end
     local color=labelColor(e)
     local edit=e.private and change or edit
@@ -2126,7 +2273,17 @@ local function loop()
       end
     end
     local compact,valueX,prevX,nextX,keyWidth=controlColumns(w)
+    local suppressedUntil=-1
     for p=0,parameters-1 do
+      local colorTitle=e.private and ui and ui.colors and ui.colors[p+1]
+      if colorTitle and p+2<parameters and visibleColor(e,p,widget) and (filter=="" or labelMatches(colorTitle)) then
+        local key=e.key..":"..e.point.values[p+1].key
+        local expanded=colorExpanded[key]
+        if y>=76 and y<h then expanded=drawColor(e,p,colorTitle,key,expanded,color) end
+        y=y+paramHeight
+        matches=matches+1
+        if not expanded then suppressedUntil=p+2 end
+      end
       local label,active
       if filteredLabels then
         label=filteredLabels[p]
@@ -2135,11 +2292,11 @@ local function loop()
         active=parameterActive(e,p,widget)
       end
       local group=ui and ui.groups[e.point.values[p+1].key]
-      if active and group then
+      if p>suppressedUntil and active and group then
         if y>=76 then row(12,y,w-24,group,true) end
         y=y+25
       end
-      if (filteredLabels and label) or (not filteredLabels and active) then
+      if p>suppressedUntil and ((filteredLabels and label) or (not filteredLabels and active)) then
         matches=matches+1
         -- A later row can stay visible while the label row scrolls under the header.
         local d=e.point and e.point.values[p+1]
@@ -2209,7 +2366,6 @@ local function loop()
               nil,title..("%.9g"):format(value))
           else
           local param=e.point and e.point.values[p+1]
-          local colorGroup=param and widget~="matrix" and rgb(e.point.values,p+1)
           local x=16
           local handleAvailable=curve and e.point.values[p+2] and e.point.viewer and e.point.viewer[param.key]==e.point.values[p+2].key and
             i.params[e.point.values[p+2].key].bridge=="-"
@@ -2247,10 +2403,6 @@ local function loop()
           if handle and y>=76 and row(guideX,y,56,showing and "Hide" or "View",showing,nil,paramHeight) then
             toggleGuide()
           end
-          if colorGroup and not compact and not layout and not handle and not dial and y>=76 and w-x>=286 then
-            gfx.set(clamp(value,0,1),clamp(fx("GetParam",i,p+1),0,1),clamp(fx("GetParam",i,p+2),0,1),1)
-            gfx.rect(graphX-36,y+4,30,14)
-          end
           if pressed and param then
             local function put(n,v)
               fx("SetParam",i,n,v)
@@ -2258,68 +2410,7 @@ local function loop()
             end
             local key=param.key
             local values=e.point.values
-            if colorGroup then
-              local function component(n)
-                local v,low,high=fx("GetParam",i,n)
-                return v,low,high
-              end
-              local function byte(n) return math.floor(clamp(component(n),0,1)*255+.5) end
-              local function apply(channels)
-                for j=1,3 do
-                  local n=p+j-1
-                  local _,low,high=component(n)
-                  local c=e.private and i.params[values[n+1].key]
-                  if c and c.bridge~="-" then
-                    r.ShowMessageBox("Edit animated channels in their numeric fields or in Arrange","Color",0)
-                    return
-                  end
-                  channels[j]=clamp(channels[j],low,high)
-                end
-                edit("Set color",function()
-                  for j=1,3 do put(p+j-1,channels[j]) end
-                end)
-              end
-              gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-              local hsv=math.min(value,component(p+1),(component(p+2)))>=0
-              local sample,space=sampledRGB(r.GetExtState(section,"sample"))
-              local suffix=sample and ("Viewer sample ("..space..")") or "#Viewer sample (I then P)"
-              local pick=gfx.showmenu("RGB values|Hex RGB|System picker (8 bit)|"..(hsv and "HSV values" or "#HSV values").."|"..suffix)
-              if pick==1 then
-                local ok,result=r.GetUserInputs("RGB",3,"Red,Green,Blue",
-                  table.concat({value,component(p+1),(component(p+2))},","))
-                if ok then
-                  local a,b,c=result:match("^([^,]+),([^,]+),([^,]+)$")
-                  if tonumber(a) and tonumber(b) and tonumber(c) then apply({tonumber(a),tonumber(b),tonumber(c)}) end
-                end
-              elseif pick==2 then
-                local ok,s=r.GetUserInputs("Hex RGB",1,"RRGGBB",("%02X%02X%02X"):format(byte(p),byte(p+1),byte(p+2)))
-                if ok and s:match("^#?%x%x%x%x%x%x$") then
-                  apply({tonumber(s:sub(-6,-5),16)/255,tonumber(s:sub(-4,-3),16)/255,tonumber(s:sub(-2),16)/255})
-                end
-              elseif pick==5 and sample then
-                local ok,raw=r.GetUserInputs("Viewer RGB ("..space..")",3,"Red,Green,Blue",table.concat(sample,","))
-                if ok then
-                  local channels=sampledRGB(space.." "..raw:gsub(","," "))
-                  if channels then apply(channels) end
-                end
-              elseif pick==4 and hsv then
-                local h0,s0,v0=toHSV(value,component(p+1),(component(p+2)))
-                local ok,result=r.GetUserInputs("HSV",3,"Hue (degrees),Saturation (0-1),Value",table.concat({h0,s0,v0},","))
-                if ok then
-                  local h1,s1,v1=result:match("^([^,]+),([^,]+),([^,]+)$")
-                  h1,s1,v1=tonumber(h1),tonumber(s1),tonumber(v1)
-                  if h1 and math.abs(h1)<math.huge and s1 and s1>=0 and s1<=1 and v1 and v1>=0 and v1<math.huge then
-                    apply({fromHSV(h1,s1,v1)})
-                  end
-                end
-              elseif pick==3 then
-                local ok,color=r.GR_SelectColor(0,r.ColorToNative(byte(p),byte(p+1),byte(p+2)))
-                if ok==1 then
-                  local red,green,blue=r.ColorFromNative(color)
-                  apply({red/255,green/255,blue/255})
-                end
-              end
-            elseif key:match("_x$") and values[p+2] and values[p+2].key==key:gsub("_x$","_y")
+            if key:match("_x$") and values[p+2] and values[p+2].key==key:gsub("_x$","_y")
                 and (not curve or (not bound and #curve.keys==0
                   and i.params[values[p+2].key].bridge=="-" and #i.params[values[p+2].key].keys==0)) then
               local ok,result=r.GetUserInputs("Point",2,"X,Y",value..","..fx("GetParam",i,p+1))
@@ -2435,6 +2526,7 @@ local function loop()
   for _,e in ipairs(entries) do if draw(e) then break end end
   if filter~="" and matches==0 then row(12,80,w-24,"No matching parameters",false,"context") end
   if not numericSeen then numeric=nil end
+  if colorPick and not pickedSeen then cancelColorPick() end
   scrub(request)
   if not down then drag=nil end
   if numeric and numeric.phase=="ladder" then

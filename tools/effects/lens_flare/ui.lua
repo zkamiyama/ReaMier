@@ -2,3 +2,4 @@
 group('Source','light_x')
 group('Appearance','amount')
 editor('ghosts')
+color('Color','color_r')
