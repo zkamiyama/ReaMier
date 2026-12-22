@@ -2145,18 +2145,18 @@ void on_custom_menu(const char* name,void* native,int phase) {
         }
     };
     if(!tcp) {
-    submenu("Workspace",[&](HMENU sub) {
-        add(sub,workspaces[0],"Audio");
-        add(sub,workspaces[1],"Video");
-        add(sub,workspaces[2],"Compositing");
-    });
-    submenu("Panels",[&](HMENU sub) {
-        add(sub,Command::show_viewer,"Show Viewer");
-        add(sub,Command::effects,"Show Effect Controls");
-        add(sub,Command::project_panel,"Show Project panel");
-        add(sub,Command::dock_viewer,"Dock / Float Viewer");
-        add(sub,Command::lock_viewer,"Toggle Viewer Lock");
-    });
+        submenu("Workspace",[&](HMENU sub) {
+            add(sub,workspace_commands[0],"Audio");
+            add(sub,workspace_commands[1],"Video");
+            add(sub,workspace_commands[2],"Compositing");
+        });
+        submenu("Panels",[&](HMENU sub) {
+            add(sub,Command::show_viewer,"Show Viewer");
+            add(sub,Command::effects,"Show Effect Controls");
+            add(sub,Command::project_panel,"Show Project panel");
+            add(sub,Command::dock_viewer,"Dock / Float Viewer");
+            add(sub,Command::lock_viewer,"Toggle Viewer Lock");
+        });
     }
     submenu("Create",[&](HMENU sub) {
         add(sub,Command::create_video,"Video Track");
