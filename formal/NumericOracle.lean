@@ -41,3 +41,8 @@ def main : IO Unit := do
       for legacy in [false,true] do
         for keyAction in [false,true] do
           IO.println s!"curve {bit bound} {bit active} {bit legacy} {bit keyAction} {routeLabel (numericCurveRoute bound active legacy keyAction)}"
+
+  for active in [false,true] do
+    for items in List.range 3 do
+      for points in List.range 4 do
+        IO.println s!"nativeDuplicate {bit active} {items} {points} {bit (nativeDuplicateAllowed active items points)}"

@@ -32,7 +32,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
   local labels, labelChoice, labelWrites={[1]="",[2]=""},0,0
   local queued,drawn,boxes,lines,fills,rects={},{},{},{},{},{}
   local color
-  local key,menu,deletes=0,0,0
+  local key,menu,deletes,command,guidSerial=0,0,0,7,0
   local chunk,nativeWrites,queries=envelopeChunk,0,{}
   local legacyBridge=binding=="linked"
   local proxies,serial,fail,lastError,refuseStorage={},0,nil,nil,nil
@@ -61,7 +61,10 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
   local confirmed,confirmReset=false,false
   local project={}
   reaper={
-    genGuid=function() return "materialized-fixture" end,
+    genGuid=function()
+      guidSerial=guidSerial+1
+      return guidSerial==1 and "materialized-fixture" or "materialized-fixture-"..guidSerial
+    end,
     GetSelectedMediaItem=function() if takeMetadata then return "item" end end,
     GetMediaItemTrack=function(item) assert(item=="item") return selected end,
     GetActiveTake=function(item) assert(item=="item") return "take" end,
@@ -189,7 +192,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     UpdateArrange=function() end, MarkProjectDirty=function() end,
     ShowMessageBox=function(msg,_,kind)
       if kind==4 and msg:find("Remove external envelope",1,true) then return confirmed and 6 or 7 end
-      if fail=="reported" or tostring(msg):match("Could not") or tostring(msg):match("cannot create") then lastError=msg return end
+      if fail=="reported" or tostring(msg):match("Could not") or tostring(msg):match("cannot create") or tostring(msg):match("Duplicate is unavailable") then lastError=msg return end
       error(msg)
     end,
     atexit=function() end,
@@ -233,7 +236,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     getchar=function() local k=key key=0 return k end,
     showmenu=function(text)
       if text:match("^Reset parameter to default") then return confirmReset and 1 or 0 end
-      if text:find("Label color...",1,true) then return 7 end
+      if text:find("Label color...",1,true) then return command end
       if text:find("Sea Foam",1,true) then return labelChoice end
       assert(text:find("Transform",1,true)) menu=menu+1 return 0
     end,
@@ -266,7 +269,15 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       assert(writes==w and begins==b and ends==e,("writes %d undo begin %d end %d"):format(writes,begins,ends))
     end,
     scrub=function() return scratch.scrub or "" end,
-    state=function(t) return video.decode(states[t],defs,0)[1] end,
+    state=function(t,index) return video.decode(states[t],defs,0)[index or 1] end,
+    command=function(i,y)
+      command=i
+      local frame=table.remove(queued,1)
+      gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=265,y or 87,1
+      frame()
+      gfx.mouse_cap=0
+      table.remove(queued,1)()
+    end,
     drawn=drawn,boxes=boxes,lines=lines,fills=fills,rects=rects,menus=function() return menu end,
     cursor=function(t) if t then cursor=t end return cursor end,
     tip=function() return tip end,
@@ -285,6 +296,67 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     approve=function() confirmed=true end,deletes=function() return deletes end,
   }
 end
+
+for _,take in ipairs({false,true}) do
+  local panel=fixture(280,nil,false,take and "" or nil,false,take and 4 or 0,take and 2 or 1)
+  local start=take and 4 or 0
+  local second=start+(take and .5 or 1)
+  panel.frame(244,110,true) -- first native key at time 0
+  panel.frame(244,110,false)
+  local source=panel.proxy()
+  source.env.points={{0,.5,0,0,false},{1,1.5,5,.2,false}}
+  panel.cursor((start+second)/2)
+  panel.command(1)
+  local clone=assert(panel.proxy(2),"Duplicate must create an independent native curve")
+  local copy=panel.state(1,2)
+  assert(copy.id~="opacity-1" and copy.params.value.bridge==clone.guid and source.guid~=clone.guid)
+  assert(#copy.params.value.keys==0 and #clone.env.points==2)
+  for i=1,2 do for j=1,4 do assert(source.env.points[i][j]==clone.env.points[i][j]) end end
+  clone.env.points[2][2]=.8
+  assert(source.env.points[2][2]==1.5)
+  panel.check(2,2,2)
+end
+
+do
+  local panel=fixture(280)
+  -- A second, static Opacity is the clipboard target.
+  local raw=video.decode(panel.raw(),defs,0)
+  raw[1].params.value.base=.25
+  local target=video.new(opacity,"paste-target")
+  target.params.value.base=.35
+  table.insert(raw,2,target)
+  panel.raw(video.encode(raw))
+  panel.frame(244,110,true)
+  panel.frame(244,110,false)
+  panel.proxy().env.points={{0,.5,0,0,false},{1,1.5,0,0,false}}
+  panel.cursor(.5)
+  panel.command(5)
+  panel.command(6,131)
+  assert(panel.state(1,2).params.value.base==.5,"Copy values must use the curve, not the static fallback")
+  -- Distinguish .5 (live) from the stored source's .25 and target .35.
+  panel.proxy().env.points[1][2]=0
+  panel.cursor(.25)
+  panel.command(5)
+  panel.command(6,131)
+  assert(panel.state(1,2).params.value.base==.1875)
+  panel.check(3,3,3)
+end
+
+for _,failure in ipairs({"automation","insert","storage"}) do
+  local panel=fixture(280)
+  panel.frame(244,110,true)
+  panel.frame(244,110,false)
+  local before=panel.raw()
+  local original=panel.proxy()
+  original.env.points={{0,.5,0,0,false},{1,1.5,0,0,false}}
+  if failure=="automation" then original.env.items=1
+  elseif failure=="storage" then panel.storageFails()
+  else panel.fails("insert") end
+  panel.command(1)
+  assert(panel.error() and panel.raw()==before and panel.fxCount()==1 and panel.proxy()==original)
+  assert(original.env.points[2][2]==1.5)
+end
+print("Native effect duplication clones independent envelope points, shape and tension; Copy values evaluates the cursor; failures roll back")
 
 local narrow=fixture(280)
 assert(narrow.drawn["Track   素材 1"] and narrow.drawn["+ Add effect..."])

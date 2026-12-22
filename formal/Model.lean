@@ -1592,6 +1592,24 @@ theorem scalar_curve_first_key (active : Bool) :
 theorem scalar_curve_legacy_edit (active : Bool) :
     numericCurveRoute false active true false = .create := by rfl
 
+-- Duplicating a native envelope may not silently flatten an uncopyable source.
+def nativeDuplicateAllowed (active : Bool) (items points : Nat) : Bool :=
+  active && items == 0 && points > 0
+
+theorem native_duplicate_active_points (n : Nat) :
+    nativeDuplicateAllowed true 0 (n + 1) = true := by
+  simp [nativeDuplicateAllowed]
+
+theorem native_duplicate_no_automation_items (active : Bool) (n points : Nat) :
+    nativeDuplicateAllowed active (n + 1) points = false := by
+  simp [nativeDuplicateAllowed]
+
+theorem native_duplicate_no_inactive_source (items points : Nat) :
+    nativeDuplicateAllowed false items points = false := by rfl
+
+theorem native_duplicate_no_empty_source (active : Bool) (items : Nat) :
+    nativeDuplicateAllowed active items 0 = false := by simp [nativeDuplicateAllowed]
+
 def showScrub (same current moving : Bool) := same && current && moving
 theorem scrub_stale (s m : Bool) : showScrub s false m = false := by simp [showScrub]
 theorem scrub_other (c m : Bool) : showScrub false c m = false := by rfl

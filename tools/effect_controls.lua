@@ -161,6 +161,9 @@ local function numericCurveRoute(bound,active,legacy,keyAction)
   if bound then return active and "native" or "blocked" end
   return (legacy or keyAction) and "create" or "static"
 end
+local function nativeDuplicateAllowed(active, items, points)
+  return active and items==0 and points>0
+end
 local function scalarNative(def,param)
   if not param or not (param.low<param.high) or (param.choices and #param.choices>0)
       or param.kind=="toggle" or param.kind=="track" then return false end
@@ -582,7 +585,7 @@ end
 if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
-  numericCurveRoute=numericCurveRoute,scalarNative=scalarNative,parameterOffset=parameterOffset} end
+  numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,scalarNative=scalarNative,parameterOffset=parameterOffset} end
 local clipboard,drag,numeric
 local tipLabel,tipTime,tipShown
 local function hoverTip(label)
@@ -1062,7 +1065,7 @@ local function loop()
   local function assertLocalTime()
     assert(not item or (rate>0 and pos>=0 and pos<=r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate),"Cursor outside item")
   end
-  local function prepareNative(entry,param,curve,keys,fallback)
+  local function prepareNative(entry,param,curve,keys,fallback,stage)
     assert(read()==original,"Video effects changed. Retry the edit.")
     assert(curve.bridge=="-" and not curve.target and #keys>0,"Invalid native curve transition")
     normalize(param,fallback)
@@ -1093,31 +1096,35 @@ local function loop()
       local count=r.CountEnvelopePoints(env)
       assert(count<=1,"Unexpected content in new native envelope")
       local mode=r.GetEnvelopeScalingMode(env)
-      local shape=param.hold and 1 or 0
+      local defaultShape=param.hold and 1 or 0
       for index,key in ipairs(keys) do
+        local shape,tension=key[3] or defaultShape,key[4] or 0
         local value=r.ScaleToEnvelopeMode(mode,normalize(param,key[2]))
         if index==1 and count==1 then
           -- REAPER won't delete the last implicit t=0 point. Move it instead.
-          assert(r.SetEnvelopePoint(env,0,key[1],value,shape,0,false,true),"Could not replace implicit native key")
+          assert(r.SetEnvelopePoint(env,0,key[1],value,shape,tension,false,true),"Could not replace implicit native key")
         else
-          assert(r.InsertEnvelopePoint(env,key[1],value,shape,0,false,true),"Could not create native key")
+          assert(r.InsertEnvelopePoint(env,key[1],value,shape,tension,false,true),"Could not create native key")
         end
       end
       r.Envelope_SortPoints(env)
       assert(r.CountEnvelopePoints(env)==#keys,"Incomplete native curve")
       for index,key in ipairs(keys) do
-        local t,v,s=getNativePoint(env,index-1)
-        assert(t and math.abs(t-key[1])<=1e-9 and s==shape
+        local t,v,shape,tension=getNativePoint(env,index-1)
+        assert(t and math.abs(t-key[1])<=1e-9 and shape==(key[3] or defaultShape)
+          and math.abs(tension-(key[4] or 0))<=1e-7
           and math.abs(r.ScaleFromEnvelopeMode(mode,v)-normalize(param,key[2]))<=1e-9,"Native key did not round-trip")
       end
       curve.bridge,curve.keys,curve.base=guid,{},fallback
-      save()
+      if not stage then save() end
     end)
     if not ok then
       curve.bridge,curve.keys,curve.base="-",priorKeys,priorBase
       assert(nativeFX("Delete",j),"Could not remove incomplete native control: "..tostring(msg))
+      bridgeIndex=nil
       error(msg)
     end
+    return j
   end
   local function editNative(param,curve,j,env,index,here,value,nextValue)
     assertLocalTime()
@@ -1231,6 +1238,72 @@ local function loop()
       c.target=nil
       if #c.keys==0 then c.base=v else video.put(c,pos,v) end
     elseif op~="EndParamEdit" then error("Unknown effect operation "..op) end
+  end
+  local function duplicateEffect(entry,n)
+    local copy=video.decode(video.encode(stack),definitions,pos)[n]
+    copy.id=r.genGuid("")
+    local plans={}
+    for _,param in ipairs(entry.def.values) do
+      local curve=entry.params[param.key]
+      if curve.bridge~="-" then
+        local j=link(curve)
+        local env=bridgeEnvelope(j,false)
+        local active=not curve.target and scalarNative(entry.def,param) and activeBridge(j,env)
+        local count=active and r.CountEnvelopePoints(env) or 0
+        assert(nativeDuplicateAllowed(active,active and r.CountAutomationItems(env) or 0,count),
+          "Duplicate is unavailable for missing, inactive or unsupported envelopes, including automation items.")
+        local mode=r.GetEnvelopeScalingMode(env)
+        local keys={}
+        for index=0,count-1 do
+          local t,v,shape,tension=getNativePoint(env,index)
+          assert(t,"Could not read the source envelope")
+          local normalized=r.ScaleFromEnvelopeMode(mode,v)
+          assert(normalized>=0 and normalized<=1,"Could not represent the source envelope value")
+          keys[#keys+1]={t,param.low+normalized*(param.high-param.low),shape,tension}
+        end
+        local fallback=assert(evaluateBridge(env,param),"Could not evaluate the source envelope")
+        local dest=copy.params[param.key]
+        dest.bridge="-"
+        plans[#plans+1]={param=param,curve=dest,keys=keys,fallback=fallback}
+      end
+    end
+    -- Keep the project stack unchanged until every independent receiver is ready.
+    local created={}
+    local inserted=false
+    local ok,msg=pcall(function()
+      for _,plan in ipairs(plans) do
+        created[#created+1]=prepareNative(copy,plan.param,plan.curve,plan.keys,plan.fallback,true)
+      end
+      table.insert(stack,n+1,copy)
+      inserted=true
+      save()
+    end)
+    if not ok then
+      if inserted then table.remove(stack,n+1) end
+      for index=#created,1,-1 do
+        assert(nativeFX("Delete",created[index]),"Could not remove incomplete duplicate: "..tostring(msg))
+      end
+      bridgeIndex=nil
+      error(msg)
+    end
+  end
+  local function snapshotValues(entry,n,title)
+    assert(read()==original,"Video effects changed. Retry the edit.")
+    local snapshot=video.decode(video.encode(stack),definitions,pos)[n]
+    local nextClipboard={kind=title,targets={},caption=snapshot.caption,path=snapshot.path,stops=snapshot.stops,
+      grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
+    for index,param in ipairs(entry.def.values) do
+      local curve=entry.params[param.key]
+      local value=fx("GetParam",entry,index-1)
+      if curve.bridge~="-" and not curve.target and scalarNative(entry.def,param) then
+        local j=link(curve)
+        local env=bridgeEnvelope(j,false)
+        value=assert(activeBridge(j,env) and evaluateBridge(env,param),"Could not read the active native envelope")
+      end
+      nextClipboard[index]=value
+      nextClipboard.targets[index]=curve.target
+    end
+    return nextClipboard
   end
   local function setScalar(entry,param,curve,value,j,env,index,here,keyAction,nextValue)
     local route=numericCurveRoute(curve.bridge~="-",env~=nil,#curve.keys>0,keyAction)
@@ -1510,6 +1583,7 @@ local function loop()
       if item then r.UpdateItemInProject(item) end
     end)
   end
+  local editorUndo=edit
   local function draw(e)
     local i=e.index
     local color=labelColor(e)
@@ -1527,20 +1601,15 @@ local function loop()
             (audio and "|Bake audio" or "").."|Label color...")
           if pick==(audio and 8 or 7) then chooseLabel(e)
           elseif pick==5 then
-            local snapshot=video.decode(video.encode(stack),definitions,pos)[n]
-            clipboard={kind=e.title,targets={},caption=snapshot.caption,path=snapshot.path,stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
-            for j=1,e.params do
-              clipboard[j]=fx("GetParam",i,j-1)
-              clipboard.targets[j]=i.params[i.def.values[j].key].target
-            end
+            local ok,result=pcall(snapshotValues,i,n,e.title)
+            if ok then clipboard=result else r.ShowMessageBox(tostring(result),"Effect Controls",0) end
+          elseif pick==1 then
+            -- This operation owns its transaction and final stack write.
+            editorUndo("Duplicate "..e.title,function() duplicateEffect(i,n) end)
+            return true
           elseif pick>0 then
             edit("Edit "..e.title,function()
-              if pick==1 then
-                local copy=video.decode(video.encode(stack),definitions,pos)[n]
-                copy.id=r.genGuid("")
-                for _,c in pairs(copy.params) do c.bridge="-" end
-                table.insert(stack,n+1,copy)
-              elseif pick==2 then
+              if pick==2 then
                 table.remove(stack,n)
                 save()
                 for _,c in pairs(i.params) do unlink(c) end
