@@ -10,6 +10,8 @@
 #include <sstream>
 #include <iomanip>
 #include <cctype>
+#include <cstdlib>
+#include <string_view>
 #ifdef REAMIER_VIEWER_OCIO
 #include <OpenColorIO/OpenColorIO.h>
 #endif
@@ -140,6 +142,7 @@ struct Result {
     decode_trace::Work decode;
     DisplayChips chips;
     CompletedPreview completed;
+    std::optional<viewport::Plan> transformed;
 };
 struct Work {
     Snapshot snap;
@@ -152,6 +155,7 @@ struct Work {
     perf::Row trace;
     bool force_readback=false;
     decode_trace::Work previous_decode;
+    bool pinned=false;
 };
 struct Done {
     Snapshot snap;
@@ -174,6 +178,10 @@ bool same_options(const RendererOptions& a,const RendererOptions& b) {
 struct ViewerCancelled {};
 struct ViewerLeaseBusy {};
 struct Engine {
+    bool experimentalViewport=[]{
+        const auto* value=std::getenv("REAMIER_EXPERIMENTAL_GPU_VIEWPORT");
+        return value && std::string_view(value)=="1";
+    }();
     std::unique_ptr<Renderer> renderer;
     std::shared_ptr<Image> cache;
     Snapshot previous;
@@ -195,10 +203,25 @@ struct Engine {
         perf::Scope worker(perf::Stage::worker);
         Result result;
         if(!snap->error.empty()) throw std::runtime_error(snap->error);
-        const bool neutral=!s.raw && s.path.empty() && snap->scene.ocio_config.empty() && !s.roi &&
-            !s.exposure && s.gamma==1 && s.zoom==1 && !s.overscan && !s.panX && !s.panY &&
-            snap->scene.profile(snap->scene.bake_owner).space!=4;
-        const bool surface=!work.force_readback && direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
+        const auto profile=snap->scene.profile(snap->scene.bake_owner);
+        const bool native=!work.force_readback && opts.backend!=RenderBackend::cpu;
+        const bool defaultColor=!s.raw && s.path.empty() && snap->scene.ocio_config.empty() && !s.roi &&
+            !s.exposure && s.gamma==1;
+        const bool navigation=s.zoom!=1 || s.overscan || s.panX || s.panY;
+        const bool neutral=defaultColor && !navigation && profile.space!=4;
+        bool surface=native && direct(!s.channel,!s.mode,neutral,s.inspect);
+        if(viewport::post_display_route(experimentalViewport && native,navigation,
+               defaultColor && !s.channel && !s.mode && profile.space==1 && profile.depth==1,
+               s.inspect || work.pinned || b || s.overlayMode || !target.guide.points.empty()) &&
+           std::all_of(snap->scene.working.begin(),snap->scene.working.end(),[](const auto& entry){
+               const auto p=entry.second;return (p.space==0 || p.space==1) && (p.depth==0 || p.depth==1);
+           }) &&
+           std::none_of(snap->scene.media.begin(),snap->scene.media.end(),[](const auto& asset){return !asset.exr_path.empty();})){
+            perf::Scope planTime(perf::Stage::viewport_plan);
+            result.transformed=viewport::make({target.w,target.h,snap->scene.width,snap->scene.height,
+                                               s.zoom,s.panX,s.panY,s.overscan});
+            surface=bool(result.transformed);
+        }
         if(renderer && renderer->preview_busy()) throw ViewerLeaseBusy{};
         if(!renderer || !same_options(opts,rendererOptions)){
             perf::Scope setup(perf::Stage::renderer_init);
@@ -251,6 +274,7 @@ struct Engine {
             }
         }
         result.surface_attempt=result.surface_attempt || work.force_readback;
+        result.transformed.reset();
         stop();
         if(ticket.playing && perf::ns()>ticket.deadline)
             throw ViewerCancelled{};
@@ -322,6 +346,7 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
         done.result.decode.cpu=decode_trace::sum(req.previous_decode.cpu,done.result.decode.cpu);
         done.result.decode.gpu=decode_trace::sum(req.previous_decode.gpu,done.result.decode.gpu);
     }
+    if(done.result.completed) req.target.transformed=done.result.transformed;
     if(done.result.completed || (done.busy && req.force_readback))
         done.fallback.emplace(std::move(req));
     return done;
@@ -897,7 +922,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         if(picking) settings.inspect=true;
         if(v.freeze){settings.inspect=true;settings.mode=0;}
         Work ordinary{snap,time,options,Target{w.platform,w.canvas,w.w,w.h,v.guide},
-                      std::move(settings),v.b,v.wanted,row};
+                      std::move(settings),v.b,v.wanted,row,false,{},locked};
         const bool retry=v.fallback && v.fallback->stamp.id==v.wanted.id;
         if(!retry)v.fallback.reset();
         std::optional<Work> replaced;

@@ -20,13 +20,14 @@ enum class Stage : unsigned {
     worker, renderer_init, scene_prepare, source_open_mlt, source_seek_api, source_pull_mlt, decoded_copy,
     compose_cpu, compose_gpu_host, display_cpu, upload_cpu, gpu_wait_cpu, gpu_readback_copy,
     gpu_submit_api, direct_present_api, native_paint_api, checkpoint_io, original_demux,
-    original_seek_preroll, original_decode, original_convert, count
+    original_seek_preroll, original_decode, original_convert, viewport_plan, viewport_gpu, count
 };
 inline constexpr std::array<const char*,unsigned(Stage::count)> stage_names{
     "worker", "renderer_init", "scene_prepare", "source_open_mlt", "source_seek_api", "source_pull_mlt", "decoded_copy",
     "compose_cpu", "compose_gpu_host", "display_transform_cpu", "upload_staging_cpu", "gpu_wait_cpu",
     "gpu_readback_copy", "gpu_submit_api", "direct_present_api", "native_paint_api", "checkpoint_io",
-    "original_demux", "original_seek_preroll", "original_decode", "original_convert"
+    "original_demux", "original_seek_preroll", "original_decode", "original_convert",
+    "viewport_plan_cpu", "viewport_blit_record_cpu"
 };
 struct StageValue { Nanoseconds wall_ns=0; std::uint64_t count=0; };
 using Values=std::array<StageValue,stage_names.size()>;

@@ -2,6 +2,7 @@
 #pragma once
 #include "runtime.hpp"
 #include "viewer_math.hpp"
+#include "viewer_viewport.hpp"
 #include "viewer_chrome.hpp"
 #include "ui_theme_tokens.hpp"
 #include <functional>
@@ -44,7 +45,10 @@ struct Window {
     void paint(const std::vector<unsigned>&,const std::string&,const chrome::State&);
     ~Window();
 };
-struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{};};
+struct Target {
+    void* platform; uintptr_t canvas; int w,h; Guide guide{};
+    std::optional<viewport::Plan> transformed{};
+};
 using PresentAdmission=std::function<bool()>;
 bool present(const Target&,reamier::VulkanPreview,int,int,const PresentAdmission& admission={});
 void toggle();

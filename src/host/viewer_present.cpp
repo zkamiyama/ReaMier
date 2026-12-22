@@ -108,7 +108,8 @@ struct Swap {
         VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         check(vkCreateFence(d,&fence,nullptr,&transfer));
     }
-    bool draw(VkBuffer pixels,const Guide& guide,const PresentAdmission& admission){
+    bool draw(VkBuffer pixels,const Guide& guide,const std::optional<viewport::Plan>& plan,
+              const PresentAdmission& admission){
         uint32_t index=0;
         check(vkAcquireNextImageKHR(d,chain,100000000,ready,VK_NULL_HANDLE,&index));
         auto dst=images.at(index);
@@ -127,19 +128,40 @@ struct Swap {
         visible.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;visible.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&visible,0,nullptr,0,nullptr);
         constexpr auto write=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barrier(src,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
         VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={uint32_t(w),uint32_t(h),1};
-        vkCmdCopyBufferToImage(cmd,pixels,src,write,1,&copy);
-        barrier(src,write,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+        if(!plan || plan->count){
+            barrier(src,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
+            vkCmdCopyBufferToImage(cmd,pixels,src,write,1,&copy);
+            barrier(src,write,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+        }
         barrier(dst,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
+        // Preserve the neutral GPU matte, but the experiment uses the same
+        // #121417 border as the CPU transformed Viewer.
         VkClearColorValue bg{{.05f,.05f,.05f,1.f}};
+        if(plan){bg.float32[0]=18.f/255;bg.float32[1]=20.f/255;bg.float32[2]=23.f/255;}
         vkCmdClearColorImage(cmd,dst,write,&bg,1,&range);
         barrier(dst,write,write,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
         double scale=std::min(double(t.w)/w,double(t.h)/h);
         int dw=std::max(1,int(w*scale)),dh=std::max(1,int(h*scale)),x=(t.w-dw)/2,y=(t.h-dh)/2;
         VkImageBlit blit{};blit.srcSubresource=blit.dstSubresource=copy.imageSubresource;
-        blit.srcOffsets[1]={w,h,1};blit.dstOffsets[0]={x,y,0};blit.dstOffsets[1]={x+dw,y+dh,1};
-        vkCmdBlitImage(cmd,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst,write,1,&blit,VK_FILTER_NEAREST);
+        if(plan){
+            reamier::perf::Scope recorded(reamier::perf::Stage::viewport_gpu);
+            std::array<VkImageBlit,9> regions{};
+            for(unsigned i=0;i<plan->count;++i){
+                const auto& rect=plan->regions[i];auto& region=regions[i];
+                region.srcSubresource=region.dstSubresource=copy.imageSubresource;
+                region.srcOffsets[0]={rect.x.src0,rect.y.src0,0};
+                region.srcOffsets[1]={rect.x.src1,rect.y.src1,1};
+                region.dstOffsets[0]={rect.x.dst0,rect.y.dst0,0};
+                region.dstOffsets[1]={rect.x.dst1,rect.y.dst1,1};
+            }
+            if(plan->count)vkCmdBlitImage(cmd,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst,write,
+                                         plan->count,regions.data(),VK_FILTER_NEAREST);
+        }else{
+            blit.srcOffsets[1]={w,h,1};
+            blit.dstOffsets[0]={x,y,0};blit.dstOffsets[1]={x+dw,y+dh,1};
+            vkCmdBlitImage(cmd,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst,write,1,&blit,VK_FILTER_NEAREST);
+        }
         // Reuse the transient presentation image after the frame blit.
         // The renderer buffer and working-space image remain untouched.
         if(!guide.points.empty()) {
@@ -183,14 +205,16 @@ struct Swap {
 };
 }
 bool present(const Target& t,reamier::VulkanPreview v,int w,int h,const PresentAdmission& admission){
-    if(!v.presentation || !t.canvas || t.w<=0 || t.h<=0) return false;
+    if(!v.presentation || !t.canvas || t.w<=0 || t.h<=0 ||
+       (t.transformed && (!t.transformed->fits(w,h,t.w,t.h) ||
+        !t.guide.points.empty()))) return false;
     try{
         auto swap=std::static_pointer_cast<Swap>(*v.presentation);
         if(!swap || swap->w!=w || swap->h!=h || swap->t.w!=t.w || swap->t.h!=t.h || swap->t.canvas!=t.canvas){
             v.presentation->reset();swap.reset();
             swap=std::make_shared<Swap>();swap->init(t,v,w,h);*v.presentation=swap;
         }
-        if(swap->draw(VkBuffer(v.buffer),t.guide,admission)) return true;
+        if(swap->draw(VkBuffer(v.buffer),t.guide,t.transformed,admission)) return true;
         v.presentation->reset(); // Acquired image drained but never queued to display.
         return false;
     }catch(...){v.presentation->reset();return false;}
