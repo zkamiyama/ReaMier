@@ -88,7 +88,8 @@ inline std::vector<std::uint8_t> read_fp32(VulkanPreview v,int w,int h) {
     return out;
 }
 
-inline void verify(bool shared=false){
+using RawWitness=void(*)(const std::vector<std::uint8_t>&,int,int);
+inline void verify(bool shared=false,RawWitness witness=nullptr){
     RendererOptions options;
     options.backend=RenderBackend::gpu;options.software_only=options.allow_software_vulkan=true;options.viewer_surface=true;options.viewer_ram_history=true;
     if(shared) {
@@ -144,8 +145,16 @@ inline void verify(bool shared=false){
         after.gpu_dispatches==before.gpu_dispatches && after.gpu_submissions==before.gpu_submissions &&
         after.direct_presentations==before.direct_presentations && after.viewer_ram_copies==1,
         "GPU-evicted frame decoded or composited instead of replaying RAM");
-    require(std::move(replay).consume([&](VulkanPreview v,int w,int h){return read_fp32(v,w,h)==original;}),
-        "RAM changed the exact pre-WSI RGBA32F buffer bytes");
+    std::vector<std::uint8_t> witnessed;
+    require(std::move(replay).consume([&](VulkanPreview v,int w,int h){
+        auto data=read_fp32(v,w,h);
+        const bool exact=data==original;
+        if(witness && exact)witnessed=std::move(data);
+        return exact;
+    }),"RAM changed the exact pre-WSI RGBA32F buffer bytes");
+    // Called only after the known RAM replay has released its presentation
+    // lease; this optional fixture never runs in the installed Viewer.
+    if(witness)witness(witnessed,scene.width,scene.height);
     scene.snapshot=std::make_shared<int>(2);
     auto stale=renderer.complete_preview(scene,Time(0),1,false);
     require(bool(stale) && !stale.replayed() && renderer.diagnostics().viewer_ram_ready_bytes==0,
