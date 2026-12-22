@@ -33,8 +33,14 @@ void smoke(){
     RendererOptions opts;opts.backend=RenderBackend::gpu;opts.allow_software_vulkan=opts.software_only=true;
     Settings s;
     Engine engine;
+    requests::Admission admission;
+    requests::Count seq=0;
+    const auto viewerDraw=[&](reamier::Time time,std::shared_ptr<Image> b={}) {
+        return engine.draw(Work{project,time,opts,target,s,std::move(b),
+                               {admission.epoch(),++seq,0,false},{}},admission);
+    };
     for(int i=0;i<2;++i){
-        auto first=engine.draw(project,reamier::Time(i,25),opts,target,s,{});
+        auto first=viewerDraw(reamier::Time(i,25));
         if(!first.gpu || !first.pixels.empty()) throw std::runtime_error("Presentation failed: "+engine.renderer->diagnostics().active_backend);
     }
     auto d=static_cast<::Display*>(window.platform);
@@ -48,6 +54,25 @@ void smoke(){
         if(!image)throw std::runtime_error("Native video surface unavailable");
         const auto rgb=XGetPixel(image,0,0)&0xffffff;XDestroyImage(image);return rgb;
     };
+    // Invalidate after real acquisition and transfer, immediately at the
+    // present boundary, not just before entering the renderer. This rejected
+    // native buffer must never overwrite the last completed native pixels.
+    scene.tracks[0].clips[0].rgb=0x0000ff;
+    requests::Stamp rejected{admission.epoch(),++seq,0,false};
+    bool reached=false,stalePresented=false;
+    engine.renderer->present(scene,reamier::Time(2,25),[&](VulkanPreview out,int width,int height){
+        stalePresented=present(target,out,width,height,[&]{
+            reached=true;admission.invalidate();return admission.commit(rejected,perf::ns());
+        });
+    });
+    if(!reached || stalePresented || canvasPixel()!=0xff0000)
+        throw std::runtime_error("Late stale Vulkan buffer reached the canvas or erased the prior frame");
+    scene.tracks[0].clips[0].rgb=0x00ff00;
+    if(!viewerDraw(reamier::Time(3,25)).gpu || canvasPixel()!=0x00ff00)
+        throw std::runtime_error("Rejected acquired swapchain image prevented later green presentation");
+    scene.tracks[0].clips[0].rgb=0xff0000;
+    if(!viewerDraw(reamier::Time(4,25)).gpu || canvasPixel()!=0xff0000)
+        throw std::runtime_error("Replacement swapchain did not continue presenting");
     // Exercise the visible chrome on the same native window and prove that
     // hovering and repainting it cannot enqueue a rendering input, nor overwrite
     // the existing direct Vulkan surface.
@@ -133,7 +158,7 @@ void smoke(){
     captureChrome("-narrow");
     window.page=0;window.resize(originalWidth,originalHeight);
     target.guide.points={{window.w/2,window.h/2},{window.w/4,window.h/4}};
-    auto guide=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto guide=viewerDraw(reamier::Time(0));
     if(!guide.gpu || guide.image || !guide.pixels.empty()) throw std::runtime_error("Guide forced readback");
     XSync(d,False);
     screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
@@ -145,21 +170,21 @@ void smoke(){
     target.guide={};
     scene.tracks[0].effects={Effect{"probe","reamier.invert",true,{}, {}}};
     s.overlayId="probe";s.overlayMode=1;
-    auto diagnostic=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto diagnostic=viewerDraw(reamier::Time(0));
     if(!diagnostic.gpu || diagnostic.image || !diagnostic.pixels.empty()) throw std::runtime_error("Overlay forced readback");
     XSync(d,False);
     screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xffffff) throw std::runtime_error("Missing alpha overlay");
     XDestroyImage(screen);
     s.overlayMode=6;
-    auto custom=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto custom=viewerDraw(reamier::Time(0));
     if(!custom.gpu || custom.image || !custom.pixels.empty()) throw std::runtime_error("Package guide forced readback");
     XSync(d,False);
     screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xffffff) throw std::runtime_error("Missing Invert guide");
     XDestroyImage(screen);
     s.overlayMode=4;
-    auto hist=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto hist=viewerDraw(reamier::Time(0));
     if(!hist.gpu || hist.image || !hist.pixels.empty()) throw std::runtime_error("Histogram forced readback");
     XSync(d,False);
     // Inverted solid red is cyan. Peak RGB is one, so only the last bin is lit.
@@ -175,7 +200,7 @@ void smoke(){
                              Effect{"motion","reamier.stabilization",true,{{"similarity",1}}, {}}};
     project->automation.push_back({"ramp","offset",0,std::make_shared<const std::vector<double>>(std::vector<double>{0,.125})});
     s.overlayId="motion";s.overlayMode=5;
-    auto motion=engine.draw(project,reamier::Time(1,25),opts,target,s,{});
+    auto motion=viewerDraw(reamier::Time(1,25));
     if(!motion.gpu || motion.image || !motion.pixels.empty()) throw std::runtime_error("Motion guide forced readback");
     XSync(d,False);
     screen=XGetImage(d,window.canvas,(window.w-span)/2+7*span/32,(window.h-span)/2+7*span/32,1,1,AllPlanes,ZPixmap);
@@ -184,13 +209,13 @@ void smoke(){
     project->automation.clear();
     scene.tracks[0].effects.clear();s.overlayId.clear();s.overlayMode=0;
     s.inspect=true;
-    auto a=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto a=viewerDraw(reamier::Time(0));
     if(!a.image || a.image->at(1,1)[0]!=1.f) throw std::runtime_error("Working pixel missing");
     s.mode=3;
-    auto diff=engine.draw(project,reamier::Time(0),opts,target,s,a.image);
+    auto diff=viewerDraw(reamier::Time(0),a.image);
     if(diff.pixels[size_t(window.h/2)*window.w+window.w/2]) throw std::runtime_error("A-A is not black");
     s.mode=0;s.roi=true;s.x1=s.y1=2;
-    auto cropped=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto cropped=viewerDraw(reamier::Time(0));
     if(cropped.pixels[size_t(window.h/2)*window.w+window.w/2]!=0x121417) throw std::runtime_error("ROI leak");
 #ifdef REAMIER_VIEWER_OCIO
     const char* path="reamier-viewer-test.ocio";

@@ -4,6 +4,7 @@
 #include "viewer_math.hpp"
 #include "viewer_chrome.hpp"
 #include "ui_theme_tokens.hpp"
+#include <functional>
 namespace rv {
 struct Settings {
     std::string overlayId;
@@ -44,7 +45,8 @@ struct Window {
     ~Window();
 };
 struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{};};
-bool present(const Target&,reamier::VulkanPreview,int,int);
+using PresentAdmission=std::function<bool()>;
+bool present(const Target&,reamier::VulkanPreview,int,int,const PresentAdmission& admission={});
 void toggle();
 void show(bool flip=false);
 void set_theme(reamier::appearance::Theme);
