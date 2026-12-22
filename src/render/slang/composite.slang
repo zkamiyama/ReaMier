@@ -20,6 +20,7 @@ struct Constants {
 };
 [[vk::push_constant]] ConstantBuffer<Constants> p;
 #include "storage.slang"
+#include "ramp_v2.slang"
 #include "overlay.slang"
 #include "spatial_effects.slang"
 #include "temporal.slang"
@@ -99,6 +100,13 @@ void evaluatePixel(int2 xy, int i, int code) {
     }
     if(code==7 && p.bounds.w>=RM_POINT_ECHO) { writePixel(i,timePass(xy,i)); return; }
 #ifdef RM_CPU
+    if(code==((1<<29)|15)) { // Host-only one-row ramp preview, same packed data and sampler.
+        bool sceneLinear=p.depth_code==RM_POINT_GRADIENT_MAP;
+        float4 sample=float4(rampV2(readA(i).r,p.in_space,sceneLinear),1.f);
+        if(p.out_space==1) sample=convertPixel(sample,sceneLinear && p.in_space!=4 ? 2 : p.in_space,1,4);
+        writePixel(i,sample);
+        return;
+    }
     if (code == RM_SPATIAL_DISPATCH) {
         writePixel(i,spatialEffect(xy + int2(0,p.bounds.x),p.depth_code));
         return;

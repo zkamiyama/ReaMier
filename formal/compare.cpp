@@ -513,6 +513,9 @@ int main() {
         } else if (op=="keepLayout") {
             std::cin>>a>>b>>c>>v;
             ok=rm_workspace::keep_layout(a,b,c)==v;
+        } else if (op=="rampGap") {
+            std::cin>>a>>b>>v;
+            ok=video::ramp::gap(a,b)==bool(v);
         } else if (op=="showScrub") {
             std::cin>>a>>b>>c>>v;
             ok=rm_workspace::show_scrub(a,b,c)==v;
@@ -535,5 +538,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21879;
+    return errors || cases!=21928;
 }

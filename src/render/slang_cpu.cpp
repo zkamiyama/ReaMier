@@ -10,6 +10,7 @@
 #include "fusion.hpp"
 #include "reamier/point_registry.hpp"
 #include "spatial_footprint.hpp"
+#include "kernel_plan.hpp"
 
 namespace reamier::detail {
 template<class T>
@@ -46,5 +47,27 @@ void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b
         auto local=globals;
         reamierComposite(&groups,nullptr,&local);
     });
+}
+}
+
+namespace reamier {
+std::vector<std::array<float,3>> preview_color_ramp(const Effect& effect,int space,const std::vector<float>& positions,bool display) {
+    const auto* spec=point_effect(effect.service);
+    if(!spec || !effect.parameters.count("ramp_mode") || positions.empty() || positions.size()>512 || space<1 || space>4)
+        throw std::invalid_argument("Invalid ramp preview");
+    auto k=detail::standalone_point(effect,*spec);
+    k.in_space=space; k.out_space=display ? 1 : 0;
+    k.canvas[0]=float(positions.size()); k.canvas[1]=1.f;
+    k.formats[3]=4;
+    k.operation=(1<<29)|15;
+    detail::Pixels in,out(positions.size());
+    for(float p:positions) {
+        if(!(p>=0 && p<=1)) throw std::invalid_argument("Invalid ramp sample position");
+        in.push_back({p,0.f,0.f,1.f});
+    }
+    detail::cpu_dispatch(k,out,in);
+    std::vector<std::array<float,3>> sampled;
+    for(const auto& pixel:out) sampled.push_back({pixel.x,pixel.y,pixel.z});
+    return sampled;
 }
 }

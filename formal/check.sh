@@ -52,3 +52,5 @@ lean -DwarningAsError=true --run EffectScaleOracle.lean > "$tmp/effect-scale"
 
 lean -DwarningAsError=true --run EffectCatalogOracle.lean > "$tmp/effect-catalog"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/effect_catalog.lua "$tmp/effect-catalog"
+
+"${REAMIER_LUA:-lua5.4}" ../tests/host/color_ramp.lua

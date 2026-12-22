@@ -417,6 +417,96 @@ static void variable_payload(Renderer& renderer,bool gpu) {
     throw std::runtime_error("Sparse audio tail accepted");
 }
 
+static std::map<std::string,double> ramp_packet(int mode,int basis) {
+    std::map<std::string,double> p={{"ramp_mode",mode}};
+    const double at[]{0,.5,1};
+    const point_fixture::RGB colors[]{{1,0,0},{0,.8,.1},{0,0,1}};
+    for(int i=0;i<3;++i) {
+        const auto k="ramp_"+std::to_string(i)+"_";
+        p[k+"x"]=at[i]; p[k+"basis"]=i==0 ? basis : 0;
+        p[k+"r"]=colors[i][0]; p[k+"g"]=colors[i][1]; p[k+"b"]=colors[i][2];
+        p[k+"u"]=.2; p[k+"v"]=.85;
+    }
+    return p;
+}
+
+static void color_ramps(Renderer& renderer,bool gpu) {
+    using namespace point_fixture;
+    const auto close=[](float a,double b,double eps=2e-5) {
+        if(!std::isfinite(a) || std::abs(a-b)>eps)
+            throw std::runtime_error("Color Ramp expected "+std::to_string(b)+" got "+std::to_string(a));
+    };
+    for(int basis=0;basis<3;++basis) {
+        auto fx=effect("reamier.gradient_ramp",ramp_packet(0,basis));
+        auto rgb=preview_color_ramp(fx,2,{0,.125f,.25f,.499f,.5f,1},false);
+        constexpr double t=.25,r=1-t;
+        const double q=basis==1 ? 0 : basis==0 ? t : t*(3*r*(r*.2+t*.85)+t*t);
+        close(rgb[0][0],1); close(rgb[1][0],1-q); close(rgb[1][1],q*.8); close(rgb[1][2],q*.1);
+        close(rgb[4][1],.8); close(rgb[5][2],1);
+        if(basis==1) close(rgb[3][0],1);
+        const auto reference=preview_color_ramp(fx,2,{.125f},true);
+        close(reference[0][0],encode(1-q)); close(reference[0][1],encode(q*.8));
+    }
+    // Standard D65 red ↔ blue, shorter hue arc through magenta. Retain
+    // the negative green rather than clipping it into the working gamut.
+    auto hue=ramp_packet(1,0);
+    hue["ramp_1_r"]=0; hue["ramp_1_g"]=0; hue["ramp_1_b"]=1;
+    auto magenta=preview_color_ramp(effect("reamier.gradient_ramp",hue),2,{.25f},false)[0];
+    close(magenta[0],.491764,4e-4); close(magenta[1],-.025644,4e-4); close(magenta[2],.538366,4e-4);
+    auto ap1=hue;
+    const point_fixture::RGB primaries[]{{.61309740,.07019372,.02061559},{.04737945,.01345240,.86981463}};
+    for(int i=0;i<2;++i) {
+        const auto prefix="ramp_"+std::to_string(i)+"_";
+        for(int c=0;c<3;++c) ap1[prefix+std::string(1,"rgb"[c])]=primaries[i][c];
+    }
+    const auto m709=preview_color_ramp(effect("reamier.gradient_ramp",hue),2,{.25f},true)[0];
+    const auto map1=preview_color_ramp(effect("reamier.gradient_ramp",ap1),4,{.25f},true)[0];
+    for(int c=0;c<3;++c) close(m709[c],map1[c],4e-4);
+    for(int s=1;s<=4;++s) for(int mode=0;mode<2;++mode)
+        for(const char* plugin:{"reamier.gradient_ramp","reamier.radial_ramp","reamier.gradient_map"}) {
+            auto scene=source(s);
+            auto fx=effect(plugin,ramp_packet(mode,2));
+            scene.tracks[0].effects={fx};
+            const auto old=renderer.diagnostics().gpu_frames;
+            const auto dry=source(s);
+            auto result=capture(renderer,scene);
+            if(gpu && renderer.diagnostics().gpu_frames!=old+1)
+                throw std::runtime_error("Color Ramp used CPU fallback");
+            const auto ungraded=capture(renderer,dry);
+            std::vector<float> xs;
+            const bool map=fx.service=="reamier.gradient_map";
+            const bool radial=fx.service=="reamier.radial_ramp";
+            auto decode_working=[&](double x) {
+                if(s==1) return x<=.04045 ? x/12.92 : std::pow((x+.055)/1.055,2.4);
+                if(s==3) return x<.081 ? x/4.5 : std::pow((x+.099)/1.099,1/.45);
+                return x;
+            };
+            auto encode_working=[&](double x) {
+                if(s==1) return encode(x);
+                if(s==3) return x<.018 ? x*4.5 : 1.099*std::pow(x,.45)-.099;
+                return x;
+            };
+            const point_fixture::RGB luma_weights=s==4 ? point_fixture::RGB{.27222872,.67408177,.05368952}:
+                                                       point_fixture::RGB{.2126,.7152,.0722};
+            for(int y=0;y<scene.height;++y) for(int x=0;x<scene.width;++x) {
+                float t=0;
+                if(map) {
+                    for(int c=0;c<3;++c) t+=float(luma_weights[c]*decode_working(ungraded[c]/.5));
+                } else if(radial)
+                    t=float(std::hypot(x+.5-scene.width*.5,y+.5-scene.height*.5)/(scene.height*.5));
+                else t=(x+.5f)/scene.width;
+                xs.push_back(std::clamp(t,0.f,1.f));
+            }
+            auto rgb=preview_color_ramp(fx,s,xs,false);
+            for(std::size_t n=0;n<rgb.size();++n) {
+                for(int c=0;c<3;++c) close(result[4*n+c],.5*(map ? encode_working(rgb[n][c]):rgb[n][c]),8e-5);
+                close(result[4*n+3],.5);
+            }
+        }
+    std::cout<<"Color Ramp normalized points, Hold/Bézier, signed OKLCH/ACEScg and shared preview vs 24 renders "
+             <<(gpu?"on software Vulkan":"on CPU")<<" without fallback\n";
+}
+
 static int parity() {
     RendererOptions options;
     options.backend=RenderBackend::gpu;
@@ -457,6 +547,7 @@ static int parity() {
     tone_curves(pointRenderer,true);
     tone_channels(pointRenderer,true);
     tone_alpha(pointRenderer,true);
+    color_ramps(pointRenderer,true);
     return frames!=149;
 }
 
@@ -476,6 +567,7 @@ int main(int argc,char** argv) {
     tone_curves(cpu,false);
     tone_channels(cpu,false);
     tone_alpha(cpu,false);
+    color_ramps(cpu,false);
     Pixels image;
     for(int i=0;i<width*height;++i) {
         float a=i%9==0 ? 0.f : (i%11==0 ? .8f : .5f);

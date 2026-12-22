@@ -27,9 +27,11 @@
 #include <cstdlib>
 #include <cctype>
 #include <condition_variable>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <locale>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -390,6 +392,22 @@ bool remap_control(MediaItem_Take* take,int index) {
         !owner.empty() && owner==guid(TakeFX_GetFXGUID(take,index)));
 }
 constexpr auto stack_key="P_EXT:ReaMier.videoStack";
+StructuredFrame ramp_frame(const video::ramp::Data& data,double local_time) {
+    StructuredFrame f;
+    f.values["ramp_mode"]=data.mode;
+    for(std::size_t i=0;i<data.points.size();++i) {
+        const auto& point=data.points[i];
+        f.ids.push_back(point.id);
+        const auto p="ramp_"+std::to_string(i)+"_";
+        const auto rgb=video::ramp::color(point,local_time);
+        f.values[p+"x"]=video::ramp::position(point,local_time)/video::ramp::unit;
+        f.values[p+"r"]=rgb[0]; f.values[p+"g"]=rgb[1]; f.values[p+"b"]=rgb[2];
+        f.values[p+"basis"]=point.basis;
+        f.values[p+"u"]=point.u/double(video::ramp::unit);
+        f.values[p+"v"]=point.v/double(video::ramp::unit);
+    }
+    return f;
+}
 std::string new_id();
 std::string append_video(MediaTrack* track,MediaItem_Take* take,const char* plugin) {
     auto data=take ? take_text(take,stack_key) : track_text(track,stack_key);
@@ -514,6 +532,7 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
     }
     std::size_t samples=0;
     for(const auto& existing:prepared.automation) if(existing.values) samples+=existing.values->size();
+    std::size_t ramp_frames=0;
     for(const auto& entry:stack) {
         Effect fx;
         fx.id=(take ? take_text(take,"GUID") : guid(GetTrackGUID(track)))+"|"+entry.id;
@@ -606,7 +625,18 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             }
             return frame;
         };
-        if(entry.frames.empty()) {
+        if(entry.color_ramp.mode>=0) {
+            auto times=video::ramp::times(entry.color_ramp);
+            ramp_frames+=std::max(std::size_t(1),times.size())*entry.color_ramp.points.size();
+            if(ramp_frames>16384) throw std::runtime_error("Ramp animation budget exceeded on this track or take");
+            if(times.empty()) fx.parameters=ramp_frame(entry.color_ramp,0).values;
+            else {
+                auto frames=std::make_shared<StructuredFrames>();
+                for(double t:times)
+                    frames->emplace(start+t/take_rate,ramp_frame(entry.color_ramp,t));
+                fx.frames=frames;
+            }
+        } else if(entry.frames.empty()) {
             auto fields=unpack(entry);
             fx.parameters.insert(fields.values.begin(),fields.values.end());
         } else {
@@ -2866,12 +2896,78 @@ void* render_vararg(void** args, int count) {
     if (count != 3 || !args[1]) return nullptr;
     return reinterpret_cast<void*>(static_cast<intptr_t>(render_frame_file(static_cast<ReaProject*>(args[0]), *static_cast<double*>(args[1]), static_cast<const char*>(args[2]))));
 }
+const char* color_ramp_preview(ReaProject* project,const char* packed,int count,double position) {
+    static std::string result;
+    result.clear();
+    try {
+        if(!project || project!=EnumProjects(-1,nullptr,0) || !packed ||
+           std::strlen(packed)>65536 || count<1 || count>512 || !(position>=0 && position<=1)) return "";
+        auto* root=project_root(project);
+        if(!root) return "";
+        const auto owner=editing.find(project);
+        if(root!=project && owner==editing.end()) return "";
+        auto load=[&](const std::string& id,Working& w) {
+            char raw[4096]{};
+            return GetProjExtState(root,"ReaMier",("working."+id).c_str(),raw,sizeof(raw))<=0 ||
+                parse_working(raw,w,id.empty());
+        };
+        Working root_work{1,1},local_work;
+        if(!load("",root_work) || (owner!=editing.end() && !load(owner->second.source,local_work))) return "";
+        const auto space=resolve_working(root_work,local_work).space;
+        std::istringstream in(packed);
+        in.imbue(std::locale::classic());
+        Effect e;
+        int mode=0,n=0;
+        if(!(in>>e.service>>mode>>n) || !video::ramp::supported(e.service) || mode<0 || mode>1 ||
+           n<2 || n>video::ramp::max_points) return "";
+        e.parameters["ramp_mode"]=mode;
+        for(int i=0;i<n;++i) {
+            std::string id;
+            double x,r,g,b;
+            int basis,u,v;
+            if(!(in>>id>>x>>r>>g>>b>>basis>>u>>v) || id.size()>80 || !video::ramp::tick(u) ||
+               !video::ramp::tick(v)) return "";
+            const auto key="ramp_"+std::to_string(i)+"_";
+            e.parameters[key+"x"]=x/video::ramp::unit;
+            e.parameters[key+"r"]=r; e.parameters[key+"g"]=g; e.parameters[key+"b"]=b;
+            e.parameters[key+"basis"]=basis;
+            e.parameters[key+"u"]=u/double(video::ramp::unit);
+            e.parameters[key+"v"]=v/double(video::ramp::unit);
+        }
+        std::string trailing;
+        if(in>>trailing) return "";
+        std::vector<float> x;
+        for(int i=0;i<count;++i) x.push_back(count==1 ? float(position) : float(i)/float(count-1));
+        auto rgb=preview_color_ramp(e,space,x,count!=1);
+        if(count==1) {
+            std::ostringstream out;
+            out.imbue(std::locale::classic());
+            out<<std::setprecision(9)<<"RGB "<<rgb[0][0]<<" "<<rgb[0][1]<<" "<<rgb[0][2];
+            result=out.str();
+        } else {
+            static constexpr char hex[]="0123456789abcdef";
+            for(const auto& c:rgb) for(float v:c) {
+                if(!std::isfinite(v)) return "";
+                const auto b=unsigned(std::lround(std::clamp(v,0.f,1.f)*255.f));
+                result.push_back(hex[b>>4]); result.push_back(hex[b&15]);
+            }
+        }
+        return result.c_str();
+    } catch(...) { return ""; }
+}
+void* ramp_preview_vararg(void** args,int count) {
+    if(count!=4 || !args[3]) return const_cast<char*>("");
+    return const_cast<char*>(color_ramp_preview(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]),
+        int(reinterpret_cast<intptr_t>(args[2])),*static_cast<const double*>(args[3])));
+}
 void* viewer_pick_vararg(void** args,int count) {
     return reinterpret_cast<void*>(static_cast<intptr_t>(count==2 &&
         begin_viewer_pick(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]))));
 }
 struct ApiRegistration { const char* name; void* pointer; void* wrapper; const char* definition; };
 ApiRegistration apis[] = {
+    {"ReaMier_RampPreview",reinterpret_cast<void*>(color_ramp_preview),reinterpret_cast<void*>(ramp_preview_vararg),
+        "const char*\0ReaProject*,const char*,int,double\0project,points,samples,position\0Sample a bounded Color Ramp using the active owner's working profile. Read-only; sRGB reference strip or one raw RGB sample."},
     {"ReaMier_ProjectRoot",reinterpret_cast<void*>(project_root),reinterpret_cast<void*>(root_vararg),"ReaProject*\0ReaProject*\0project\0Root of this composition editor."},
     {"ReaMier_ProjectCommand",reinterpret_cast<void*>(project_command),reinterpret_cast<void*>(project_vararg),"const char*\0const char*,const char*,int,double\0operation,source,trackIndex,time\0List, open or insert a composition. Track is one-based, zero selects automatically."},
     {"ReaMier_BeginViewerPick",reinterpret_cast<void*>(begin_viewer_pick),reinterpret_cast<void*>(viewer_pick_vararg),"bool\0ReaProject*,const char*\0project,token\0Arm a single RGB pick in the current stopped Viewer. Main thread only."},

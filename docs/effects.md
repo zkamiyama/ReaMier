@@ -211,3 +211,39 @@ retain their existing fixed/legacy stop controls and saved rendering path.
 Headless/programmatic Curves calls without the independent-channel payload
 intentionally use the legacy scalar parameters, keeping previous projects
 and scripts compatible.
+
+
+### Color Ramp point editor (Gradient Ramp, Radial Ramp, Gradient Map)
+
+Choose **Use Color Ramp editor** in an effect card to convert its normalized
+colors and stops explicitly. A legacy project is not migrated on open. An
+animated stop shape, linked/animated replaced scalar, nonrepresentable Pivot,
+or signed/HDR stop is not converted; the old data is retained. Undo the
+conversion to restore the original controls. Use **Duplicate** to copy a ramp
+with all of its independent keys.
+
+- Click a marker to select it; click empty space on the strip to add a point
+  starting at the sampled color. Inserting on Hold preserves Hold; inserting
+  inside a Bézier span can change its shape. Drag a marker or edit **Position**
+  directly. Endpoint positions stay fixed at 0 and 1; their colors are editable.
+  A point cannot cross its neighbor at any time, even at an off-screen key.
+- The Position and Point Color diamonds key only their respective track. A
+  color key is one grouped RGB value, not three separate channels. Both tracks
+  interpolate linearly over time with held ends. Spatial interpolation to the
+  next point is independently selectable: Linear, Hold, Smooth or explicit
+  bounded Bézier Y handles. Removing a point removes only its own two tracks.
+- **RGB** retains each effect's prior interpolation domain (working RGB for
+  the generators, scene-linear working RGB for Gradient Map). **OKLCH**
+  converts known project/owner working primaries to D65, uses shortest hue
+  (an achromatic endpoint borrows its neighbor's hue), and converts back.
+  This is not Houdini's interpolation algorithm. Stored stop colors remain
+  normalized RGB; neither gamut mapping nor clipping is imposed on the
+  floating-point rendered interpolation. A sample outside the stored RGB
+  range cannot be inserted without changing the color, so insertion is refused.
+- The strip samples the same Slang code and displays an sRGB reference; it
+  is not the Viewer OCIO display transform. No alpha stop track is created;
+  the effect's previously defined coverage, source alpha and Mix still apply.
+  Use the separate Alpha Curves control when appropriate. Internal ramp keys
+  are not native REAPER Arrange envelopes.
+- Limits: 64 points, 64 keys per track, 256 distinct times and 4096 packed
+  point/time pairs per effect, with an owner-level preparation budget.

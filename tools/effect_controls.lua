@@ -6,6 +6,8 @@ local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
 local wheels=assert(loadfile(directory.."color_wheel.lua"))()
 local gridEditor=assert(loadfile(directory.."grid_editor.lua"))()
 local toneEditor=assert(loadfile(directory.."tone_curve.lua"))()
+local rampModel=assert(loadfile(directory.."ramp_v2.lua"))()
+local rampEditor=assert(loadfile(directory.."ramp_editor.lua"))()
 local pointCatalog=assert(loadfile(directory.."point_effects.lua"))()
 local layouts=assert(loadfile(directory.."effect_ui.lua"))()
 local effectLabels=assert(loadfile(directory.."effect_labels.lua"))()
@@ -694,6 +696,7 @@ if ...=="test" then
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
   ownedScalarCurves=ownedScalarCurves,parameterOffset=parameterOffset} end
+local rampUI={states={}}
 local clipboard,drag,numeric,colorPick,colorEditor,toneDrag
 local colorExpanded={}
 local toneSelection={}
@@ -765,23 +768,25 @@ local function edit(name,f)
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
 end
 local function loop()
-  if not panelVisible() then addCatalog=nil cancelColorPick() colorEditor=nil toneDrag=nil searchFocus=false hoverTip(nil) scrub("") return end
+  if not panelVisible() then addCatalog=nil cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil searchFocus=false hoverTip(nil) scrub("") return end
   local key,unicode=gfx.getchar()
   if key<0 then
     addCatalog=nil
     cancelColorPick()
     toneDrag=nil
+    rampUI.drag=nil
     if numeric and numeric.phase=="ladder" then numeric=nil scrub("") end
     hoverTip(nil) return
   end
-  if key==27 then cancelColorPick() colorEditor=nil toneDrag=nil end
+  if key==27 then cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil end
   if refreshScale() then
     -- Do not commit a gesture that began in a different physical viewport.
     if numeric and numeric.phase~="text" then numeric=nil end
-    drag,toneDrag=nil,nil
+    drag,toneDrag,rampUI.drag=nil,nil,nil
     if colorEditor then colorEditor.drag=nil end
   end
   local toneSeen=false
+  rampUI.seen=false
   local cap=gfx.mouse_cap
   local leftDown,middle=cap&1~=0,cap&64~=0
   local middleClick=middle and not wasMiddle and cap&3==0 and key~=27
@@ -1502,7 +1507,7 @@ local function loop()
     assert(read()==original,"Video effects changed. Retry the edit.")
     local snapshot=video.decode(video.encode(stack),definitions,pos)[n]
     local nextClipboard={kind=title,targets={},caption=snapshot.caption,path=snapshot.path,stops=snapshot.stops,tones=snapshot.tones,
-      grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
+      grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts,ramp=snapshot.ramp}
     for index,param in ipairs(entry.def.values) do
       local curve=entry.params[param.key]
       local value=fx("GetParam",entry,index-1)
@@ -1846,6 +1851,7 @@ local function loop()
     if not e.private then return true end
     local i=e.index
     if i.tones and p<3 then return false end
+    if i.ramp and ((widget=="map" and p<=9) or (widget=="ramp" and p>=4 and p<=9)) then return false end
     if i.stops and ((widget=="curve" and p<3) or (widget=="map" and p<10) or
         (widget=="ramp" and p>=4 and p<=9) or
         (widget=="profile" and e.point.values[p+1].key:match("^color_"))) then return false end
@@ -2072,12 +2078,263 @@ local function loop()
     end
     return expanded,0
   end
+  local function drawRamp(e,y)
+    local i=e.index
+    local project,revision=editScope()
+    local data=i.ramp
+    if rampUI.owner~=target or rampUI.project~=project then
+      rampUI.owner,rampUI.project,rampUI.states=target,project,{}
+    end
+    local state=rampUI.states[e.key]
+    if not state then
+      state={}
+      rampUI.states[e.key]=state
+    end
+    local function warn(message) state.warning=message end
+    local function sample(shape,count,at)
+      if not r.ReaMier_RampPreview then return "" end
+      local packed=i.def.plugin.." "..rampEditor.packet(shape,pos,rampModel)
+      return r.ReaMier_RampPreview(project,packed,count,at) or ""
+    end
+    if not data then
+      if y>=76 and row(12,y,w-24,"Use Color Ramp editor",false,"field",24,nil,
+          "Convert normalized stops explicitly; existing projects are not migrated automatically.") then
+        local authored
+        for _,record in ipairs(video.decode(original,definitions,pos)) do
+          if record.id==i.id then authored=record break end
+        end
+        local upgraded,message=rampEditor.upgrade(authored or i,function(key)
+          for j,d in ipairs(i.def.values) do
+            if d.key==key then return (fx("GetParam",i,j-1)) end
+          end
+        end,r.genGuid,rampModel)
+        if upgraded and sample(upgraded,1,.5)=="" then
+          upgraded,message=nil,"Install a matching native extension before changing the ramp format."
+        end
+        if upgraded then
+          change("Use Color Ramp editor",function() i.ramp,i.stops=upgraded,nil end)
+          data=upgraded
+          state.warning=nil
+        else warn(message) end
+      end
+      if not data then
+        if state.warning then
+          if y+24>=76 then row(12,y+24,w-24,state.warning,false,"context",24,nil,state.warning) end
+          return y+50,false
+        end
+        return y+26,false
+      end
+      y=y+26
+    end
+    local point,index=rampModel.find(data,state.selected)
+    if not point then point,index=data.points[1],1 state.selected=point.id end
+    local selected=point.id
+    local endpoint=index==1 or index==#data.points
+    local at,rgb=rampModel.at(point,pos)
+    local scope=colorContext()
+    local function stage(candidate,name)
+      if not currentNumeric(scope) or scope.cursor~=r.GetCursorPosition() then
+        warn("The selected owner or edit cursor changed. Retry the edit.")
+        return false
+      end
+      local ok,message=rampModel.validate(candidate)
+      if not ok then warn(message) return false end
+      if read()~=original then warn("Effects changed. Retry the edit.") return false end
+      change(name,function() i.ramp=candidate end)
+      data=candidate
+      state.warning=nil
+      return true
+    end
+    local function track(kind,value,keyAction)
+      local actual=kind=="x" and at or rgb
+      if not keyAction and rampModel.same(actual,value) then return end
+      local ok=pcall(function()
+        if keyAction or #point[kind.."Keys"]>0 then assertLocalTime() end
+      end)
+      if not ok then warn("Place the edit cursor inside the item to change a key.") return end
+      local candidate=rampModel.copy(data)
+      local nextPoint=rampModel.find(candidate,selected)
+      if kind=="x" then value=math.floor(value+.5) end
+      if not rampModel.change(nextPoint,kind,pos,value,keyAction) then warn("64 keys per track maximum") return end
+      return stage(candidate,kind=="x" and "Edit ramp position" or "Edit ramp color")
+    end
+    local left,width,height=16,w-32,26
+    local draft
+    if rampUI.drag and rampUI.drag.id==i.id then
+      local f=rampUI.drag
+      local flags=gfx.getchar(65537)
+      local blurred=flags>0 and flags&1~=0 and flags&6~=6
+      if not currentNumeric(f) or f.y~=y or f.width~=width or selected~=f.selected or middle or rightClick or
+          blurred or f.cursor~=r.GetCursorPosition() or y+height+8<76 or y>=h then
+        rampUI.drag=nil
+      else
+        rampUI.seen=true
+        if math.abs(gfx.mouse_x-f.press)>=3 then f.moved=true end
+        if f.moved then
+          local x=math.floor(at+(gfx.mouse_x-f.press)*rampModel.unit/width+.5)
+          draft=rampModel.copy(data)
+          local ok=rampModel.change(rampModel.find(draft,selected),"x",pos,x,false)
+          if not ok or not rampModel.validate(draft) then draft=nil end
+          if not down then
+            if draft then track("x",x,false)
+            else warn("Position tracks would cross or collide, or a track limit would be exceeded.") end
+          end
+        end
+        if not down then rampUI.drag=nil end
+      end
+    end
+    if click and not rampUI.drag and not numeric and not searchFocus and
+        gfx.mouse_x>=left-5 and gfx.mouse_x<left+width+6 and
+        gfx.mouse_y>=math.max(76,y) and gfx.mouse_y<math.min(y+height+9,h) then
+      local nearest=rampEditor.nearest(data,gfx.mouse_x-left,width,pos,selected,rampModel)
+      if nearest then
+        state.selected=nearest.id
+        if colorEditor and colorEditor.which==e.key..":ramp" then colorEditor=nil end
+        local _,n=rampModel.find(data,nearest.id)
+        if n>1 and n<#data.points then
+          local f=colorContext()
+          f.id,f.selected,f.y,f.width,f.press=i.id,nearest.id,y,width,gfx.mouse_x
+          rampUI.drag,rampUI.seen=f,true
+        end
+      elseif gfx.mouse_y<y+height then
+        local x=math.floor(clamp((gfx.mouse_x-left)/width,0,1)*rampModel.unit+.5)
+        local val=sample(data,1,x/rampModel.unit)
+        local a,b,c=val:match("^RGB (%S+) (%S+) (%S+)$")
+        local color={tonumber(a),tonumber(b),tonumber(c)}
+        if not color[1] or not color[2] or not color[3] then
+          warn("Native ramp preview unavailable. No point was added.")
+        elseif #data.points>=rampModel.maxPoints then warn("64 points maximum")
+        else
+          local n=2
+          while n<#data.points and rampModel.at(data.points[n],pos)<x do n=n+1 end
+          local candidate=rampModel.copy(data)
+          local added=rampModel.point(r.genGuid(""),x,color)
+          -- A held segment stays held when it is split. Curved segments may
+          -- change shape on insertion; the new point starts on the curve.
+          if candidate.points[n-1].basis==1 then added.basis=1 end
+          table.insert(candidate.points,n,added)
+          if stage(candidate,"Add ramp point") then
+            state.selected=added.id
+            if colorEditor and colorEditor.which==e.key..":ramp" then colorEditor=nil end
+          end
+        end
+      end
+    end
+    if y+height+9>=76 and y<h then
+      local shown=draft or data
+      local packet=i.def.plugin.." "..rampEditor.packet(shown,pos,rampModel)
+      local count=math.max(2,math.min(512,math.floor(width)))
+      local tag=packet.."|"..count.."|"..tostring(revision)
+      if state.previewTag~=tag then
+        local result=r.ReaMier_RampPreview and r.ReaMier_RampPreview(project,packet,count,0) or ""
+        state.preview=type(result)=="string" and #result==6*count and result or ""
+        state.previewTag=tag
+      end
+      rampEditor.paint(gfx,left,y,width,height,76,h,state.preview,shown,pos,state.selected,rampModel)
+    end
+    y=y+37
+    if y>=76 then
+      local modeLabel=({"RGB","OKLCH"})[data.mode+1]
+      local split=(w-24)*.54
+      if row(12,y,split,"Space: "..modeLabel,false,"choice",24,nil,"Spatial color interpolation; time keys remain linear RGB.") then
+        gfx.x,gfx.y=12,y+24
+        local picked=gfx.showmenu((data.mode==0 and "!" or "").."RGB|"..(data.mode==1 and "!" or "").."OKLCH")
+        if picked>0 and picked-1~=data.mode then
+          local c=rampModel.copy(data)
+          c.mode=picked-1
+          if sample(c,1,.5)=="" then warn("Color interpolation is unavailable for the active working profile.")
+          else stage(c,"Change ramp interpolation space") end
+        end
+      end
+      if row(12+split,y,w-24-split,"Remove point",false,endpoint and "disabled" or "field",24,nil,
+          endpoint and "Endpoint positions are fixed" or "Remove selected point and its two tracks") and not endpoint then
+        local c=rampModel.copy(data)
+        table.remove(c.points,index)
+        if stage(c,"Remove ramp point") then
+          state.selected=c.points[index-1].id
+          if colorEditor and colorEditor.which==e.key..":ramp" then colorEditor=nil end
+        end
+      end
+    end
+    y=y+24
+    if y>=76 then
+      row(12,y,75,"Position",false,"context",24,nil,"Normalized position. Endpoints cannot move.")
+      if endpoint then row(87,y,w-125,("%.5g"):format(at/rampModel.unit),false,"disabled")
+      else
+        numericField(87,y,w-125,e.key..":ramp:x:"..selected,at/rampModel.unit,0,1,nil,
+          function(v) track("x",v*rampModel.unit,false) end,nil,nil,nil,nil,24)
+      end
+      local here=rampModel.key(point.xKeys,pos)~=nil
+      if row(w-36,y,24,"",here,endpoint and "disabled" or "key",24,"key",
+          here and "Remove Position key at cursor" or "Set Position key at cursor") and not endpoint then track("x",at,true) end
+    end
+    y=y+24
+    local which=e.key..":ramp"
+    local open=colorEditor and colorEditor.which==which and colorEditor.point==selected
+    if y>=76 then
+      if row(12,y,w-50,open and "Point Color" or "Point Color…",false,"choice",24,nil,
+          "Edit the selected point’s grouped normalized RGB") then
+        if open then colorEditor=nil
+        else
+          colorEditor=colorContext()
+          colorEditor.which,colorEditor.point,colorEditor.h=which,selected,0
+          seedEditor(colorEditor,rgb)
+        end
+      end
+      if y+20<h then
+        gfx.set(rgb[1],rgb[2],rgb[3],1)
+        gfx.rect(w-87,y+6,25,12)
+      end
+      local here=rampModel.key(point.rgbKeys,pos)~=nil
+      if row(w-36,y,24,"",here,"key",24,"key",
+          here and "Remove Color key at cursor" or "Set Color key at cursor") then track("rgb",rgb,true) end
+    end
+    y=y+24
+    if colorEditor and colorEditor.which==which and colorEditor.point==selected then
+      drawColorEditor(y,"Ramp Point",colorEditor,rgb,function(c,context)
+        if currentNumeric(context) and context.cursor==r.GetCursorPosition() and state.selected==selected then track("rgb",c,false) end
+      end)
+      y=y+colorEditorHeight
+    end
+    if y>=76 then
+      local last=index==#data.points
+      local basis=point.basis==0 and "Linear" or point.basis==1 and "Hold" or point.u==0 and point.v==rampModel.unit and "Smooth" or "Bézier"
+      if row(12,y,w-24,last and "Interpolation: end" or "Interpolation: "..basis,false,last and "disabled" or "choice",
+          24,nil,"The selected point sets interpolation to the next point.") and not last then
+        gfx.x,gfx.y=12,y+24
+        local pick=gfx.showmenu("Linear|Hold|Smooth|Bézier handles…")
+        if pick>0 then
+          local c=rampModel.copy(data)
+          local q=rampModel.find(c,selected)
+          if pick==4 then
+            local ok,raw=r.GetUserInputs("Outgoing Bézier",2,"First Y handle,Second Y handle,extrawidth=105",
+              ("%.6f,%.6f"):format(q.u/rampModel.unit,q.v/rampModel.unit))
+            local a,b=(raw or ""):match("^([^,]+),([^,]+)$")
+            a,b=tonumber(a),tonumber(b)
+            if ok and a and b and a>=0 and a<=b and b<=1 then
+              q.basis,q.u,q.v=2,math.floor(a*rampModel.unit+.5),math.floor(b*rampModel.unit+.5)
+            elseif ok then warn("Bézier handles must satisfy 0 ≤ first ≤ second ≤ 1.") end
+          else
+            q.basis=pick==1 and 0 or pick==2 and 1 or 2
+            if pick==3 then q.u,q.v=0,rampModel.unit end
+          end
+          if q.basis~=point.basis or q.u~=point.u or q.v~=point.v then stage(c,"Edit ramp interpolation") end
+        end
+      end
+    end
+    y=y+24
+    local message=state.warning or (state.preview=="" and "Native preview unavailable" or "Preview: sRGB reference")
+    if y>=76 then row(12,y,w-24,message,false,"context",21,nil,message) end
+    return y+24,true
+  end
   local editorUndo=edit
   local function draw(e)
     local i=e.index
     local ui=e.point and e.point.ui
     local widget=ui and ui.editor
     local parameters=math.min(fx("GetNumParams",i),e.params)
+    local rampMatch=e.private and i.ramp and filter~="" and
+      (labelMatches("Color Ramp") or labelMatches("Point Color") or labelMatches("Position") or labelMatches("Interpolation"))
     local filteredLabels
     if filter~="" then
       filteredLabels={}
@@ -2093,7 +2350,7 @@ local function loop()
           if labelMatches(title) and visibleColor(e,j-1,widget) then colorMatch=true break end
         end
       end
-      if not colorMatch and not next(filteredLabels) then return end
+      if not rampMatch and not colorMatch and not next(filteredLabels) then return end
     end
     local color=labelColor(e)
     local edit=e.private and change or edit
@@ -2126,6 +2383,9 @@ local function loop()
               elseif pick==4 and n<#stack then stack[n],stack[n+1]=stack[n+1],i
               elseif pick==6 then
                 assert(clipboard and clipboard.kind==e.title and #clipboard==e.params,"Copy from the same effect type and band count")
+                -- The modern editor has independent keys, not clipboard
+                -- value snapshots. Do not change shape format through paste.
+                assert(not i.ramp and not clipboard.ramp,"Use Duplicate to carry a Color Ramp and its keys")
                 i.caption=clipboard.caption
                 i.path=clipboard.path
                 i.stops,i.grid,i.weights,i.ghosts=clipboard.stops,clipboard.grid,clipboard.weights,clipboard.ghosts
@@ -2529,6 +2789,11 @@ local function loop()
                      profile=e.point and #e.point.values==9 and "Beam" or "Particles"})[widget] or "Ramp"
     local map=widget=="map"
     local extra=e.private and (widget=="profile" or widget=="palette")
+    local customRamp=false
+    if (filter=="" or rampMatch) and e.private and rampModel.supported(i.def.plugin) then
+      y,customRamp=drawRamp(e,y)
+      if rampMatch then matches=matches+1 end
+    end
     if filter=="" and e.private and i.tones then
       local box=toneEditor.box(w,y+26)
       if box then
@@ -2603,7 +2868,7 @@ local function loop()
         if y>=76 then row(12,y,w-24,"Widen panel for Curves",false,"context") end
         y=y+24
       end
-    elseif filter=="" and w>=160 and (map or widget=="curve" or widget=="ramp" or extra) then
+    elseif not customRamp and filter=="" and w>=160 and (map or widget=="curve" or widget=="ramp" or extra) then
       local height=widget=="curve" and 110 or 32
       local available=true
       if e.private then
@@ -2914,6 +3179,7 @@ local function loop()
   if colorPick and not pickedSeen then cancelColorPick() end
   if colorEditor and not editorSeen then colorEditor=nil end
   if not toneSeen then toneDrag=nil end
+  if not rampUI.seen then rampUI.drag=nil end
   scrub(request)
   if not down then drag=nil end
   if numeric and numeric.phase=="ladder" then

@@ -50,6 +50,38 @@ int main() {
                         "RM1 E tone reamier.curves 1 C 4 a 0 0"}) {
         try { video::parse(bad); return 1; } catch(const std::runtime_error&) {}
     }
+    const std::string head="RM1 E e reamier.gradient_ramp 1 I 1";
+    const std::string first=" B a 0 0 0 0 0 333333 666667 0 0";
+    const std::string interior=" B b 300000 1 0 0 2 0 1000000 2 0 300000 3 400000 2 1 0 0.1 0.3 4 0.6 0.7 0.9";
+    const std::string next=" B c 600000 0 1 0 1 333333 666667 2 -1 650000 4 450000 0";
+    const std::string last=" B d 1000000 1 1 1 0 333333 666667 0 0";
+    auto modern=video::parse(head+first+interior+next+last);
+    const auto& mx=modern[0].color_ramp;
+    assert(mx.mode==1 && mx.points.size()==4 && mx.points[1].id=="b" && mx.points[1].u==0);
+    assert(video::ramp::times(mx)==std::set<double>({-1,0,1,3,4}));
+    const auto& middle=mx.points[1];
+    assert(std::abs(video::ramp::position(middle,2)-366666.66666666667)<1e-8);
+    assert(std::abs(video::ramp::color(middle,2)[0]-.2)<1e-12);
+    auto shifted=video::parse(video::shifted(modern,1.25));
+    const auto& split=shifted[0].color_ramp.points[1];
+    assert(split.id==middle.id && split.basis==middle.basis &&
+           split.positions.count(1.75) && split.colors.count(-.25));
+    assert(video::ramp::position(split,.75)==video::ramp::position(middle,2));
+    assert(video::ramp::color(split,.75)==video::ramp::color(middle,2));
+    for(const auto& bad:{head+first+interior+next+last+" K legacy 0 0 0 0",
+                         head+first+interior+next+last+" T 2 K~a~0~0~0~0",
+                         head+first+first+last,head+first,
+                         std::string("RM1 E e reamier.curves 1 I 0")+first+last,
+                         head+first+" B b 300000 1 0 0 0 0 0 2 0 300000 3 700000 0"+next+last,
+                         head+first+" B b 300000 1 0 0 0 0 0 2 0 300000 0 400000 0"+last,
+                         head+first+" B b 300000 1 0 0 0 0 0 1 0 300000 1 0 -1 0 0"+last,
+                         head+first+" B b 300000 1 0 0 0 0 0 65"+last}) {
+        try { video::parse(bad); return 1; } catch(const std::runtime_error&) {}
+    }
+    auto too_large=mx;
+    for(int j=0;j<63;++j)
+        for(int i=0;i<4;++i) too_large.points[i].colors[100+63*i+j]={0,0,0};
+    assert(too_large.points[1].colors.size()==65 && !video::ramp::valid(too_large));
     auto mesh=video::parse("RM1 E a b 1 M 2 2 2 0 0 0 0 0 0 1 -1");
     assert(video::parse(video::shifted(mesh,2))[0].grid.at(7)==-1);
     assert(video::grid_words(64,64,3)==12288 && !video::grid_words(65,2,2));

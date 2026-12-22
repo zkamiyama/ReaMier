@@ -1,0 +1,178 @@
+-- Real Effect Controls frame loop over a deterministic synthetic host/gfx surface.
+local load=loadfile
+local tools="../tools/"
+local source=assert(load(tools.."point_effects.lua"))()
+local video=assert(load(tools.."video_stack.lua"))()
+local model=assert(load(tools.."ramp_v2.lua"))()
+local editor=assert(load(tools.."ramp_editor.lua"))()
+local defs={}
+for _,d in ipairs(source) do defs[d.plugin]=d end
+local map=assert(defs["reamier.gradient_map"])
+local noop=function() end
+
+local function fixture(width,legacy)
+  local entry=video.new(map,"real-ramp")
+  if legacy=="animated" then video.put(entry.params.low_r,0,.1) video.put(entry.params.low_r,2,.7)
+  elseif legacy=="linked" then entry.params.low_r.bridge="envelope"
+  elseif legacy=="pivot" then entry.params.pivot.base=.50123456 end
+  local raw=video.encode({entry})
+  local initial=raw
+  local project,cursor,rev,nonce,writes,begins,ends=101,1,100,0,0,0,0
+  local states,boxes,queued,menu,key,input={}, {},nil,nil,0,nil
+  local rawPreview,uid=0,0
+  reaper={
+    GetSelectedMediaItem=function() return nil end,
+    GetSelectedTrack=function() return 1 end,
+    GetTrackName=function() return true,"Ramp fixture" end,
+    GetTrackGUID=function() return "track-1" end,
+    GetCursorPosition=function() return cursor end,
+    EnumProjects=function() return project end,
+    GetProjectStateChangeCount=function() return rev end,
+    TrackFX_GetCount=function() return 0 end,
+    GetSetMediaTrackInfo_String=function(_,k,v,write)
+      if k=="P_EXT:ReaMier.kind" then return true,"video" end
+      if k~="P_EXT:ReaMier.videoStack" then return false,"" end
+      if write then raw,writes,rev=v,writes+1,rev+1 end
+      return true,raw
+    end,
+    GetExtState=function(_,k) return states[k] or "" end,
+    SetExtState=function(_,k,v) states[k]=v end,
+    Undo_BeginBlock2=function() begins=begins+1 end,
+    Undo_EndBlock2=function() ends=ends+1 end,
+    MarkProjectDirty=noop,UpdateArrange=noop,atexit=noop,
+    defer=function(fn) queued=fn end,
+    genGuid=function() uid=uid+1 return "{point-"..uid.."}" end,
+    ReaMier_RampPreview=function(owner,packed,count,at)
+      assert(owner==project and packed:find("^reamier%.gradient_map [01] "))
+      if count==1 then rawPreview=rawPreview+1 return "RGB 0.25 0.5 0.75" end
+      return ("406080"):rep(count)
+    end,
+    GetUserInputs=function(title,n)
+      assert(title=="Ramp Point RGB" and n==3 or title=="Outgoing Bézier" and n==2)
+      return true,assert(input)
+    end,
+    ShowMessageBox=function(msg) error(msg) end,
+  }
+  gfx={w=width,h=665,texth=14,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,setfont=noop,
+    set=noop,rect=noop,gradrect=noop,line=noop,triangle=noop,circle=noop,update=noop,
+    drawstr=function(s,_,right,bottom) boxes[s]={gfx.x,gfx.y,right,bottom} end,
+    measurestr=function(s) return #s*7,14 end,
+    getchar=function(q) if q then return 7 end return key end,
+    showmenu=function() return assert(menu) end}
+  loadfile=function(path,...)
+    if path:match("workspace%.lua$") then
+      return function() return function() return function() return true end,noop end end
+    end
+    return load(path,...)
+  end
+  local ok,err=xpcall(assert(load(tools.."effect_controls.lua")),debug.traceback)
+  loadfile=load
+  assert(ok,err)
+  local f={}
+  function f.frame(x,y,cap,k)
+    boxes={}
+    gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap,key=x or 0,y or 0,cap or 0,k or 0
+    local fn=assert(queued) queued=nil fn()
+  end
+  function f.row(label) return assert(boxes[label],label) end
+  function f.click(x,y) f.frame(x,y,1) f.frame(x,y) end
+  function f.push(label,x)
+    local b=f.row(label)
+    f.click(x or b[1]+3,b[2]+4)
+  end
+  function f.raw() return raw end
+  function f.check(count) assert(writes==count and begins==count and ends==count,("expected %d writes/Undo, got %d/%d/%d"):format(count,writes,begins,ends)) end
+  function f.points() return assert(video.decode(raw,defs,cursor)[1].ramp).points end
+  function f.ramp() return assert(video.decode(raw,defs,cursor)[1].ramp) end
+  function f.time(time) cursor=time f.frame() end
+  function f.input(v) input=v end
+  function f.menu(v) menu=v end
+  function f.previews() return rawPreview end
+  return f,initial
+end
+
+for _,width in ipairs({220,255,530}) do
+  local f,old=fixture(width)
+  f.check(0)
+  f.push("Use Color Ramp editor")
+  f.check(1)
+  local a=f.points()
+  assert(#a==3 and not f.raw():find("\nK ") and #a[2].xKeys==0 and #a[2].rgbKeys==0)
+  local mode,p=f.row("Space: RGB"),f.row("Position")
+  local pointX=width/2
+  local stripY=mode[2]-15
+  local keyX=width-18*math.min(1,width/270)
+  local posY=p[2]+4
+  local colorY=f.row("Point Color…")[2]+4
+  f.click(pointX,stripY)
+  f.check(1)
+  f.click(keyX,posY)
+  f.check(2)
+  assert(#f.points()[2].xKeys==1 and #f.points()[2].rgbKeys==0)
+  f.time(2)
+  f.click(keyX,colorY)
+  f.check(3)
+  assert(#f.points()[2].xKeys==1 and #f.points()[2].rgbKeys==1)
+  f.frame(pointX,stripY,1)
+  f.frame(pointX+width/8,stripY,1)
+  f.check(3)
+  f.frame(pointX+width/8,stripY)
+  f.check(4)
+  local moved=f.points()[2]
+  assert(moved.id==a[2].id and #moved.xKeys==2 and moved.xKeys[2][2]>500000 and #moved.rgbKeys==1)
+  f.push("Point Color…")
+  f.input("0.12,0.34,0.56")
+  f.push("RGB...")
+  f.check(4)
+  f.push("Apply")
+  f.check(5)
+  local recolor=f.points()[2]
+  assert(recolor.id==moved.id and recolor.rgbKeys[1][2][1]==.12 and recolor.xKeys[2][2]==moved.xKeys[2][2])
+  f.menu(4)
+  f.input("0.2,0.85")
+  f.push("Interpolation: Linear")
+  f.check(6)
+  assert(f.points()[2].basis==2 and f.points()[2].u==200000 and f.points()[2].v==850000)
+  f.menu(2)
+  f.push("Space: RGB")
+  f.check(7)
+  assert(f.ramp().mode==1)
+  local currentX=(16 + recolor.xKeys[2][2]/1e6*(math.max(width,270)-32))*math.min(1,width/270)
+  local before=f.raw()
+  f.frame(currentX,stripY,1)
+  f.frame(width-3,stripY,1)
+  f.frame(width-3,stripY)
+  f.check(7)
+  assert(f.raw()==before)
+  f.click(width/4,stripY-9)
+  f.check(8)
+  assert(f.previews()>=3 and #f.points()==4 and f.points()[2].rgb[2]==.5 and f.points()[3].id==moved.id)
+  f.push("Remove point")
+  f.check(9)
+  assert(#f.points()==3 and f.points()[2].id==moved.id and f.raw()~=old)
+end
+
+for _,failure in ipairs({"animated","linked","pivot"}) do
+  local f,before=fixture(530,failure)
+  f.push("Use Color Ramp editor")
+  f.check(0)
+  assert(f.raw()==before)
+end
+
+local d={mode=0,points={model.point("a",0,{0,0,0}),model.point("b",300000,{1,0,0}),
+  model.point("c",600000,{0,1,0}),model.point("d",1e6,{1,1,1})}}
+assert(model.validate(d))
+assert(model.change(d.points[2],"x",0,300000,true))
+assert(model.change(d.points[2],"x",3,700000,false))
+assert(model.change(d.points[3],"x",0,650000,true))
+assert(model.change(d.points[3],"x",4,400000,false))
+assert(not model.validate(d),"disjoint key time collision")
+d.points[2].xKeys[2][2]=380000
+assert(model.validate(d))
+assert(model.change(d.points[2],"rgb",1,{0,.1,.3},true))
+assert(model.change(d.points[2],"rgb",4,{.6,.7,.9},false))
+local x,rgb=model.at(d.points[2],2)
+assert(math.abs(x-353333.3333333333)<1e-6 and math.abs(rgb[1]-.2)<1e-12)
+local pkt=editor.packet(d,2,model)
+assert(pkt:find("b 353333%.3333333") and not pkt:find("b 353333 "))
+print("Color Ramp: 220/255/530 physical widths; independent position/RGB keys, stable point IDs, single-writes, crossing rejection, handles, migration safety")
