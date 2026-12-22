@@ -23,6 +23,18 @@ theorem file_does_not_override (current clicked : Nat) :
 theorem context_targets_folder (current clicked : Nat) (h : clicked ≠ 0) :
     folderParent current clicked true = clicked := by simp [folderParent, h]
 
+def folderExpansion (prior global clicked opening : Bool) : Bool :=
+  if global || clicked then opening else prior
+
+theorem global_expansion (prior clicked opening : Bool) :
+    folderExpansion prior true clicked opening = opening := by simp [folderExpansion]
+theorem local_preserves_other (prior opening : Bool) :
+    folderExpansion prior false false opening = prior := by simp [folderExpansion]
+
+def childVisible (parentVisible openFolder : Bool) : Bool := parentVisible && openFolder
+theorem collapsed_child_hidden (v : Bool) : childVisible v false = false := by simp [childVisible]
+theorem hidden_child_never_leaks (o : Bool) : childVisible false o = false := by simp [childVisible]
+
 end ReaMier.ProjectPanel
 
 open ReaMier.ProjectPanel in
@@ -32,3 +44,9 @@ def main : IO Unit := do
     for clicked in [:5] do
       for folder in [false,true] do
         IO.println s!"folder {current} {if folder then 1 else 0} {clicked} {folderParent current clicked folder}"
+  for p in [false,true] do
+    for g in [false,true] do
+      IO.println s!"visible {if p then 1 else 0} {if g then 1 else 0} {if childVisible p g then 1 else 0}"
+      for c in [false,true] do
+        for o in [false,true] do
+          IO.println s!"disclosure {if p then 1 else 0} {if g then 1 else 0} {if c then 1 else 0} {if o then 1 else 0} {if folderExpansion p g c o then 1 else 0}"

@@ -35,7 +35,7 @@ reaper={
 }
 gfx={w=280,h=345,mouse_x=1,mouse_y=1,mouse_cap=0,mouse_wheel=0,
   set=function(r,g,b) rgb=math.floor(r*255+.5)*65536+math.floor(g*255+.5)*256+math.floor(b*255+.5) end,
-  line=noop,update=noop,quit=noop,dock=function() return 1 end,
+  line=noop,triangle=noop,update=noop,quit=noop,dock=function() return 1 end,
   rect=function(x,y,w,h,fill)
     if fill==0 and w>20 then rects[#rects+1]={x,y,w,h} end
   end,
@@ -217,15 +217,101 @@ draw()
 draw()
 assert(attempts==1 and visible("IMAGE"),"a PNG attempts native thumbnail once and can fall back to IMAGE")
 
+-- Tree traversal and pointer tests use the actual project draw loop.
+local function node(id,parent,name,folder)
+  return {id=id,parent=parent,name=name,folder=folder,label=0,uses=0,duration=1,path=not folder and (id..".mp4") or nil}
+end
+ui:go("")
+ui.key,ui.desc,ui.expanded,ui.nextRead="name",false,{},math.huge
+ui.data=setmetatable({entries={
+ f=node("f","","A folder",true),
+ g=node("g","f","Nested",true),
+ a=node("a","f","Y child"),
+ b=node("b","g","Leaf B"),
+ c=node("c","","M Root clip"),
+ x=node("x","","Z other",true),
+ y=node("y","x","Leaf Y")
+}},panel)
+local function tree(key,desc,query)
+  local rows,depths=ui.data:visibleRows(ui.path,key or ui.key,desc or false,query or ui.query,ui.expanded)
+  local ids={}
+  for _,row in ipairs(rows) do ids[#ids+1]=row.id end
+  return table.concat(ids,","),depths
+end
+local function click(x,y,mods)
+  draw(x,y,1+(mods or 0))
+  draw(x,y)
+end
+assert(tree()=="f,x,c")
+local triangles={}
+gfx.triangle=function(...) triangles[#triangles+1]=table.concat({...},",") end
+draw()
+local closed=triangles[1]
+click(10,86)
+assert(ui.expanded.f and not ui.expanded.g and tree()=="f,g,a,x,c")
+assert(not ui.drag,"disclosure does not arm an asset drag")
+triangles={}
+draw()
+assert(triangles[1]~=closed,"the opened disclosure sign uses a different native triangle")
+local _,depth=tree()
+assert(depth.f==0 and depth.g==1 and depth.a==1 and depth.x==0)
+click(20,105) -- child disclosure at the next depth
+assert(tree()=="f,g,b,a,x,c")
+ui.selected,ui.multi="b",{b=true,x=true}
+click(10,86)
+assert(ui.selected=="f" and ui.multi.f and ui.multi.x and not ui.multi.b)
+assert(tree()=="f,x,c")
+click(10,86,4)
+assert(ui.expanded.f and ui.expanded.g and ui.expanded.x and tree()=="f,g,b,a,x,y,c")
+-- Sorted siblings do not dislodge expanded descendants from their folder.
+assert(tree("name",true)=="x,y,f,g,b,a,c")
+ui:setQuery("Leaf")
+local filtered,flat=tree()
+assert(filtered=="b,y" and next(flat)==nil)
+triangles={}
+draw(10,85)
+assert(#triangles==0,"Find rows do not advertise disclosure")
+ui:setQuery("")
+assert(tree()=="f,g,b,a,x,y,c","Find kept expansion and folder context")
+click(10,86,4)
+assert(tree()=="f,x,c" and not ui.expanded.g and not ui.expanded.x)
+-- Double click still drills into the folder. A disclosure has never moved assets.
+draw(88,86,1) draw(88,86) draw(88,86,1) draw(88,86)
+assert(ui.path=="f" and tree()=="g,a")
+assert(write==prior)
+for _,w in ipairs({0,32,80,128,280,480}) do
+  for _,depth in ipairs({0,1,6,1000}) do
+    local row=panel.treeRow(w,78,depth,true)
+    assert(row.disclosure.x+row.disclosure.w<=row.swatch.x)
+    assert(row.swatch.x+row.swatch.w<=row.icon.x)
+    assert(row.icon.x+row.icon.w<=row.textX and row.textX<=w)
+  end
+end
+-- Iterative parent chains far deeper than a realistic UI must not lose rows.
+local deep=setmetatable({entries={}},panel)
+local all,parent={}, ""
+for i=1,5000 do
+  local id=tostring(i)
+  deep.entries[id]=node(id,parent,id,true)
+  all[id]=true
+  parent=id
+end
+local allRows,allDepths=deep:visibleRows("","name",false,"",all)
+assert(#allRows==5000 and allDepths["5000"]==4999)
+
 -- Compare production Lua against cases emitted by the standalone Lean model.
 if arg and arg[1] then
   local token={name=1,type=2,label=3,duration=4,uses=5,ascending=6,descending=7}
   local count=0
   for line in io.lines(arg[1]) do
-    local a,b,c,d,e=line:match("^(%a+) (%d+) (%d+) ?(%d*) ?(%d*)$")
+    local a,b,c,d,e,f=line:match("^(%a+) (%d+) (%d+) ?(%d*) ?(%d*) ?(%d*)$")
     assert(a,("invalid oracle row: %s"):format(line))
     if a=="sort" then
       assert((token[panel.sortAction(tonumber(b))] or 0)==tonumber(c),line)
+    elseif a=="disclosure" then
+      assert(panel.folderExpansion(b=="1",c=="1",d=="1",e=="1")== (f=="1"),line)
+    elseif a=="visible" then
+      assert(panel.childVisible(b=="1",c=="1")== (d=="1"),line)
     else
       local clicked=tonumber(d)
       local row
@@ -234,6 +320,6 @@ if arg and arg[1] then
     end
     count=count+1
   end
-  assert(count==64)
+  assert(count==84)
 end
 print("project panel: dense row geometry, nested folder creation, stable asset kinds and checked sorting")

@@ -163,13 +163,8 @@ local function assetType(e)
   return kinds[(ext or ""):lower()] or "Media"
 end
 Panel.assetType=assetType
-function Panel:rows(parent,key,desc,query)
-  local result={}
-  for _,e in pairs(self.entries) do
-    if (not query or query=="") and e.parent==parent or
-      query and query~="" and e.name:lower():find(query:lower(),1,true) then result[#result+1]=e end
-  end
-  table.sort(result,function(a,b)
+local function rowOrder(key,desc)
+  return function(a,b)
     if a.folder~=b.folder then return a.folder==true end
     local x,y=a[key],b[key]
     if key=="type" then x,y=assetType(a):lower(),assetType(b):lower() end
@@ -177,8 +172,57 @@ function Panel:rows(parent,key,desc,query)
     if x==y then return a.id<b.id end
     if desc then return x>y end
     return x<y
-  end)
+  end
+end
+function Panel:rows(parent,key,desc,query)
+  local result={}
+  local filter=query and query~="" and query:lower()
+  for _,e in pairs(self.entries) do
+    if (not filter and e.parent==parent) or (filter and e.name:lower():find(filter,1,true)) then result[#result+1]=e end
+  end
+  table.sort(result,rowOrder(key,desc))
   return result
+end
+local function childVisible(visible,open)
+  return visible and open
+end
+local function folderExpansion(previous,global,clicked,opening)
+  if global or clicked then return opening end
+  return previous
+end
+Panel.childVisible,Panel.folderExpansion=childVisible,folderExpansion
+-- Iterative depth-first order keeps siblings sorted, children adjacent and deep
+-- existing projects safe, without recursive stack growth or flat sorting.
+function Panel:visibleRows(parent,key,desc,query,expanded)
+  if query and query~="" then return self:rows(parent,key,desc,query),{} end
+  local children={}
+  for _,e in pairs(self.entries) do
+    local list=children[e.parent]
+    if not list then list={} children[e.parent]=list end
+    list[#list+1]=e
+  end
+  local order=rowOrder(key,desc)
+  local stack,rows,depths={},{},{}
+  local function push(id,depth)
+    local list=children[id]
+    if not list then return end
+    table.sort(list,order)
+    stack[#stack+1]={rows=list,index=1,depth=depth}
+  end
+  push(parent,0)
+  while #stack>0 do
+    local frame=stack[#stack]
+    local e=frame.rows[frame.index]
+    if not e then stack[#stack]=nil
+    else
+      frame.index=frame.index+1
+      if e.id~=parent and depths[e.id]==nil then
+        rows[#rows+1],depths[e.id]=e,frame.depth
+        if e.folder and childVisible(true,expanded[e.id]==true) then push(e.id,frame.depth+1) end
+      end
+    end
+  end
+  return rows,depths
 end
 
 function Panel:import(path,parent)
@@ -345,7 +389,18 @@ local function sortAction(n)
   if n==#sortFields+1 then return "ascending" end
   if n==#sortFields+2 then return "descending" end
 end
-Panel.sortLayout,Panel.folderFooter,Panel.sortAction=sortLayout,folderFooter,sortAction
+local function treeRow(w,top,depth,folder)
+  local inset=math.min(math.max(0,depth)*10,math.max(0,math.min(64,w-144)))
+  local function slot(offset,width)
+    local x=math.min(w,offset+inset)
+    return buttonRect(x,top,math.min(width,w-x),rowH)
+  end
+  return {
+    disclosure=folder and slot(3,15) or nil,
+    swatch=slot(20,13), icon=slot(37,14), textX=math.min(w,inset+55)
+  }
+end
+Panel.sortLayout,Panel.folderFooter,Panel.sortAction,Panel.treeRow=sortLayout,folderFooter,sortAction,treeRow
 local function toolbar(w)
   local out,x={},4
   local function button(id,label,width)
@@ -446,6 +501,34 @@ function UI:setQuery(query)
   end
   self.click,self.drag=nil,nil
 end
+function UI:toggleFolder(e,global,before)
+  if not e.folder or self.query~="" then return end
+  local opening=not self.expanded[e.id]
+  local anchor=before[self.scroll+1]
+  for id,row in pairs(self.data.entries) do
+    if row.folder then self.expanded[id]=folderExpansion(self.expanded[id],global,id==e.id,opening) or nil end
+  end
+  local after=self.data:visibleRows(self.path,self.key,self.desc,self.query,self.expanded)
+  local positions={}
+  for i,row in ipairs(after) do positions[row.id]=i end
+  local function visibleAncestor(id)
+    local seen={}
+    while id and not seen[id] do
+      if positions[id] then return id end
+      seen[id]=true
+      local row=self.data.entries[id]
+      id=row and row.parent
+    end
+  end
+  local preserved=anchor and visibleAncestor(anchor.id)
+  if preserved then self.scroll=positions[preserved]-1 end
+  for id in pairs(self.multi) do if not positions[id] then self.multi[id]=nil end end
+  if self.selected and not positions[self.selected] then
+    self.selected=visibleAncestor(self.selected)
+    if self.selected then self.multi[self.selected]=true end
+  end
+  self.drag,self.click=nil,nil
+end
 function UI:show(error)
   self.status=error~="" and error or nil
   self.statusIsError=self.status~=nil
@@ -518,9 +601,16 @@ function UI:createFolder(parent)
   local id=self.data:folder(name,parent)
   if not id then self.status,self.statusIsError="Could not create folder",true return end
   self.status,self.statusIsError="Created in "..folderPath(self.data,parent),false
-  if self.query=="" and self.path==parent then
-    self.selected,self.multi,self.click=id,{[id]=true},nil
-    self.reveal=id
+  if self.query=="" then
+    if self.path~=parent and parent~="" then self.expanded[parent]=true end
+    local visible=self.data:visibleRows(self.path,self.key,self.desc,self.query,self.expanded)
+    for _,row in ipairs(visible) do
+      if row.id==id then
+        self.selected,self.multi,self.click=id,{[id]=true},nil
+        self.reveal=id
+        break
+      end
+    end
   end
 end
 function UI:context(e,x,y)
@@ -629,7 +719,7 @@ function UI:action(id,x,y)
     elseif pick==5 then dock() elseif pick==6 then self:av(x,y) end
   end
 end
-function UI:press(e,x,y,now,buttons)
+function UI:press(e,x,y,now,buttons,rowGeometry,rows)
   self.status=nil
   local button=buttonAt(buttons,x,y)
   local field,direction=sortLayout(gfx.w,gfx.h)
@@ -644,7 +734,8 @@ function UI:press(e,x,y,now,buttons)
       if folder then self:go(folder.parent) end
     end
   elseif e then
-    if x>=4 and x<22 then self:label(e,x,y)
+    if inside(rowGeometry.disclosure,x,y) then self:toggleFolder(e,gfx.mouse_cap&4~=0,rows)
+    elseif inside(rowGeometry.swatch,x,y) then self:label(e,x,y)
     elseif gfx.mouse_cap&4~=0 then
       self.multi[e.id]=not self.multi[e.id] or nil
       self.selected=nil
@@ -661,7 +752,7 @@ function UI:draw()
   local root=r.ReaMier_ProjectRoot(0)
   if not root then gfx.quit() return false end
   local now=r.time_precise()
-  if root~=self.root then self:go("") self.drag=nil self.root=root self.nextRead=0 end
+  if root~=self.root then self:go("") self.drag=nil self.root=root self.nextRead=0 self.expanded={} end
   if now>=self.nextRead then
     local change=r.GetProjectStateChangeCount(root)
     if self.nextRead==0 or change~=self.change then
@@ -679,7 +770,7 @@ function UI:draw()
     n=n+1
   end
   if n>0 then gfx.getdropfile(-1) end
-  local rows=self.data:rows(self.path,self.key,self.desc,self.query)
+  local rows,depths=self.data:visibleRows(self.path,self.key,self.desc,self.query,self.expanded)
   local w,h=gfx.w,gfx.h
   local preview=self.data.entries[self.selected]
   local footer=preview and preview.path and h>=280 and 76 or 0
@@ -695,6 +786,7 @@ function UI:draw()
   local x,y,cap=gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap
   local index=(y-rowsTop)//rowH+1
   local hover=x>=0 and x<w and index>0 and index<=limit and rows[index+self.scroll] or nil
+  local hoverGeometry=hover and treeRow(w,rowsTop+(index-1)*rowH,depths[hover.id] or 0,hover.folder and self.query=="")
   local buttons=h>=topBar and toolbar(w) or {}
   local hot=buttonAt(buttons,x,y)
   local wide=w>=480
@@ -736,17 +828,26 @@ function UI:draw()
     local e=rows[i+self.scroll]
     if not e then break end
     local top=rowsTop+(i-1)*rowH
+    local geometry=treeRow(w,top,depths[e.id] or 0,e.folder and self.query=="")
     if self.selected==e.id or self.multi[e.id] then
       rect(0,top,w,rowH,style.selected)
       rect(0,top,2,rowH,style.accent)
     elseif hover==e then rect(0,top,w,rowH,style.hover) end
     if i%2==0 and not (self.selected==e.id or self.multi[e.id] or hover==e) then rect(0,top,w,rowH,style.raised) end
-    rect(8,top+5,8,8,colors[1+e.label])
-    typeIcon(e,24,top+1)
-    local available=w-(wide and 176 or 47)
+    local disclosure=geometry.disclosure
+    if disclosure and disclosure.w>=10 then
+      if inside(disclosure,x,y) then rect(disclosure.x,top+1,disclosure.w,rowH-2,style.selected) end
+      color(style.secondary)
+      local x0,y0=disclosure.x+2,top+6
+      if self.expanded[e.id] then gfx.triangle(x0,y0,x0+9,y0,x0+4.5,y0+6)
+      else gfx.triangle(x0+1,y0-1,x0+1,y0+8,x0+7,y0+3.5) end
+    end
+    if geometry.swatch.w>=8 then rect(geometry.swatch.x+2,top+5,8,8,colors[1+e.label]) end
+    if geometry.icon.w>=14 then typeIcon(e,geometry.icon.x,top+1) end
+    local available=w-geometry.textX-(wide and 126 or 4)
     local unavailable=e.offline and available>=116
     if unavailable then text(w-(wide and 186 or 60),top+1,"Offline",style.error,56) end
-    text(42,top+1,(e.offline and not unavailable and "! " or "")..e.name,style.primary,available-(unavailable and 58 or 0))
+    text(geometry.textX,top+1,(e.offline and not unavailable and "! " or "")..e.name,style.primary,available-(unavailable and 58 or 0))
     if wide and not e.folder then
       text(w-122,top+1,("%.2f"):format(e.duration),style.secondary,73)
       text(w-42,top+1,tostring(e.uses),style.secondary,38)
@@ -790,6 +891,9 @@ function UI:draw()
     end
   end
   local info=target and (target.allowed and ("Move to "..folderPath(self.data,target.folder)) or "Cannot move to this folder")
+  if not info and hoverGeometry and inside(hoverGeometry.disclosure,x,y) then
+    info=(self.expanded[hover.id] and "Collapse" or "Expand").." folder / Ctrl: all folders"
+  end
   if not info and self.query~="" and hover then info=folderPath(self.data,hover.parent) end
   if not info and hover then
     local kind=assetType(hover)
@@ -810,7 +914,7 @@ function UI:draw()
       gfx.line(create.x+19,create.y+9,create.x+19,create.y+15)
     end
   end
-  if cap&1==1 and self.cap&1==0 then self:press(hover,x,y,now,buttons) end
+  if cap&1==1 and self.cap&1==0 then self:press(hover,x,y,now,buttons,hoverGeometry,rows) end
   if cap&2==2 and self.cap&2==0 and hover then self:context(hover,x,y) end
   local cancelled=key==27 and drag~=nil
   if cap&1==0 or cancelled then self.drag=nil end
@@ -826,7 +930,7 @@ function UI:draw()
   return true
 end
 function Panel.start(run)
-  local self=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0},UI)
+  local self=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0,expanded={}},UI)
   local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
   local openPanel=assert(loadfile(directory.."workspace.lua"))("layout")
   local panelVisible,savePanel=openPanel("project","ReaMier Project",408,480)
