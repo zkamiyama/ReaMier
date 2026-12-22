@@ -2222,3 +2222,21 @@ theorem viewer_decode_stale_stopped_frame (b a : Nat) :
 theorem viewer_decode_lifetime_not_replayed (g s p f : Bool) (n : Nat) :
     acceptedViewerReads g s p f n n = 0 := by simp [acceptedViewerReads]
 end ReaMier
+
+namespace ReaMier
+def viewerTraceOwns (running : Bool) (capture expected id : Nat) : Bool :=
+  running && capture == expected && id != 0
+
+-- 0 accepted, 1 stale, 2 failed. Does not drive render admission.
+def viewerTraceCompletion (current success : Bool) : Nat :=
+  if !success then 2 else if current then 0 else 1
+
+theorem viewer_trace_stopped (c e i : Nat) : viewerTraceOwns false c e i = false := by rfl
+theorem viewer_trace_no_zero (a : Bool) (c e : Nat) : viewerTraceOwns a c e 0 = false := by
+  simp [viewerTraceOwns]
+theorem viewer_trace_no_cross_capture (running : Bool) (c e i : Nat) (h : c ≠ e) :
+    viewerTraceOwns running c e i = false := by
+  simp [viewerTraceOwns, h]
+theorem viewer_trace_not_accepted_stale : viewerTraceCompletion false true = 1 := by rfl
+theorem viewer_trace_error (current : Bool) : viewerTraceCompletion current false = 2 := by rfl
+end ReaMier

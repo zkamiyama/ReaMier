@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer.hpp"
+#include "reamier/viewer_perf.hpp"
 #ifdef REAMIER_VIEWER_VK
 #ifdef _WIN32
 #include "../render/windows_loader.hpp"
@@ -156,11 +157,17 @@ struct Swap {
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.waitSemaphoreCount=1;submit.pWaitSemaphores=&ready;submit.pWaitDstStageMask=&stage;
         submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;
-        check(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));
+        {
+            reamier::perf::Scope submit_cpu(reamier::perf::Stage::gpu_submit_api);
+            check(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));
+        }
         VkPresentInfoKHR p{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         p.swapchainCount=1;p.pSwapchains=&chain;p.pImageIndices=&index;
         check(vkQueuePresentKHR(queue,&p));
-        check(vkQueueWaitIdle(queue));
+        {
+            reamier::perf::Scope wait_cpu(reamier::perf::Stage::gpu_wait_cpu);
+            check(vkQueueWaitIdle(queue));
+        }
     }
 };
 }

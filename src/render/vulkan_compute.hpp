@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "reamier/viewer_perf.hpp"
 #include "gpu_compositor.hpp"
 #include "private_driver.hpp"
 #include "vulkan_timeline.hpp"
@@ -141,7 +142,10 @@ class Compute {
     }
     void waitUntil(uint64_t value) {
         if(bank_ready(value,completed)) return;
-        check(waitForSignal(value,compute_wait_ns(stats->software,needs_warmup(first_wait,completed,cold_signal))));
+        {
+            perf::Scope wait_cpu(perf::Stage::gpu_wait_cpu);
+            check(waitForSignal(value,compute_wait_ns(stats->software,needs_warmup(first_wait,completed,cold_signal))));
+        }
         first_wait=false;
         stats->timeline_completed=completed=value;
         pending=pending_signal(issued,completed)!=0;
@@ -573,7 +577,10 @@ public:
     void drain(){
         if(!pending) return;
         if(timeline) { waitUntil(issued); return; }
-        check(vkWaitForFences(device,1,&fence,VK_TRUE,compute_wait_ns(stats->software,first_wait)));
+        {
+            perf::Scope wait_cpu(perf::Stage::gpu_wait_cpu);
+            check(vkWaitForFences(device,1,&fence,VK_TRUE,compute_wait_ns(stats->software,first_wait)));
+        }
         first_wait=false;
         pending=false;
     }
@@ -606,7 +613,10 @@ public:
             check(vkResetFences(device,1,&fence));
         }
         if(context) lock(context,family,0);
-        auto submitted=vkQueueSubmit(queue,1,&submit,timeline?VK_NULL_HANDLE:fence);
+        auto submitted=[&]{
+            perf::Scope submit_cpu(perf::Stage::gpu_submit_api);
+            return vkQueueSubmit(queue,1,&submit,timeline?VK_NULL_HANDLE:fence);
+        }();
         if(context) unlock(context,family,0);
         if(timeline) issued=signal_after(issued,submitted==VK_SUCCESS);
         check(submitted);

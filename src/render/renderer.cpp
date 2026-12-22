@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "reamier/renderer.hpp"
+#include "reamier/viewer_perf.hpp"
 #include "kernel_plan.hpp"
 #include "time_graph.hpp"
 #include "slang_cpu.hpp"
@@ -545,7 +546,10 @@ public:
         if(resume) saved=checkpoint->image;
         if(!key.empty() && files.enabled(bytes) && prev<n-1) {
             Surface disk(scene.width,scene.height);
-            const auto index=files.read(key,n,disk.pixels.data(),bytes);
+            const auto index=[&]{
+                perf::Scope disk_io(perf::Stage::checkpoint_io);
+                return files.read(key,n,disk.pixels.data(),bytes);
+            }();
             if(index>prev) {
                 prev=index;
                 saved=std::move(disk);
@@ -579,6 +583,7 @@ public:
             if(save && latest) checkpoint=Checkpoint{scene.snapshot,key,j,state};
             if(!key.empty() && (latest || j%24==0) && files.enabled(bytes)) {
                 check_current(scene);
+                perf::Scope disk_io(perf::Stage::checkpoint_io);
                 if(files.write(key,j,state.pixels.data(),bytes)) ++diagnostic.checkpoint_writes;
             }
         }
@@ -733,6 +738,7 @@ public:
             profile->colorspace = 709; profile->is_explicit = 1;
             {
                 std::lock_guard<std::mutex> factory(mlt_mutex);
+                perf::Scope producer_open(perf::Stage::source_open_mlt);
                 decoder->producer = mlt_factory_producer(profile, "avformat", asset.path.c_str());
             }
             if (!decoder->producer) throw RenderError(RenderErrorCode::decode_failed, "MLT could not open media: " + asset.path);
@@ -782,19 +788,24 @@ public:
             position=0;
         }
 #endif
-        if (mlt_producer_seek(input,position))
-            throw RenderError(RenderErrorCode::decode_failed, "MLT seek failed");
+        {
+            perf::Scope seek(perf::Stage::source_seek_api);
+            if (mlt_producer_seek(input,position))
+                throw RenderError(RenderErrorCode::decode_failed, "MLT seek failed");
+        }
         FrameGuard frame;
-        if (mlt_service_get_frame(mlt_producer_service(input), &frame.frame, 0) || !frame.frame)
-            throw RenderError(RenderErrorCode::decode_failed, "MLT did not return a frame");
         auto format = mlt_image_rgba;
         int width = asset.width, height = asset.height;
         std::uint8_t* pixels = nullptr;
-        // Decoding is lazy: get_image must finish while both frame and producer
-        // are alive and under this producer’s exclusive lease.
-        if (mlt_frame_get_image(frame.frame, &pixels, &format, &width, &height, 0)
-            || !pixels || format != mlt_image_rgba || mlt_frame_is_test_card(frame.frame))
-            throw RenderError(RenderErrorCode::decode_failed, "MLT image decoding failed");
+        // MLT's pull includes any lazy demux, seek, decode and conversion.
+        {
+            perf::Scope pull(perf::Stage::source_pull_mlt);
+            if (mlt_service_get_frame(mlt_producer_service(input), &frame.frame, 0) || !frame.frame)
+                throw RenderError(RenderErrorCode::decode_failed, "MLT did not return a frame");
+            if (mlt_frame_get_image(frame.frame, &pixels, &format, &width, &height, 0)
+                || !pixels || format != mlt_image_rgba || mlt_frame_is_test_card(frame.frame))
+                throw RenderError(RenderErrorCode::decode_failed, "MLT image decoding failed");
+        }
         if (width != asset.width || height != asset.height)
             throw RenderError(RenderErrorCode::decode_failed, "Decoded dimensions disagree with prepared media metadata");
         const auto properties = mlt_producer_properties(stored->producer);
@@ -807,7 +818,10 @@ public:
             throw RenderError(RenderErrorCode::decode_failed, "Requested video stream was not selected");
         const auto byte_count = checked_source_bytes(width, height);
         DecodedFrame result{width, height, {}};
-        result.rgba.assign(pixels, pixels + byte_count); // Owned before frame close.
+        {
+            perf::Scope copy(perf::Stage::decoded_copy);
+            result.rgba.assign(pixels, pixels + byte_count); // Owned before frame close.
+        }
         result.sample_token=std::make_shared<const int>(0);
         stored->sample=std::make_shared<const DecodedFrame>(std::move(result));
         stored->last_index=frame_index;
@@ -1011,8 +1025,10 @@ public:
         }
         const detail::Region full{0,0,scene.width,scene.height};
         auto key=key_for(scene,clip,at,count,full);
+        auto* request_trace=perf::current;
         const bool accepted=demand.prefetch(key,cost,job_priority(scene.speculative,scene.preview_history),
-            [this,&scene,&clip,key,at,stages=std::move(stages),full,depth] {
+            [this,&scene,&clip,key,at,stages=std::move(stages),full,depth,request_trace] {
+                perf::Binding bind(request_trace);
                 check_current(scene);
                 return demand.pull(key,full,full,0,0,[&] {
                     FrameCache cache;
@@ -1376,7 +1392,9 @@ public:
                 const MediaAsset* still=nullptr;
                 std::shared_ptr<const DecodedFrame> stillSample;
 #endif
-                auto frame = gpu->render(scene,time,[&](const Clip& clip,Time at){
+                auto* request_trace=perf::current;
+                auto frame = gpu->render(scene,time,[&,request_trace](const Clip& clip,Time at){
+                    perf::Binding bind(request_trace);
 #ifdef REAMIER_EXR
                     const auto& asset=find_media(scene,clip.source_id);
                     if(direct_exr(!scene.working.empty(),asset.state==MediaState::ready,asset.is_still_image,!asset.exr_path.empty())) {
@@ -1429,7 +1447,10 @@ public:
         int visits = 0;
         graphs.begin_frame(scene);
         FrameCache cache;
-        auto output = group(scene,time,scene.bake_owner,"",0,visits,cache);
+        auto output = [&]{
+            perf::Scope compose(perf::Stage::compose_cpu);
+            return group(scene,time,scene.bake_owner,"",0,visits,cache);
+        }();
         if(capture) {
             capture->resize(canvas_pixels*4);
             std::memcpy(capture->data(),output.pixels.data(),capture->size()*sizeof(float));
