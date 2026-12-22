@@ -114,7 +114,7 @@ static void fixed_rgb(Renderer& renderer,bool gpu) {
         std::vector<float> values;
         scene.capture=[&](std::vector<float> actual){values=std::move(actual);};
         const auto before=renderer.diagnostics().gpu_frames;
-        const auto result=renderer.render(scene,frame*.4);
+        const auto result=renderer.render(scene,Time(2*frame,5));
         const auto diag=renderer.diagnostics();
         if(gpu && diag.gpu_frames!=before+1) throw std::runtime_error("Fixed RGB fell back: "+diag.fallback_reason);
         if(!result.rgba.empty() || values.size()!=std::size_t(scene.width*scene.height*4))
