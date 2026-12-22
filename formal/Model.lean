@@ -1520,6 +1520,115 @@ theorem numeric_preview (s v c : Bool) : numericCommit s false v c = false := by
 theorem numeric_invalid (s f c : Bool) : numericCommit s f false c = false := by simp [numericCommit]
 theorem numeric_noop (s f v : Bool) : numericCommit s f v false = false := by simp [numericCommit]
 theorem numeric_ready : numericCommit true true true true = true := by rfl
+
+-- Coordinates shared by the value input and the three key controls.
+def effectControlColumns (w : Nat) : Nat × Nat × Nat :=
+  if w < 360 then (w - 138, w - 66, w - 26) else (w - 172, w - 80, w - 32)
+
+def effectControlKeyWidth (w : Nat) : Nat := if w < 360 then 20 else 24
+def effectControlGraphWidth (w : Nat) : Nat := if w < 360 then 24 else 44
+def effectControlInset (w : Nat) : Nat := if w < 360 then 6 else 8
+def effectControlValueOffset (readOnly : Bool) : Nat := if readOnly then 22 else 0
+
+theorem effect_controls_value_visible (w : Nat) (h : 220 ≤ w) :
+    (effectControlColumns w).1 + 6 < (effectControlColumns w).2.1 := by
+  by_cases compact : w < 360
+  · simp [effectControlColumns, compact]
+    omega
+  · simp [effectControlColumns, compact]
+    omega
+
+theorem effect_controls_keys_partition (w : Nat) (h : 220 ≤ w) :
+    (effectControlColumns w).2.1 + effectControlKeyWidth w + effectControlKeyWidth w = (effectControlColumns w).2.2 ∧
+    (effectControlColumns w).2.2 + effectControlKeyWidth w + effectControlInset w = w := by
+  by_cases compact : w < 360
+  · simp [effectControlColumns, effectControlKeyWidth, effectControlInset, compact]
+    omega
+  · simp [effectControlColumns, effectControlKeyWidth, effectControlInset, compact]
+    omega
+
+theorem effect_controls_label_room (w : Nat) (h : 220 ≤ w) :
+    16 + 40 + effectControlGraphWidth w ≤ (effectControlColumns w).1 := by
+  by_cases compact : w < 360
+  · simp [effectControlColumns, effectControlGraphWidth, compact]
+    omega
+  · simp [effectControlColumns, effectControlGraphWidth, compact]
+    omega
+
+theorem effect_controls_editable_single_row : effectControlValueOffset false = 0 := by rfl
+theorem effect_controls_warning_separate_row : effectControlValueOffset true = 22 := by rfl
+
+-- A visibility switch targets only an existing, recognized FX envelope.
+def toggleFxEnvelopeVisibility (present visible : Bool) : Bool :=
+  if present then !visible else visible
+theorem fx_envelope_visibility_absent (visible : Bool) :
+    toggleFxEnvelopeVisibility false visible = visible := by rfl
+theorem fx_envelope_visibility_roundtrip (visible : Bool) :
+    toggleFxEnvelopeVisibility true (toggleFxEnvelopeVisibility true visible) = visible := by
+  cases visible <;> rfl
+
+-- A bound scalar has one native source or is blocked; static fields stay
+-- static unless the user animates explicitly or edits an existing legacy curve.
+inductive NumericCurveRoute where
+  | blocked | native | create | static
+  deriving DecidableEq, Repr
+
+def numericCurveRoute (bound active legacy keyAction : Bool) : NumericCurveRoute :=
+  if bound then if active then .native else .blocked
+  else if legacy || keyAction then .create else .static
+
+theorem scalar_curve_bound_exclusive (legacy keyAction : Bool) :
+    numericCurveRoute true true legacy keyAction = .native := by rfl
+
+theorem scalar_curve_missing_blocked (legacy keyAction : Bool) :
+    numericCurveRoute true false legacy keyAction = .blocked := by rfl
+
+theorem scalar_curve_static_no_bridge (active : Bool) :
+    numericCurveRoute false active false false = .static := by rfl
+
+theorem scalar_curve_first_key (active : Bool) :
+    numericCurveRoute false active false true = .create := by rfl
+
+theorem scalar_curve_legacy_edit (active : Bool) :
+    numericCurveRoute false active true false = .create := by rfl
+
+-- Duplicating a native envelope may not silently flatten an uncopyable source.
+def nativeDuplicateAllowed (active : Bool) (items points : Nat) : Bool :=
+  active && items == 0 && points > 0
+
+theorem native_duplicate_active_points (n : Nat) :
+    nativeDuplicateAllowed true 0 (n + 1) = true := by
+  simp [nativeDuplicateAllowed]
+
+theorem native_duplicate_no_automation_items (active : Bool) (n points : Nat) :
+    nativeDuplicateAllowed active (n + 1) points = false := by
+  simp [nativeDuplicateAllowed]
+
+theorem native_duplicate_no_inactive_source (items points : Nat) :
+    nativeDuplicateAllowed false items points = false := by rfl
+
+theorem native_duplicate_no_empty_source (active : Bool) (items : Nat) :
+    nativeDuplicateAllowed active items 0 = false := by simp [nativeDuplicateAllowed]
+
+-- Matched descendants alone decide whether a parent appears during search.
+def searchRowVisible (active searching matched : Bool) : Bool :=
+  active && (!searching || matched)
+
+def searchParentVisible (rows : List Bool) : Bool := rows.any id
+
+theorem effect_search_inactive (searching matched : Bool) :
+    searchRowVisible false searching matched = false := by rfl
+
+theorem effect_search_excludes_unmatched (active : Bool) :
+    searchRowVisible active true false = false := by simp [searchRowVisible]
+
+theorem effect_search_empty_parent :
+    searchParentVisible [] = false := by rfl
+
+theorem effect_search_retains_parent (a b : List Bool) :
+    searchParentVisible (a ++ true :: b) = true := by
+  simp [searchParentVisible, List.any_append]
+
 def showScrub (same current moving : Bool) := same && current && moving
 theorem scrub_stale (s m : Bool) : showScrub s false m = false := by simp [showScrub]
 theorem scrub_other (c m : Bool) : showScrub false c m = false := by rfl
@@ -1565,4 +1674,52 @@ def updaterLaunchAllowed (official verified confirmed : Bool) :=
 theorem updater_only_official (v c : Bool) : updaterLaunchAllowed false v c = false := by rfl
 theorem updater_verified (o c : Bool) : updaterLaunchAllowed o false c = false := by simp [updaterLaunchAllowed]
 theorem updater_confirmed (o v : Bool) : updaterLaunchAllowed o v false = false := by simp [updaterLaunchAllowed]
+end ReaMier
+
+namespace ReaMier
+
+-- Physical coordinate differences are signed integer logical pixels.
+def ladderTicks (distance : Int) : Int :=
+  if distance < 0 then -((-distance) / 4) else distance / 4
+def ladderPixels (delta residual : Int) (changed : Bool) : Int × Int :=
+  if changed then (0,0)
+  else
+    let distance := delta + residual
+    let ticks := ladderTicks distance
+    (ticks,distance-ticks*4)
+
+theorem value_ladder_rebase (d r : Int) : ladderPixels d r true = (0,0) := by rfl
+theorem value_ladder_conserves_pixels (d r : Int) :
+    (ladderPixels d r false).1 * 4 + (ladderPixels d r false).2 = d + r := by
+  simp [ladderPixels] <;> omega
+theorem value_ladder_residual_bound (d r : Int) (c : Bool) :
+    -4 < (ladderPixels d r c).2 ∧ (ladderPixels d r c).2 < 4 := by
+  cases c
+  · simp [ladderPixels, ladderTicks]
+    split <;> omega
+  · simp [ladderPixels]
+end ReaMier
+
+namespace ReaMier
+
+-- A model of the UI-only mapping per selected track or take. An immutable
+-- numeric key abstracts the namespaced stable effect identity.
+def updateEffectLabels (readable : Bool) (before : Nat → Nat) (id label : Nat) : Nat → Nat :=
+  fun key => if readable && decide (label ≤ 16) && decide (key = id) then label else before key
+
+theorem effect_label_bad_metadata (before : Nat → Nat) (id label key : Nat) :
+    updateEffectLabels false before id label key = before key := by rfl
+
+theorem effect_label_out_of_palette (before : Nat → Nat) (id label key : Nat) (h : 16 < label) :
+    updateEffectLabels true before id label key = before key := by
+  simp [updateEffectLabels, Nat.not_le.mpr h]
+
+theorem effect_label_unrelated (readable : Bool) (before : Nat → Nat) (id label key : Nat) (h : key ≠ id) :
+    updateEffectLabels readable before id label key = before key := by
+  simp [updateEffectLabels, h]
+
+theorem effect_label_selected (before : Nat → Nat) (id label : Nat) (h : label ≤ 16) :
+    updateEffectLabels true before id label id = label := by
+  simp [updateEffectLabels, h]
+
 end ReaMier

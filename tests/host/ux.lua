@@ -46,7 +46,7 @@ assert(not p.canMoveAll(data,{id=true},"id"))
 local function frame()
   local fn=assert(loadfile("tools/effect_controls.lua"))
   local noop=function() end
-  gfx={init=noop,setfont=noop,set=noop,rect=noop,drawstr=noop,update=noop,getchar=function() return 0 end,
+  gfx={init=noop,setfont=noop,set=noop,rect=noop,drawstr=noop,line=noop,circle=noop,triangle=noop,update=noop,getchar=function() return 0 end,
     w=500,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0}
   reaper.SetExtState=function(section,key,v,persist) assert(section=="ReaMier.UI" and key=="controls" and v=="1" and not persist) end
   reaper.GetExtState=function() return "" end
@@ -85,7 +85,7 @@ local function frame()
   local before,after,draw,proxy
   reaper.GetSetMediaItemTakeInfo_String=function(_,k,v,write)
     if k=="GUID" then return true,"take" end
-    if k=="P_EXT:ReaMier.timeRemap" then return true,"" end
+    if k=="P_EXT:ReaMier.timeRemap" or k=="P_EXT:ReaMier.layer" or k=="P_EXT:ReaMier.effectLabels" then return true,"" end
     assert(k=="P_EXT:ReaMier.videoStack")
     if write then data=v end
     return true,data
@@ -111,23 +111,8 @@ local function frame()
   reaper.InsertEnvelopePoint=function(_,t,v) assert(t==0 and v==1) return true end
   reaper.Envelope_SortPoints=noop
   fn()
-  local function click(x)
-    gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=x,255,1
-    draw()
-    gfx.mouse_cap=0
-    draw()
-  end
-  click(440)
-  assert(after and after:find("P value 1 %- 1 0 1") and not proxy)
-  data=before
-  draw()
-  data=after
-  draw()
-  local saved=data
-  click(10)
-  assert(proxy and data:find("guid"))
-  click(10)
-  assert(not proxy and data==saved)
+  -- Direct scalar key/bridge/undo behavior is now exercised with a native
+  -- envelope facade in effect_controls_interaction.lua, not internal points.
   local ext,button={},nil
   reaper.SetExtState=function(_,k,v) ext[k]=v end
   reaper.GetExtState=function(_,k)return ext[k] or "" end
@@ -490,14 +475,14 @@ local function numericPanel()
   local revision,writeCount,undoCount,cursor=0,0,0,0
   local data=""
   local draw,key
-  gfx={init=nop,setfont=nop,set=nop,rect=nop,circle=nop,line=nop,drawstr=nop,update=nop,getchar=function() local k=key or 0 key=nil return k end,
+  gfx={init=nop,setfont=nop,set=nop,rect=nop,circle=nop,line=nop,triangle=nop,drawstr=nop,update=nop,getchar=function() local k=key or 0 key=nil return k end,
     w=500,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0}
   reaper={GetExtState=function() return "" end,SetExtState=function(_,k,v) if k=="scrub" then preview=v end end,atexit=nop,
     defer=function(f) draw=f end,GetSelectedMediaItem=function() return item end,
     GetMediaItemTrack=function() return track end,GetActiveTake=function() return take end,
     GetSetMediaTrackInfo_String=function(_,k) return true,k:find("kind") and "video" or "" end,
     GetSetMediaItemTakeInfo_String=function(_,k,s,write)
-      if k=="P_EXT:ReaMier.timeRemap" then return true,"" end
+      if k=="P_EXT:ReaMier.timeRemap" or k=="P_EXT:ReaMier.layer" or k=="P_EXT:ReaMier.effectLabels" then return true,"" end
       if k=="GUID" then return true,"take1" end
       assert(k=="P_EXT:ReaMier.videoStack")
       if write then data=s writeCount=writeCount+1 revision=revision+1 end
@@ -518,31 +503,31 @@ local function numericPanel()
   dofile("tools/effect_controls.lua")
   assert(data=="" and undoCount==0)
   -- Default Position X row; click starts an inline edit, not a real effect or Undo.
-  input(420,110,1) input(440,110,1)
+  input(390,110,1) input(410,110,1)
   assert(preview:find("reamier.transform translate_x") and data=="" and undoCount==0)
-  input(440,110,1,27) input(440,110,0)
+  input(410,110,1,27) input(410,110,0)
   assert(preview=="" and data=="")
-  input(420,110,1) input(420,110,0)
-  input(420,110,0,52) input(420,110,0,50) -- 42
+  input(390,110,1) input(390,110,0)
+  input(390,110,0,52) input(390,110,0,50) -- 42
   assert(data=="" and undoCount==0)
-  input(420,110,0,13)
+  input(390,110,0,13)
   assert(data:find("translate_x 42") and writeCount==1 and undoCount==1)
   -- Find this now-materialized Position X value row via its rendered text.
   local numericRow
   gfx.drawstr=function(s) if s=="42" then numericRow=gfx.y end end
   input(420,0,0)
   assert(numericRow)
-  input(320,numericRow,1) input(320,numericRow,0)
-  input(320,numericRow,0,57) input(320,numericRow,0,27)
+  input(340,numericRow,1) input(340,numericRow,0)
+  input(340,numericRow,0,57) input(340,numericRow,0,27)
   assert(data:find("translate_x 42") and writeCount==1 and undoCount==1)
-  input(320,numericRow,1) input(360,numericRow,1) input(370,numericRow,1)
+  input(340,numericRow,1) input(360,numericRow,1) input(370,numericRow,1)
   assert(writeCount==1 and undoCount==1)
   assert(preview:find("fx1 reamier.transform translate_x"))
   input(370,numericRow,0)
   assert(preview=="")
   assert(writeCount==2 and undoCount==2 and not data:find("translate_x 42"))
   -- A target/revision change mid-gesture must not edit another saved state.
-  input(320,numericRow,1) input(350,numericRow,1)
+  input(340,numericRow,1) input(350,numericRow,1)
   revision=revision+1
   input(350,numericRow,0)
   assert(writeCount==2 and undoCount==2)

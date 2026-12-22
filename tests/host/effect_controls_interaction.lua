@@ -1,0 +1,836 @@
+-- Run the actual deferred Effect Controls loop with a scratch REAPER/gfx facade.
+-- Nothing in this test drives a real REAPER process or accesses user projects.
+local realLoad=loadfile
+local video=assert(realLoad("../tools/video_stack.lua"))()
+local field="P_EXT:ReaMier.videoStack"
+local envelopeChunk="<PARMENV 0 0 1 0.5\nACT 1 -1\nVIS 0 1 1\nARM 0\nPT 0 0.5 0\n>\n"
+local trackEnvelope,takeEnvelope={},{}
+local opacity={plugin="reamier.opacity",values={{key="value",initial=.5}}}
+local transform={plugin="reamier.transform",values={
+  {key="translate_x",initial=0},{key="translate_y",initial=0},
+  {key="scale_x",initial=1},{key="scale_y",initial=1},{key="rotation_degrees",initial=0}}}
+local initial=video.encode({video.new(opacity,"opacity-1"),video.new(transform,"transform-1")})
+local animated=video.new(opacity,"opacity-1")
+video.put(animated.params.value,0,.25)
+video.put(animated.params.value,2,.75)
+local withKeys=video.encode({animated,video.new(transform,"transform-1")})
+
+local japanese=string.rep("外部エンベロープの長い値名",8)
+local published={name="External Value Fixture",plugin="reamier.fixture_long_value",values={
+  {key="value",label=japanese,initial=.35,low=0,high=1,choices={"Legacy grouping fixture"}}}}
+local linkedValue=video.new(published,"published-1")
+local bridge="{fixture-bridge}"
+linkedValue.params.value.bridge=bridge
+local withEnvelope=video.encode({linkedValue,video.new(opacity,"opacity-1"),video.new(transform,"transform-1")})
+local defs={[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published}
+
+local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate)
+  local selected,revision,writes,begins,ends=1,200,0,0,0
+  local text=virtual and "" or binding and withEnvelope or keyFixture and withKeys or initial
+  local cursor,clock,tip=keyFixture and 1 or (clipStart or 0),0,""
+  local states,scratch={[1]=text,[2]=text},{}
+  local labels, labelChoice, labelWrites={[1]="",[2]=""},0,0
+  local queued,drawn,boxes,lines,fills,rects={},{},{},{},{},{}
+  local color
+  local key,menu,deletes,command,guidSerial=0,0,0,7,0
+  local chunk,nativeWrites,queries=envelopeChunk,0,{}
+  local legacyBridge=binding=="linked"
+  local proxies,serial,fail,lastError,refuseStorage={},0,nil,nil,nil
+  local snapshots={}
+  if legacyBridge then proxies[1]={guid=bridge,legacy=true,env=takeMetadata and takeEnvelope or trackEnvelope,active=true} end
+  local function getProxy(index) return assert(proxies[index+1],"Unknown FX") end
+  local function snapshot(env)
+    local copy={}
+    for i,v in ipairs(env.points) do copy[i]={table.unpack(v)} end
+    return copy
+  end
+  local function mutate(which)
+    if fail==which then fail=nil return false end
+    return true
+  end
+  local function nativeEnvelope(index,param,create)
+    assert(param==0)
+    local proxy=getProxy(index)
+    queries[#queries+1]=takeMetadata and "take" or "track"
+    if create and not proxy.env then
+      assert(not proxy.legacy)
+      proxy.env={points={{0,proxy.value*2,0,0,false}},active=true,items=0}
+    end
+    return proxy.env
+  end
+  local confirmed,confirmReset=false,false
+  local project={}
+  reaper={
+    genGuid=function()
+      guidSerial=guidSerial+1
+      return guidSerial==1 and "materialized-fixture" or "materialized-fixture-"..guidSerial
+    end,
+    GetUserInputs=function() error("Parameter search must not open a dialog") end,
+    GetSelectedMediaItem=function() if takeMetadata then return "item" end end,
+    GetMediaItemTrack=function(item) assert(item=="item") return selected end,
+    GetActiveTake=function(item) assert(item=="item") return "take" end,
+    GetTakeName=function(take) assert(take=="take") return "Layer fixture" end,
+    GetMediaItemInfo_Value=function(_,key)
+      if key=="D_POSITION" then return clipStart or 0 end
+      assert(key=="D_LENGTH") return 8
+    end,
+    GetMediaItemTakeInfo_Value=function(_,key) assert(key=="D_PLAYRATE") return clipRate or 1 end,
+    GetSetMediaItemTakeInfo_String=function(take,k,data,write)
+      assert(take=="take")
+      if k=="P_EXT:ReaMier.layer" then return true,takeMetadata end
+      if k=="GUID" then return true,"take-guid" end
+      if k==field or k=="P_EXT:ReaMier.effectLabels" then
+        return reaper.GetSetMediaTrackInfo_String(selected,k,data,write)
+      end
+      return true,""
+    end,
+    GetSetMediaItemInfo_String=function() return true,"item-guid" end,
+    TakeFX_GetEnvelope=function(take,i,p,create)
+      assert(take=="take")
+      return nativeEnvelope(i,p,create)
+    end,
+    GetFXEnvelope=function(track,i,p,create)
+      assert(track==selected)
+      return nativeEnvelope(i,p,create)
+    end,
+    GetEnvelopeStateChunk=function(env,_,undo)
+      assert(undo==false)
+      if env.points then
+        local id=tostring(#snapshots+1)
+        snapshots[#snapshots+1]=snapshot(env)
+        return true,id
+      end
+      assert(env==(takeMetadata and takeEnvelope or trackEnvelope))
+      return true,chunk
+    end,
+    SetEnvelopeStateChunk=function(env,updated,undo)
+      assert(undo==true)
+      if env.points then
+        env.points=assert(snapshots[tonumber(updated)])
+      else
+        assert(env==(takeMetadata and takeEnvelope or trackEnvelope))
+        chunk,nativeWrites=updated,nativeWrites+1
+      end
+      return true
+    end,
+    CountEnvelopePoints=function(env) return #env.points end,
+    CountAutomationItems=function(env) return env.items end,
+    GetSetEnvelopeInfo_String=function(env,k,_,write)
+      assert(k=="ACTIVE" and not write)
+      return true,env.active and "1" or "0"
+    end,
+    GetEnvelopeScalingMode=function() return 91 end,
+    ScaleToEnvelopeMode=function(mode,v) assert(mode==91) return v*2 end,
+    ScaleFromEnvelopeMode=function(mode,v) assert(mode==91) return v/2 end,
+    GetEnvelopePointByTime=function(env,t)
+      local r=-1
+      for i,v in ipairs(env.points) do if v[1]<=t then r=i-1 else break end end
+      return r
+    end,
+    GetEnvelopePoint=function(env,index)
+      local v=env.points[index+1]
+      if v then return true,table.unpack(v) end
+      return false
+    end,
+    Envelope_Evaluate=function(env,t)
+      local value=env.points[1][2]
+      for i,p in ipairs(env.points) do
+        if p[1]<=t then
+          value=p[2]
+          local f=env.points[i+1]
+          if f and f[1]>t and p[3]~=1 then value=p[2]+(t-p[1])/(f[1]-p[1])*(f[2]-p[2]) end
+        end
+      end
+      return 1,value
+    end,
+    Envelope_SortPoints=function(env) table.sort(env.points,function(a,b)return a[1]<b[1]end) end,
+    InsertEnvelopePoint=function(env,t,v,shape,tension,selected,_)
+      if not mutate("insert") then return false end
+      env.points[#env.points+1]={t,v,shape,tension,selected}
+      return true
+    end,
+    SetEnvelopePoint=function(env,index,...)
+      if not mutate("point") then return false end
+      local point=assert(env.points[index+1])
+      for j=1,5 do local v=select(j,...) if v~=nil then point[j]=v end end
+      return true
+    end,
+    DeleteEnvelopePointEx=function(env,lane,index)
+      assert(lane==-1 and #env.points>1)
+      table.remove(env.points,index+1)
+      return true
+    end,
+    UpdateItemInProject=function(item) assert(item=="item") end,
+    GetSelectedTrack=function() return selected end,
+    GetTrackName=function(track) return true,("素材 %d"):format(track) end,
+    GetTrackGUID=function(track) return "track-"..track end,
+    GetCursorPosition=function() return cursor end,
+    SetEditCurPos=function(t) cursor=t end,
+    time_precise=function() return clock end,
+    TrackCtl_SetToolTip=function(label) tip=label end,
+    EnumProjects=function() return project end,
+    GetProjectStateChangeCount=function() return revision end,
+
+    GetSetMediaTrackInfo_String=function(track,k,data,write)
+      if k=="P_EXT:ReaMier.kind" then return true,"video" end
+      if k=="P_EXT:ReaMier.effectLabels" then
+        if write then labels[track],labelWrites=data,labelWrites+1 end
+        return write or labels[track]~="",labels[track]
+      end
+      if k==field then
+        if write then
+          if refuseStorage and data~=states[track] then refuseStorage=false return false end
+          states[track]=data revision=revision+1 writes=writes+1
+        end
+        return true,states[track]
+      end
+      return true,""
+    end,
+    GetExtState=function(_,k) return scratch[k] or "" end,
+    SetExtState=function(_,k,v) scratch[k]=v end,
+    Undo_BeginBlock2=function(p) assert(p==project) begins=begins+1 end,
+    Undo_EndBlock2=function(p) assert(p==project) ends=ends+1 end,
+    UpdateArrange=function() end, MarkProjectDirty=function() end,
+    ShowMessageBox=function(msg,_,kind)
+      if kind==4 and msg:find("Remove external envelope",1,true) then return confirmed and 6 or 7 end
+      if fail=="reported" or tostring(msg):match("Could not") or tostring(msg):match("cannot create") or tostring(msg):match("Duplicate is unavailable") then lastError=msg return end
+      error(msg)
+    end,
+    atexit=function() end,
+    defer=function(fn) queued[#queued+1]=fn end,
+  }
+  for _,prefix in ipairs({"TrackFX_","TakeFX_"}) do
+    local function set(op,f) reaper[prefix..op]=f end
+    set("GetCount",function() return #proxies end)
+    set("AddByName",function(_,plugin,first,second)
+      assert(plugin=="ReaMier/video_control_v1.jsfx")
+      assert(prefix=="TakeFX_" and first==-1 or prefix=="TrackFX_" and first==false and second==-1)
+      serial=serial+1
+      proxies[#proxies+1]={guid="proxy-"..serial,value=0,active=true}
+      return #proxies-1
+    end)
+    set("GetFXGUID",function(_,i)return getProxy(i).guid end)
+    set("GetNamedConfigParm",function(_,i,k)
+      assert(k=="fx_ident" and getProxy(i))
+      return true,"ReaMier/video_control_v1.jsfx"
+    end)
+    set("SetNamedConfigParm",function() return true end)
+    set("SetParam",function(_,i,k,v) assert(k==0) getProxy(i).value=v return true end)
+    set("EndParamEdit",function() end)
+    set("GetEnabled",function(_,i)return getProxy(i).active end)
+    set("GetOffline",function(_,i)return not not getProxy(i).offline end)
+    set("Delete",function(_,i)
+      if not mutate("delete") then return false end
+      assert(table.remove(proxies,i+1))
+      deletes=deletes+1
+      return true
+    end)
+  end
+  gfx={w=width,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,
+    setfont=function() end,rect=function(x,y,w,h) rects[#rects+1]={x,y,w,h,color=color} end,
+    set=function(...) color={...} end,update=function() end,
+    clienttoscreen=function(x,y) return x,y end,
+    circle=function() end,
+    line=function(x1,y1,x2,y2,aa) lines[#lines+1]={x1,y1,x2,y2,aa} end,
+    triangle=function(...) fills[#fills+1]={coords={...},color=color} end,
+    drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom} end,
+    getchar=function() local k=key key=0 return k end,
+    showmenu=function(text)
+      if text:match("^Reset parameter to default") then return confirmReset and 1 or 0 end
+      if text:find("Label color...",1,true) then return command end
+      if text:find("Sea Foam",1,true) then return labelChoice end
+      assert(text:find("Transform",1,true)) menu=menu+1 return 0
+    end,
+  }
+  loadfile=function(path,...)
+    if path:match("workspace%.lua$") then return function(mode)
+      assert(mode=="layout")
+      return function() return function() return true end,function() end end
+    end end
+    if binding and path:match("point_effects%.lua$") then return function() return {published} end end
+    return realLoad(path,...)
+  end
+  local ok,err=pcall(assert(realLoad("../tools/effect_controls.lua")))
+  loadfile=realLoad
+  assert(ok,err)
+  return {
+    frame=function(x,y,down,k)
+      gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap,key=x,y,type(down)=="number" and down or (down and 1 or 0),k or 0
+      for k in pairs(drawn) do drawn[k],boxes[k]=nil,nil end
+      for i=#lines,1,-1 do lines[i]=nil end
+      for i=#fills,1,-1 do fills[i]=nil end
+      for i=#rects,1,-1 do rects[i]=nil end
+      clock=clock+.5
+      local nextFrame=assert(table.remove(queued,1))
+      nextFrame()
+    end,
+    select=function(track) selected=track end,
+    width=function(px) gfx.w=px end,
+    check=function(w,b,e)
+      assert(writes==w and begins==b and ends==e,("writes %d undo begin %d end %d"):format(writes,begins,ends))
+    end,
+    scrub=function() return scratch.scrub or "" end,
+    state=function(t,index) return video.decode(states[t],defs,0)[index or 1] end,
+    command=function(i,y)
+      command=i
+      local frame=table.remove(queued,1)
+      gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=265,y or 87,1
+      frame()
+      gfx.mouse_cap=0
+      table.remove(queued,1)()
+    end,
+    drawn=drawn,boxes=boxes,lines=lines,fills=fills,rects=rects,menus=function() return menu end,
+    cursor=function(t) if t then cursor=t end return cursor end,
+    tip=function() return tip end,
+    confirmReset=function() confirmReset=true end,
+    native=function() return chunk,nativeWrites,queries[#queries] end,
+    proxy=function(i) return proxies[i or 1] end,
+    fxCount=function() return #proxies end,
+    fails=function(which) fail=which end,
+    storageFails=function() refuseStorage=true end,
+    error=function() return lastError end,
+    revision=function() revision=revision+1 end,
+    raw=function(value) if value then states[selected]=value revision=revision+1 end return states[selected] end,
+    labels=function(i) return labels[i],labelWrites end,
+    labelChoice=function(i) labelChoice=i end,
+    loadChunk=function(value) chunk=value end,
+    approve=function() confirmed=true end,deletes=function() return deletes end,
+  }
+end
+
+for _,take in ipairs({false,true}) do
+  local panel=fixture(280,nil,false,take and "" or nil,false,take and 4 or 0,take and 2 or 1)
+  local start=take and 4 or 0
+  local second=start+(take and .5 or 1)
+  panel.frame(244,110,true) -- first native key at time 0
+  panel.frame(244,110,false)
+  local source=panel.proxy()
+  source.env.points={{0,.5,0,0,false},{1,1.5,5,.2,false}}
+  panel.cursor((start+second)/2)
+  panel.command(1)
+  local clone=assert(panel.proxy(2),"Duplicate must create an independent native curve")
+  local copy=panel.state(1,2)
+  assert(copy.id~="opacity-1" and copy.params.value.bridge==clone.guid and source.guid~=clone.guid)
+  assert(#copy.params.value.keys==0 and #clone.env.points==2)
+  for i=1,2 do for j=1,4 do assert(source.env.points[i][j]==clone.env.points[i][j]) end end
+  clone.env.points[2][2]=.8
+  assert(source.env.points[2][2]==1.5)
+  panel.check(2,2,2)
+end
+
+do
+  local panel=fixture(280)
+  -- A second, static Opacity is the clipboard target.
+  local raw=video.decode(panel.raw(),defs,0)
+  raw[1].params.value.base=.25
+  local target=video.new(opacity,"paste-target")
+  target.params.value.base=.35
+  table.insert(raw,2,target)
+  panel.raw(video.encode(raw))
+  panel.frame(244,110,true)
+  panel.frame(244,110,false)
+  panel.proxy().env.points={{0,.5,0,0,false},{1,1.5,0,0,false}}
+  panel.cursor(.5)
+  panel.command(5)
+  panel.command(6,131)
+  assert(panel.state(1,2).params.value.base==.5,"Copy values must use the curve, not the static fallback")
+  -- Distinguish .5 (live) from the stored source's .25 and target .35.
+  panel.proxy().env.points[1][2]=0
+  panel.cursor(.25)
+  panel.command(5)
+  panel.command(6,131)
+  assert(panel.state(1,2).params.value.base==.1875)
+  panel.check(3,3,3)
+end
+
+for _,failure in ipairs({"automation","insert","storage"}) do
+  local panel=fixture(280)
+  panel.frame(244,110,true)
+  panel.frame(244,110,false)
+  local before=panel.raw()
+  local original=panel.proxy()
+  original.env.points={{0,.5,0,0,false},{1,1.5,0,0,false}}
+  if failure=="automation" then original.env.items=1
+  elseif failure=="storage" then panel.storageFails()
+  else panel.fails("insert") end
+  panel.command(1)
+  assert(panel.error() and panel.raw()==before and panel.fxCount()==1 and panel.proxy()==original)
+  assert(original.env.points[2][2]==1.5)
+end
+print("Native effect duplication clones independent envelope points, shape and tension; Copy values evaluates the cursor; failures roll back")
+
+for _,virtual in ipairs({false,true}) do
+  local panel=fixture(255,nil,false,nil,virtual)
+  local header=virtual and "Transform   /   Default" or "Transform"
+  assert(panel.drawn[header] and panel.drawn["Scale X"])
+  if not virtual then
+    panel.frame(12,131,true) -- the Transform effect is collapsed before filtering
+    panel.frame(12,131,false)
+    assert(not panel.drawn["Position X"])
+  end
+  panel.frame(60,12,true)
+  panel.frame(60,12,false,string.byte("P"))
+  panel.frame(60,12,false,string.byte("o"))
+  panel.frame(60,12,false,string.byte("s"))
+  assert(panel.drawn[header] and panel.drawn["Position X"] and panel.drawn["Position Y"])
+  assert(not panel.drawn["Scale X"] and not panel.drawn["Rotation"] and not panel.drawn["Opacity"])
+  panel.check(0,0,0)
+  panel.frame(60,12,false,13)
+  assert(panel.drawn["Position X"]) -- Enter releases focus without changing the result.
+  panel.frame(60,12,false,string.byte("z"))
+  assert(panel.drawn["Position Y"])
+  panel.frame(60,12,true)
+  panel.frame(60,12,false,string.byte("z"))
+  assert(panel.drawn["No matching parameters"] and not panel.drawn[header])
+  panel.frame(60,12,false,8)
+  assert(panel.drawn["Position Y"])
+  panel.frame(60,12,false,27)
+  assert(not panel.drawn["No matching parameters"] and panel.drawn["Opacity"])
+  assert(virtual or not panel.drawn["Position X"],"clearing restores original collapsed state")
+  panel.frame(60,12,true)
+  panel.frame(60,12,false,string.byte("%"))
+  assert(panel.drawn["No matching parameters"],"literal search, never a Lua pattern")
+  panel.frame(203,12,true)
+  panel.frame(203,12,false)
+  assert(not panel.drawn["No matching parameters"])
+  panel.check(0,0,0)
+end
+print("Inline search displays only matching parameter rows and their parent, restores folded state and creates no edits")
+
+do
+  local panel=fixture(280,"linked")
+  panel.frame(65,12,true)
+  panel.frame(65,12,false,(string.byte("u")<<24)|utf8.codepoint("外"))
+  assert(panel.drawn["External Value Fixture"] and panel.drawn[japanese] and not panel.drawn["Opacity"])
+  panel.frame(65,12,false,8)
+  assert(panel.drawn["Opacity"],"Backspace removes one full UTF-8 character")
+end
+
+local narrow=fixture(280)
+assert(narrow.drawn["Track   素材 1"] and narrow.drawn["+ Add effect..."])
+narrow.frame(40,55,true)
+assert(narrow.menus()==1,"the narrow add menu is reachable")
+narrow.frame(0,0,false)
+-- First effect header y=76; label and value both begin y=99 in a narrow dock.
+narrow.frame(167,110,true)
+narrow.frame(185,110,true)
+assert(narrow.scrub():match("200 track track%-1 track%-1 opacity%-1 reamier%.opacity value "))
+narrow.check(0,0,0)
+narrow.frame(187,110,false)
+assert(narrow.scrub()=="" and narrow.state(1).params.value.base>.5)
+narrow.check(1,1,1)
+-- Cancel a second preview while pressed and then release. No persistent mutation.
+narrow.frame(169,110,true)
+narrow.frame(153,110,true)
+assert(narrow.scrub()~="")
+narrow.frame(153,110,true,27)
+narrow.frame(153,110,false)
+assert(narrow.scrub()=="")
+narrow.check(1,1,1)
+-- A collapse below the minimum cancels; growing again cannot release stale input.
+narrow.frame(170,110,true)
+narrow.frame(151,110,true)
+assert(narrow.scrub()~="")
+narrow.width(180)
+narrow.frame(151,110,true)
+assert(narrow.scrub()=="" and narrow.drawn["Widen Effect Controls"])
+narrow.width(280)
+narrow.frame(151,110,false)
+narrow.check(1,1,1)
+-- Changing the selected track during a drag cannot commit to either target.
+narrow.frame(170,110,true)
+narrow.frame(151,110,true)
+assert(narrow.scrub()~="")
+narrow.select(2)
+narrow.frame(151,110,false)
+assert(narrow.scrub()=="" and narrow.state(2).params.value.base==.5)
+narrow.check(1,1,1)
+-- Diamond belongs to its own hit region and records a key without editing the value.
+narrow.frame(244,110,true)
+assert(#narrow.state(2).params.value.keys==0 and narrow.state(2).params.value.bridge~="-")
+assert(narrow.fxCount()==1 and #narrow.proxy().env.points==1 and narrow.proxy().env.points[1][2]==1)
+narrow.check(2,2,2)
+narrow.frame(0,0,false)
+-- Resting wide layout uses a single row. Click then keyboard edit and confirm once.
+local wide=fixture(490)
+wide.frame(320,107,true)
+wide.frame(320,107,false)
+wide.frame(320,107,false,string.byte("0"))
+wide.frame(320,107,false,string.byte("."))
+wide.frame(320,107,false,string.byte("2"))
+wide.check(0,0,0)
+wide.frame(320,107,false,13)
+assert(wide.state(1).params.value.base==.2)
+wide.check(1,1,1)
+print("Effect Controls narrow/wide pointer paths: preview, commit, cancel, stale target, key, menu and inline typing passed")
+
+-- Each cue has independent geometry and remains visible across the 359/360 threshold.
+for _,width in ipairs({240,255,280,359,360}) do
+  local external=fixture(width,"linked")
+  assert(external.drawn.Unlink and not external.drawn.EXT and not external.drawn.Pub)
+  external.frame(10,105,false)
+  external.frame(10,105,false)
+  assert(external.tip()=="Unlink: restore stored internal keys")
+  local label=assert(external.boxes[japanese],"long label has its own clipped row")
+  local route=assert(external.boxes["Edit in Arrange"],"missing independent Arrange route")
+  local fallback=assert(external.boxes[width<280 and "Fallback: 0.35" or "Internal fallback: 0.35"],"missing read-only fallback")
+  assert(label[3]<=width and utf8.len(japanese)*10>label[3]-label[1])
+  assert(route[2]>label[2] and route[3]<fallback[1] and route[2]==fallback[2] and fallback[3]<=width)
+  external.frame(route[1]+1,route[2]+1,true)
+  external.frame(fallback[1]+1,fallback[2]+1,true)
+  external.frame(fallback[1]+1,fallback[2]+1,false)
+  external.frame(fallback[1]+1,fallback[2]+1,false,string.byte("1"))
+  external.frame(fallback[1]+1,fallback[2]+1,false,13)
+  external.check(0,0,0)
+  assert(external.scrub()=="" and external.state(1).params.value.base==.35)
+  external.frame(5,108,true) -- Reject confirmation first.
+  external.frame(5,108,false)
+  external.check(0,0,0)
+  assert(external.deletes()==0 and external.state(1).params.value.bridge==bridge)
+  external.approve()
+  external.frame(5,108,true)
+  external.frame(5,108,false)
+  external.check(1,1,1)
+  local restored=external.state(1).params.value
+  assert(external.deletes()==1 and restored.bridge=="-" and restored.base==.35)
+end
+local lost=fixture(280,"missing")
+lost.frame(10,105,false)
+lost.frame(10,105,false)
+assert(lost.drawn.Lost and lost.tip()=="Envelope missing. Unlink to restore stored internal keys.")
+assert(lost.drawn["Envelope missing"] and not lost.drawn["Edit in Arrange"] and lost.drawn["Internal fallback: 0.35"])
+lost.check(0,0,0)
+print("Published-envelope route remains readable at 280, 359 and 360 px; read-only and unpublish checks passed")
+
+-- Check all three separate key targets including exact shared x boundaries.
+-- The same assertions catch a reintroduction of font glyphs via the draw call log.
+for _,width in ipairs({220,240,255,280,300,359,360,490}) do
+  local keys=fixture(width,nil,true)
+  local k=width<360 and 20 or 24
+  local x=width-(width<360 and 66 or 80)
+  local y=110
+  local function lineFrom(xx,yy)
+    for _,line in ipairs(keys.lines) do
+      if line[1]==xx and line[2]==yy and line[5]==1 then return true end
+    end
+  end
+  assert(lineFrom(x+k//2+7,y-4) and lineFrom(x+k+k//2-4,y) and lineFrom(x+2*k+k//2-7,y-4),"missing key graphics")
+  assert(not keys.drawn["◆"] and not keys.drawn["◇"] and not keys.drawn["›"] and not keys.drawn["⌄"])
+  keys.frame(x+k-1,y,true)
+  assert(keys.cursor()==0)
+  keys.check(0,0,0)
+  keys.frame(x+k-1,y,false)
+  local filled=assert(keys.fills[1],"present key has a filled diamond")
+  assert(filled.color[3]==1 and filled.color[1]<.65 and filled.coords[1]==x+k+k//2-4)
+  keys.frame(x+k-1,y,false)
+  assert(keys.tip()=="Previous keyframe")
+  keys.cursor(1)
+  keys.frame(x+2*k,y,true)
+  assert(keys.cursor()==2)
+  keys.check(0,0,0)
+  keys.frame(x+2*k,y,false)
+  keys.cursor(1)
+  keys.frame(x+k,y,true)
+  assert(keys.cursor()==1 and #keys.proxy().env.points==3 and #keys.state(1).params.value.keys==0)
+  keys.check(1,1,1)
+  keys.frame(x+k,y,false)
+  assert(keys.tip()=="")
+  keys.frame(x+2*k-1,y,true)
+  assert(keys.cursor()==1 and #keys.proxy().env.points==2 and #keys.state(1).params.value.keys==0)
+  keys.check(1,2,2)
+  keys.frame(0,0,false)
+  -- Gap keeps a click just to the left of the key group from starting a value edit.
+  keys.frame(x-1,y,true)
+  keys.frame(x-12,y,true)
+  assert(keys.scrub()=="")
+  keys.frame(x-12,y,false)
+  keys.check(1,2,2)
+  assert(keys.boxes["Transform"][2]==124,"unexpected parameter row pitch")
+end
+print("Vector disclosure and key graphics, tooltip, independent hit boundaries and compact pitch passed")
+
+-- Badge is taken from the selected Solid's typed host record, not its name.
+local function swatch(panel,x,y,w,h)
+  for _,rect in ipairs(panel.rects) do
+    if rect[1]==x and rect[2]==y and rect[3]==w and rect[4]==h then return rect.color end
+  end
+end
+local black=fixture(280,nil,false,'{"kind":"solid","rgb":0}')
+assert(black.drawn["Solid   Layer fixture"])
+local color=assert(swatch(black,9,32,14,10))
+assert(color[1]==0 and color[2]==0 and color[3]==0 and color[4]==1)
+local outline=assert(swatch(black,8,31,16,12))
+assert(outline[1]>.6 and outline[2]>.6 and outline[3]>.6)
+black.check(0,0,0)
+local orange=fixture(490,nil,false,'{"kind":"solid","rgb":16744448}')
+assert(orange.drawn["Solid   Layer fixture"])
+color=assert(swatch(orange,9,32,14,10))
+assert(color[1]==1 and color[2]==128/255 and color[3]==0)
+orange.check(0,0,0)
+for _,metadata in ipairs({
+  "",'{"kind":"adjustment","rgb":0}','{"kind":"solid","rgb":16777216}',
+  '{"kind":"solid","rgb":-1}','{"kind":"solid","rgb":00000000}',
+  '{"kind":"solid","rgb":"0"}','{"other":{"kind":"solid","rgb":0}}',
+}) do
+  local invalid=fixture(220,nil,false,metadata)
+  assert(invalid.drawn["Take   Layer fixture"] and not swatch(invalid,8,31,16,12))
+  invalid.check(0,0,0)
+end
+print("Solid swatch reads typed selected-take color, preserves dark outline and ignores malformed metadata")
+
+do
+  local narrow=fixture(280)
+  assert(not narrow.drawn.Fx and not narrow.drawn.On and not narrow.drawn.Off)
+  assert(not narrow.drawn.Link and not narrow.drawn.Pub)
+  assert(narrow.state(1).enabled)
+  narrow.frame(45,87,true)
+  assert(not narrow.state(1).enabled)
+  narrow.check(1,1,1)
+  narrow.frame(45,87,false)
+  narrow.frame(28,87,true)
+  assert(narrow.state(1).enabled)
+  narrow.check(2,2,2)
+  narrow.frame(125,106,false)
+  narrow.frame(125,106,true) -- No native envelope: left click does not publish.
+  narrow.check(2,2,2)
+  assert(select(2,narrow.native())==0)
+  narrow.frame(125,106,false)
+  narrow.frame(160,110,true)
+  narrow.frame(173,110,true)
+  assert(narrow.scrub()~="")
+  narrow.frame(173,110,false)
+  narrow.check(3,3,3)
+  assert(narrow.state(1).params.value.base>.5)
+  narrow.frame(172,110,2)
+  narrow.frame(172,110,0)
+  narrow.check(3,3,3)
+  narrow.confirmReset()
+  narrow.frame(172,110,66) -- Right+MMB cannot open the reset menu.
+  narrow.frame(172,110,0)
+  narrow.check(3,3,3)
+  narrow.frame(172,110,2)
+  narrow.frame(172,110,2)
+  narrow.frame(172,110,0)
+  narrow.check(4,4,4)
+  assert(narrow.state(1).params.value.base==1) -- widget's catalog default (not fixture baseline).
+end
+
+for _,isTake in ipairs({false,true}) do
+  local graph=fixture(280,"linked",false,isTake and "" or nil)
+  local original=graph.native()
+  graph.frame(259,107,true)
+  local change,writes,scope=graph.native()
+  assert(change==original:gsub("VIS 0","VIS 1") and writes==1 and scope==(isTake and "take" or "track"))
+  graph.check(0,1,1)
+  graph.frame(259,107,false)
+  graph.frame(259,107,true)
+  assert(graph.native()==original and select(2,graph.native())==2)
+  graph.check(0,2,2)
+  graph.frame(259,107,false)
+  graph.loadChunk(original:gsub("VIS 0", "VIS 4"))
+  graph.frame(259,107,true)
+  assert(select(2,graph.native())==2)
+  graph.check(0,2,2)
+end
+local malformed=fixture(280,"missing")
+malformed.frame(259,107,true)
+malformed.check(0,0,0)
+assert(select(2,malformed.native())==0)
+local flip=assert(realLoad("../tools/effect_controls.lua"))("test").flipEnvelopeVisibility
+local nested=envelopeChunk:gsub("PT 0", "<AI\r\nVIS 0 1 1\r\n>\r\nPT 0")
+local visible,on=flip(nested)
+assert(on and visible==nested:gsub("VIS 0","VIS 1",1))
+local hidden,off=flip(visible)
+assert(not off and hidden==nested)
+assert(not flip(envelopeChunk:gsub("VIS 0 1 1","VIS 0 1 1\nVIS 1 1 1")))
+assert(not flip(envelopeChunk:gsub("<PARMENV","<VOLENV")))
+assert(not flip(envelopeChunk:gsub("ACT 1 %-1","ACT 1 -1\nVIS")))
+assert(not flip(envelopeChunk:sub(1,-3)))
+print("Fx checkbox, right-click reset, strict read-only envelope scope and independent visibility toggles passed")
+
+-- Real REAPER host semantics mocked here: creating a native envelope introduces
+-- a t=0 point, last-point deletion removes the envelope, TakeFX time differs.
+local function tap(panel,x,y,button)
+  panel.frame(x,y,button or true)
+  panel.frame(x,y,false)
+end
+local function typeValue(panel,x,y,text)
+  tap(panel,x,y)
+  for i=1,#text do panel.frame(x,y,false,text:byte(i)) end
+  panel.frame(x,y,false,13)
+end
+local function near(a,b) return math.abs(a-b)<1e-10 end
+for _,take in ipairs({false,true}) do
+  local panel=fixture(490,nil,false,take and "" or nil,false,take and 4 or nil,take and 2 or nil)
+  local curveX,keyX,y=330,446,110
+  local at=take and 4.375 or 1.375
+  local localAt=take and .75 or at
+  panel.cursor(at)
+  typeValue(panel,curveX,y,"0.65")
+  assert(panel.fxCount()==0 and panel.state(1).params.value.base==.65)
+  panel.check(1,1,1)
+  tap(panel,keyX,y)
+  assert(panel.fxCount()==1 and #panel.proxy().env.points==1)
+  local env=panel.proxy().env
+  local originalGUID=panel.proxy().guid
+  assert(near(env.points[1][1],localAt) and near(env.points[1][2],1.3),"implicit zero was not reused")
+  assert(panel.state(1).params.value.bridge==originalGUID and #panel.state(1).params.value.keys==0)
+  panel.check(2,2,2)
+  -- Simulate editing the native envelope in Arrange, including original hard
+  -- selection and interpolation metadata. Panel must read .30, never .65.
+  env.points[1]={localAt,.6,5,-.25,true}
+  panel.revision()
+  panel.frame(0,0,false)
+  assert(panel.drawn["0.3"] and not panel.drawn["0.65"])
+  typeValue(panel,curveX,y,"0.3")
+  panel.check(2,2,2) -- equal value is not an edit
+  typeValue(panel,curveX,y,"0.45")
+  assert(#env.points==1 and near(env.points[1][2],.9) and env.points[1][3]==5
+    and env.points[1][4]==-.25 and env.points[1][5]==true and panel.fxCount()==1)
+  panel.check(2,3,3)
+  -- At a non-key, typing and Reset write to this same native curve.
+  panel.cursor(at+.5)
+  typeValue(panel,curveX,y,"0.75")
+  assert(#env.points==2 and near(env.points[2][1],localAt+(take and 1 or .5)))
+  panel.confirmReset()
+  tap(panel,curveX,y,2)
+  assert(#env.points==2 and near(env.points[2][2],2) and panel.proxy().guid==originalGUID)
+  panel.check(2,5,5)
+  tap(panel,427,y)
+  assert(near(panel.cursor(),at))
+  tap(panel,465,y)
+  assert(near(panel.cursor(),at+.5))
+  -- Left and middle drags preview only while held; Escape/stale cancel.
+  panel.frame(curveX,y,true) panel.frame(curveX-20,y,true)
+  assert(#env.points==2 and near(env.points[2][2],2) and panel.scrub()~="")
+  panel.frame(curveX-20,y,true,27) panel.frame(curveX-20,y,false)
+  assert(panel.scrub()=="" and near(env.points[2][2],2))
+  panel.frame(curveX,y,64) panel.frame(curveX-12,y,64)
+  assert(near(env.points[2][2],2) and panel.scrub()~="")
+  panel.revision()
+  panel.frame(curveX-12,y,0)
+  assert(panel.scrub()=="" and near(env.points[2][2],2))
+  panel.frame(curveX,y,64) panel.frame(curveX-12,y,64)
+  panel.frame(curveX-12,y,0)
+  assert(env.points[2][2]<2)
+  panel.check(2,6,6)
+  local value=env.points[2][2]/2
+  env.items=1 panel.revision()
+  panel.frame(0,0,false)
+  assert(panel.drawn["Edit items in Arrange"])
+  tap(panel,keyX,y)
+  assert(#env.points==2)
+  panel.check(2,6,6)
+  env.items=0
+  env.active=false panel.revision()
+  panel.frame(0,0,false)
+  assert(panel.drawn["Envelope inactive"] and not panel.drawn[("%.5g"):format(value)])
+  typeValue(panel,curveX,y,"0.2")
+  panel.check(2,6,6)
+  env.active=true
+  panel.proxy().offline=true panel.revision()
+  panel.frame(0,0,false)
+  assert(panel.drawn["Envelope inactive"])
+  panel.proxy().offline=false
+  panel.revision()
+  panel.frame(0,0,false)
+  tap(panel,keyX,y)
+  assert(#env.points==1 and panel.proxy().guid==originalGUID)
+  panel.check(2,7,7)
+  panel.cursor(at)
+  panel.fails("delete")
+  tap(panel,keyX,y)
+  assert(panel.error() and panel.state(1).params.value.bridge==originalGUID and #env.points==1 and panel.fxCount()==1)
+  tap(panel,keyX,y)
+  assert(panel.fxCount()==0 and panel.state(1).params.value.bridge=="-" and near(panel.state(1).params.value.base,.45))
+end
+
+local legacy=fixture(490,nil,true)
+local old=legacy.raw()
+legacy.fails("insert")
+tap(legacy,446,110)
+assert(legacy.fxCount()==0 and legacy.raw()==old and legacy.error())
+legacy.storageFails()
+tap(legacy,446,110)
+assert(legacy.fxCount()==0 and legacy.raw()==old)
+-- Editing at a nonkey is also an explicit edit of a legacy curve.
+typeValue(legacy,330,110,"0.75")
+assert(legacy.fxCount()==1 and #legacy.proxy().env.points==3)
+local points=legacy.proxy().env.points
+assert(points[1][1]==0 and near(points[1][2],.5) and points[2][1]==1 and near(points[2][2],1.5)
+  and points[3][1]==2 and near(points[3][2],1.5))
+local owned=legacy.proxy()
+local old=legacy.raw()
+legacy.fails("point")
+typeValue(legacy,330,110,"0.80")
+assert(legacy.raw()==old and legacy.proxy()==owned and near(owned.env.points[2][2],1.5))
+owned.env=nil -- User deleted the curve in Arrange, leaving only the proxy.
+legacy.revision()
+legacy.frame(0,0,false)
+assert(legacy.drawn["Envelope missing"])
+typeValue(legacy,330,110,"0.2")
+assert(legacy.proxy()==owned and legacy.raw()==old)
+
+-- Clicking a virtual default's diamond creates an owning effect and its curve
+-- in one edit. Selecting and drawing it alone is still sterile.
+local virtual=fixture(490,nil,false,nil,true)
+virtual.cursor(2)
+virtual.frame(0,0,false)
+assert(virtual.raw()=="" and virtual.fxCount()==0)
+tap(virtual,446,106)
+assert(virtual.fxCount()==1 and #virtual.proxy().env.points==1 and virtual.proxy().env.points[1][1]==2)
+virtual.check(1,1,1)
+print("Unified native scalar curves: track/take, first key, Arrange edits, typed/Reset/MMB, migration and rollback passed")
+
+-- Effect checkbox uses a drawn square/check and a separate width; label colors
+-- alter presentation only and stay with the effect ID on its owning target.
+do
+  local panel=fixture(255)
+  local raw=panel.raw()
+  local header=assert(swatch(panel,0,76,255,22),"missing darker effect header")
+  assert(header[1]<.125 and header[2]<.137 and header[3]<.153)
+  local checkbox=assert(swatch(panel,31,81,13,13),"missing drawn checkbox")
+  assert(checkbox[3]>checkbox[1] and not panel.drawn.Fx)
+  panel.frame(37,86,false) panel.frame(37,86,false)
+  assert(panel.tip()=="Bypass effect")
+  tap(panel,37,86)
+  assert(not panel.state(1).enabled and not panel.drawn.Fx)
+  panel.frame(37,86,false)
+  assert(panel.tip()=="Enable effect")
+  panel.labelChoice(9) -- None + eight colors = Blue.
+  tap(panel,240,86)
+  assert(panel.labels(1)=="EL1|private:opacity-1=8" and panel.labels(2)=="")
+  local sw=assert(swatch(panel,54,83,8,8),"missing swatch from persisted color")
+  local tint=assert(swatch(panel,0,99,255,22),"missing low-saturation group tint")
+  assert(sw[1]==0x66/255 and sw[2]==0x8b/255 and sw[3]==0xcc/255 and tint[3]>.153 and tint[3]<.192)
+  local changed=panel.raw()
+  assert(changed==raw:gsub("reamier.opacity 1","reamier.opacity 0"))
+  tap(panel,240,86)
+  assert(select(2,panel.labels(1))==1 and panel.raw()==changed) -- No-op leaves Undo alone.
+  panel.check(1,2,2)
+  panel.select(2)
+  panel.frame(0,0,false)
+  assert(not swatch(panel,54,83,8,8))
+  panel.select(1)
+  panel.frame(0,0,false)
+  assert(swatch(panel,54,83,8,8))
+  panel.labelChoice(1)
+  tap(panel,240,86)
+  assert(panel.labels(1)=="" and not swatch(panel,54,83,8,8) and panel.raw()==changed)
+  panel.check(1,3,3)
+end
+
+-- A long normal Japanese parameter label still shares a row with the value and
+-- key cluster, clipped independently with full text available on hover.
+for _,width in ipairs({240,255,300}) do
+  local panel=fixture(width,"missing")
+  -- Release the explicit bridge on the old fixture to exercise its unlinked label.
+  panel.approve()
+  tap(panel,10,108)
+  local label=assert(panel.boxes[japanese],"normal long label missing")
+  local value=assert(panel.boxes["0.35"],"normal value missing")
+  assert(label[2]==value[2] and label[3]<value[1] and utf8.len(japanese)*10>label[3]-label[1])
+  panel.frame(label[1]+1,label[2],false) panel.frame(label[1]+1,label[2],false)
+  assert(panel.tip()==japanese)
+end
+print("Single-row compact values, independent controls, checkbox/chrome and owner-local label UI passed")
