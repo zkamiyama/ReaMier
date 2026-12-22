@@ -9,11 +9,23 @@ local transform={plugin="reamier.transform",values={
   {key="scale_x",initial=1},{key="scale_y",initial=1},{key="rotation_degrees",initial=0}}}
 local initial=video.encode({video.new(opacity,"opacity-1"),video.new(transform,"transform-1")})
 
-local function fixture(width)
+local japanese=string.rep("外部エンベロープの長い値名",8)
+local published={name="External Value Fixture",plugin="reamier.fixture_long_value",values={
+  {key="value",label=japanese,initial=.35,low=0,high=1,choices={}}}}
+local linkedValue=video.new(published,"published-1")
+local bridge="{fixture-bridge}"
+linkedValue.params.value.bridge=bridge
+local withEnvelope=video.encode({linkedValue,video.new(opacity,"opacity-1"),video.new(transform,"transform-1")})
+local defs={[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published}
+
+local function fixture(width,binding)
   local selected,revision,writes,begins,ends=1,200,0,0,0
-  local states,scratch={[1]=initial,[2]=initial},{}
-  local queued,drawn={},{}
-  local key,menu=0,0
+  local text=binding and withEnvelope or initial
+  local states,scratch={[1]=text,[2]=text},{}
+  local queued,drawn,boxes={},{},{}
+  local key,menu,deletes=0,0,0
+  local hostBridge=binding=="linked"
+  local confirmed=false
   local project={}
   reaper={
     GetSelectedMediaItem=function() return nil end,
@@ -23,7 +35,13 @@ local function fixture(width)
     GetCursorPosition=function() return 0 end,
     EnumProjects=function() return project end,
     GetProjectStateChangeCount=function() return revision end,
-    TrackFX_GetCount=function() return 0 end,
+    TrackFX_GetCount=function() return hostBridge and 1 or 0 end,
+    TrackFX_GetFXGUID=function() assert(hostBridge) return bridge end,
+    TrackFX_GetNamedConfigParm=function(_,_,k)
+      assert(k=="fx_ident" and hostBridge)
+      return true,"ReaMier/video_control_v1.jsfx"
+    end,
+    TrackFX_Delete=function() assert(hostBridge) hostBridge=false deletes=deletes+1 return true end,
     GetSetMediaTrackInfo_String=function(track,k,data,write)
       if k=="P_EXT:ReaMier.kind" then return true,"video" end
       if k==field then
@@ -37,14 +55,17 @@ local function fixture(width)
     Undo_BeginBlock2=function(p) assert(p==project) begins=begins+1 end,
     Undo_EndBlock2=function(p) assert(p==project) ends=ends+1 end,
     UpdateArrange=function() end, MarkProjectDirty=function() end,
-    ShowMessageBox=function(msg) error(msg) end,
+    ShowMessageBox=function(msg,_,kind)
+      if kind==4 and msg:find("Remove external envelope",1,true) then return confirmed and 6 or 7 end
+      error(msg)
+    end,
     atexit=function() end,
     defer=function(fn) queued[#queued+1]=fn end,
   }
   gfx={w=width,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,
     setfont=function() end,rect=function() end,set=function() end,update=function() end,
     circle=function() end,line=function() end,
-    drawstr=function(str) drawn[str]=true end,
+    drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom} end,
     getchar=function() local k=key key=0 return k end,
     showmenu=function(text) assert(text:find("Transform",1,true)) menu=menu+1 return 0 end,
   }
@@ -53,6 +74,7 @@ local function fixture(width)
       assert(mode=="layout")
       return function() return function() return true end,function() end end
     end end
+    if binding and path:match("point_effects%.lua$") then return function() return {published} end end
     return realLoad(path,...)
   end
   local ok,err=pcall(assert(realLoad("../tools/effect_controls.lua")))
@@ -61,7 +83,7 @@ local function fixture(width)
   return {
     frame=function(x,y,down,k)
       gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap,key=x,y,down and 1 or 0,k or 0
-      for k in pairs(drawn) do drawn[k]=nil end
+      for k in pairs(drawn) do drawn[k],boxes[k]=nil,nil end
       local nextFrame=assert(table.remove(queued,1))
       nextFrame()
     end,
@@ -71,8 +93,9 @@ local function fixture(width)
       assert(writes==w and begins==b and ends==e,("writes %d undo begin %d end %d"):format(writes,begins,ends))
     end,
     scrub=function() return scratch.scrub or "" end,
-    state=function(t) return video.decode(states[t],{[opacity.plugin]=opacity,[transform.plugin]=transform},0)[1] end,
-    drawn=drawn,menus=function() return menu end,
+    state=function(t) return video.decode(states[t],defs,0)[1] end,
+    drawn=drawn,boxes=boxes,menus=function() return menu end,
+    approve=function() confirmed=true end,deletes=function() return deletes end,
   }
 end
 
@@ -132,3 +155,34 @@ wide.frame(320,107,false,13)
 assert(wide.state(1).params.value.base==.2)
 wide.check(1,1,1)
 print("Effect Controls narrow/wide pointer paths: preview, commit, cancel, stale target, key, menu and inline typing passed")
+
+-- Each cue has independent geometry and remains visible across the 359/360 threshold.
+for _,width in ipairs({280,359,360}) do
+  local external=fixture(width,"linked")
+  local label=assert(external.boxes[japanese],"long label has its own clipped row")
+  local route=assert(external.boxes["Edit in Arrange"],"missing independent Arrange route")
+  local fallback=assert(external.boxes["Internal fallback: 0.35"],"missing read-only fallback")
+  assert(label[3]<=width and utf8.len(japanese)*10>label[3]-label[1])
+  assert(route[2]>label[2] and route[3]<fallback[1] and route[2]==fallback[2] and fallback[3]<=width)
+  external.frame(route[1]+1,route[2]+1,true)
+  external.frame(fallback[1]+1,fallback[2]+1,true)
+  external.frame(fallback[1]+1,fallback[2]+1,false)
+  external.frame(fallback[1]+1,fallback[2]+1,false,string.byte("1"))
+  external.frame(fallback[1]+1,fallback[2]+1,false,13)
+  external.check(0,0,0)
+  assert(external.scrub()=="" and external.state(1).params.value.base==.35)
+  external.frame(5,108,true) -- Reject confirmation first.
+  external.frame(5,108,false)
+  external.check(0,0,0)
+  assert(external.deletes()==0 and external.state(1).params.value.bridge==bridge)
+  external.approve()
+  external.frame(5,108,true)
+  external.frame(5,108,false)
+  external.check(1,1,1)
+  local restored=external.state(1).params.value
+  assert(external.deletes()==1 and restored.bridge=="-" and restored.base==.35)
+end
+local lost=fixture(280,"missing")
+assert(lost.drawn["Envelope missing"] and not lost.drawn["Edit in Arrange"] and lost.drawn["Internal fallback: 0.35"])
+lost.check(0,0,0)
+print("Published-envelope route remains readable at 280, 359 and 360 px; read-only and unpublish checks passed")
