@@ -5,6 +5,10 @@ def bit (b : Bool) : Nat := if b then 1 else 0
 
 def emitCoreCases : IO Unit := do
   for a in [false,true] do
+    for d in [false,true] do
+      for p in [false,true] do
+        IO.println s!"originalAlpha {bit a} {bit d} {bit p} {bit (originalAlphaCanPresent a d p)}"
+  for a in [false,true] do
     for b in [false,true] do
       for k in [false,true] do
         IO.println s!"videoSource {bit a} {bit b} {bit k} {videoRoute a b k}"

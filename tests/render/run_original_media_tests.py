@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build a finite color-coded PTS/chroma oracle without using ReaMier's reader."""
+import base64
 import json
 import math
 from pathlib import Path
@@ -8,11 +9,45 @@ import subprocess
 import sys
 import tempfile
 import wave
+import zlib
 
 
 def make(root, ffmpeg, ffprobe):
     def ff(*args):
         subprocess.run([ffmpeg, "-v", "error", "-y", *map(str, args)], check=True, timeout=45)
+
+    # Finite synthetic 96x64 source bytes generated from RGB green with
+    # alpha bands 0/128/255, saved rather than requiring the redistributed
+    # encoder to include libvpx or x264. The test uses the native decoder.
+    for name, encoded in json.loads(Path(__file__).with_name("original_fixture_media.json").read_text()).items():
+        (root / name).write_bytes(base64.b64decode(encoded, validate=True))
+    alpha = (root / "alpha-vp9.webm").read_bytes()
+    declaration = bytes.fromhex("53c08101")  # EBML AlphaMode uint(1)
+    assert alpha.count(declaration) == 1
+    # Same VP9 BlockAdditional ID 1 payload, only the declaration disabled.
+    (root / "alpha-block-only.webm").write_bytes(alpha.replace(declaration, bytes.fromhex("53c08100")))
+    probe = json.loads(subprocess.check_output([
+        ffprobe, "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=codec_name,pix_fmt:stream_tags=alpha_mode",
+        "-of", "json", str(root / "alpha-vp9.webm")], timeout=30))["streams"][0]
+    assert probe["codec_name"] == "vp9" and probe["pix_fmt"] == "yuv420p", probe
+    assert probe["tags"].get("alpha_mode") == "1", probe
+
+    # No configured PNG encoder or image library required for straight RGBA.
+    def png_chunk(typ, data):
+        return struct.pack(">I", len(data)) + typ + data + struct.pack(">I", zlib.crc32(typ + data))
+    rgba_line = b"\0" + b"".join(bytes((0, 255, 0, v)) * 32 for v in (0, 128, 255))
+    (root / "alpha.png").write_bytes(b"\x89PNG\r\n\x1a\n" +
+        png_chunk(b"IHDR", struct.pack(">IIBBBBB", 96, 64, 8, 6, 0, 0, 0)) +
+        png_chunk(b"IDAT", zlib.compress(rgba_line * 64)) + png_chunk(b"IEND", b""))
+    ff("-i", root / "opaque-h264.mp4", "-i", root / "alpha.png", "-map", "0:v",
+       "-map", "1:v", "-c", "copy", "-disposition:v:1", "attached_pic", root / "cover-h264.mp4")
+
+    art = json.loads(subprocess.check_output([
+        ffprobe, "-v", "error", "-show_entries", "stream=codec_name:stream_disposition=attached_pic",
+        "-of", "json", str(root / "cover-h264.mp4")], timeout=30))["streams"]
+    assert sorted((t["codec_name"], t["disposition"]["attached_pic"]) for t in art) == [
+        ("h264", 0), ("png", 1)], art
 
     fixture = root / "fixture.rgb"
     with fixture.open("wb") as raw:

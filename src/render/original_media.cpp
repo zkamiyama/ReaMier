@@ -11,6 +11,7 @@ extern "C" {
 #include <libavutil/display.h>
 #include <libavutil/version.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/intreadwrite.h>
 #include <libswscale/swscale.h>
 #include <libswscale/version.h>
 }
@@ -97,7 +98,7 @@ private:
     X(avcodec,avcodec_find_decoder) X(avcodec,avcodec_alloc_context3) X(avcodec,avcodec_free_context) \
     X(avcodec,avcodec_parameters_to_context) X(avcodec,avcodec_open2) X(avcodec,avcodec_receive_frame) \
     X(avcodec,avcodec_send_packet) X(avcodec,avcodec_flush_buffers) X(avcodec,av_packet_alloc) \
-    X(avcodec,av_packet_free) X(avcodec,av_packet_unref) \
+    X(avcodec,av_packet_free) X(avcodec,av_packet_unref) X(avcodec,av_packet_get_side_data) \
     X(avutil,av_dict_set) X(avutil,av_dict_free) X(avutil,av_dict_get) X(avutil,av_frame_alloc) \
     X(avutil,av_frame_free) X(avutil,av_frame_unref) X(avutil,av_frame_move_ref) X(avutil,av_frame_clone) \
     X(avutil,av_pix_fmt_desc_get) X(avutil,av_display_rotation_get) X(avutil,av_frame_get_side_data) \
@@ -249,6 +250,83 @@ int matrix(AVColorSpace space) {
 bool video(const AVStream& s) {
     return s.codecpar->codec_type==AVMEDIA_TYPE_VIDEO && !(s.disposition & AV_DISPOSITION_ATTACHED_PIC);
 }
+constexpr char auxiliary_alpha[]="Original video alpha uses an unsupported auxiliary track or packet";
+constexpr char packed_alpha_missing[]="Original video alpha was declared but the decoder did not return an alpha plane";
+constexpr char premultiplied_alpha[]="Original video alpha is premultiplied; direct input requires straight alpha";
+constexpr char layered_hevc[]="Original video alpha or multilayer HEVC requires explicit conversion";
+
+bool alpha_pixels(Api& api,int format) {
+    const auto* desc=api.av_pix_fmt_desc_get(static_cast<AVPixelFormat>(format));
+    return desc && (desc->flags&AV_PIX_FMT_FLAG_ALPHA);
+}
+// HEVC base-layer decoding may intentionally drop an auxiliary alpha layer.
+// This guard is deliberately not an HEVC alpha classifier: other multilayer
+// arrangements (e.g. multiview) also cannot be faithfully presented here.
+bool extra_hevc_layer(const std::uint8_t* nal,std::size_t bytes) {
+    if(bytes<2) return false;
+    if(((nal[0]&1)<<5)|(nal[1]>>3)) return true; // nuh_layer_id
+    // VPS prefix: 4-bit VPS ID, two flags, then vps_max_layers_minus1.
+    return ((nal[0]>>1)&63)==32 && bytes>=4 &&
+        (((nal[2]&3)<<4)|(nal[3]>>4))!=0;
+}
+bool hevc_config_layer(const std::uint8_t* data,std::size_t bytes) {
+    if(!data || bytes<23 || data[0]!=1) return false; // HEVCDecoderConfigurationRecord
+    const auto arrays=data[22];
+    std::size_t offset=23;
+    for(unsigned i=0;i<arrays && bytes-offset>=3;++i) {
+        const auto count=AV_RB16(data+offset+1);
+        offset+=3;
+        for(unsigned j=0;j<count && bytes-offset>=2;++j) {
+            const auto size=AV_RB16(data+offset);
+            offset+=2;
+            if(size>bytes-offset) return false; // malformed input handled by libavcodec
+            if(extra_hevc_layer(data+offset,size)) return true;
+            offset+=size;
+        }
+    }
+    return false;
+}
+bool hevc_packet_layer(const AVPacket& packet,unsigned length_size) {
+    const auto* data=packet.data;
+    if(!data || packet.size<2) return false;
+    const auto bytes=static_cast<std::size_t>(packet.size);
+    if(length_size) {
+        for(std::size_t i=0;bytes-i>=length_size;) {
+            std::uint32_t size=0;
+            for(unsigned n=0;n<length_size;++n) size=(size<<8)|data[i++];
+            if(size>bytes-i) break;
+            if(extra_hevc_layer(data+i,size)) return true;
+            i+=size;
+        }
+    } else {
+        for(std::size_t i=0;bytes-i>=5;++i)
+            if(data[i]==0 && data[i+1]==0 && data[i+2]==1 &&
+               extra_hevc_layer(data+i+3,bytes-i-3)) return true;
+    }
+    return false;
+}
+
+bool inspect_alpha(Input& in,const AVStream& stream) {
+    const auto& c=*stream.codecpar;
+    const std::string_view container=in.media->iformat?in.media->iformat->name:"";
+    if(container=="matroska,webm") {
+        if(const auto* tag=in.api.av_dict_get(stream.metadata,"alpha_mode",nullptr,0);
+           tag && tag->value && std::string_view(tag->value)=="1")
+            fail(auxiliary_alpha); // libavformat exports AlphaMode != 0 as "1".
+    }
+    if(c.codec_id==AV_CODEC_ID_HEVC && c.extradata_size>0 &&
+       hevc_config_layer(c.extradata,static_cast<std::size_t>(c.extradata_size)))
+        fail(layered_hevc);
+    // Only explicit alpha-bearing QuickTime tags, not an alpha-capable codec
+    // name, an ordinary HEVC/AVC sample entry, or attached cover artwork.
+    const bool avid_alpha=c.codec_id==AV_CODEC_ID_MJPEG &&
+        (c.codec_tag==AV_RL32("AVDJ") || c.codec_tag==AV_RL32("AVRn"));
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(62,15,100)
+    if(c.alpha_mode==AVALPHA_MODE_PREMULTIPLIED) fail(premultiplied_alpha);
+    if(c.alpha_mode==AVALPHA_MODE_STRAIGHT) return true;
+#endif
+    return avid_alpha || alpha_pixels(in.api,c.format);
+}
 Inspection describe(Input& in,const std::string& path,int ordinal) {
     auto& media=*in.media;
     const AVStream* s=nullptr;
@@ -264,6 +342,7 @@ Inspection describe(Input& in,const std::string& path,int ordinal) {
         fail("The selected original video stream does not exist");
     }
     const auto& c=*s->codecpar;
+    (void)inspect_alpha(in,*s);
     dimensions(c.width,c.height);
     if(!square(c.sample_aspect_ratio) || !square(s->sample_aspect_ratio))
         fail("Non-square original video pixels are not supported by direct input");
@@ -376,6 +455,13 @@ public:
     std::shared_ptr<const DecodedFrame> cached;
     std::optional<std::int64_t> last_request, cached_pts;
     bool current_valid=false,next_valid=false,eof=false,drained=false,has_packet=false;
+    bool alpha_declared=false,packet_alpha=false,hevc=false;
+    unsigned hevc_length_size=0;
+    const char* rejected_alpha=nullptr;
+    [[noreturn]] void reject_alpha(const char* reason) {
+        rejected_alpha=reason;
+        fail(reason);
+    }
     std::uint64_t count=0,reuse_count=0;
     // Native (not converted RGBA) in-memory frames for short non-monotone
     // requests. Never infer an interval before observing its successor PTS.
@@ -391,7 +477,13 @@ public:
             auto& stream=*in.media->streams[a.video_stream_index];
             if(!video(stream) || ratio(stream.time_base)!=a.original_pts_base || rotation(in.api,stream)!=a.original_rotation)
                 fail("Original video stream metadata changed");
-            const auto* decoder=in.api.avcodec_find_decoder(stream.codecpar->codec_id);
+            const auto& declared=*stream.codecpar;
+            alpha_declared=inspect_alpha(in,stream);
+            packet_alpha=declared.codec_id==AV_CODEC_ID_VP8 || declared.codec_id==AV_CODEC_ID_VP9;
+            hevc=declared.codec_id==AV_CODEC_ID_HEVC;
+            if(hevc && declared.extradata && declared.extradata_size>=23 && declared.extradata[0]==1)
+                hevc_length_size=1+(declared.extradata[21]&3);
+            const auto* decoder=in.api.avcodec_find_decoder(declared.codec_id);
             if(!decoder) fail("Original video codec is not available");
             codec=in.api.avcodec_alloc_context3(decoder);
             current=in.api.av_frame_alloc(); next=in.api.av_frame_alloc(); packet=in.api.av_packet_alloc();
@@ -458,7 +550,17 @@ public:
                 else if(packet->stream_index!=asset.video_stream_index) {
                     in.api.av_packet_unref(packet);
                     continue;
-                } else has_packet=true;
+                } else {
+                    if(packet_alpha) {
+                        std::size_t bytes=0;
+                        const auto* block=in.api.av_packet_get_side_data(packet,AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL,&bytes);
+                        // Matroska VPx alpha is BlockAddID=1, regardless of
+                        // AlphaMode. Do not mistake other additions for alpha.
+                        if(block && bytes>=8 && AV_RB64(block)==1) reject_alpha(auxiliary_alpha);
+                    }
+                    if(hevc && hevc_packet_layer(*packet,hevc_length_size)) reject_alpha(layered_hevc);
+                    has_packet=true;
+                }
             }
             const int sent=in.api.avcodec_send_packet(codec,has_packet?packet:nullptr);
             if(sent==0 && has_packet){
@@ -494,6 +596,12 @@ public:
     }
     std::shared_ptr<const DecodedFrame> pixels(const AVFrame& frame){
         const auto pts=asset.is_still_image?0:frame.best_effort_timestamp;
+        bool premultiplied=false;
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60,11,100)
+        premultiplied=frame.alpha_mode==AVALPHA_MODE_PREMULTIPLIED;
+#endif
+        if(!alpha_can_present(premultiplied,alpha_declared,alpha_pixels(in.api,frame.format)))
+            reject_alpha(premultiplied?premultiplied_alpha:packed_alpha_missing);
         if(cached && cached_pts==pts) return cached;
         dimensions(frame.width,frame.height);
         if(frame.flags & AV_FRAME_FLAG_INTERLACED || !square(frame.sample_aspect_ratio))
@@ -598,6 +706,7 @@ public:
         return result;
     }
     std::shared_ptr<const DecodedFrame> sample(Time source,Cancel cancelled){
+        if(rejected_alpha) fail(rejected_alpha);
         in.arm(std::move(cancelled));
         if(Input::interrupt(&in)) in.failed("Original video sample was interrupted");
         if(asset.is_still_image && current_valid) return pixels(*current);

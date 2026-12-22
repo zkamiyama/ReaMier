@@ -31,6 +31,29 @@ int main(int argc,char** argv){
         original::set_resolver([&](const char* lib,const char* sym){return runtime.ffmpeg_symbol(lib,sym);});
 #endif
         auto root=fs::absolute(fs::u8path(argv[1]));
+        for(const auto* name:{"alpha-vp9.webm","alpha-block-only.webm"}) {
+            bool rejected=false;
+            try {
+                auto tagged=original::inspect((root/name).u8string()).asset;
+                original::Reader reader(tagged);
+                reader.sample(Time(0));
+            } catch(const RenderError& e) {
+                rejected=e.code()==RenderErrorCode::decode_failed &&
+                    std::string_view(e.what()).find("Original video alpha")!=std::string_view::npos;
+            }
+            require(rejected,"VP9 alpha was silently flattened or lacked a useful diagnostic");
+        }
+        for(const auto* name:{"opaque-h264.mp4","cover-h264.mp4","opaque-vp9.webm","alpha.png"}) {
+            auto compatible=original::inspect((root/name).u8string()).asset;
+            original::Reader reader(compatible);
+            auto sample=reader.sample(Time(0));
+            require(sample && color(*sample)=='G',"An opaque or packed-alpha direct source was rejected");
+            for(int i=0;i<3;++i) {
+                const auto alpha=sample->rgba[4*(32*96+16+32*i)+3];
+                const int wanted=std::string_view(name)=="alpha.png"?(i==2?255:128*i):255;
+                require(alpha==wanted,"A decoded straight alpha plane was modified, lost, or fabricated");
+            }
+        }
         const auto path=(root/"vfr.mp4").u8string();
         auto a=original::inspect(path).asset;
         require(a.direct_original && a.width==96 && a.height==64 && a.logical_extent && a.logical_extent->start==Time(0) && a.logical_extent->end>=Time(19,10),"Incorrect original metadata");

@@ -2255,3 +2255,17 @@ theorem original_interval_excludes_successor (start stop : Int) :
 theorem original_interval_owns_first (start stop : Int) (h : start < stop) :
     originalInterval start start stop = true := by simp [originalInterval, h]
 end ReaMier
+
+namespace ReaMier
+def originalAlphaCanPresent (unsupported declared decoded : Bool) : Bool :=
+  !unsupported && (!declared || decoded)
+
+theorem original_alpha_unsupported_no_frame (d p : Bool) :
+    originalAlphaCanPresent true d p = false := rfl
+theorem original_alpha_missing_plane_no_frame :
+    originalAlphaCanPresent false true false = false := rfl
+theorem original_alpha_decoded_plane_allowed :
+    originalAlphaCanPresent false true true = true := rfl
+theorem original_opaque_keeps_path :
+    originalAlphaCanPresent false false false = true := rfl
+end ReaMier
