@@ -35,7 +35,7 @@ void smoke(){
     Engine engine;
     requests::Admission admission;
     requests::Count seq=0;
-    const auto viewerDraw=[&](Time time,std::shared_ptr<Image> b={}) {
+    const auto viewerDraw=[&](reamier::Time time,std::shared_ptr<Image> b={}) {
         return engine.draw(Work{project,time,opts,target,s,std::move(b),
                                {admission.epoch(),++seq,0,false},{}},admission);
     };
@@ -60,7 +60,7 @@ void smoke(){
     scene.tracks[0].clips[0].rgb=0x0000ff;
     requests::Stamp rejected{admission.epoch(),++seq,0,false};
     bool reached=false,stalePresented=false;
-    engine.renderer->present(scene,Time(2,25),[&](VulkanPreview out,int width,int height){
+    engine.renderer->present(scene,reamier::Time(2,25),[&](VulkanPreview out,int width,int height){
         stalePresented=present(target,out,width,height,[&]{
             reached=true;admission.invalidate();return admission.commit(rejected,perf::ns());
         });
@@ -68,10 +68,10 @@ void smoke(){
     if(!reached || stalePresented || canvasPixel()!=0xff0000)
         throw std::runtime_error("Late stale Vulkan buffer reached the canvas or erased the prior frame");
     scene.tracks[0].clips[0].rgb=0x00ff00;
-    if(!viewerDraw(Time(3,25)).gpu || canvasPixel()!=0x00ff00)
+    if(!viewerDraw(reamier::Time(3,25)).gpu || canvasPixel()!=0x00ff00)
         throw std::runtime_error("Rejected acquired swapchain image prevented later green presentation");
     scene.tracks[0].clips[0].rgb=0xff0000;
-    if(!viewerDraw(Time(4,25)).gpu || canvasPixel()!=0xff0000)
+    if(!viewerDraw(reamier::Time(4,25)).gpu || canvasPixel()!=0xff0000)
         throw std::runtime_error("Replacement swapchain did not continue presenting");
     // Exercise the visible chrome on the same native window and prove that
     // hovering and repainting it cannot enqueue a rendering input, nor overwrite
