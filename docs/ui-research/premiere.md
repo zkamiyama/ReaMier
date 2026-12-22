@@ -52,9 +52,23 @@
 - **動画解説**：01:28付近のMatch Frame（F）で元クリップを開くとトリム外に使えるフレームを判断できる。端の小さな三角は素材端。02:46付近の例ではEffectsからWipeを編集点へドロップし、選択したトランジションをEffect Controlsで調整する。帯をリサイズ／移動する操作と、Blendが再生画像を変えることは別。
 - **ReaMier案**：境界の両側に何フレーム使えるか、左右のクリップと尺、反復／短縮／拒否のどれかを確定前に見せる。既存の編集点を勝手に動かさない。余長十分／片側不足／両側不足、奇数長、A/Vの別操作をテスト。
 
+## PR-05 通常ProgramからTrimモードへ
+
+**映像確認**：[Adobe: Top and tail clips](https://helpx.adobe.com/ph_fil/premiere-pro/how-to/dynamic-trimming.html)（[プレイヤー](https://video.tv.adobe.com/v/25867/)、Premiere Pro CC 2019のWindows録画）。
+
+| 動画位置 | 画面と操作の結果 |
+| --- | --- |
+| 00:00 | SourceとProgramは1面ずつ、それぞれ独立した時計。 |
+| 03:03 / 03:08 | Programの同じ領域が編集点の左右を確認する2面表示に変わる。左に出側ロケットの最終フレームと大きな素材時刻、右は実際の隙間なので黒。±1／±5とトリム差分の表示。タイムライン下側で選択中の出側エッジが赤い。Sourceの表示は変わらない。 |
+| 03:51 | 反対の入り側エッジを選択。今度は左が隙間の黒、右は入り側の映像と時刻。差分カウンターはゼロ。黒をデコード失敗と誤認しない。 |
+
+**公式文書**：編集点をダブルクリックするとProgramのTrim表示。選択したカットをJ/K/Lで前後から試聴し、停止時点に合わせる動的トリム。背景クリックまたはTrimモードを切り替えて通常表示へ戻る。別資料では [ドックの端／中央](https://helpx.adobe.com/premiere/desktop/get-started/tour-the-workspace/dock-group-undock-panels.html) で分割／グループ、[Effect Controlsのミニタイムライン](https://helpx.adobe.com/premiere/desktop/add-video-effects/apply-video-effects/about-effect-controls-panel.html) で表示の開閉とPin to Clipを区別している。これらを動画で確認したという意味ではない。
+
+**ReaMier案**：モードに入るときは試聴と確定の違い、編集対象（左／両側／右）、終了方法を画面で示す。左が素材端か隙間か待ち状態かをテスト。REAPER上で同一の編集操作を安全に実現できるとはまだ確認していない。比較画像の切替えにかかった時間・UIアニメーションは未測定。
+
 ## キー駆動の編集を観察する観点
 
-根拠：[Adobe Premiere既定ショートカット](https://helpx.adobe.com/premiere/desktop/get-started/keyboard-shortcuts/default-keyboard-shortcuts.html) / [Dynamic trimming教材](https://helpx.adobe.com/lt/premiere-pro/how-to/dynamic-trimming.html) / [J-K-L dynamic trimming](https://helpx.adobe.com/premiere/desktop/edit-projects/trim-clips/perform-j-k-l-dynamic-trimming-in-trim-mode.html)。ここは公式文書と動画解説の範囲。トリムの連続映像は未確認。
+根拠：[Adobe Premiere既定ショートカット](https://helpx.adobe.com/premiere/desktop/get-started/keyboard-shortcuts/default-keyboard-shortcuts.html) / [Dynamic trimming教材](https://helpx.adobe.com/lt/premiere-pro/how-to/dynamic-trimming.html) / [J-K-L dynamic trimming](https://helpx.adobe.com/premiere/desktop/edit-projects/trim-clips/perform-j-k-l-dynamic-trimming-in-trim-mode.html)。ここは公式文書と動画解説の範囲。動的トリムの画面比較はPR-05。個別キー押下とフレームの厳密な同期は未計測。
 
 | 作業 | Adobe既定／操作 | 速さが出る理由・ReaMierで検証する点 |
 | --- | --- | --- |
