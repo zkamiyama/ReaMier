@@ -3,6 +3,7 @@
 #include "runtime.hpp"
 #include "viewer_math.hpp"
 #include "viewer_chrome.hpp"
+#include "ui_theme_tokens.hpp"
 namespace rv {
 struct Settings {
     std::string overlayId;
@@ -26,7 +27,9 @@ struct Window {
     bool arrange(bool audio,bool enabled,bool flip);
     int w=0,h=0,mx=0,my=0,buttons=0;
     int dpi=100,hover=-1,page=0,pointerMask=0;
-    bool chromeDirty=true;
+    bool chromeDirty=true,focused=false;
+    reamier::appearance::Theme theme=reamier::appearance::fallback;
+    void setFocus(bool focus) {if(focused!=focus){focused=focus;chromeDirty=true;}}
     int bar() const {return chrome::scaled(chrome::toolbar_height,dpi);}
     void resize(int width,int height);
     void pointer(int x,int y,int mask);
@@ -43,6 +46,7 @@ struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{};};
 bool present(const Target&,reamier::VulkanPreview,int,int);
 void toggle();
 void show(bool flip=false);
+void set_theme(reamier::appearance::Theme);
 void disposePanel(Window&);
 bool active();
 void shutdown();

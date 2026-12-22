@@ -282,12 +282,25 @@ struct Session {
     }
 };
 std::unique_ptr<Session> session;
+appearance::Theme theme=appearance::fallback;
 }
 bool active(){return bool(session);}
+void set_theme(appearance::Theme new_theme){
+    if(theme==new_theme)return;
+    theme=new_theme;
+    if(session){
+        session->window.theme=theme;
+        // A palette change is a chrome repaint, not a new Viewer frame.
+        session->window.chromeDirty=true;
+    }
+}
 void shutdown(){session.reset();}
 void toggle(){
     if(session){session->window.close=true;return;}
-    auto v=std::make_unique<Session>();v->window.open();session=std::move(v);
+    auto v=std::make_unique<Session>();
+    v->window.theme=theme;
+    v->window.open();
+    session=std::move(v);
 }
 void show(bool flip){
     if(!session)toggle();
@@ -315,6 +328,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }
     if(!root || !snap){
         if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();++v.generation;}
+        if(w.chromeDirty)v.paint();
         return;
     }
     if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds))return;

@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "section": "ReaMier.Appearance",
+  "field": "theme",
+  "default": "dark",
+  "palette": {
+    "dark": {
+      "surface_app": "#181A1D", "surface_panel": "#202327", "surface_raised": "#262A2F", "surface_input": "#171A1E",
+      "line_divider": "#363C45", "line_control": "#949EAC",
+      "text_primary": "#E7EBF0", "text_secondary": "#B2BAC6", "text_disabled": "#868D98",
+      "accent_action": "#82B8FF", "state_hover": "#2D333C", "state_selected": "#304966", "state_focus": "#9CC8FF",
+      "status_warning": "#F0C36D", "status_error": "#FF9D9A", "status_success": "#8ED8AF"
+    },
+    "light": {
+      "surface_app": "#E8EBF0", "surface_panel": "#F3F5F8", "surface_raised": "#FFFFFF", "surface_input": "#FFFFFF",
+      "line_divider": "#CED4DE", "line_control": "#6B7585",
+      "text_primary": "#222833", "text_secondary": "#4C5869", "text_disabled": "#667183",
+      "accent_action": "#174E9E", "state_hover": "#E3E9F3", "state_selected": "#D4E4FC", "state_focus": "#2059A6",
+      "status_warning": "#714802", "status_error": "#962B29", "status_success": "#206144"
+    }
+  }
+}

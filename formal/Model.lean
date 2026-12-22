@@ -2036,3 +2036,24 @@ theorem selection_stale_project (owner epoch rev : Bool) :
     selectionCommit owner false epoch rev = false := by cases owner <;> rfl
 
 end ReaMier
+
+namespace ReaMier
+
+inductive AppearanceTheme where | dark | light deriving DecidableEq
+def appearanceRead (wire : String) : AppearanceTheme :=
+  if wire = "1:light" then .light else .dark
+
+def appearanceChange (wire : String) (desired : AppearanceTheme) : Bool :=
+  appearanceRead wire != desired
+
+theorem appearance_default_dark : appearanceRead "" = .dark := by decide
+theorem appearance_unknown_dark (raw : String) (unknown : raw ≠ "1:light") :
+    appearanceRead raw = .dark := by simp [appearanceRead, unknown]
+theorem appearance_read_light : appearanceRead "1:light" = .light := by decide
+theorem appearance_no_redundant_write (raw : String) :
+    appearanceChange raw (appearanceRead raw) = false := by simp [appearanceChange]
+theorem appearance_other_theme_writes (raw : String) (desired : AppearanceTheme)
+    (different : appearanceRead raw ≠ desired) : appearanceChange raw desired = true := by
+  simpa [appearanceChange, bne_iff_ne] using different
+
+end ReaMier
