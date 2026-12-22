@@ -595,7 +595,7 @@ function UI:chooseRow(e)
   self.click,self.drag,self.status=nil,nil,nil
 end
 function UI:rowsKey(key,rows)
-  if #rows==0 or not rowKeys[key] and key~=9 and key~=13 and key~=leftKey and key~=rightKey then return false end
+  if #rows==0 or not rowKeys[key] and key~=9 and key~=13 and key~=leftKey and key~=rightKey and key~=26162 then return false end
   local index=0
   for i,e in ipairs(rows) do if e.id==self.selected then index=i break end end
   local direction=rowKeys[key]
@@ -604,7 +604,9 @@ function UI:rowsKey(key,rows)
     return false
   end
   local e=rows[index]
-  if key==9 and not e then
+  if key==26162 and e and e.folder then
+    return self:renameFolder(e)
+  elseif key==9 and not e then
     self:chooseRow(rows[math.min(#rows,self.scroll+1)])
   elseif key==13 and e then
     self:open(e)
@@ -682,24 +684,198 @@ local function folderTarget(current,row)
   return row and row.folder and row.id or current
 end
 Panel.folderTarget=folderTarget
+local draftFolder={} -- UI-only identity, never sorted, dragged or serialized.
+local function projectFolderCommit(live,enter,validName,changed)
+  return live and enter and validName and changed
+end
+Panel.projectFolderCommit=projectFolderCommit
+local function folderWire(root,id)
+  if not id or id=="" then return "" end
+  local ok,raw=r.GetProjExtState(root,section,id)
+  return ok>0 and raw or nil
+end
+local function folderInputValid(name)
+  return not not valid(name) and utf8.len(name)~=nil
+end
+local function previousChar(text,pos)
+  return utf8.offset(text,-1,pos) or 1
+end
+local function nextChar(text,pos)
+  return pos>#text and #text+1 or utf8.offset(text,2,pos) or #text+1
+end
+local function uiContext()
+  local tab,file=r.EnumProjects(-1,"")
+  local mode=r.GetExtState("ReaMier.UI","mode")
+  return tab,file,mode,r.GetExtState("ReaMier.UI","layout2."..mode..".epoch")
+end
+function UI:folderScope(edit)
+  local tab,file,mode,epoch=uiContext()
+  return edit.root==self.root and edit.root==r.ReaMier_ProjectRoot(0) and
+    edit.tab==tab and edit.file==file and edit.mode==mode and edit.epoch==epoch and
+    edit.version==r.GetProjectStateChangeCount(edit.root) and
+    edit.old==folderWire(edit.root,edit.id or edit.parent)
+end
+function UI:beginFolderEdit(parent,row)
+  if self.folderEdit then return false end
+  if not self.root or gfx.h<rowsTop+statusH+(self.pitch or compactPitch) or gfx.w<35 then
+    self:show("Enlarge Project to edit a folder name") return false
+  end
+  local old=folderWire(self.root,row and row.id or parent)
+  if old==nil or old~="" and old:sub(1,2)~="F\t" then return false end
+  if row and old~=table.concat({"F",row.parent,row.label,row.name},"\t") then
+    self:show("Folder changed; select it again") return false
+  end
+  local tab,file,mode,epoch=uiContext()
+  local name=row and row.name or "New folder"
+  if not utf8.len(name) then return false end
+  local id=row and row.id or draftFolder
+  self.folderEdit={id=row and row.id,parent=parent,old=old,initial=name,text=name,caret=#name+1,anchor=1,
+    root=self.root,tab=tab,file=file,mode=mode,epoch=epoch,version=r.GetProjectStateChangeCount(self.root),
+    selected=self.selected,multi=self.multi,scroll=self.scroll,visibleId=id}
+  self.selected,self.multi,self.reveal,self.keyReveal=id,{[id]=true},id,true
+  self.drag,self.click,self.status,self.rowsOwned=nil,nil,nil,true
+  return true
+end
 function UI:createFolder(parent)
-  self.rowsOwned=false
-  local name=input("Folder name","New folder")
-  if not name then return end
-  local id=self.data:folder(name,parent)
-  if not id then self.status,self.statusIsError="Could not create folder",true return end
-  self.status,self.statusIsError="Created in "..folderPath(self.data,parent),false
-  if self.query=="" then
-    if self.path~=parent and parent~="" then self.expanded[parent]=true end
-    local visible=self.data:visibleRows(self.path,self.key,self.desc,self.query,self.expanded)
-    for _,row in ipairs(visible) do
-      if row.id==id then
-        self.selected,self.multi,self.click=id,{[id]=true},nil
-        self.reveal=id
-        break
+  return self:beginFolderEdit(parent)
+end
+function UI:renameFolder(row)
+  return row and row.folder and self:beginFolderEdit(row.parent,row)
+end
+function UI:cancelFolderEdit()
+  local edit=self.folderEdit
+  if not edit then return end
+  self.folderEdit=nil
+  self.selected,self.multi,self.scroll=edit.selected,edit.multi,edit.scroll
+  self.reveal,self.keyReveal=nil,nil
+end
+function UI:finishFolderEdit()
+  local edit=self.folderEdit
+  local live=self:folderScope(edit)
+  local validName=folderInputValid(edit.text)
+  local changed=not edit.id or edit.text~=edit.initial
+  if not live then self:cancelFolderEdit() return end
+  if not changed then self:cancelFolderEdit() return end
+  if not projectFolderCommit(live,true,validName,changed) then
+    self.status,self.statusIsError="Enter a folder name (1–512 bytes)",true
+    return
+  end
+  -- The native host records ReaMier.Project folders as misc-config only in
+  -- Undo snapshots. Plain SetProjExtState alone is not an Undo operation.
+  local root=edit.root
+  local id=edit.id or r.genGuid()
+  if not id or not self.data:allowed(id,edit.parent) then self:cancelFolderEdit() return end
+  local row=self.data.entries[id]
+  if edit.id and (not row or not row.folder) then self:cancelFolderEdit() return end
+  if not edit.id and folderWire(root,id) then self:cancelFolderEdit() return end
+  if not r.ReaMier_TrackProjectFolderUndo or not r.ReaMier_TrackProjectFolderUndo(root,id) then
+    self.status,self.statusIsError="Cannot record folder Undo for this project",true
+    return
+  end
+  local result={id=id,folder=true,parent=edit.parent,label=row and row.label or 0,name=edit.text,uses=0,duration=0}
+  r.Undo_BeginBlock2(root)
+  local wrote=self.data:save(result)
+  r.Undo_EndBlock2(root,edit.id and "Rename project folder" or "Create project folder",8)
+  if not wrote then self:cancelFolderEdit() return end
+  self.folderEdit=nil
+  self.selected,self.multi=edit.selected,edit.multi
+  if self.query=="" and self.path~=edit.parent and edit.parent~="" then self.expanded[edit.parent]=true end
+  for _,item in ipairs(self.data:visibleRows(self.path,self.key,self.desc,self.query,self.expanded)) do
+    if item.id==id then self:chooseRow(item) break end
+  end
+  self.status,self.statusIsError=edit.id and "Folder renamed" or "Created in "..folderPath(self.data,edit.parent),false
+  self.nextRead=0
+end
+function UI:folderEditKey(key,unicode,cap)
+  local e=self.folderEdit
+  if key==27 then self:cancelFolderEdit() return end
+  if key==13 and cap&(4|16|32)==0 then self:finishFolderEdit() return end
+  local ctrl,shift=cap&(4|32)~=0,cap&8~=0
+  local start,finish=math.min(e.anchor or e.caret,e.caret),math.max(e.anchor or e.caret,e.caret)
+  if key==1 or ctrl and (key==65 or key==97) then e.anchor,e.caret=1,#e.text+1 return end
+  if key==leftKey or key==rightKey or rowKeys[key]==3 or rowKeys[key]==4 then
+    if shift and not e.anchor then e.anchor=e.caret end
+    if rowKeys[key]==3 then e.caret=1
+    elseif rowKeys[key]==4 then e.caret=#e.text+1
+    elseif not shift and start~=finish then e.caret=key==leftKey and start or finish
+    else e.caret=key==leftKey and previousChar(e.text,e.caret) or nextChar(e.text,e.caret) end
+    if not shift then e.anchor=nil end
+    return
+  end
+  if ctrl or cap&16~=0 then return end
+  local replacement=""
+  if key==8 then
+    if start==finish then start=previousChar(e.text,start) end
+  elseif key==127 or key==6579564 then
+    if start==finish then finish=nextChar(e.text,finish) end
+  else
+    local cp=unicode and unicode>0 and unicode or key
+    if cp>>24==117 then cp=cp&0xffffff end
+    if cp<32 or cp>=127 and cp<160 or cp>0x10ffff or cp>=0xd800 and cp<=0xdfff then return end
+    replacement=utf8.char(cp)
+  end
+  local nextText=e.text:sub(1,start-1)..replacement..e.text:sub(finish)
+  if #nextText<=512 then
+    e.text,e.caret,e.anchor,e.viewStart=nextText,start+#replacement,nil,nil
+    self.status=nil
+  end
+end
+function UI:displayRows()
+  local rows,depths=self.data:visibleRows(self.path,self.key,self.desc,self.query,self.expanded)
+  local edit=self.folderEdit
+  if edit and not edit.id then
+    local at,depth=1,0
+    if edit.parent~=self.path then
+      for i,e in ipairs(rows) do
+        if e.id==edit.parent then at,depth=i+1,self.query=="" and (depths[e.id] or 0)+1 or 0 break end
       end
     end
+    table.insert(rows,at,{id=draftFolder,parent=edit.parent,name=edit.text,folder=true,label=0})
+    depths[draftFolder]=depth
   end
+  return rows,depths
+end
+local function folderEditBox(geometry,top,pitch,w,available)
+  local x=math.min(geometry.textX,math.max(3,w-64))
+  return buttonRect(x,top+1,math.min(w-x-3,math.max(24,available+geometry.textX-x)),pitch-2)
+end
+local function drawFolderEdit(edit,box,now)
+  if box.w<=7 then return end
+  local full=edit.anchor==1 and edit.caret==#edit.text+1
+  local start=math.min(edit.viewStart or 1,edit.caret)
+  if full or edit.viewWidth~=box.w then start=1 end
+  local x=box.x+3
+  local function width(s) return gfx.measurestr(s) end
+  while not full and start<edit.caret and width(edit.text:sub(start,edit.caret-1))>box.w-7 do
+    start=nextChar(edit.text,start)
+  end
+  edit.viewStart,edit.viewWidth=start,box.w
+  local caretX=x+width(edit.text:sub(start,edit.caret-1))
+  rect(box.x,box.y,box.w,box.h,style.surface_input)
+  local lo,hi=math.min(edit.caret,edit.anchor or edit.caret),math.max(edit.caret,edit.anchor or edit.caret)
+  if hi>start and lo~=hi then
+    local low=x+width(edit.text:sub(start,math.max(start,lo)-1))
+    local high=math.min(box.x+box.w-2,x+width(edit.text:sub(start,hi-1)))
+    if high>low then rect(low,box.y+1,high-low,box.h-2,style.state_selected) end
+  end
+  color(style.state_focus) gfx.rect(box.x,box.y,box.w,box.h,0)
+  text(x,box.y+1,edit.text:sub(start),style.text_primary,box.w-6)
+  if not full and math.floor(now*2)%2==0 then
+    color(style.accent_action) gfx.line(caretX,box.y+3,caretX,box.y+box.h-3)
+  end
+end
+local function folderEditCaret(e,box,x,shift)
+  local start=e.viewStart or 1
+  local old=e.caret
+  local point=x-(box.x+3)
+  for pos in utf8.codes(e.text:sub(start)) do
+    local i=start+pos-1
+    local next=nextChar(e.text,i)
+    local low,high=gfx.measurestr(e.text:sub(start,i-1)),gfx.measurestr(e.text:sub(start,next-1))
+    if point<(low+high)*.5 then e.caret=i break end
+    e.caret=next
+  end
+  if shift then e.anchor=e.anchor or old else e.anchor=nil end
 end
 function UI:context(e,x,y)
   self.rowsOwned=false
@@ -708,7 +884,8 @@ function UI:context(e,x,y)
   if e.folder and pick==7 then self:createFolder(folderTarget(self.path,e))
   elseif pick==1 then self:open(e)
   elseif pick==2 then self:insert(e)
-  elseif pick==3 then self.data:rename(e.id,input("Name",e.name))
+  elseif pick==3 then
+    if e.folder then self:renameFolder(e) else self.data:rename(e.id,input("Name",e.name)) end
   elseif pick==4 then self:label(e,x,y)
   elseif pick==5 then self.data:move(e.id,"")
   elseif pick==6 and not self.data:remove(e.id) then self:show("Only empty folders and unused footage can be removed")
@@ -839,7 +1016,10 @@ function UI:press(e,x,y,now,buttons,rowGeometry,rows)
     elseif gfx.mouse_cap&4~=0 then
       self.multi[e.id]=not self.multi[e.id] or nil
       self.selected=nil
-    elseif self.selected==e.id and self.click and now-self.click<0.35 then self:open(e) self.click=nil
+    elseif self.selected==e.id and self.click and now-self.click<0.35 then
+      if not e.folder then self:open(e)
+      elseif x>=rowGeometry.textX then self:renameFolder(e) end
+      self.click=nil
     else
       if not self.multi[e.id] then self.multi={[e.id]=true} end
       self.selected,self.click,self.drag=e.id,now,{id=e.id,x=x,y=y}
@@ -847,7 +1027,7 @@ function UI:press(e,x,y,now,buttons,rowGeometry,rows)
   end
 end
 function UI:draw()
-  local key=gfx.getchar()
+  local key,unicode=gfx.getchar()
   if key<0 then return false end
   style=appearance.read(r)
   -- REAPER owns native activation; do not focus the panel just to repaint it.
@@ -856,7 +1036,11 @@ function UI:draw()
   local root=r.ReaMier_ProjectRoot(0)
   if not root then gfx.quit() return false end
   local now=r.time_precise()
-  if root~=self.root then self:go("") self.drag=nil self.root=root self.nextRead=0 self.expanded={} end
+  if root~=self.root then self:cancelFolderEdit() self:go("") self.drag=nil self.root=root self.nextRead=0 self.expanded={} end
+  local editing=self.folderEdit~=nil
+  if self.folderEdit and (not self:folderScope(self.folderEdit) or self.folderEdit.focused and not focused) then
+    self:cancelFolderEdit() self.rowsOwned=false
+  end
   if now>=self.nextRead then
     local change=r.GetProjectStateChangeCount(root)
     if self.nextRead==0 or change~=self.change then
@@ -870,12 +1054,18 @@ function UI:draw()
   while true do
     local ok,path=gfx.getdropfile(n)
     if ok~=1 then break end
-    if not self.data:import(path,self.path) then self:show("Cannot import "..path) end
+    if not editing and not self.data:import(path,self.path) then self:show("Cannot import "..path) end
     n=n+1
   end
   if n>0 then gfx.getdropfile(-1) end
-  local rows,depths=self.data:visibleRows(self.path,self.key,self.desc,self.query,self.expanded)
   local w,h=gfx.w,gfx.h
+  if self.folderEdit and focused then
+    self.folderEdit.focused=true
+    if h>=rowsTop+statusH+(self.pitch or compactPitch) and w>=35 then
+      self:folderEditKey(key,unicode,gfx.mouse_cap)
+    elseif key==27 then self:cancelFolderEdit() end
+  end
+  local rows,depths=self:displayRows()
   local x,y,cap=gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap
   if not focused then self.rowsOwned=false end
   local function previewFooter(e)
@@ -891,10 +1081,10 @@ function UI:draw()
   end
   self.pitch=rowH
   local hasRows=h>=rowsTop+statusH+rowH and #rows>0
-  if key==9 and keyReady(focused,hasRows,cap) and not self.drag then self.rowsOwned=true end
-  if not self.drag and keyReady(focused,hasRows and self.rowsOwned~=false,cap) then
+  if not editing and key==9 and keyReady(focused,hasRows,cap) and not self.drag then self.rowsOwned=true end
+  if not editing and not self.drag and keyReady(focused,hasRows and self.rowsOwned~=false,cap) then
     if self:rowsKey(key,rows) then
-      rows,depths=self.data:visibleRows(self.path,self.key,self.desc,self.query,self.expanded)
+      rows,depths=self:displayRows()
     end
   end
   local preview=self.data.entries[self.selected]
@@ -909,7 +1099,7 @@ function UI:draw()
     end
     self.reveal,self.keyReveal=nil,nil
   end
-  self.scroll=math.max(0,math.min(math.max(0,#rows-limit),self.scroll-gfx.mouse_wheel//120*3))
+  self.scroll=math.max(0,math.min(math.max(0,#rows-limit),self.scroll-(self.folderEdit and 0 or gfx.mouse_wheel//120*3)))
   gfx.mouse_wheel=0
   local index=(y-rowsTop)//rowH+1
   local hover=x>=0 and x<w and index>0 and index<=limit and rows[index+self.scroll] or nil
@@ -954,12 +1144,13 @@ function UI:draw()
     end
     if wide then text(w-122,folderBar+3,"Seconds     Uses",style.text_secondary,118) end
   end
+  local editBox
   for i=1,limit do
     local e=rows[i+self.scroll]
     if not e then break end
     local top=rowsTop+(i-1)*rowH
     local center=top+(rowH-compactPitch)//2
-    local geometry=treeRow(w,top,depths[e.id] or 0,e.folder and self.query=="",rowH)
+    local geometry=treeRow(w,top,depths[e.id] or 0,e.folder and e.id~=draftFolder and self.query=="",rowH)
     if self.selected==e.id or self.multi[e.id] then
       rect(0,top,w,rowH,style.state_selected)
       rect(0,top,2,rowH,style.accent_action)
@@ -978,12 +1169,17 @@ function UI:draw()
     local available=w-geometry.textX-(wide and 126 or 4)
     local unavailable=e.offline and available>=116
     if unavailable then text(w-(wide and 186 or 60),center+1,"Offline",style.status_error,56) end
-    text(geometry.textX,center+1,(e.offline and not unavailable and "! " or "")..e.name,style.text_primary,available-(unavailable and 58 or 0))
+    if self.folderEdit and self.folderEdit.visibleId==e.id then
+      editBox=folderEditBox(geometry,top,rowH,w,available)
+      drawFolderEdit(self.folderEdit,editBox,now)
+    else
+      text(geometry.textX,center+1,(e.offline and not unavailable and "! " or "")..e.name,style.text_primary,available-(unavailable and 58 or 0))
+    end
     if wide and not e.folder then
       text(w-122,center+1,("%.2f"):format(e.duration),style.text_secondary,73)
       text(w-42,center+1,tostring(e.uses),style.text_secondary,38)
     end
-    if focused and self.rowsOwned~=false and self.selected==e.id and not self.drag and w>5 then
+    if focused and not self.folderEdit and self.rowsOwned~=false and self.selected==e.id and not self.drag and w>5 then
       color(style.state_focus) gfx.rect(2,top+1,w-3,rowH-2,0)
     end
   end
@@ -1024,7 +1220,7 @@ function UI:draw()
       end
     end
   end
-  local info=target and (target.allowed and ("Move to "..folderPath(self.data,target.folder)) or "Cannot move to this folder")
+  local info=self.folderEdit and "Enter: save   Esc: cancel" or target and (target.allowed and ("Move to "..folderPath(self.data,target.folder)) or "Cannot move to this folder")
   if not info and hoverGeometry and inside(hoverGeometry.disclosure,x,y) then
     info=(self.expanded[hover.id] and "Collapse" or "Expand").." folder / Ctrl: all folders"
   end
@@ -1048,12 +1244,18 @@ function UI:draw()
       gfx.line(create.x+19,create.y+9,create.x+19,create.y+15)
     end
   end
-  if cap&1==1 and self.cap&1==0 then self:press(hover,x,y,now,buttons,hoverGeometry,rows) end
-  if cap&2==2 and self.cap&2==0 and hover then self:context(hover,x,y) end
+  local pointer=(cap&1~=0 and self.cap&1==0) or (cap&2~=0 and self.cap&2==0)
+  if self.folderEdit and editing and pointer then
+    if not inside(editBox,x,y) then self:cancelFolderEdit()
+    elseif cap&1~=0 then folderEditCaret(self.folderEdit,editBox,x,cap&8~=0) end
+  elseif not editing and not self.folderEdit then
+    if cap&1==1 and self.cap&1==0 then self:press(hover,x,y,now,buttons,hoverGeometry,rows) end
+    if cap&2==2 and self.cap&2==0 and hover then self:context(hover,x,y) end
+  end
   local cancelled=key==27 and drag~=nil
   if cap&1==0 or cancelled then self.drag=nil end
   if cancelled then self.click=nil
-  elseif focused and cap&67==0 then
+  elseif not editing and not self.folderEdit and focused and cap&67==0 then
     if (key==27 or key==8) and self.query~="" then self:setQuery("")
     elseif key==6 then self:action("find",x,y)
     elseif key==19 then r.Main_OnCommand(40026,0)

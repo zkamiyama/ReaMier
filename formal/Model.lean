@@ -2222,3 +2222,24 @@ theorem viewer_decode_stale_stopped_frame (b a : Nat) :
 theorem viewer_decode_lifetime_not_replayed (g s p f : Bool) (n : Nat) :
     acceptedViewerReads g s p f n n = 0 := by simp [acceptedViewerReads]
 end ReaMier
+
+namespace ReaMier
+
+def commitProjectFolder (live enter valid changed : Bool) : Bool :=
+  live && enter && valid && changed
+
+theorem folder_draft_no_write (live valid changed : Bool) :
+    commitProjectFolder live false valid changed = false := by simp [commitProjectFolder]
+
+theorem folder_stale_no_write (enter valid changed : Bool) :
+    commitProjectFolder false enter valid changed = false := by rfl
+
+theorem folder_invalid_no_write (live enter changed : Bool) :
+    commitProjectFolder live enter false changed = false := by simp [commitProjectFolder]
+
+theorem folder_unchanged_no_write (live enter valid : Bool) :
+    commitProjectFolder live enter valid false = false := by simp [commitProjectFolder]
+
+theorem folder_valid_commit : commitProjectFolder true true true true = true := by rfl
+
+end ReaMier
