@@ -34,6 +34,8 @@ local function fixture(width,effect,animated,seed)
   local state,boxes,key,queued={}, {},0
   local inputResult,inputEdit
   reaper={
+    CountSelectedMediaItems=function() return 0 end,
+    CountSelectedTracks=function() return 1 end,
     GetSelectedMediaItem=function() return nil end,
     GetSelectedTrack=function() return track end,
     GetTrackName=function() return true,"Color fixture" end,

@@ -255,3 +255,27 @@ with all of its independent keys.
   are not native REAPER Arrange envelopes.
 - Limits: 64 points, 64 keys per track, 256 distinct times and 4096 packed
   point/time pairs per effect, with an owner-level preparation budget.
+
+
+### Which selection Effect Controls edits
+
+Effect Controls shows one owner. If any items are selected, it shows the
+active take of the **oldest selection the panel observed**. A track selected
+as a side effect of selecting an item cannot replace that item. With no items,
+the oldest observed selected track is shown. Deselecting the current owner
+reveals the next one; reselecting moves the deselected item to the end of
+the observed order. Changing the active take changes the controls, not the
+item's rank. If the first item is not on a Video track or has no active
+take, the panel says so instead of silently editing another selected owner.
+
+At first observation, after changing tabs, and when multiple objects become
+selected between two observations, their relative order is the host's
+selection enumeration order. The panel does not claim to know which was
+clicked first in an unobserved batch. This order is local to the session and
+not written to the project.
+
+The panel's own **FX Chain** opens the displayed owner. SDK effects, numeric
+values, keys, and labels also target the displayed owner. The built-in
+Transform, Opacity, Brightness, and eligible take-only Time Remap add actions
+continue to operate across their existing selection, not just the displayed
+owner. A changed selection invalidates an open edit instead of retargeting it.
