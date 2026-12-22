@@ -100,7 +100,7 @@ private:
     std::uint64_t configuration_generation_ = 1;
     RendererDiagnostics diagnostics_;
     void invalidate_preview();
-    void finish_preview(const Job&,std::shared_ptr<const Frame>,const std::string&);
+    void finish_preview(const Job&,std::shared_ptr<const Frame>,const std::string&,preview_ram::Lease prepaid={});
     struct Entry { std::shared_ptr<const Frame> frame; std::uint64_t touch; };
     std::map<double,Entry> hot_;
     std::vector<std::pair<double,std::shared_ptr<const Frame>>> evicted_;

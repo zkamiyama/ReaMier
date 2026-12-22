@@ -5,6 +5,7 @@
 #include "viewer_perf_export.hpp"
 #include "viewer_requests.hpp"
 #include "viewer_resident_sources.hpp"
+#include "system_memory.hpp"
 #include <cstdlib>
 #include <limits>
 #include <fstream>
@@ -173,7 +174,7 @@ struct Done {
 bool same_options(const RendererOptions& a,const RendererOptions& b) {
     return a.backend==b.backend && a.allow_software_vulkan==b.allow_software_vulkan &&
         a.software_only==b.software_only && a.tile_rows==b.tile_rows &&
-        a.buffer_limit==b.buffer_limit && a.preview_bytes==b.preview_bytes &&
+        a.buffer_limit==b.buffer_limit && a.preview_bytes==b.preview_bytes && a.preview_quota==b.preview_quota &&
         a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
         a.workers==b.workers && a.parallel_bytes==b.parallel_bytes;
 }
@@ -262,6 +263,8 @@ struct Engine {
         perf::Scope worker(perf::Stage::worker);
         Result result;
         if(!snap->error.empty()) throw std::runtime_error(snap->error);
+        host::sample_preview_ram(opts.preview_quota);
+        stop();
         const bool neutral=!s.raw && s.path.empty() && snap->scene.ocio_config.empty() && !s.roi &&
             !s.exposure && s.gamma==1 && s.zoom==1 && !s.overscan && !s.panX && !s.panY &&
             snap->scene.profile(snap->scene.bake_owner).space!=4;

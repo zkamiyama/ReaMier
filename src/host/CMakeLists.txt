@@ -202,6 +202,8 @@ if(REAMIER_BUILD_TESTS AND REAMIER_BUILD_GPU AND CMAKE_SYSTEM_NAME STREQUAL "Lin
     set_tests_properties(viewer_surface PROPERTIES TIMEOUT 90 ENVIRONMENT "GALLIUM_DRIVER=llvmpipe")
     add_test(NAME viewer_ram_surface COMMAND "${REAMIER_XVFB}" -a "$<TARGET_FILE:reamier_surface_tests>" --ram-history)
     set_tests_properties(viewer_ram_surface PROPERTIES TIMEOUT 45 ENVIRONMENT "GALLIUM_DRIVER=llvmpipe")
+    add_test(NAME viewer_shared_ram_surface COMMAND "${REAMIER_XVFB}" -a "$<TARGET_FILE:reamier_surface_tests>" --shared-preview-ram)
+    set_tests_properties(viewer_shared_ram_surface PROPERTIES TIMEOUT 45 ENVIRONMENT "GALLIUM_DRIVER=llvmpipe")
   endif()
 endif()
 target_compile_definitions(reaper_reamier PRIVATE REAMIER_DOCK=1)

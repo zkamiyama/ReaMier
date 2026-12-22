@@ -46,9 +46,16 @@ void hold_ram_fence_observation_for_testing(bool hold) noexcept;
 struct GpuRamOffer { std::uint64_t scope=0; Time time{}; int w=0,h=0; };
 struct GpuReplay { VulkanPreview view{}; bool ram=false; };
 
+struct GpuConfig {
+    bool allow_software=false,force_software=false,surface=false;
+    int rows=0;
+    std::uint64_t working_limit=RendererLimits::max_working_buffer_bytes, ram_limit=0;
+    std::shared_ptr<preview_ram::Quota> preview_quota;
+};
+
 class GpuCompositor {
 public:
-    explicit GpuCompositor(bool allow_software,bool force=false,int rows=0,std::uint64_t limit=RendererLimits::max_working_buffer_bytes,bool surface=false,std::uint64_t ram_limit=0);
+    explicit GpuCompositor(GpuConfig);
     ~GpuCompositor();
     GpuCompositor(const GpuCompositor&) = delete;
     GpuCompositor& operator=(const GpuCompositor&) = delete;

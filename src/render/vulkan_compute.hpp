@@ -179,7 +179,8 @@ class Compute {
     VkCommandBuffer ram_cmd{};
     VkFence ram_fence{};
     bool ram_disabled=false;
-    struct RamEntry {Buffer data{};GpuRamOffer key{};};
+    std::shared_ptr<preview_ram::Quota> preview_quota;
+    struct RamEntry {Buffer data{};GpuRamOffer key{};preview_ram::Lease charge;};
     std::array<RamEntry,viewer_ram::slots> ram_ready{};
     unsigned ram_count=0;
     struct RamPending {
@@ -233,8 +234,9 @@ class Compute {
         if(viewer_ram::publish(!ram_pending.stale && history_scope==candidate.key.scope,true,
                                candidate.data.buffer!=VK_NULL_HANDLE) && ram_count<ram_ready.size()){
             std::move_backward(ram_ready.begin(),ram_ready.begin()+ram_count,ram_ready.begin()+ram_count+1);
-            ram_ready.front()=candidate;
             ram_ready_bytes+=candidate.data.allocation;
+            ram_ready.front()=std::move(candidate);
+            candidate.data={};
             ++ram_count;
             ++ram_copies;
         } else release(candidate.data);
@@ -326,7 +328,10 @@ public:
         }
         if(instance) vkDestroyInstance(instance,nullptr);
     }
-    void configure_ram(std::uint64_t requested) noexcept {ram_limit=std::min(requested,viewer_ram::max_pool);}
+    void configure_ram(std::uint64_t requested,std::shared_ptr<preview_ram::Quota> owner) noexcept {
+        ram_limit=std::min(requested,viewer_ram::max_pool);
+        preview_quota=std::move(owner);
+    }
     void initialize(GpuInfo& info,bool software,bool force,bool surface=false){
         windowed=surface;
         stats=&info;
@@ -629,6 +634,8 @@ public:
     VulkanPreview view_of(VkBuffer buffer) {return {device,buffer,instance,physical,queue,family,windowed?&presentation:nullptr};}
     void select_history_scope(std::uint64_t scope) noexcept {
         if(history_scope!=scope) {drop_ram();drop_history();history_scope=scope;}
+        if(preview_quota && (preview_quota->pressured() ||
+            preview_quota->used(preview_ram::Tier::history)>preview_quota->limit(preview_ram::Tier::history))) drop_ram();
         poll_ram();
         report_history();
         report_ram();
@@ -670,7 +677,8 @@ public:
             if(source.time!=offer.time || source.w!=offer.w || source.h!=offer.h || !source.data.buffer)continue;
             if(!viewer_ram::admit(0,source.data.size,ram_limit,viewer_ram::max_frame,0,viewer_ram::slots,
                                   true,false,false))return;
-            auto buffer=allocate_ram(source.data.size);
+            auto entry=allocate_ram(source.data.size);
+            auto& buffer=entry.data;
             if(!buffer.buffer)return;
             if(!ensure_ram_queue() || vkResetCommandBuffer(ram_cmd,0)!=VK_SUCCESS ||
                vkResetFences(device,1,&ram_fence)!=VK_SUCCESS){release(buffer);ram_disabled=true;return;}
@@ -690,9 +698,10 @@ public:
             VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
             submit.commandBufferCount=1;submit.pCommandBuffers=&ram_cmd;
             if(vkQueueSubmit(queue,1,&submit,ram_fence)!=VK_SUCCESS){release(buffer);ram_disabled=true;return;}
-            ram_pending.target={buffer,offer};
-            ram_pending.source=source.data.buffer;
+            entry.key=offer;
             ram_peak=std::max(ram_peak,ram_ready_bytes+buffer.allocation);
+            ram_pending.target=std::move(entry);
+            ram_pending.source=source.data.buffer;
             return;
         }
     }
@@ -781,7 +790,7 @@ private:
         VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         return vkCreateFence(device,&fence_info,nullptr,&ram_fence)==VK_SUCCESS;
     }
-    Buffer allocate_ram(VkDeviceSize bytes) noexcept {
+    RamEntry allocate_ram(VkDeviceSize bytes) noexcept {
         Buffer out{};
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size=bytes;bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -795,6 +804,8 @@ private:
         if(!room(0,0)){release(out);return {};}
         while(ram_count && !room(ram_ready_bytes,ram_count))evict_ram();
         if(!room(ram_ready_bytes,ram_count)){release(out);return {};}
+        auto lease=preview_ram::Lease::take(preview_quota,preview_ram::Tier::history,req.size);
+        if(preview_quota && !lease){release(out);return {};}
         VkPhysicalDeviceMemoryProperties mem{};
         VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
         if(getHeaps) {
@@ -819,7 +830,7 @@ private:
         }
         if(!out.memory || vkBindBufferMemory(device,out.buffer,out.memory,0)!=VK_SUCCESS){release(out);return {};}
         out.size=bytes;out.allocation=req.size;
-        return out;
+        return {out,{},std::move(lease)};
     }
 public:
     void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target,int depth){

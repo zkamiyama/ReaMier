@@ -1370,10 +1370,18 @@ public:
                 if (!gpu) {
                     ++diagnostic.gpu_attempts;
                     std::lock_guard<std::mutex> factory(mlt_mutex);
-                    gpu = std::make_unique<detail::GpuCompositor>(
-                        software_stage || options.software_only || (options.backend == RenderBackend::gpu && options.allow_software_vulkan),
-                        software_stage || options.software_only,options.tile_rows,options.buffer_limit,options.viewer_surface,
-                        options.viewer_surface && options.viewer_ram_history ? detail::viewer_ram::pool_limit(options.preview_bytes) : 0);
+                    detail::GpuConfig config;
+                    config.allow_software=software_stage || options.software_only ||
+                        (options.backend == RenderBackend::gpu && options.allow_software_vulkan);
+                    config.force_software=software_stage || options.software_only;
+                    config.rows=options.tile_rows;
+                    config.working_limit=options.buffer_limit;
+                    config.surface=options.viewer_surface;
+                    config.preview_quota=options.preview_quota;
+                    if(options.viewer_surface && options.viewer_ram_history)
+                        config.ram_limit=options.preview_quota ? detail::viewer_ram::max_pool :
+                            detail::viewer_ram::pool_limit(options.preview_bytes);
+                    gpu=std::make_unique<detail::GpuCompositor>(std::move(config));
                     const auto& info = gpu->info();
                     diagnostic.vk_vendor = info.vendor; diagnostic.vk_renderer = info.renderer;
                     diagnostic.vk_version = info.version; diagnostic.software_vulkan = info.software;
