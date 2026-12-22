@@ -57,6 +57,11 @@ def make(root, ffmpeg, ffprobe):
                 for x in range(96):
                     raw.write(bytes((255, 255, 255) if x < 12 and y < 12 else color))
 
+    # Long-distance/reverse sampling uses the fixed synthetic H.264 B-frame
+    # fixture loaded above. MPEG-4's reordered seek behavior is tested
+    # separately at known PTS boundaries below instead of relying on it as
+    # an oracle for arbitrary positions across native libav builds.
+
     # Packaged FFmpeg on Windows has no libavdevice/lavfi input. Use exact
     # raw RGB and PCM inputs, not build-dependent source generators.
     def tone(path, seconds):

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "reamier/original_media.hpp"
 #include "original_policy.hpp"
+#include "original_ahead_policy.hpp"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -20,7 +21,10 @@ extern "C" {
 #include <array>
 #include <atomic>
 #include <list>
+#include <iterator>
 #include <mutex>
+#include <condition_variable>
+#include <cstdlib>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -462,7 +466,8 @@ public:
         rejected_alpha=reason;
         fail(reason);
     }
-    std::uint64_t count=0,reuse_count=0;
+    std::uint64_t count=0,reuse_count=0,demux_count=0,demux_ns=0,seek_count=0;
+    bool time_demux=false;
     // Native (not converted RGBA) in-memory frames for short non-monotone
     // requests. Never infer an interval before observing its successor PTS.
     struct Reusable { std::int64_t first,after; AVFrame* frame; std::size_t bytes; };
@@ -470,7 +475,8 @@ public:
     std::deque<Reusable> reusable;
     std::size_t reuse_bytes=0;
 
-    explicit Impl(const MediaAsset& a,Cancel cancelled):in(a.path,std::move(cancelled)),asset(a) {
+    explicit Impl(const MediaAsset& a,Cancel cancelled,bool measure):
+        in(a.path,std::move(cancelled)),asset(a),time_demux(measure) {
         try {
             if(a.video_stream_index<0 || a.video_stream_index>=int(in.media->nb_streams))
                 fail("Original video stream changed");
@@ -526,7 +532,34 @@ public:
         last_request.reset();
         if(in.api.av_seek_frame(in.media,asset.video_stream_index,ticks,AVSEEK_FLAG_BACKWARD)<0)
             in.failed("Original video cannot seek to this presentation time");
+        ++seek_count;
         in.api.avcodec_flush_buffers(codec);
+    }
+    // Exactly one demanded packet, in original demux order. The format
+    // context remains owned by this leased cursor. Returning false asks the
+    // existing caller to retry; it does not speculate, skip video or decode.
+    bool demux_packet() {
+        const auto start=time_demux?Clock::now():Clock::time_point{};
+        const int read=in.api.av_read_frame(in.media,packet);
+        if(time_demux) demux_ns+=static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count());
+        if(read==AVERROR_EOF) {eof=true;return true;}
+        if(read==AVERROR(EAGAIN)) return false;
+        if(read<0) in.failed("Original video packet read failed");
+        ++demux_count;
+        if(packet->stream_index!=asset.video_stream_index) {
+            in.api.av_packet_unref(packet);
+            return false;
+        }
+        if(packet_alpha) {
+            std::size_t bytes=0;
+            const auto* block=in.api.av_packet_get_side_data(packet,AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL,&bytes);
+            // Matroska VPx alpha is ID 1 regardless of container AlphaMode.
+            if(block && bytes>=8 && AV_RB64(block)==1) reject_alpha(auxiliary_alpha);
+        }
+        if(hevc && hevc_packet_layer(*packet,hevc_length_size)) reject_alpha(layered_hevc);
+        has_packet=true;
+        return true;
     }
     bool receive(int& remaining) {
         if(drained) return false;
@@ -542,26 +575,7 @@ public:
             }
             if(received==AVERROR_EOF){drained=true;return false;}
             if(received!=AVERROR(EAGAIN)) in.failed("Original video frame decode failed");
-            if(!has_packet && !eof) {
-                const int read=in.api.av_read_frame(in.media,packet);
-                if(read==AVERROR_EOF) eof=true;
-                else if(read==AVERROR(EAGAIN)) continue;
-                else if(read<0) in.failed("Original video packet read failed");
-                else if(packet->stream_index!=asset.video_stream_index) {
-                    in.api.av_packet_unref(packet);
-                    continue;
-                } else {
-                    if(packet_alpha) {
-                        std::size_t bytes=0;
-                        const auto* block=in.api.av_packet_get_side_data(packet,AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL,&bytes);
-                        // Matroska VPx alpha is BlockAddID=1, regardless of
-                        // AlphaMode. Do not mistake other additions for alpha.
-                        if(block && bytes>=8 && AV_RB64(block)==1) reject_alpha(auxiliary_alpha);
-                    }
-                    if(hevc && hevc_packet_layer(*packet,hevc_length_size)) reject_alpha(layered_hevc);
-                    has_packet=true;
-                }
-            }
+            if(!has_packet && !eof && !demux_packet()) continue;
             const int sent=in.api.avcodec_send_packet(codec,has_packet?packet:nullptr);
             if(sent==0 && has_packet){
                 in.api.av_packet_unref(packet);
@@ -785,73 +799,194 @@ public:
     }
 };
 
-Reader::Reader(const MediaAsset& asset,Cancel cancel):impl_(std::make_unique<Impl>(asset,std::move(cancel))) {}
+Reader::Reader(const MediaAsset& asset,Cancel cancel,bool measure_demux):
+    impl_(std::make_unique<Impl>(asset,std::move(cancel),measure_demux)) {}
 Reader::~Reader()=default;
 std::shared_ptr<const DecodedFrame> Reader::sample(Time source,Cancel cancel) {
     return impl_->sample(source,std::move(cancel));
 }
 std::uint64_t Reader::decoded() const { return impl_->count; }
 std::uint64_t Reader::reused() const { return impl_->reuse_count; }
+std::uint64_t Reader::demuxed() const { return impl_->demux_count; }
+std::uint64_t Reader::demux_wall_ns() const { return impl_->demux_ns; }
+std::uint64_t Reader::seeks() const { return impl_->seek_count; }
 
 class Pool::Impl {
 public:
     struct Entry {
-        std::mutex use;
-        std::shared_ptr<Reader> reader;
+        std::timed_mutex use;
+        std::unique_ptr<Reader> reader;
         std::string path,file;
-        int stream;
-        std::uint64_t pixels;
+        int stream=0;
+        std::uint64_t pixels=0;
+        // Scheduling hint only; the Reader resolves exact rational/PTS order.
+        double latest=0;
+        unsigned reservations=0;
     };
+    using Cursor=std::shared_ptr<Entry>;
+    using Iter=std::list<Cursor>::iterator;
+    explicit Impl(CursorOptions options):options(options){}
+    CursorOptions options;
     std::mutex registry;
-    std::list<std::unique_ptr<Entry>> readers;
-    std::atomic<std::uint64_t> work{0};
-    std::uint64_t pixels=0;
+    std::condition_variable available;
+    std::list<Cursor> readers;
+    std::atomic<std::uint64_t> decoded{0},demuxed{0},demux_ns{0},seeks{0},secondary{0},waits{0};
+    std::uint64_t pixels=0,closing_pixels=0;
+    std::size_t peak=0,closing=0;
+
+    void release(Cursor& entry) {
+        {
+            std::lock_guard<std::mutex> lock(registry);
+            --entry->reservations;
+            // The list still owns the cursor here: eviction never removes a
+            // reserved entry. This cannot close libav under the registry.
+            entry.reset();
+        }
+        available.notify_all();
+    }
 };
-Pool::Pool():impl_(std::make_unique<Impl>()) {}
+
+namespace {
+void check_cancelled(const Cancel& cancel) {
+    if(cancel && cancel()) throw RenderError(RenderErrorCode::cancelled,"Original video request superseded");
+}
+CursorOptions process_cursor_options() {
+    const char* configured=std::getenv("REAMIER_ORIGINAL_DISTANT_CURSORS");
+    const bool on=configured && std::string_view(configured)=="1";
+    return {on,on};
+}
+}
+
+Pool::Pool():Pool(process_cursor_options()) {}
+Pool::Pool(CursorOptions options):impl_(std::make_unique<Impl>(options)) {}
 Pool::~Pool()=default;
-std::uint64_t Pool::decoded() const { return impl_->work.load(std::memory_order_relaxed); }
+std::uint64_t Pool::decoded() const { return impl_->decoded.load(std::memory_order_relaxed); }
+SourceWork Pool::work() const {
+    std::lock_guard<std::mutex> lock(impl_->registry);
+    return {decoded(),impl_->demuxed.load(std::memory_order_relaxed),impl_->demux_ns.load(std::memory_order_relaxed),
+        impl_->seeks.load(std::memory_order_relaxed),
+        impl_->secondary.load(std::memory_order_relaxed),impl_->waits.load(std::memory_order_relaxed),
+        impl_->readers.size(),impl_->peak};
+}
 std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time time,Cancel cancelled) {
     const auto identity=file_identity(asset.path);
     if(!identity) throw RenderError(RenderErrorCode::missing_media,"Original video is missing");
     if(!asset.original_file_identity.empty() && asset.original_file_identity!=*identity)
         throw RenderError(RenderErrorCode::media_changed,"Original video changed before frame read");
-    if(cancelled && cancelled()) throw RenderError(RenderErrorCode::cancelled,"Original video request superseded");
     dimensions(asset.width,asset.height);
     const auto pixels=std::uint64_t(asset.width)*asset.height;
-    std::unique_lock<std::mutex> gate(impl_->registry);
+    const auto target=time.to_double();
+    Impl::Cursor cursor;
     auto& readers=impl_->readers;
-    auto found=std::find_if(readers.begin(),readers.end(),[&](const auto& r){
-        return r->path==asset.path && r->stream==asset.video_stream_index && r->file==*identity;
-    });
-    if(found==readers.end()) {
-        while(!readers.empty() && (readers.size()>=8 || pixels+impl_->pixels>RendererLimits::max_cached_source_pixels)) {
-            auto& last=*readers.back();
-            { std::lock_guard<std::mutex> drain(last.use); }
-            impl_->pixels-=last.pixels;
-            readers.pop_back();
+    for(;;) {
+        check_cancelled(cancelled);
+        // Close retired format contexts outside the registry, before opening
+        // a next one. Only unreserved entries can be moved out of the list.
+        std::array<Impl::Cursor,maximum_cursors> retired{};
+        std::size_t retired_count=0;
+        std::uint64_t retired_pixels=0;
+        std::unique_lock<std::mutex> gate(impl_->registry);
+        const auto retire=[&](Impl::Iter it){
+            impl_->pixels-=(*it)->pixels;
+            retired_pixels+=(*it)->pixels;
+            impl_->closing_pixels+=(*it)->pixels;
+            ++impl_->closing;
+            retired[retired_count++]=std::move(*it);
+            return readers.erase(it);
+        };
+        auto nearest=readers.end();
+        std::size_t matches=0;
+        double distance=0;
+        for(auto it=readers.begin();it!=readers.end();) {
+            const auto& candidate=**it;
+            if(candidate.path==asset.path && candidate.stream==asset.video_stream_index) {
+                if(candidate.file!=*identity && !candidate.reservations) {it=retire(it);continue;}
+                if(candidate.file==*identity) {
+                    ++matches;
+                    const double delta=std::abs(candidate.latest-target);
+                    if(nearest==readers.end() || delta<distance) {nearest=it;distance=delta;}
+                }
+            }
+            ++it;
         }
-        auto r=std::make_unique<Impl::Entry>();
-        r->path=asset.path;
-        r->file=*identity;
-        r->stream=asset.video_stream_index;
-        r->pixels=pixels;
-        readers.push_front(std::move(r));
-        impl_->pixels+=pixels;
-    } else readers.splice(readers.begin(),readers,found);
-    auto& reader=*readers.front();
-    std::unique_lock<std::mutex> lease(reader.use);
-    gate.unlock();
-    if(!reader.reader) reader.reader=std::make_shared<Reader>(asset,cancelled);
-    const auto before=reader.reader->decoded();
+        const auto room=[&]{return cursor_room(readers.size()+impl_->closing,impl_->pixels+impl_->closing_pixels,pixels,
+            RendererLimits::max_cached_source_pixels);};
+        const auto room_after_close=[&]{return cursor_room(readers.size()+impl_->closing-retired_count,
+            impl_->pixels+impl_->closing_pixels-retired_pixels,pixels,RendererLimits::max_cached_source_pixels);};
+        const auto close_retired=[&]{
+            if(!retired_count) return;
+            gate.unlock();
+            for(auto& entry:retired) entry.reset();
+            gate.lock();
+            impl_->closing-=retired_count;
+            impl_->closing_pixels-=retired_pixels;
+            impl_->available.notify_all();
+        };
+        const bool extra=distant_spare(impl_->options.distant && !asset.is_still_image,matches,distance,room());
+        if(nearest==readers.end() || extra) {
+            // An optional second cursor cannot evict an independent project
+            // source. Only a previously unseen source needs budget eviction.
+            while(!room_after_close() && !cursor_room(readers.size(),impl_->pixels,pixels,RendererLimits::max_cached_source_pixels)) {
+                auto victim=std::find_if(readers.rbegin(),readers.rend(),[](const auto& e){return !e->reservations;});
+                if(victim==readers.rend()) break;
+                retire(std::prev(victim.base()));
+            }
+            if(!room_after_close()) {
+                close_retired();
+                impl_->available.wait_for(gate,std::chrono::milliseconds(5));
+                continue;
+            }
+            // Remove closed victims from the budget before reserving a slot.
+            // Other callers must not open an additional reader while our
+            // retired contexts are still closing.
+            if(retired_count) {
+                close_retired();
+                // Re-evaluate capacity and identity of the selected cursor.
+                continue;
+            }
+            auto fresh=std::make_shared<Impl::Entry>();
+            fresh->path=asset.path;fresh->file=*identity;
+            fresh->stream=asset.video_stream_index;fresh->pixels=pixels;
+            readers.push_front(std::move(fresh));
+            impl_->pixels+=pixels;
+            impl_->peak=std::max(impl_->peak,readers.size());
+            if(extra) impl_->secondary.fetch_add(1,std::memory_order_relaxed);
+        } else readers.splice(readers.begin(),readers,nearest);
+        cursor=readers.front();
+        cursor->latest=target;
+        ++cursor->reservations;
+        close_retired();
+        break;
+    }
+    struct Reservation {
+        Impl& state;
+        Impl::Cursor& entry;
+        ~Reservation(){state.release(entry);}
+    } reservation{*impl_,cursor};
+    // Crucially, the global registry is not held during a cursor wait, FFmpeg
+    // open/seek/read/conversion, or format context shutdown.
+    std::unique_lock<std::timed_mutex> lease(cursor->use,std::defer_lock);
+    if(!lease.try_lock()) {
+        impl_->waits.fetch_add(1,std::memory_order_relaxed);
+        while(!lease.try_lock_for(std::chrono::milliseconds(5))) check_cancelled(cancelled);
+    }
+    check_cancelled(cancelled);
+    if(!cursor->reader) cursor->reader=std::make_unique<Reader>(asset,cancelled,impl_->options.measure_demux);
+    const auto before=cursor->reader->decoded();
+    const auto packets=cursor->reader->demuxed();
+    const auto demux_ns=cursor->reader->demux_wall_ns();
+    const auto seeks=cursor->reader->seeks();
     try {
-        auto image=reader.reader->sample(time,cancelled);
+        auto image=cursor->reader->sample(time,cancelled);
         if(identity!=file_identity(asset.path))
             throw RenderError(RenderErrorCode::media_changed,"Original video changed during frame read");
-        impl_->work.fetch_add(reader.reader->decoded()-before,std::memory_order_relaxed);
+        impl_->decoded.fetch_add(cursor->reader->decoded()-before,std::memory_order_relaxed);
+        impl_->demuxed.fetch_add(cursor->reader->demuxed()-packets,std::memory_order_relaxed);
+        impl_->demux_ns.fetch_add(cursor->reader->demux_wall_ns()-demux_ns,std::memory_order_relaxed);
+        impl_->seeks.fetch_add(cursor->reader->seeks()-seeks,std::memory_order_relaxed);
         return image;
     } catch(...) {
-        // A failed/cancelled libav seek may not be reusable.
-        reader.reader.reset();
+        cursor->reader.reset();
         throw;
     }
 }

@@ -4,6 +4,11 @@
 #include "windows_runtime.hpp"
 #endif
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <future>
+#include <thread>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +27,109 @@ template<class Image> char color(const Image& frame) {
     if(p[2]>180 && p[0]<70 && p[1]<70) return 'B';
     return '?';
 }
+void test_cursors(const fs::path& root) {
+    using namespace std::chrono_literals;
+    const auto source=original::inspect((root/"distant.mp4").u8string()).asset;
+    original::Pool serial({false,true}), dual({true,true});
+    const auto compare=[&](int frame) {
+        const auto a=serial.sample(source,Time(frame,30));
+        const auto b=dual.sample(source,Time(frame,30));
+        require(a && b && a->width==b->width && a->height==b->height && a->rgba==b->rgba,
+                "Distant cursor changed presentation bytes");
+    };
+    for(int k=0;k<24;++k){compare(9+k);compare(155+k);}
+    for(int k=23;k>=0;--k){compare(155+k);compare(9+k);}
+    const auto old=serial.work(), now=dual.work();
+    require(now.secondary_created==1 && now.peak==2 && old.peak==1 &&
+            now.seeks<old.seeks && now.decoded<old.decoded && now.demuxed<old.demuxed &&
+            now.demux_wall_ns>0 && old.demux_wall_ns>0,
+            "Opt-in did not reuse a bounded distant cursor");
+    std::cout<<"Distant original cursor: seeks "<<old.seeks<<" -> "<<now.seeks
+             <<", decoded "<<old.decoded<<" -> "<<now.decoded<<", byte-identical alternating/reverse\n";
+
+    {
+        original::Pool near({true,false});
+        for(int k=0;k<20;++k) require(bool(near.sample(source,Time(k,30))),"Missing near source");
+        require(near.work().secondary_created==0 && near.work().peak==1,"Near reads opened another cursor");
+        // Aliases are different paths and therefore different bounded sources.
+        for(int i=0;i<10;++i) {
+            const auto path=root/("cursor-copy-"+std::to_string(i)+".mp4");
+            fs::copy_file(fs::u8path(source.path),path);
+            auto copy=source;copy.path=path.u8string();copy.original_file_identity.clear();
+            require(bool(near.sample(copy,Time(0))),"Bounded eviction lost a valid source");
+        }
+        require(near.work().resident<=8 && near.work().peak==8 && near.work().demux_wall_ns==0,
+                "Cursor budget exceeded or disabled timing recorded");
+    }
+
+    {
+        original::Pool shared({false,false});
+        const auto other=original::inspect((root/"blue.mp4").u8string()).asset;
+        require(bool(shared.sample(source,Time(0))),"Could not prime the contested cursor");
+        std::atomic<bool> inside{false},release{false},cancel{false};
+        // The first two calls are Pool checks. The next is during the
+        // native Reader lease. This is a controlled hold, not a real stuck
+        // filesystem: the test does not claim OS I/O is preemptible.
+        unsigned checks=0;
+        auto hold=std::async(std::launch::async,[&] {
+            return shared.sample(source,Time(2,30),[&] {
+                if(++checks>=3) {
+                    inside=true;
+                    while(!release.load())std::this_thread::sleep_for(1ms);
+                }
+                return false;
+            });
+        });
+        auto limit=std::chrono::steady_clock::now()+2s;
+        while(!inside && std::chrono::steady_clock::now()<limit)std::this_thread::sleep_for(1ms);
+        if(!inside) {release=true;hold.wait();throw std::runtime_error("Could not hold the original cursor");}
+        auto waiter=std::async(std::launch::async,[&] {
+            try { shared.sample(source,Time(3,30),[&]{return cancel.load();}); }
+            catch(const RenderError& e){return e.code()==RenderErrorCode::cancelled;}
+            return false;
+        });
+        limit=std::chrono::steady_clock::now()+2s;
+        while(!shared.work().lease_waits && std::chrono::steady_clock::now()<limit)std::this_thread::sleep_for(1ms);
+        auto independent=std::async(std::launch::async,[&] {return shared.sample(other,Time(0));});
+        const bool independent_ready=independent.wait_for(2s)==std::future_status::ready;
+        cancel=true;
+        const bool waiter_stopped=waiter.wait_for(2s)==std::future_status::ready;
+        release=true;
+        auto held=hold.get(), blue=independent.get();
+        const bool cancelled=waiter.get();
+        require(independent_ready && waiter_stopped && cancelled && held && blue && color(*blue)=='B',
+                "Blocked reader lease stalled another source or ignored waiter cancellation");
+    }
+
+    // The same exact read path from Renderer, not just an isolated Pool.
+    auto scene_source=source;scene_source.id="shared-original";
+    Scene scene;scene.width=96;scene.height=64;scene.frame_rate=30;scene.media={scene_source};
+    for(int i=0;i<2;++i) {
+        Clip clip;clip.kind=LayerKind::media;clip.source_id=scene_source.id;
+        clip.id=clip.take_id=clip.participant_id="distant-"+std::to_string(i);
+        clip.range={0,1};clip.opacity=i?1.:.65;
+        clip.mapping.source_origin=Time(i?155:9,30);
+        VideoTrack track;track.id=clip.id;track.clips={clip};scene.tracks.push_back(track);
+    }
+    auto setting=[](bool on){
+#ifdef _WIN32
+        _putenv_s("REAMIER_ORIGINAL_DISTANT_CURSORS",on?"1":"");
+#else
+        if(on) setenv("REAMIER_ORIGINAL_DISTANT_CURSORS","1",1);
+        else unsetenv("REAMIER_ORIGINAL_DISTANT_CURSORS");
+#endif
+    };
+    setting(false);Renderer reference;
+    setting(true);Renderer queued;
+    setting(false);
+    for(int frame:{0,1,2,3,4,3,2,1}) {
+        const auto a=reference.render(scene,Time(frame,30));
+        const auto b=queued.render(scene,Time(frame,30));
+        require(!a.rgba.empty() && a.rgba==b.rgba,"Renderer two-layer distant source pixels changed");
+    }
+    require(queued.diagnostics().original_decode_frames<reference.diagnostics().original_decode_frames,
+            "The Renderer did not exercise lower dual-cursor decode work with both layers visible");
+}
 int main(int argc,char** argv){
     try {
         require(argc>=2,"Needs fixture directory");
@@ -31,6 +139,7 @@ int main(int argc,char** argv){
         original::set_resolver([&](const char* lib,const char* sym){return runtime.ffmpeg_symbol(lib,sym);});
 #endif
         auto root=fs::absolute(fs::u8path(argv[1]));
+        test_cursors(root);
         for(const auto* name:{"alpha-vp9.webm","alpha-block-only.webm"}) {
             bool rejected=false;
             try {
@@ -80,13 +189,13 @@ int main(int argc,char** argv){
             auto a_path=root/"same-a"/"clip.mp4", b_path=root/"same-b"/"clip.mp4";
             auto red=original::inspect(a_path.u8string()).asset;
             auto blue=original::inspect(b_path.u8string()).asset;
-            auto pool=std::make_unique<original::Pool>();
+            auto pool=std::make_unique<original::Pool>(original::CursorOptions{true,true});
             require(color(*pool->sample(red,Time(0)))=='R' && color(*pool->sample(blue,Time(0)))=='B',
                     "Same basename aliased two originals");
 #ifdef _WIN32
             // Some FFmpeg Windows runtimes open with no delete sharing; keep
             // the old descriptor but release its handle before rename.
-            pool=std::make_unique<original::Pool>();
+            pool=std::make_unique<original::Pool>(original::CursorOptions{true,true});
 #endif
             const auto exact_size=fs::file_size(a_path);
             const auto same_time=fs::last_write_time(a_path);
