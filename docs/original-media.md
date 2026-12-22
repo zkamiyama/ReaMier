@@ -35,3 +35,50 @@ whole clip. A ReaMier helper would need the same local-file, exact-PTS,
 multi-request-generation and cancellation rules. This change does not add
 that process or claim hardware-assisted video decoding; the current Vulkan
 compositor can still upload a frame decoded by the CPU.
+
+## Measured reader cost
+
+The direct reader retains only certified decoded intervals `[PTS, next PTS)`
+for reverse/jog requests: at most 12 native decoded frames and 12 MiB per
+lease, up to eight leases. Reuse never advances the actual decoding cursor.
+An available intervening keyframe can skip forward work, and aligned
+unrotated RGBA goes straight into its owned result buffer. File identity is
+checked before and after each sample, so a changed original cannot inherit
+an old decode even if its path, size and modification time match.
+
+On one Linux CPU environment with FFmpeg 7.1.6, a synthetic 32-second
+1280×720 H.264 clip at 30000/1001 (960 frames, GOP 30, two B frames, 26.7 MB)
+took **52.301 s** for the explicit v0.26.0 normalizer to finish: 28.897 s FFV1
+transcode and 21.239 s derivative verification, writing a 136.5 MB MKV. The
+optimized direct reader's median fresh-decoder probe/open/first RGBA was
+**25.9 ms** over twelve invocations against a warm filesystem (unoptimized
+direct: 38.0 ms). This is not a native Viewer or physical-disk-cold timing.
+
+Median of three interleaved trials on the same file, initial direct reader
+versus optimized direct reader. Latencies measure only in-process sample
+requests, excluding RGBA signature calculation. All four output sequence
+signatures matched across variants and runs.
+
+| Access pattern | Requests | Frames/s before → after | p50 ms | p95 ms | Decoded frames |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sequential | 240 | 124.7 → 117.1 | 7.5 → 7.0 | 10.9 → 12.4 | 240 → 240 |
+| Near reverse | 204 | 53.4 → 112.0 | 10.5 → 6.6 | 47.5 → 18.7 | 1684 → 306 |
+| Short jog | 132 | 38.9 → 107.0 | 15.1 → 6.8 | 71.7 → 26.8 | 1332 → 180 |
+| Arbitrary seek | 100 | 29.0 → 30.0 | 34.4 → 32.9 | 55.2 → 58.0 | 1762 → 1688 |
+
+This run shows clear reverse/jog gains, not a speedup for every access pattern.
+Windows hardware/video decode and the reporter’s source were not tested here.
+
+To recreate the synthetic CPU benchmark in Linux (requires the developer FFmpeg
+headers and the optional `libx264` command-line encoder):
+
+```sh
+ffmpeg -f lavfi -i testsrc2=s=1280x720:r=30000/1001:d=32 \
+  -c:v libx264 -preset ultrafast -g 30 -bf 2 -pix_fmt yuv420p \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -threads 2 \
+  -movflags +faststart /tmp/ReaMier-bench.mp4
+c++ -O2 -std=c++17 -Iinclude $(pkg-config --cflags libavformat libavcodec libavutil libswscale) \
+  tests/render/original_bench.cpp src/render/original_media.cpp src/core/model.cpp \
+  $(pkg-config --libs libavformat libavcodec libavutil libswscale) -o /tmp/ReaMier-bench
+/tmp/ReaMier-bench /tmp/ReaMier-bench.mp4 jog
+```

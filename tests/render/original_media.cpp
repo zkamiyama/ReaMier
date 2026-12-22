@@ -4,13 +4,15 @@
 #include "windows_runtime.hpp"
 #endif
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <iostream>
 #include <stdexcept>
 
 namespace fs=std::filesystem;
 using namespace reamier;
 void require(bool ok,const char* why){ if(!ok) throw std::runtime_error(why); }
-char color(const DecodedFrame& frame) {
+template<class Image> char color(const Image& frame) {
     auto p=frame.rgba.data()+4*((frame.height/2)*frame.width+frame.width/2);
     if(p[0]>180 && p[1]>180 && p[2]<60) return 'Y';
     if(p[0]>180 && p[1]<70 && p[2]<70) return 'R';
@@ -39,14 +41,53 @@ int main(int argc,char** argv){
             const auto f=d.sample(t);
             require(f && color(*f)==c,"VFR/B-frame/seek PTS does not select the expected sample");
         }
+        const auto decoder_count=d.decoded(), prior_reuses=d.reused();
+        const auto cached_green=d.sample(Time(8,10));
+        require(cached_green && color(*cached_green)=='G' && d.decoded()==decoder_count &&
+            d.reused()==prior_reuses+1,"A certified PTS interval did not reuse its decoded frame");
         require(!d.sample(Time(-1,100)) && !d.sample(Time(12,5)),"Source gap incorrectly displayed a frame");
         bool cancelled=false;
         try { d.sample(Time(1,2),[]{return true;}); }
         catch(const RenderError& e) { cancelled=e.code()==RenderErrorCode::cancelled; }
         require(cancelled,"Stale direct request was not cancelled");
         require(original::inspect((root/"sound.wav").u8string()).audio_only,"Audio-only source was not distinguished");
-        require(original::inspect((root/"same-a"/"clip.mp4").u8string()).asset.path !=
-            original::inspect((root/"same-b"/"clip.mp4").u8string()).asset.path,"Same basename aliased two originals");
+        {
+            auto a_path=root/"same-a"/"clip.mp4", b_path=root/"same-b"/"clip.mp4";
+            auto red=original::inspect(a_path.u8string()).asset;
+            auto blue=original::inspect(b_path.u8string()).asset;
+            auto pool=std::make_unique<original::Pool>();
+            require(color(*pool->sample(red,Time(0)))=='R' && color(*pool->sample(blue,Time(0)))=='B',
+                    "Same basename aliased two originals");
+#ifdef _WIN32
+            // Some FFmpeg Windows runtimes open with no delete sharing; keep
+            // the old descriptor but release its handle before rename.
+            pool=std::make_unique<original::Pool>();
+#endif
+            const auto exact_size=fs::file_size(a_path);
+            const auto same_time=fs::last_write_time(a_path);
+            fs::rename(a_path,a_path.parent_path()/"previous.mp4");
+            fs::copy_file(b_path,a_path);
+            fs::last_write_time(a_path,same_time);
+            require(fs::file_size(a_path)==exact_size && fs::last_write_time(a_path)==same_time,
+                    "Fixture did not preserve size and mtime");
+            bool refused=false;
+            try {pool->sample(red,Time(0));}
+            catch(const RenderError& e){refused=e.code()==RenderErrorCode::media_changed;}
+            require(refused,"Stale decoded original survived replacement");
+            require(color(*pool->sample(original::inspect(a_path.u8string()).asset,Time(0)))=='B',
+                    "Replacement at the same path did not decode its new picture");
+        }
+        for(const auto label:{"limited","full"}) {
+            auto range=original::inspect((root/(std::string(label)+".mp4")).u8string()).asset;
+            original::Reader reader(range);
+            const auto sample=reader.sample(Time(0));
+            std::ifstream expected(root/(std::string(label)+".rgba"),std::ios::binary);
+            const std::vector<std::uint8_t> rgba{std::istreambuf_iterator<char>(expected),std::istreambuf_iterator<char>()};
+            require(sample && sample->rgba.size()==rgba.size(),"Original RGBA shape differs from FFmpeg CLI");
+            unsigned peak=0;
+            for(std::size_t i=0;i<rgba.size();++i) peak=std::max(peak,unsigned(std::abs(int(rgba[i])-int(sample->rgba[i]))));
+            require(peak<=2,"Declared video range/matrix differs from FFmpeg CLI");
+        }
         for(const auto& name:{"missing.mp4","broken.mp4","hdr.mp4"}) {
             bool rejected=false;
             try { original::inspect((root/name).u8string()); }
@@ -81,8 +122,10 @@ int main(int argc,char** argv){
         Renderer renderer(opts);
         const auto y=renderer.render(scene,Time(0));
         const auto g=renderer.render(scene,Time(3,5));
-        require(y.rgba[0]>150 && y.rgba[1]>150 && y.rgba[2]<70,"Direct source did not pass through renderer reverse mapping");
-        require(g.rgba[0]<70 && g.rgba[1]>100 && g.rgba[2]<70,"Renderer sampled nominal frame ordinal instead of reverse-mapped PTS");
+        // The top-left intentionally contains a white rotation witness, so
+        // use the colored interior for the independent timeline oracle.
+        require(color(y)=='Y',"Direct source did not pass through renderer reverse mapping");
+        require(color(g)=='G',"Renderer sampled nominal frame ordinal instead of reverse-mapped PTS");
         require(renderer.diagnostics().original_decode_frames>0 && renderer.diagnostics().cpu_decode_frames==0,
             "Viewer/worker attribution should distinguish direct and old MLT reads");
         for(const auto& entry:fs::recursive_directory_iterator(root))

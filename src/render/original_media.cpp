@@ -18,6 +18,7 @@ extern "C" {
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <deque>
 #include <utility>
 #ifdef _WIN32
 #define NOMINMAX
@@ -36,12 +37,13 @@ ResolveSymbol resolver;
 #define DIRECT_APIS(X) \
     X(avformat,avformat_alloc_context) X(avformat,avformat_open_input) X(avformat,avformat_close_input) \
     X(avformat,avformat_find_stream_info) X(avformat,av_read_frame) X(avformat,av_seek_frame) \
+    X(avformat,avformat_index_get_entry_from_timestamp) \
     X(avcodec,avcodec_find_decoder) X(avcodec,avcodec_alloc_context3) X(avcodec,avcodec_free_context) \
     X(avcodec,avcodec_parameters_to_context) X(avcodec,avcodec_open2) X(avcodec,avcodec_receive_frame) \
     X(avcodec,avcodec_send_packet) X(avcodec,avcodec_flush_buffers) X(avcodec,av_packet_alloc) \
     X(avcodec,av_packet_free) X(avcodec,av_packet_unref) \
     X(avutil,av_dict_set) X(avutil,av_dict_free) X(avutil,av_dict_get) X(avutil,av_frame_alloc) \
-    X(avutil,av_frame_free) X(avutil,av_frame_unref) X(avutil,av_frame_move_ref) \
+    X(avutil,av_frame_free) X(avutil,av_frame_unref) X(avutil,av_frame_move_ref) X(avutil,av_frame_clone) \
     X(avutil,av_pix_fmt_desc_get) X(avutil,av_display_rotation_get) X(avutil,av_frame_get_side_data) \
     X(swscale,sws_getCachedContext) X(swscale,sws_getCoefficients) X(swscale,sws_setColorspaceDetails) \
     X(swscale,sws_scale) X(swscale,sws_freeContext)
@@ -303,7 +305,13 @@ public:
     std::shared_ptr<const DecodedFrame> cached;
     std::optional<std::int64_t> last_request, cached_pts;
     bool current_valid=false,next_valid=false,eof=false,drained=false,has_packet=false;
-    std::uint64_t count=0;
+    std::uint64_t count=0,reuse_count=0;
+    // Native (not converted RGBA) in-memory frames for short non-monotone
+    // requests. Never infer an interval before observing its successor PTS.
+    struct Reusable { std::int64_t first,after; AVFrame* frame; std::size_t bytes; };
+    static constexpr std::size_t reuse_bytes_limit=12ULL*1024*1024, reuse_count_limit=12;
+    std::deque<Reusable> reusable;
+    std::size_t reuse_bytes=0;
 
     explicit Impl(const MediaAsset& a,Cancel cancelled):in(a.path,std::move(cancelled)),asset(a) {
         try {
@@ -327,6 +335,8 @@ public:
     }
     ~Impl(){ close(); }
     void close(){
+        for(auto& entry:reusable) in.api.av_frame_free(&entry.frame);
+        reusable.clear();
         if(sws) in.api.sws_freeContext(sws);
         if(packet) in.api.av_packet_free(&packet);
         if(current) in.api.av_frame_free(&current);
@@ -375,14 +385,37 @@ public:
                 in.failed("Original video rejected a packet");
         }
     }
-    std::shared_ptr<const DecodedFrame> pixels(){
-        const auto& frame=*current;
+    void remember_interval() {
+        const auto first=current->best_effort_timestamp, after=next->best_effort_timestamp;
+        if(!presentation_advances(first,after) || current->nb_extended_buf ||
+           std::any_of(reusable.begin(),reusable.end(),[&](const auto& e){return e.first==first && e.after==after;})) return;
+        // Charge the actual libav buffer allocation conservatively (double
+        // count shared references, never undercount them).
+        std::size_t bytes=0;
+        for(const auto* buffer:current->buf) if(buffer) {
+            if(buffer->size>reuse_bytes_limit-bytes) return;
+            bytes+=buffer->size;
+        }
+        if(!bytes) return;
+        while(!reusable.empty() && (reusable.size()>=reuse_count_limit || bytes>reuse_bytes_limit-reuse_bytes)) {
+            auto& oldest=reusable.front();
+            reuse_bytes-=oldest.bytes;
+            in.api.av_frame_free(&oldest.frame);
+            reusable.pop_front();
+        }
+        if(auto* frame=in.api.av_frame_clone(current)) {
+            try { reusable.push_back({first,after,frame,bytes}); }
+            catch(...) { in.api.av_frame_free(&frame); throw; }
+            reuse_bytes+=bytes;
+        }
+    }
+    std::shared_ptr<const DecodedFrame> pixels(const AVFrame& frame){
         const auto pts=asset.is_still_image?0:frame.best_effort_timestamp;
         if(cached && cached_pts==pts) return cached;
         dimensions(frame.width,frame.height);
         if(frame.flags & AV_FRAME_FLAG_INTERLACED || !square(frame.sample_aspect_ratio))
             fail("Original video unexpectedly changed its scan or pixel geometry");
-        if(const auto* transform=in.api.av_frame_get_side_data(current,AV_FRAME_DATA_DISPLAYMATRIX);
+        if(const auto* transform=in.api.av_frame_get_side_data(&frame,AV_FRAME_DATA_DISPLAYMATRIX);
            transform && turn(in.api,transform->data,transform->size)!=asset.original_rotation)
             fail("Original video changed its frame display transform");
         color_policy(frame.color_primaries,frame.color_trc);
@@ -408,13 +441,17 @@ public:
         result->height=out_height;
         // Pad/align converted rows before handing their ownership to consumers.
         const int stride=(w*4+63)&~63;
-        std::vector<std::uint8_t> temp(std::size_t(stride)*h+64);
-        std::uint8_t* output[]{temp.data(),nullptr,nullptr,nullptr};
+        const auto image_bytes=std::size_t(out_width)*out_height*4;
+        const bool direct_rows=q==0 && stride==w*4;
+        std::vector<std::uint8_t> temp;
+        if(direct_rows) result->rgba.resize(image_bytes+64);
+        else temp.resize(std::size_t(stride)*h+64);
+        std::uint8_t* output[]{direct_rows?result->rgba.data():temp.data(),nullptr,nullptr,nullptr};
         const int strides[]{stride,0,0,0};
         if(in.api.sws_scale(sws,frame.data,frame.linesize,0,h,output,strides)!=h)
             fail("Original video pixel conversion failed");
-        result->rgba.resize(std::size_t(out_width)*out_height*4);
-        for(int y=0;y<h;++y){
+        result->rgba.resize(image_bytes);
+        if(!direct_rows) for(int y=0;y<h;++y){
             if(q==0) {
                 std::memcpy(result->rgba.data()+std::size_t(y)*w*4,temp.data()+std::size_t(y)*stride,std::size_t(w)*4);
                 continue;
@@ -434,7 +471,7 @@ public:
     std::shared_ptr<const DecodedFrame> sample(Time source,Cancel cancelled){
         in.arm(std::move(cancelled));
         if(Input::interrupt(&in)) in.failed("Original video sample was interrupted");
-        if(asset.is_still_image && current_valid) return pixels();
+        if(asset.is_still_image && current_valid) return pixels(*current);
         const auto tb=asset.original_pts_base;
         auto target=asset.is_still_image?0:((source+asset.original_epoch)/tb).floor();
         if(!asset.is_still_image) {
@@ -446,13 +483,35 @@ public:
             // duration ending at the last presentation start, excluding that
             // frame's duration. Never clamp frame selection to that header.
         }
+        if(!asset.is_still_image) {
+            const auto hit=std::find_if(reusable.rbegin(),reusable.rend(),[&](const auto& e){
+                return in_decoded_interval(target,e.first,e.after);
+            });
+            if(hit!=reusable.rend()) {
+                ++reuse_count;
+                // The decoder cursor remains where it actually stopped.
+                return pixels(*hit->frame);
+            }
+        }
         auto& stream=*in.media->streams[asset.video_stream_index];
         // A fresh input already retains the packets read during header analysis.
         // Re-seek only for nonlocal requests or when we went behind the retained
         // interval. Every seek starts with keyframe preroll and reorder.
+        const auto forward=asset.is_still_image?Time(0):
+            (Rational(target)-Rational(last_request.value_or(stream.start_time)))*tb;
+        bool skip_known_gop=false;
+        if(forward>Time(1,4) && (!next_valid || presentation_arrived(target,next->best_effort_timestamp))) {
+            const auto* indexed=in.api.avformat_index_get_entry_from_timestamp(&stream,target,AVSEEK_FLAG_BACKWARD);
+            const auto cursor=current_valid?current->best_effort_timestamp:stream.start_time;
+            // A readily available intervening keyframe skips decoding whole
+            // GOPs when jumping forward. Close forward steps keep the decoder
+            // lease; sparse PTS gaps with a retained lookahead stay seek-free.
+            skip_known_gop=indexed && (indexed->flags&AVINDEX_KEYFRAME) &&
+                (Rational(indexed->timestamp)-Rational(cursor))*tb>Time(1,8);
+        }
         if(!asset.is_still_image &&
            ((last_request && (target<*last_request && (!current_valid || target<current->best_effort_timestamp))) ||
-            (Rational(target)-Rational(last_request.value_or(stream.start_time)))*tb>Time(2))) {
+            forward>Time(2) || skip_known_gop)) {
             auto anchor=target;
             if(asset.logical_extent)
                 anchor=std::min(anchor,((asset.logical_extent->end+asset.original_epoch)/tb).floor());
@@ -462,6 +521,7 @@ public:
         for (;;) {
             if(!next_valid) next_valid=receive(budget);
             if(!next_valid) break;
+            if(!asset.is_still_image && current_valid) remember_interval();
             if(!asset.is_still_image && !presentation_arrived(target,next->best_effort_timestamp)) break;
             if(!asset.is_still_image && current_valid && !presentation_advances(current->best_effort_timestamp,next->best_effort_timestamp))
                 fail("Original video timestamps are not strictly increasing");
@@ -483,7 +543,7 @@ public:
         // Cancellation must not hand off a late result. Render snapshots also
         // guard acceptance separately.
         if(Input::interrupt(&in)) in.failed("Original video sample was interrupted");
-        return pixels();
+        return pixels(*current);
     }
 };
 
@@ -493,6 +553,7 @@ std::shared_ptr<const DecodedFrame> Reader::sample(Time source,Cancel cancel) {
     return impl_->sample(source,std::move(cancel));
 }
 std::uint64_t Reader::decoded() const { return impl_->count; }
+std::uint64_t Reader::reused() const { return impl_->reuse_count; }
 
 class Pool::Impl {
 public:

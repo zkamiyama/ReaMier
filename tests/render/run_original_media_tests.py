@@ -2,7 +2,6 @@
 """Build a finite color-coded PTS/chroma oracle without using ReaMier's reader."""
 import json
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
@@ -50,7 +49,25 @@ def make(root, ffmpeg, ffprobe):
     (root / "broken.mp4").write_bytes(b"not a movie")
     for name in ("same-a", "same-b"):
         (root / name).mkdir(exist_ok=True)
-        shutil.copy2(root / "vfr.mp4", root / name / "clip.mp4")
+    ff("-f", "lavfi", "-i", "color=blue:size=96x64:rate=10:d=2",
+       "-c:v", "mpeg4", "-pix_fmt", "yuv420p", root / "blue.mp4")
+    # Append harmless 'free' atoms so the two different valid originals
+    # can be swapped without changing recorded size or mtime.
+    copies = [((root / item).read_bytes(), root / variant / "clip.mp4")
+              for item, variant in (("vfr.mp4", "same-a"), ("blue.mp4", "same-b"))]
+    exact_size = max(len(buf) for buf, _ in copies) + 8
+    for buf, out in copies:
+        pad = exact_size - len(buf)
+        out.write_bytes(buf + struct.pack(">I4s", pad, b"free") + bytes(pad - 8))
+    for label, value in (("limited", "tv"), ("full", "pc")):
+        original = root / (label + ".mp4")
+        ff("-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "96x64", "-framerate", "10",
+           "-i", fixture, "-frames:v", "4", "-vf", "scale=out_color_matrix=bt709:out_range=" + value,
+           "-c:v", "mpeg4", "-pix_fmt", "yuv420p", "-colorspace", "bt709",
+           "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", value,
+           "-movflags", "+write_colr", original)
+        ff("-i", original, "-frames:v", "1", "-sws_flags", "accurate_rnd+bitexact",
+           "-pix_fmt", "rgba", "-f", "rawvideo", root / (label + ".rgba"))
     probe = subprocess.check_output([
         ffprobe, "-v", "error", "-select_streams", "v:0",
         "-show_frames", "-show_entries", "frame=best_effort_timestamp",

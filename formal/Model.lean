@@ -2246,3 +2246,12 @@ def mayStartDerivative (p : MediaOpenPolicy) : Bool := decide (p = .explicitDeri
 theorem original_media_no_automatic_derivative :
     mayStartDerivative .normalOriginal = false := by decide
 end ReaMier
+
+
+namespace ReaMier
+def originalInterval (t start stop : Int) : Bool := decide (start ≤ t ∧ t < stop)
+theorem original_interval_excludes_successor (start stop : Int) :
+    originalInterval stop start stop = false := by simp [originalInterval]
+theorem original_interval_owns_first (start stop : Int) (h : start < stop) :
+    originalInterval start start stop = true := by simp [originalInterval, h]
+end ReaMier

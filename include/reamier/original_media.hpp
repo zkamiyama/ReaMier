@@ -29,6 +29,7 @@ public:
     Reader& operator=(const Reader&)=delete;
     std::shared_ptr<const DecodedFrame> sample(Time source,Cancel cancelled={});
     std::uint64_t decoded() const;
+    std::uint64_t reused() const;
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;
