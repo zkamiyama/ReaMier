@@ -22,7 +22,13 @@ local linkedValue=video.new(published,"published-1")
 local bridge="{fixture-bridge}"
 linkedValue.params.value.bridge=bridge
 local withEnvelope=video.encode({linkedValue,video.new(opacity,"opacity-1"),video.new(transform,"transform-1")})
-local defs={[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published}
+local toneModule=assert(realLoad("../tools/tone_curve.lua"))()
+local curveDef
+for _,d in ipairs(assert(realLoad("../tools/point_effects.lua"))()) do
+  if d.plugin=="reamier.curves" then curveDef=d break end
+end
+assert(curveDef)
+local defs={[curveDef.plugin]=curveDef,[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published}
 
 local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate)
   local selected,revision,writes,begins,ends=1,200,0,0,0
@@ -33,6 +39,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
   local queued,drawn,boxes,lines,fills,rects={},{},{},{},{},{}
   local color
   local key,menu,deletes,command,guidSerial=0,0,0,7,0
+  local chooseTone
   local chunk,nativeWrites,queries=envelopeChunk,0,{}
   local legacyBridge=binding=="linked"
   local proxies,serial,fail,lastError,refuseStorage={},0,nil,nil,nil
@@ -233,9 +240,19 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     circle=function() end,
     line=function(x1,y1,x2,y2,aa) lines[#lines+1]={x1,y1,x2,y2,aa} end,
     triangle=function(...) fills[#fills+1]={coords={...},color=color} end,
-    drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom} end,
+    drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom,_} end,
     getchar=function() local k=key key=0 return k end,
     showmenu=function(text)
+      if chooseTone and text:find("More effects...",1,true) and not text:find("Search...",1,true) then return takeMetadata and 5 or 4 end
+      if chooseTone and text:find("Search...",1,true) then
+        local index=0
+        for option in text:gmatch("[^|]+") do
+          if option:sub(1,1)~=">" then
+            index=index+1
+            if option:gsub("^<","")=="Curves" then chooseTone=nil return index end
+          end
+        end
+      end
       if text:match("^Reset parameter to default") then return confirmReset and 1 or 0 end
       if text:find("Label color...",1,true) then return command end
       if text:find("Sea Foam",1,true) then return labelChoice end
@@ -266,6 +283,9 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     end,
     select=function(track) selected=track end,
     width=function(px) gfx.w=px end,
+    height=function(px) gfx.h=px end,
+    wheel=function(ticks) gfx.mouse_wheel=120*ticks end,
+    wantTone=function() chooseTone=true end,
     check=function(w,b,e)
       assert(writes==w and begins==b and ends==e,("writes %d undo begin %d end %d"):format(writes,begins,ends))
     end,
@@ -834,3 +854,95 @@ for _,width in ipairs({240,255,300}) do
   assert(panel.tip()==japanese)
 end
 print("Single-row compact values, independent controls, checkbox/chrome and owner-local label UI passed")
+
+-- Actual Effect Controls frame loop, including the catalog add operation.
+do
+  local p=fixture(530,nil,false,nil,false)
+  p.height(850)
+  p.wantTone()
+  p.frame(500,55,true)
+  p.frame(500,55,false)
+  p.check(1,1,1)
+  local curve=p.state(1,3)
+  assert(curve.def.plugin=="reamier.curves" and #curve.tones==4)
+  for _,a in ipairs(curve.tones) do assert(#a==2 and a[1].y==0 and a[2].y==1) end
+  local function box()
+    local channel=assert(p.boxes["RGB"],"RGB channel tab missing")
+    -- Text rows are inset within the 22 px tabs; locate the actual plot rectangle.
+    for _,r in ipairs(p.rects) do if r.color[1]==.078 then
+      return {x=r[1],y=r[2],size=r[3]-1},channel
+    end end
+    error("Curves canvas missing")
+  end
+  local b=box()
+  assert(b.size==360)
+  local red=assert(p.boxes.Red)
+  p.frame(red[1]+1,red[2]+1,true)
+  p.frame(red[1]+1,red[2]+1,false)
+  local activeTab
+  for _,r in ipairs(p.rects) do
+    if r.color[1]==.19 and r.color[2]==.285 and r[1]<red[1] and r[1]+r[3]>red[1] and r[2]<red[2] then activeTab=true end
+  end
+  assert(activeTab,"Selected Red channel must be visually distinct")
+  assert(p.boxes.Red[5]==1 and p.boxes.Green[5]==1,"Tabs must remain centered regardless of selection")
+  p.check(1,1,1)
+  b=box()
+  local ax,ay=b.x+90,b.y+90
+  p.frame(ax,ay,true)
+  p.check(1,1,1)
+  p.frame(ax,ay,false)
+  p.check(2,2,2)
+  curve=p.state(1,3)
+  local knot=curve.tones[2][2]
+  assert(knot.x==250000 and knot.y==.75)
+  for _,ch in ipairs({1,3,4}) do assert(#curve.tones[ch]==2) end
+  p.frame(ax+3,ay+2,true) -- near-handle grab must not snap its center to the pointer
+  p.frame(ax+93,ay+38,true)
+  p.check(2,2,2)
+  p.frame(ax+102,ay+38,false) -- release may carry a final coordinate not seen in the held frame
+  p.check(3,3,3)
+  local moved=p.state(1,3).tones[2][2]
+  assert(moved.id==knot.id and moved.x==525000 and math.abs(moved.y-.65)<1e-9)
+  p.frame(ax+99,ay+36,true)
+  p.frame(ax+100,ay+54,true)
+  p.revision()
+  p.frame(ax+100,ay+54,false)
+  p.check(3,3,3)
+  p.frame(ax+99,ay+36,true)
+  p.frame(ax+100,ay+54,true)
+  p.frame(ax+100,ay+54,false,27)
+  p.check(3,3,3)
+  local remove=assert(p.boxes.Remove)
+  p.frame(remove[1]+1,remove[2]+1,true)
+  p.frame(remove[1]+1,remove[2]+1,false)
+  p.check(4,4,4)
+  assert(#p.state(1,3).tones[2]==2)
+  b=box()
+  p.frame(b.x,b.y+b.size,true)
+  p.frame(b.x+28,b.y+b.size-36,true)
+  p.frame(b.x+28,b.y+b.size-36,false)
+  p.check(5,5,5)
+  local bottom=p.state(1,3).tones[2][1]
+  assert(bottom.x==0 and math.abs(bottom.y-.1)<1e-9)
+  local reset=assert(p.boxes.Reset)
+  p.frame(reset[1]+1,reset[2]+1,true)
+  p.frame(reset[1]+1,reset[2]+1,false)
+  p.check(6,6,6)
+  local clean=p.state(1,3).tones[2]
+  assert(clean[1].id==bottom.id and clean[1].y==0 and clean[2].y==1)
+
+  p.width(220)
+  p.height(280)
+  p.frame(0,0,false)
+  assert(toneModule.box(220,0).size==178)
+  p.wheel(-4)
+  p.frame(0,0,false)
+  local visible
+  for _,r in ipairs(p.rects) do if r.color[1]==.078 then
+    visible=true
+    assert(r[3]==179 and r[2]>=76 and r[2]+r[4]<=280,"square plot must scroll without overlaying header")
+  end end
+  assert(visible,"Curves canvas must be reachable while scrolling")
+  p.check(6,6,6)
+end
+print("Curves editor: new identity, RGB isolation, add/drag/remove/reset, stale/Esc and one Undo, square dock clipping")

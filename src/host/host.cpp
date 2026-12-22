@@ -586,6 +586,17 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
                     frame.values[prefix+"opacity"]=k.opacity;
                 }
             }
+            if(data.has_tones()) {
+                frame.values["tone_mode"]=1;
+                for(std::size_t c=0;c<data.tones.size();++c)
+                    for(std::size_t n=0;n<data.tones[c].size();++n) {
+                        const auto& k=data.tones[c][n];
+                        const auto prefix="tone_"+std::to_string(c)+"_"+std::to_string(n)+"_";
+                        frame.ids.push_back(std::to_string(c)+":"+k.id);
+                        frame.values[prefix+"x"]=k.x/1000000.;
+                        frame.values[prefix+"y"]=k.y;
+                    }
+            }
             return frame;
         };
         if(entry.frames.empty()) {

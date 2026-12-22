@@ -160,7 +160,39 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             names.insert(key);
         }
     }
-    if(format==Payload::profile || format==Payload::palette || format==Payload::curve ||
+    if(format==Payload::curve && fx.parameters.count("tone_mode")) {
+        if(fx.parameters.at("tone_mode")!=1)
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid tone curve mode");
+        names.insert("tone_mode");
+        k.values.push_back(-1.f); // distinguish 4 independent curves from untagged legacy stops
+        const auto offsets=k.values.size();
+        k.values.resize(offsets+4);
+        for(int c=0;c<4;++c) {
+            k.values[offsets+c]=float(k.values.size());
+            const auto start=k.values.size();
+            k.values.push_back(0.f);
+            float previous=-1;
+            int n=0;
+            for(;n<64;++n) {
+                const auto prefix="tone_"+std::to_string(c)+"_"+std::to_string(n)+"_";
+                const auto x=prefix+"x",y=prefix+"y";
+                if(!fx.parameters.count(x)) break;
+                if(!fx.parameters.count(y))
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Missing tone curve ordinate");
+                const float px=float(parameter(fx,x.c_str(),0,0,1));
+                if(n==0 ? px!=0 : px<=previous)
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Invalid tone curve order");
+                previous=px;
+                k.values.push_back(px);
+                k.values.push_back(float(parameter(fx,y.c_str(),0,0,1)));
+                names.insert(x);
+                names.insert(y);
+            }
+            if(n<2 || previous!=1)
+                throw RenderError(RenderErrorCode::unsupported_effect,"Tone curve requires fixed input endpoints");
+            k.values[start]=float(n);
+        }
+    } else if(format==Payload::profile || format==Payload::palette || format==Payload::curve ||
        format==Payload::map || format==Payload::ramp) {
         float previous=-1;
         for(std::size_t i=0;;++i) {

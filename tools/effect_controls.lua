@@ -3,6 +3,7 @@ local r=reaper
 local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
 local wheels=assert(loadfile(directory.."color_wheel.lua"))()
 local gridEditor=assert(loadfile(directory.."grid_editor.lua"))()
+local toneEditor=assert(loadfile(directory.."tone_curve.lua"))()
 local pointCatalog=assert(loadfile(directory.."point_effects.lua"))()
 local layouts=assert(loadfile(directory.."effect_ui.lua"))()
 local effectLabels=assert(loadfile(directory.."effect_labels.lua"))()
@@ -278,15 +279,7 @@ local function curvePoints(a,b,c)
 end
 -- Match effect.slang: bounded harmonic tangents shared by adjacent Auto segments.
 -- The 1.5 secant cap keeps the Bézier controls ordered, even with uneven stop spacing.
-local function toneTangent(a,b)
-  if a*b<=0 then return 0 end
-  local h,k=math.min(math.abs(a),math.abs(b)),math.max(math.abs(a),math.abs(b))
-  return (a<0 and -1 or 1)*math.min(2*h/(1+h/k),1.5*h)
-end
-local function toneCubic(a,b,left,right,t)
-  local f=1-t
-  return a+(b-a)*(t*t*(3-2*t))+t*f*(f*left-t*right)
-end
+local toneTangent,toneCubic=toneEditor.tangent,toneEditor.cubic
 local function toneValue(points,x)
   x=clamp(x,0,1)*4
   local i=math.min(math.floor(x)+1,4)
@@ -647,7 +640,8 @@ if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,parameterOffset=parameterOffset} end
-local clipboard,drag,numeric
+local clipboard,drag,numeric,toneDrag
+local toneSelection={}
 local tipLabel,tipTime,tipShown
 local function hoverTip(label)
   if not (r.TrackCtl_SetToolTip and r.time_precise and gfx.clienttoscreen) then return end
@@ -703,12 +697,15 @@ local function edit(name,f)
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
 end
 local function loop()
-  if not panelVisible() then searchFocus=false hoverTip(nil) scrub("") return end
+  if not panelVisible() then searchFocus=false toneDrag=nil hoverTip(nil) scrub("") return end
   local key,unicode=gfx.getchar()
   if key<0 then
+    toneDrag=nil
     if numeric and numeric.phase=="ladder" then numeric=nil scrub("") end
     hoverTip(nil) return
   end
+  if key==27 then toneDrag=nil end
+  local toneSeen=false
   local cap=gfx.mouse_cap
   local leftDown,middle=cap&1~=0,cap&64~=0
   local middleClick=middle and not wasMiddle and cap&3==0 and key~=27
@@ -738,8 +735,8 @@ local function loop()
     local hit=gfx.mouse_x>=x and gfx.mouse_x<right and gfx.mouse_y>=y and gfx.mouse_y<math.min(y+height,h)
     local hover=style~="context" and hit
     if hit and not down and (hover or tip) then tooltip=tip end
-    if style=="field" or style=="search" then
-      if style=="search" and highlight then gfx.set(.19,.285,.41,1)
+    if style=="field" or style=="search" or style=="tone-tab" then
+      if (style=="search" or style=="tone-tab") and highlight then gfx.set(.19,.285,.41,1)
       else gfx.set(hover and .185 or .105,hover and .216 or .121,hover and .261 or .143,1) end
       gfx.rect(x+1,y+2,math.max(0,right-x-2),height-4)
     elseif style=="key" and highlight then
@@ -802,7 +799,7 @@ local function loop()
       end
     elseif right-x>=9 then
       gfx.x,gfx.y=x+5,y+3
-      gfx.drawstr(title,accent and 2 or 0,right-4,y+height-1)
+      gfx.drawstr(title,style=="tone-tab" and 1 or accent and 2 or 0,right-4,y+height-1)
     end
     return hover and click and style~="disabled"
   end
@@ -1110,6 +1107,7 @@ local function loop()
   end
   local function addEffect(def)
     local e=video.new(def,r.genGuid(""))
+    if def.plugin=="reamier.curves" then e.tones=toneEditor.neutral(r.genGuid) end
     stack[#stack+1]=e
     return e
   end
@@ -1394,7 +1392,7 @@ local function loop()
   local function snapshotValues(entry,n,title)
     assert(read()==original,"Video effects changed. Retry the edit.")
     local snapshot=video.decode(video.encode(stack),definitions,pos)[n]
-    local nextClipboard={kind=title,targets={},caption=snapshot.caption,path=snapshot.path,stops=snapshot.stops,
+    local nextClipboard={kind=title,targets={},caption=snapshot.caption,path=snapshot.path,stops=snapshot.stops,tones=snapshot.tones,
       grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
     for index,param in ipairs(entry.def.values) do
       local curve=entry.params[param.key]
@@ -1697,6 +1695,7 @@ local function loop()
   local function parameterActive(e,p,widget)
     if not e.private then return true end
     local i=e.index
+    if i.tones and p<3 then return false end
     if i.stops and ((widget=="curve" and p<3) or (widget=="map" and p<10) or
         (widget=="ramp" and p>=4 and p<=9) or
         (widget=="profile" and e.point.values[p+1].key:match("^color_"))) then return false end
@@ -1753,6 +1752,11 @@ local function loop()
                 i.caption=clipboard.caption
                 i.path=clipboard.path
                 i.stops,i.grid,i.weights,i.ghosts=clipboard.stops,clipboard.grid,clipboard.weights,clipboard.ghosts
+                if i.tones or clipboard.tones then
+                  local wasTone=i.tones~=nil
+                  i.tones=clipboard.tones
+                  if wasTone~=(i.tones~=nil) then i.frames=nil end
+                end
                 for j,v in ipairs(clipboard) do
                   fx("SetParam",i,j-1,v)
                   local c=i.params[i.def.values[j].key]
@@ -1808,7 +1812,7 @@ local function loop()
     end
     y=y+paramHeight+1
     if folded[e.key] and filter=="" then return end
-    if e.private and filter=="" and (i.path or i.grid or i.stops or i.weights or i.ghosts) then
+    if e.private and filter=="" and (i.path or i.grid or i.stops or i.tones or i.weights or i.ghosts) then
       if y>=76 and row(12,y,w-24,video.shapeKey(i,pos) and "- Shape key" or "+ Shape key") then
         edit("Toggle shape key",function() video.toggleShape(i,pos) end)
       end
@@ -2148,7 +2152,75 @@ local function loop()
                      profile=e.point and #e.point.values==9 and "Beam" or "Particles"})[widget] or "Ramp"
     local map=widget=="map"
     local extra=e.private and (widget=="profile" or widget=="palette")
-    if filter=="" and w>=160 and (map or widget=="curve" or widget=="ramp" or extra) then
+    if filter=="" and e.private and i.tones then
+      local box=toneEditor.box(w,y+26)
+      if box then
+        local state=toneSelection[e.key] or {channel=1}
+        toneSelection[e.key]=state
+        local channelWidth=box.size//4
+        if y>=76 then
+          for c,label in ipairs({"RGB","Red","Green","Blue"}) do
+            if channelWidth<52 and c>1 then label=label:sub(1,1) end
+            if row(box.x+(c-1)*channelWidth,y,channelWidth,label,c==state.channel,"tone-tab",22,nil,
+                   c==1 and "RGB master (applied before R/G/B)" or label.." channel") then
+              state.channel,state.selected,toneDrag=c,nil,nil
+            end
+          end
+        end
+        local channel=state.channel
+        local knots=i.tones[channel]
+        local project,revision=editScope()
+        if toneDrag and toneDrag.id==i.id then
+          local f=toneDrag
+          local flags=gfx.getchar(65537)
+          local lostFocus=flags>0 and flags&1~=0 and flags&6~=6
+          if f.target~=target or f.project~=project or f.revision~=revision or f.original~=original or f.pos~=pos or
+              f.channel~=channel or f.box.size~=box.size or f.box.y~=box.y or middle or rightClick or lostFocus then
+            toneDrag=nil
+          else
+            toneSeen=true
+            toneEditor.move(f,box,gfx.mouse_x,gfx.mouse_y)
+            if not down then
+              toneDrag=nil
+              if f.changed then
+                edit(f.added and "Add curve point" or "Move curve point",function() i.tones[channel]=f.knots end)
+                knots=i.tones[channel]
+              end
+            end
+          end
+        end
+        if click and not toneDrag and not numeric and not searchFocus then
+          local f=toneEditor.press(knots,box,76,h,gfx.mouse_x,gfx.mouse_y,r.genGuid)
+          if f then
+            f.id,f.target,f.project,f.revision,f.original,f.pos,f.channel,f.box=i.id,target,project,revision,original,pos,channel,box
+            state.selected=f.knots[f.index].id
+            toneDrag,toneSeen=f,true
+          end
+        end
+        local active=toneDrag and toneDrag.id==i.id and toneDrag or nil
+        toneEditor.draw(gfx,box,active and active.knots or knots,channel,state.selected,76,h)
+        y=box.y+box.size+8
+        if y>=76 and y<h then
+          local index=toneEditor.index(knots,state.selected)
+          local canRemove=index and index>1 and index<#knots
+          if row(box.x,y,68,"Remove",false,canRemove and "field" or "disabled",22,nil,"Remove selected interior point") and canRemove then
+            edit("Remove curve point",function() i.tones[channel]=toneEditor.remove(knots,state.selected) end)
+            state.selected=nil
+          end
+          if row(box.x+72,y,box.size-72,"Reset",false,"field",22,nil,"Reset selected channel to identity") then
+            local reset=toneEditor.reset(knots)
+            if reset then
+              edit("Reset curve channel",function() i.tones[channel]=reset end)
+              state.selected=nil
+            end
+          end
+        end
+        y=y+26
+      else
+        if y>=76 then row(12,y,w-24,"Widen panel for Curves",false,"context") end
+        y=y+24
+      end
+    elseif filter=="" and w>=160 and (map or widget=="curve" or widget=="ramp" or extra) then
       local height=widget=="curve" and 110 or 32
       local available=true
       if e.private then
@@ -2516,6 +2588,7 @@ local function loop()
   for _,e in ipairs(entries) do if draw(e) then break end end
   if filter~="" and matches==0 then row(12,80,w-24,"No matching parameters",false,"context") end
   if not numericSeen then numeric=nil end
+  if not toneSeen then toneDrag=nil end
   scrub(request)
   if not down then drag=nil end
   if numeric and numeric.phase=="ladder" then

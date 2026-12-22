@@ -63,6 +63,11 @@ local function shape(e)
     elseif k.outgoing then record=record.." Q "..k.outgoing.." "..k.incoming end
     a[#a+1]=record
   end
+  for c,knots in ipairs(e.tones or {}) do
+    for _,k in ipairs(knots) do
+      a[#a+1]=table.concat({"C",c-1,k.id,k.x,num(k.y)}," ")
+    end
+  end
   return table.concat(a," ")
 end
 
@@ -73,7 +78,7 @@ local function copy(value)
   return result
 end
 local function snapshot(e)
-  return copy({path=e.path,grid=e.grid,weights=e.weights,ghosts=e.ghosts,stops=e.stops})
+  return copy({path=e.path,grid=e.grid,weights=e.weights,ghosts=e.ghosts,stops=e.stops,tones=e.tones})
 end
 local function compatible(a,b)
   if type(a)~=type(b) then return false end
@@ -106,7 +111,7 @@ local function sample(e,t)
     left=right
   end
   data=data or copy(left[2])
-  e.path,e.grid,e.weights,e.ghosts,e.stops=data.path,data.grid,data.weights,data.ghosts,data.stops
+  e.path,e.grid,e.weights,e.ghosts,e.stops,e.tones=data.path,data.grid,data.weights,data.ghosts,data.stops,data.tones
   e._shape=shape(e)
 end
 function M.shapeKey(e,t)
@@ -198,7 +203,7 @@ function M.decode(text,defs,pos,nested)
   local e,seen,points
   for token in nextWord do
     if nested and e then
-      assert(token=="D" or token=="Q" or token=="J" or token=="F" or token=="K" or token=="L" or token=="W" or token=="M")
+      assert(token=="D" or token=="C" or token=="Q" or token=="J" or token=="F" or token=="K" or token=="L" or token=="W" or token=="M")
     end
     if token=="E" then
       local id,plugin,on=nextWord(),nextWord(),nextWord()
@@ -285,6 +290,17 @@ function M.decode(text,defs,pos,nested)
       end
       points[k.id]=true
       a[#a+1]=k
+    elseif token=="C" then
+      assert(e and e.def.plugin=="reamier.curves")
+      local channel=assert(math.tointeger(number()))+1
+      assert(channel>=1 and channel<=4)
+      e.tones=e.tones or {{},{},{},{}}
+      local a=e.tones[channel]
+      local k={id=assert(nextWord()),x=assert(math.tointeger(number())),y=number()}
+      assert(not points[k.id] and #a<64 and k.y>=0 and k.y<=1 and k.x<=1000000 and
+        (#a==0 and k.x==0 or #a>0 and k.x>a[#a].x))
+      points[k.id]=true
+      a[#a+1]=k
     elseif token=="J" then
       assert(e and e.def.editor=="curve" and e.stops)
       local k=assert(e.stops[#e.stops])
@@ -325,6 +341,10 @@ function M.decode(text,defs,pos,nested)
     end
     assert(not entry.path or #entry.path>=3)
     assert(not entry.stops or entry.stops[#entry.stops].x==1000000)
+    if entry.tones then
+      assert(not (entry.stops or entry.path or entry.grid or entry.ghosts or entry.weights))
+      for _,a in ipairs(entry.tones) do assert(#a>=2 and a[#a].x==1000000) end
+    end
   end
   return stack
 end

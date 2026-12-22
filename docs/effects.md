@@ -34,14 +34,14 @@ REAPER のリソースディレクトリにある `ReaMier/effects/<エフェク
 
 - RGB が並ぶ項目では赤の行のラベルを押し、RGB 数値、HSV 数値、Hex、システムの色選択から入力方法を選びます。Hex とシステムの色選択は各色 8 ビットです。範囲外の値を扱う場合は数値を使います。
 - Viewer の A 表示で再生を止め、Lock と ROI を解除します。**I** でピクセル検査を有効にし、画像が表示されたら採色したい位置で **P** を押します。**RGB sampled** が出たら、赤の行から **Viewer sample** を選びます。OCIO 表示変換や露出を適用する前の作業色空間で、アルファで割った RGB を確認して確定します。完全に透明な画素は採色できません。負の値や 1 を超える値も保持し、適用時に各パラメーターの範囲に制限します。色空間が異なる場合の自動変換はありません。検査中は CPU 側のフレームを使うため、採色後に **I** で検査を終了すると直接表示に戻れます。
-- Curves はグラフをクリックすると、横位置に最も近い制御点の高さが変わります。初期モードの制御点は 3 つです。グラフはシェーダーと同じ単調化を適用した、Mix 適用前の形を示します。
+- Effect Controls のエフェクト一覧から Curves を追加すると、RGB マスターと R/G/B 個別の単位カーブから始まります。正方形のグラフで点を追加・選択し、横に入力、縦に出力を調整します。旧形式の固定点モードは、最も近い 3 つの内点の高さを従来どおり調整できます。
 - Gradient Map は色帯をクリックすると中央色の位置が変わります。Gradient Ramp と Radial Ramp の色帯は始点色と終点色を示します。
 
 内部エフェクトの可変点、格子、フレアのゴースト、時間サンプルの重みは **+ Shape key** で現在の形を記録できます。最初のキーを作った後は、編集するとカーソル位置にキーが作成または更新されます。**- Shape key** で現在のキーを削除します。最後のキーを消すと、その形で固定されます。
 
 点の ID と順序、格子の寸法、項目の構成が一致する区間では値を線形補間します。点の追加や削除、格子のリサイズなどで構成が変わると、次のキーまで直前の形を保持します。最初のキーより前と最後のキーより後は端の形を使います。元のコントロールに戻すと形のキーもすべて削除されます。
 
-内部エフェクトでは **Edit variable stops from current values** で、現在の値から可変点のグラフを作れます。空いている位置をクリックすると点が増えます。点の位置をクリックして編集または削除します。両端は位置が固定され、削除できません。位置と RGB 値は 0〜1 で入力します。Curves では各チャンネルの出力値を個別に設定できます。
+対応するランプと旧形式の Curves では **Edit variable stops from current values** で、現在の値から可変点のグラフを作れます。空いている位置をクリックすると点が増えます。点の位置をクリックして編集または削除します。両端は位置が固定され、削除できません。位置と RGB 値は 0〜1 で入力します。Curves では各チャンネルの出力値を個別に設定できます。
 
 点をクリックすると、その点から次の点までの補間を選べます。**Linear** は直線、**Smooth** は両端で傾きがゼロになる S 字です。**Bezier handles** では、区間の横幅の 1/3 と 2/3 にある制御点の高さを、始点を 0、終点を 1 とする相対値で指定します。0 ≤ Outgoing ≤ Incoming ≤ 1 の範囲で、RGB と、対応する場合はサイズと不透明度に共通で適用します。元の色や制御点のアニメーションは保持されますが、可変点の使用中は反映されません。**Restore original controls** を押すと可変点を破棄し、元の値とキーに戻ります。
 
@@ -164,3 +164,24 @@ shape. Newly enabled variable stops start in **Auto curve** mode. Choose
 **Linear**, **Smooth** (ease in/out), or **Bezier handles…** on a stop to change
 the segment to its right. Existing variable-stop projects keep their saved
 segment modes. Gradient Map and the other ramp editors are unchanged.
+
+### Independent Curves channels
+
+Curves instances added from the Effect Controls catalog start at identity. Select **RGB** to edit the master
+transfer or **Red**, **Green**, or **Blue** to edit an individual transfer.
+The graph is square: horizontal is normalized input (black → white) and
+vertical is output (black → white). Click to add/select a point, drag to
+adjust its input and output, and use **Remove** or **Reset** (selected channel
+only). Endpoint inputs stay at 0 and 1; endpoint outputs can move. Drag
+previews stay in the graph until release, which commits one undoable edit.
+
+Rendering applies RGB master first, then each independent component in the
+scene-linear working space. Points can intentionally rise and fall; adjacent
+segments share smooth bounded tangents rather than overshooting each segment.
+Alpha is unchanged. Within the normal input range a fully diagonal curve is
+identity; outside it the original excursion below black or above white is
+added to the mapped endpoint rather than clipped. Older Curves instances
+retain their existing fixed/legacy stop controls and saved rendering path.
+Headless/programmatic Curves calls without the independent-channel payload
+intentionally use the legacy scalar parameters, keeping previous projects
+and scripts compatible.
