@@ -131,6 +131,40 @@ static void fixed_rgb(Renderer& renderer,bool gpu) {
     }
 }
 
+static void hdr_fixed_colors(Renderer& renderer,bool gpu) {
+    const std::array<float,3> pigment{2.75f,-.25f,4.125f};
+    for(int space:{1,2,4}) for(bool fill:{false,true}) for(float mix:{0.f,.25f,1.f}) {
+        auto scene=point_fixture::source(space);
+        const auto source=point_fixture::capture(renderer,scene);
+        auto fx=point_fixture::effect(fill?"reamier.fill":"reamier.gradient_map",{{"mix",mix}});
+        for(int j=0;j<3;++j) {
+            if(fill) fx.parameters[std::array<const char*,3>{"red","green","blue"}[j]]=pigment[j];
+            else for(const auto* prefix:{"low_","middle_","high_"})
+                fx.parameters[std::string(prefix)+"rgb"[j]]=pigment[j];
+        }
+        scene.tracks.front().effects={fx};
+        auto before=renderer.diagnostics().gpu_frames;
+        const auto packet=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=before+1)
+            throw std::runtime_error("HDR fixed color fell back from Vulkan");
+        for(std::size_t i=0;i<packet.size();++i) {
+            auto channel=i%4;
+            auto input=source[i]/.5f;
+            if(channel!=3 && space==1)
+                input=input<=.04045f ? input/12.92f : std::pow((input+.055f)/1.055f,2.4f);
+            auto value=channel==3 ? .5f : input*(1-mix)+mix*pigment[channel];
+            if(channel!=3 && space==1) value=point_fixture::encode(value);
+            auto expected=channel==3 ? value : value*.5f;
+            if(!std::isfinite(packet[i]) || std::abs(packet[i]-expected)>6e-6f)
+                throw std::runtime_error("Signed/HDR wet/dry channel mismatch: "+fx.service);
+        }
+        fx.parameters[fill?"red":"low_r"]=65505;
+        bool rejected=false;
+        try {standalone_point(fx,*point_effect(fx.service));}catch(const RenderError&){rejected=true;}
+        if(!rejected) throw std::runtime_error("Out of range HDR fixed color accepted");
+    }
+}
+
 static void tone_curves(Renderer& renderer,bool gpu) {
     auto scene=point_fixture::source();
     scene.tracks[0].clips[0].rgb=0xd99849;
@@ -549,6 +583,146 @@ static void color_ramps(Renderer& renderer,bool gpu) {
              <<(gpu?"on software Vulkan":"on CPU")<<" without fallback\n";
 }
 
+static int gradient_edges(Renderer& renderer,bool gpu) {
+    using namespace point_fixture;
+    const auto near=[](double actual,double expected,const std::string& where) {
+        if(!std::isfinite(actual) || std::abs(actual-expected)>7e-5)
+            throw std::runtime_error(where+": expected "+std::to_string(expected)+", read "+std::to_string(actual));
+    };
+    const point_fixture::RGB stops[]{{.2,.4,.6},{.68,.18,.34},{.82,.62,.12}};
+    // Independent seam oracles on a signed quarter-unit lattice. Odd Mirror
+    // seams (including -1) give the exact end color, Repeat always restarts.
+    constexpr std::array<int,17> repeat{0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0};
+    constexpr std::array<int,17> mirror{0,1,2,3,4,3,2,1,0,1,2,3,4,3,2,1,0};
+    auto applyEdge=[&](int mode,int y,int x,bool vertical) {
+        if(!vertical) {
+            const int quarter=x-14; // width=32, scale=1/8, offset=1/64, theta=0.
+            if(mode==0) return std::clamp(quarter/4.,0.,1.);
+            const auto& expect=mode==1 ? repeat : mirror;
+            const auto idx=quarter< -8 ? quarter+16 : quarter>8 ? quarter-16 : quarter;
+            return expect[idx+8]/4.;
+        }
+        // The orthogonal fixture uses a non-dyadic offset to avoid accidental
+        // exact seams when a platform's sin/cos approximation is near 90°.
+        const double u=.5+((y+.5-13./2)/13.-.031)/.125;
+        if(mode==0) return std::clamp(u,0.,1.);
+        if(mode==1) return u-std::floor(u);
+        const double n=std::floor(u);
+        return int(n)%2==0 ? u-n : 1-(u-n);
+    };
+    const auto run=[&](Scene scene,const Effect& fx) {
+        scene.tracks[0].effects={fx};
+        const auto before=renderer.diagnostics().gpu_frames;
+        auto out=capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=before+1)
+            throw std::runtime_error("Gradient Ramp edge sample fell back to CPU: "+renderer.diagnostics().fallback_reason);
+        return out;
+    };
+    int frames=0;
+    for(int form=0;form<4;++form) {
+        auto fx=effect("reamier.gradient_ramp",{{"scale",.125},{"offset",1./64}});
+        if(form==0) {
+            for(int c=0;c<3;++c) {
+                fx.parameters["start_"+std::string(1,"rgb"[c])]=stops[0][c];
+                fx.parameters["end_"+std::string(1,"rgb"[c])]=stops[2][c];
+            }
+        } else if(form==1) {
+            for(int j=0;j<3;++j) {
+                const auto k="stop_"+std::to_string(j)+"_";
+                fx.parameters[k+"x"]=j*.5;
+                for(int c=0;c<3;++c) fx.parameters[k+std::string(1,"rgb"[c])]=stops[j][c];
+            }
+            fx.parameters["stop_0_outgoing"]=.2;
+            fx.parameters["stop_0_incoming"]=.85;
+        } else {
+            fx.parameters=ramp_packet(form-2,2);
+            fx.parameters["scale"]=.125; fx.parameters["offset"]=1./64;
+            for(int j=0;j<3;++j) for(int c=0;c<3;++c)
+                fx.parameters["ramp_"+std::to_string(j)+"_"+std::string(1,"rgb"[c])]=stops[j][c];
+        }
+        auto scene=source(); scene.width=32; scene.height=13;
+        auto historical=run(scene,fx);
+        ++frames;
+        for(bool vertical:{false,true}) for(int coverage:{0,1}) for(int mode:{0,1,2}) {
+            auto next=fx;
+            next.parameters["coverage"]=coverage; next.parameters["edge_mode"]=mode;
+            if(vertical) {next.parameters["angle_deg"]=90;next.parameters["offset"]=.031;}
+            auto actual=run(scene,next);
+            ++frames;
+            if(!vertical && !coverage && !mode && actual!=historical)
+                throw std::runtime_error("Missing Edges changed default Extend on an old payload");
+            const auto packet=standalone_point(next,*point_effect(next.service));
+            const std::size_t words=form==0 ? 11 : form==1 ? 29 : 34;
+            if(packet.values.size()!=words || int(packet.scalar(10))!=coverage+2*mode ||
+               (form==1 && packet.scalar(11)!=0) ||
+               (form>=2 && packet.scalar(11)!=1-form))
+                throw std::runtime_error("Gradient Ramp stop payload moved when packing Edges");
+            if(form>=2) {
+                const std::vector<float> probes{0,.25f,.5f,.75f,1};
+                if(preview_color_ramp(next,2,probes,true)!=preview_color_ramp(fx,2,probes,true))
+                    throw std::runtime_error("Edges/Coverage leaked into the normalized Color Ramp strip");
+            }
+            std::vector<float> u;
+            for(int y=0;y<scene.height;++y) for(int x=0;x<scene.width;++x)
+                u.push_back(float(applyEdge(mode,y,x,vertical)));
+            const auto rgb=form==3 ? preview_color_ramp(fx,2,u,false) : std::vector<std::array<float,3>>{};
+            const double alpha=coverage ? 1. : .5;
+            for(std::size_t n=0;n<u.size();++n) {
+                const double x=u[n];
+                const int lo=form==0 || x<.5 ? 0 : 1;
+                const int hi=form==0 ? 2 : lo+1;
+                const double t=form==0 ? x : 2*x-lo;
+                const double r=1-t;
+                const double mix=form==0 || lo!=0 ? t : 3*r*r*t*.2+3*r*t*t*.85+t*t*t;
+                const auto where="Gradient Ramp form="+std::to_string(form)+" edges="+std::to_string(mode)+
+                    " coverage="+std::to_string(coverage)+" vertical="+std::to_string(vertical)+
+                    " pixel="+std::to_string(n);
+                for(int c=0;c<3;++c)
+                    near(actual[n*4+c],alpha*(form==3 ? rgb[n][c] : stops[lo][c]+(stops[hi][c]-stops[lo][c])*mix),where);
+                near(actual[n*4+3],alpha,where+" alpha");
+            }
+        }
+    }
+    std::cout<<"Gradient Ramp Edges: "<<frames<<" "<<(gpu?"software Vulkan":"CPU")
+        <<" frames, signed seams, orientation, old defaults, unchanged strip and independent coverage\n";
+    return frames;
+}
+
+static int gradient_directions(Renderer& renderer,bool gpu) {
+    using namespace point_fixture;
+    const int sizes[][2]{{32,18},{19,19},{18,32}};
+    int count=0;
+    for(const auto& size:sizes) {
+        const double w=size[0],h=size[1];
+        for(int sy:{-1,1}) for(int sx:{-1,1}) {
+            auto scene=source();
+            scene.width=size[0]; scene.height=size[1];
+            const double angle=std::atan2(sy*h,sx*w)*180/3.14159265358979323846;
+            const auto fx=effect("reamier.gradient_ramp",{{"angle_deg",angle}});
+            scene.tracks[0].effects={fx};
+            const auto before=renderer.diagnostics().gpu_frames;
+            const auto frame=capture(renderer,scene);
+            if(gpu && renderer.diagnostics().gpu_frames!=before+1)
+                throw std::runtime_error("Gradient Ramp diagonal fell back to CPU: "+renderer.diagnostics().fallback_reason);
+            for(int y=0;y<scene.height;++y) for(int x=0;x<scene.width;++x) {
+                // A unit axis along the true screen-space opposite-corner
+                // vector is proportional to (sx*W, sy*H). Its norm cancels.
+                const double expected=.5*(.5+(sx*w*(x+.5-w*.5)+sy*h*(y+.5-h*.5))/(w*w+h*h));
+                const auto n=std::size_t(y*scene.width+x)*4;
+                for(int c=0;c<4;++c) {
+                    const double v=c==3 ? .5 : expected;
+                    if(!std::isfinite(frame[n+c]) || std::abs(frame[n+c]-v)>1e-5)
+                        throw std::runtime_error("Gradient Ramp did not run between actual composition corners");
+                }
+            }
+            ++count;
+        }
+    }
+    std::cout<<"Gradient Ramp: "<<count<<" actual corner directions on landscape, square and portrait "
+             <<(gpu?"software Vulkan":"CPU")<<" frames\n";
+    return count;
+}
+
 static int parity() {
     RendererOptions options;
     options.backend=RenderBackend::gpu;
@@ -587,14 +761,29 @@ static int parity() {
     std::cout<<frames<<" catalog frames on "<<pointRenderer.diagnostics().vk_renderer<<"\n";
     variable_payload(pointRenderer,true);
     fixed_rgb(pointRenderer,true);
+    hdr_fixed_colors(pointRenderer,true);
     tone_curves(pointRenderer,true);
     tone_channels(pointRenderer,true);
     tone_alpha(pointRenderer,true);
     color_ramps(pointRenderer,true);
+    if(gradient_edges(pointRenderer,true)!=52 || gradient_directions(pointRenderer,true)!=12) return 1;
     return frames!=149;
 }
 
 int main(int argc,char** argv) {
+    if(argc==2 && std::string_view(argv[1])=="--gradient-edges-cpu") {
+        Renderer r;
+        return gradient_edges(r,false)!=52 || gradient_directions(r,false)!=12;
+    }
+    if(argc==2 && std::string_view(argv[1])=="--gradient-edges-software-vulkan") {
+        RendererOptions o;
+        o.backend=RenderBackend::gpu;
+        o.software_only=true;
+        o.allow_software_vulkan=true;
+        o.tile_rows=4;
+        Renderer r(o);
+        return gradient_edges(r,true)!=52 || gradient_directions(r,true)!=12;
+    }
     if(argc==2 && std::string_view(argv[1])=="--software-vulkan") return parity();
     if(argc!=1) return 2;
     bool fused=false;
@@ -606,6 +795,7 @@ int main(int argc,char** argv) {
     },[](const Effect&){});
     if(!fused) throw std::runtime_error("Missing affine/gain parameter stream");
     Renderer cpu;
+    hdr_fixed_colors(cpu,false);
     variable_payload(cpu,false);
     RendererOptions fixedOptions;
     fixedOptions.backend=RenderBackend::cpu;
@@ -615,6 +805,7 @@ int main(int argc,char** argv) {
     tone_channels(cpu,false);
     tone_alpha(cpu,false);
     color_ramps(cpu,false);
+    if(gradient_edges(cpu,false)!=52 || gradient_directions(cpu,false)!=12) return 1;
     Pixels image;
     for(int i=0;i<width*height;++i) {
         float a=i%9==0 ? 0.f : (i%11==0 ? .8f : .5f);

@@ -25,7 +25,7 @@
 | 17 | Sobel Edges | Strength 1 (0 … 4)<br>Mix 1 (0 … 1)<br>Edges 0 (Repeat / Transparent) |
 | 18 | Matte Morphology | Radius (px) 1 (0 … 8)<br>Mode 0 (Expand / Contract)<br>Edges 1 (Repeat / Transparent) |
 | 19 | Mosaic | Block Width (px) 8 (1 … 16)<br>Block Height (px) 8 (1 … 16) |
-| 20 | Fill | Red 1 (0 … 1)<br>Green 0 (0 … 1)<br>Blue 0 (0 … 1)<br>Mix 1 (0 … 1) |
+| 20 | Fill | Red 1 (-65504 … 65504)<br>Green 0 (-65504 … 65504)<br>Blue 0 (-65504 … 65504)<br>Mix 1 (0 … 1) |
 | 21 | Monochrome | Red 1 (0 … 1)<br>Green 0.8 (0 … 1)<br>Blue 0.5 (0 … 1)<br>Mix 1 (0 … 1) |
 | 22 | Color Replace | Source Red 0 (0 … 1)<br>Source Green 1 (0 … 1)<br>Source Blue 0 (0 … 1)<br>Target Red 1 (0 … 1)<br>Target Green 0 (0 … 1)<br>Target Blue 0 (0 … 1)<br>Tolerance 0.15 (0 … 1)<br>Feather 0.1 (0.001 … 1) |
 | 23 | Leave Color | Source Red 0 (0 … 1)<br>Source Green 1 (0 … 1)<br>Source Blue 0 (0 … 1)<br>Tolerance 0.15 (0 … 1)<br>Feather 0.1 (0.001 … 1) |
@@ -42,7 +42,7 @@
 | 34 | Vignette | Center X 0.5 (-1 … 2)<br>Center Y 0.5 (-1 … 2)<br>Radius 0.5 (0.001 … 3)<br>Strength 0.8 (0 … 1) |
 | 35 | Checkerboard | Size Px 32 (2 … 2048)<br>Offset X 0 (-4096 … 4096)<br>Offset Y 0 (-4096 … 4096)<br>Mix 1 (0 … 1)<br>Height Px 32 (1 … 2048)<br>Dark R 0 (0 … 1)<br>Dark G 0 (0 … 1)<br>Dark B 0 (0 … 1)<br>Light R 1 (0 … 1)<br>Light G 1 (0 … 1)<br>Light B 1 (0 … 1)<br>Coverage 0 (Input / Canvas) |
 | 36 | Grid | Size Px 32 (2 … 2048)<br>Width Px 2 (1 … 128)<br>Brightness 1 (0 … 4)<br>Mix 1 (0 … 1)<br>Height Px 32 (1 … 2048)<br>Offset X 0 (-2 … 3)<br>Offset Y 0 (-2 … 3)<br>Color R 1 (0 … 1)<br>Color G 1 (0 … 1)<br>Color B 1 (0 … 1)<br>Coverage 0 (Input / Canvas) |
-| 37 | Gradient Ramp | Angle Deg 0 (-360 … 360)<br>Offset 0 (-2 … 2)<br>Scale 1 (0.01 … 10)<br>Mix 1 (0 … 1)<br>Start R 0 (0 … 1)<br>Start G 0 (0 … 1)<br>Start B 0 (0 … 1)<br>End R 1 (0 … 1)<br>End G 1 (0 … 1)<br>End B 1 (0 … 1)<br>Coverage 0 (Input / Canvas) |
+| 37 | Gradient Ramp | Angle Deg 0 (-360 … 360)<br>Offset 0 (-2 … 2)<br>Scale 1 (0.01 … 10)<br>Mix 1 (0 … 1)<br>Start R 0 (0 … 1)<br>Start G 0 (0 … 1)<br>Start B 0 (0 … 1)<br>End R 1 (0 … 1)<br>End G 1 (0 … 1)<br>End B 1 (0 … 1)<br>Coverage 0 (Input / Canvas)<br>Edges 0 (Extend / Repeat / Mirror) |
 | 38 | Radial Ramp | Center X 0.5 (-1 … 2)<br>Center Y 0.5 (-1 … 2)<br>Radius 0.5 (0.001 … 3)<br>Mix 1 (0 … 1)<br>Start R 0 (0 … 1)<br>Start G 0 (0 … 1)<br>Start B 0 (0 … 1)<br>End R 1 (0 … 1)<br>End G 1 (0 … 1)<br>End B 1 (0 … 1)<br>Coverage 0 (Input / Canvas) |
 | 39 | Venetian Blinds | Size Px 32 (2 … 2048)<br>Completion 0.5 (0 … 1)<br>Angle Deg 0 (-360 … 360)<br>Phase Deg 0 (-3600 … 3600) |
 | 40 | Raster Wave | Shift Px 8 (-2048 … 2048)<br>Wavelength Px 64 (1 … 4096)<br>Phase Deg 0 (-3600 … 3600)<br>Mix 1 (0 … 1)<br>Speed 0 (-20 … 20)<br>Direction Deg 0 (-360 … 360)<br>Wave 0 (Sine / Triangle / Square / Saw)<br>Edges 0 (Clamp / Transparent / Wrap / Mirror) |
@@ -109,7 +109,7 @@
 | 101 | Audio Display | Mode 0 (Waveform / Spectrum)<br>Amount 0.5 (0 … 4)<br>Width Px 3 (0.1 … 256)<br>Color R 1 (0 … 1)<br>Color G 1 (0 … 1)<br>Color B 1 (0 … 1)<br>Band 0 0 (-1 … 1)<br>Band 1 0 (-1 … 1)<br>Band 2 0 (-1 … 1)<br>Band 3 0 (-1 … 1)<br>Band 4 0 (-1 … 1)<br>Band 5 0 (-1 … 1)<br>Band 6 0 (-1 … 1)<br>Band 7 0 (-1 … 1) |
 | 102 | Readout | Mode 0 (Timecode / Number)<br>Value 123 (-999999 … 999999)<br>Origin X 0.05 (-2 … 3)<br>Origin Y 0.1 (-2 … 3)<br>Height Px 48 (4 … 1024)<br>Color R 1 (0 … 1)<br>Color G 1 (0 … 1)<br>Color B 1 (0 … 1) |
 | 103 | Curves | Shadows 0.15 (0 … 1)<br>Midtones 0.5 (0 … 1)<br>Highlights 0.85 (0 … 1)<br>Mix 1 (0 … 1) |
-| 104 | Gradient Map | Low R 0 (0 … 1)<br>Low G 0 (0 … 1)<br>Low B 0.2 (0 … 1)<br>Middle R 0.9 (0 … 1)<br>Middle G 0.2 (0 … 1)<br>Middle B 0 (0 … 1)<br>High R 1 (0 … 1)<br>High G 1 (0 … 1)<br>High B 0.6 (0 … 1)<br>Pivot 0.5 (0.01 … 0.99)<br>Mix 1 (0 … 1) |
+| 104 | Gradient Map | Low R 0 (-65504 … 65504)<br>Low G 0 (-65504 … 65504)<br>Low B 0.2 (-65504 … 65504)<br>Middle R 0.9 (-65504 … 65504)<br>Middle G 0.2 (-65504 … 65504)<br>Middle B 0 (-65504 … 65504)<br>High R 1 (-65504 … 65504)<br>High G 1 (-65504 … 65504)<br>High B 0.6 (-65504 … 65504)<br>Pivot 0.5 (0.01 … 0.99)<br>Mix 1 (0 … 1) |
 | 105 | Lift Gamma Gain | Lift R 0.03 (-1 … 1)<br>Lift G 0.03 (-1 … 1)<br>Lift B 0.03 (-1 … 1)<br>Gamma R 1 (0.1 … 5)<br>Gamma G 1 (0.1 … 5)<br>Gamma B 1 (0.1 … 5)<br>Gain R 1 (0 … 5)<br>Gain G 1 (0 … 5)<br>Gain B 1 (0 … 5) |
 | 106 | White Balance | Temperature 0.2 (-1 … 1)<br>Tint 0 (-1 … 1) |
 | 107 | CDL | Slope R 1 (0 … 4)<br>Slope G 1 (0 … 4)<br>Slope B 1 (0 … 4)<br>Offset R 0 (-1 … 1)<br>Offset G 0 (-1 … 1)<br>Offset B 0 (-1 … 1)<br>Power R 1 (0.1 … 4)<br>Power G 1 (0.1 … 4)<br>Power B 1 (0.1 … 4)<br>Saturation 0.8 (0 … 4) |

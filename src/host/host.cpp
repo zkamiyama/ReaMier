@@ -728,6 +728,15 @@ int native_project_dimension(ReaProject* project, const char* name, int fallback
     const auto* address = static_cast<const int*>(projectconfig_var_addr(project, offset));
     return address && *address > 0 ? *address : fallback;
 }
+std::pair<int,int> composition_canvas(ReaProject* project) {
+    const Scene defaults;
+    int width=native_project_dimension(project,"projvidw",defaults.width);
+    int height=native_project_dimension(project,"projvidh",defaults.height);
+    char setting[256]{};
+    if(GetProjExtState(project,"ReaMier","width",setting,sizeof(setting))>0) width=std::stoi(setting);
+    if(GetProjExtState(project,"ReaMier","height",setting,sizeof(setting))>0) height=std::stoi(setting);
+    return {width,height};
+}
 bool set_video_size(ReaProject* project, int width, int height) {
     if (!project) project = EnumProjects(-1, nullptr, 0);
     if (!canvas_fits(width,height,worker && worker->configuration().backend!=RenderBackend::cpu)) return false;
@@ -871,13 +880,10 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
     try {
         audit_project(project);
         prepared->scene.frame_rate = frame_rate(project);
-        prepared->scene.width = native_project_dimension(project, "projvidw", prepared->scene.width);
-        prepared->scene.height = native_project_dimension(project, "projvidh", prepared->scene.height);
+        const auto [width,height]=composition_canvas(project);
+        prepared->scene.width=width;
+        prepared->scene.height=height;
         char setting[256]{};
-        if (GetProjExtState(project, "ReaMier", "width", setting, sizeof(setting)) > 0)
-            prepared->scene.width = std::stoi(setting);
-        if (GetProjExtState(project, "ReaMier", "height", setting, sizeof(setting)) > 0)
-            prepared->scene.height = std::stoi(setting);
         if (GetProjExtState(project, "ReaMier", "native_background", setting, sizeof(setting)) > 0)
             prepared->native_background = std::strcmp(setting, "0") != 0;
         auto* settings_root = project_root(project);
@@ -3101,16 +3107,83 @@ void* ramp_preview_vararg(void** args,int count) {
     return const_cast<char*>(color_ramp_preview(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]),
         int(reinterpret_cast<intptr_t>(args[2])),*static_cast<const double*>(args[3])));
 }
+const char* get_composition_size(ReaProject* project) {
+    static char dimensions[32]{};
+    try {
+        if(!project || project!=EnumProjects(-1,nullptr,0) || !project_root(project)) return "";
+        const auto [width,height]=composition_canvas(project);
+        // Report valid configured render geometry even when the active
+        // backend may need to fall back for a large supported canvas.
+        if(!canvas_fits(width,height,true)) return "";
+        std::snprintf(dimensions,sizeof(dimensions),"%d %d",width,height);
+        return dimensions;
+    } catch(...) { return ""; }
+}
+void* composition_size_vararg(void** args,int count) {
+    return const_cast<char*>(count==1 ? get_composition_size(static_cast<ReaProject*>(args[0])) : "");
+}
+const char* decode_viewer_sample(const char* sample) {
+    static thread_local std::string result;
+    std::size_t limit=0;
+    if(sample) while(limit<192 && sample[limit]) ++limit;
+    if(limit==0 || limit==192) return "";
+    std::istringstream input(std::string(sample,limit));
+    input.imbue(std::locale::classic());
+    std::string name,extra;
+    float rgb[3]{};
+    if(!(input>>name>>rgb[0]>>rgb[1]>>rgb[2]) || input>>extra) return "";
+    int space=0;
+    for(int i=1;i<=4;++i) if(name==spaces[i]) space=i;
+    if(!space) return "";
+    const int destination=rv::scene_linear_space(space);
+    convert_rgb(rgb,space,destination); // Never apply or invert Viewer OCIO, EV or Gamma for a pick.
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text<<spaces[destination]<<std::setprecision(9);
+    for(float v:rgb) {
+        if(!std::isfinite(v)) return "";
+        text<<" "<<v;
+    }
+    result=text.str();
+    return result.c_str();
+}
+void* decode_viewer_sample_vararg(void** args,int count) {
+    return count==1?const_cast<char*>(decode_viewer_sample(static_cast<const char*>(args[0]))):nullptr;
+}
+const char* hdr_color_chips(ReaProject* project,const char* working) {
+    static thread_local std::string result;
+    if(!project || project!=EnumProjects(-1,nullptr,0) || audio_workspace) return "viewer";
+    if(GetPlayStateEx(project)&5) return "pending";
+    std::size_t limit=0;
+    if(working) while(limit<256 && working[limit]) ++limit;
+    if(limit==0 || limit==256) return "error";
+    std::istringstream input(std::string(working,limit));
+    input.imbue(std::locale::classic());
+    std::array<double,6> values{};
+    for(auto& value:values) if(!(input>>value)) return "error";
+    std::string extra;
+    if(input>>extra) return "error";
+    result=rv::hdr_color_chips(project,values);
+    return result.c_str();
+}
+void* hdr_chips_vararg(void** args,int count) {
+    return count==2?const_cast<char*>(hdr_color_chips(static_cast<ReaProject*>(args[0]),
+                                                     static_cast<const char*>(args[1]))):nullptr;
+}
 void* viewer_pick_vararg(void** args,int count) {
     return reinterpret_cast<void*>(static_cast<intptr_t>(count==2 &&
         begin_viewer_pick(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]))));
 }
 struct ApiRegistration { const char* name; void* pointer; void* wrapper; const char* definition; };
 ApiRegistration apis[] = {
+    {"ReaMier_GetCompositionSize",reinterpret_cast<void*>(get_composition_size),reinterpret_cast<void*>(composition_size_vararg),
+        "const char*\0ReaProject*\0project\0Read the current active composition's render width and height, or an empty string if unavailable."},
     {"ReaMier_RampPreview",reinterpret_cast<void*>(color_ramp_preview),reinterpret_cast<void*>(ramp_preview_vararg),
         "const char*\0ReaProject*,const char*,int,double\0project,points,samples,position\0Sample a bounded Color Ramp using the active owner's working profile. Read-only; sRGB reference strip or one raw RGB sample."},
     {"ReaMier_ProjectRoot",reinterpret_cast<void*>(project_root),reinterpret_cast<void*>(root_vararg),"ReaProject*\0ReaProject*\0project\0Root of this composition editor."},
     {"ReaMier_ProjectCommand",reinterpret_cast<void*>(project_command),reinterpret_cast<void*>(project_vararg),"const char*\0const char*,const char*,int,double\0operation,source,trackIndex,time\0List, open or insert a composition. Track is one-based, zero selects automatically."},
+    {"ReaMier_DecodeViewerSample",reinterpret_cast<void*>(decode_viewer_sample),reinterpret_cast<void*>(decode_viewer_sample_vararg),"const char*\0const char*\0sample\0Decode the sampled project RGB to scene-linear values in the same primaries."},
+    {"ReaMier_HdrColorChips",reinterpret_cast<void*>(hdr_color_chips),reinterpret_cast<void*>(hdr_chips_vararg),"const char*\0ReaProject*,const char*\0project,working\0Preview two scene-linear RGB triples using the active Viewer. Read-only; working values are not transformed or saved."},
     {"ReaMier_BeginViewerPick",reinterpret_cast<void*>(begin_viewer_pick),reinterpret_cast<void*>(viewer_pick_vararg),"bool\0ReaProject*,const char*\0project,token\0Arm a single RGB pick in the current stopped Viewer. Main thread only."},
     {"ReaMier_GetVersion", reinterpret_cast<void*>(get_version), reinterpret_cast<void*>(version_vararg), "const char*\0\0\0ReaMier version."},
     {"ReaMier_GetDecoderCapabilities", reinterpret_cast<void*>(get_decoder_capabilities), reinterpret_cast<void*>(decoder_capabilities_vararg), "const char*\0\0\0JSON describing validated CLI tools and public native API limits. Main thread only."},
@@ -3151,7 +3224,7 @@ bool rv::edit(Settings& settings,char field){
         if(!s.path.empty() && (!ask("Viewer OCIO","Display",s.display) ||
             !ask("Viewer OCIO","View",s.view) ||
             !ask("Viewer OCIO","Look (blank for default)",s.look)))return false;
-        s.raw=false;
+        s.raw=false;++s.colorRevision;
     }else{
         bool ev=field=='e';
         std::string value=std::to_string(ev?s.exposure:s.gamma);

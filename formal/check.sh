@@ -74,3 +74,6 @@ lean -DwarningAsError=true --run ProjectDensityOracle.lean > "$tmp/project-densi
 lean -DwarningAsError=true --run StudioStatusOracle.lean > "$tmp/studio-status"
 "${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/studio_status.cpp -o "$tmp/studio-status-test"
 "$tmp/studio-status-test" < "$tmp/studio-status"
+
+lean -DwarningAsError=true --run GradientRampOracle.lean > "$tmp/gradient-ramp-directions"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/ramp_directions.lua "$tmp/gradient-ramp-directions"
