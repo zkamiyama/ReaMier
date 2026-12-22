@@ -34,7 +34,7 @@ void smoke(){
     Settings s;
     Engine engine;
     RenderAdmission admission;
-    auto draw=[&](Time at,std::shared_ptr<Image> previous={}){
+    auto draw=[&](reamier::Time at,std::shared_ptr<Image> previous={}){
         return engine.draw(project,at,opts,target,s,std::move(previous),admission,admission.ticket());
     };
     for(int i=0;i<2;++i){
@@ -47,11 +47,11 @@ void smoke(){
     const auto old=admission.ticket();
     admission.invalidate();
     bool rejected=false;
-    try { rejected=!engine.draw(project,Time(0),opts,target,s,{},admission,old).gpu; }
+    try { rejected=!engine.draw(project,reamier::Time(0),opts,target,s,{},admission,old).gpu; }
     catch(const RenderError& e){ rejected=e.code()==RenderErrorCode::cancelled; }
     if(!rejected) throw std::runtime_error("Stale native Viewer render was presented");
     opts.buffer_limit=128*memory::MiB;
-    const auto resized=draw(Time(0));
+    const auto resized=draw(reamier::Time(0));
     if(!resized.gpu || !resized.diagnostic.gpu_budget_known || resized.diagnostic.gpu_budget_bytes!=opts.buffer_limit)
         throw std::runtime_error("Existing Viewer did not apply the new GPU budget");
     auto d=static_cast<::Display*>(window.platform);
