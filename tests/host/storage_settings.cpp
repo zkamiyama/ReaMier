@@ -23,6 +23,8 @@ int main() {
     require(parse_performance("512,2048,1,4,1024",config,ram),"legacy numeric settings");
     require(!config.auto_preview_budget && !config.auto_gpu_budget && config.preview_bytes==512*MiB &&
         config.buffer_limit==GiB && performance_fields(config)=="512,2048,1,4,1024","preserve legacy overrides");
+    require(parse_performance("+512,+2048,1,4,+1024",config,ram) &&
+        performance_fields(config)=="512,2048,1,4,1024","preserve signed legacy overrides");
     require(parse_performance("auto,0,1,1,AuTo",config,ram) && config.auto_preview_budget && config.auto_gpu_budget &&
         config.preview_bytes==8*GiB && performance_fields(config)=="Auto,0,1,1,Auto","Auto persisted as mode");
     require(parse_performance(" 0 ,32,0,8,8192 ",config,ram) && config.preview_bytes==0 && config.buffer_limit==8*GiB,

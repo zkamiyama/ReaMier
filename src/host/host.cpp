@@ -2543,8 +2543,8 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 const auto check=storage::locations(std::filesystem::u8path(GetResourcePath()),next);
                 if(!check.render_error.empty()) throw std::runtime_error(check.render_error);
                 if(next!=before){
-                    if(next.empty()) DeleteExtState("ReaMier",rendered_cache_key,true);
-                    else SetExtState("ReaMier",rendered_cache_key,next.c_str(),true);
+                    // Empty means default; use the existing host SDK preference setter.
+                    SetExtState("ReaMier",rendered_cache_key,next.c_str(),true);
                     ShowMessageBox("The new preview and Feedback cache location will be used after restarting REAPER. Existing cache files are unchanged.",
                                    "ReaMier Cache Folder",0);
                 }

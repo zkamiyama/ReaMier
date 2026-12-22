@@ -17,6 +17,12 @@ inline bool parse_performance(std::string_view value,RendererOptions& options,me
         if(n<4) value.remove_prefix(cut+1);
     }
     auto number=[](std::string_view raw,int& n) {
+        if(raw.empty()) return false;
+        // The previous sscanf writer accepted optional plus signs.
+        if(raw.front()=='+') {
+            raw.remove_prefix(1);
+            if(raw.empty() || raw.front()<'0' || raw.front()>'9') return false;
+        }
         const auto r=std::from_chars(raw.data(),raw.data()+raw.size(),n);
         return r.ec==std::errc{} && r.ptr==raw.data()+raw.size();
     };
