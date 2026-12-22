@@ -1,5 +1,8 @@
 local now,key,write,pick,seed=0,0,0,0,0
-local folderName,lastWrite
+local lastWrite
+local undo, openUndo, changed, guid = {}, nil, 0, 0
+local root, tab = 1, 1
+local unicode=0
 local recorded,notices,rects,ink={},{},{},{}
 local positions={}
 local rgb=0
@@ -14,7 +17,7 @@ local ext={
 }
 local function noop() end
 reaper={
- ReaMier_ProjectRoot=function() return 1 end,
+ ReaMier_ProjectRoot=function() return root end,
  ReaMier_ProjectCommand=function(op,id)
    if op=="open" then opens[#opens+1]=id end
    return ""
@@ -33,13 +36,20 @@ reaper={
  CountMediaItems=function() return 0 end,
  file_exists=function(p) return p~="missing.mp4" end,
  time_precise=function() now=now+.02 return now end,
- GetProjectStateChangeCount=function() return 0 end,
- EnumProjects=function() return 1 end,
+ GetProjectStateChangeCount=function() return changed end,
+ EnumProjects=function() return tab,"fixture.rpp" end,
  GetUserInputs=function(_,_,caption,value)
-   if caption:find("Folder name",1,true) then return folderName~=nil,folderName end
+   assert(not caption:find("Folder name",1,true),"New Folder must not open a dialog")
    return true,value~="" and "" or "素材"
  end,
- genGuid=function() seed=seed+1 return "new"..seed end,
+ genGuid=function() guid=guid+1 return "new"..guid end,
+ GetProjExtState=function(_,_,id)
+   for _,row in ipairs(ext) do if row[1]==id then return #row[2],row[2] end end
+   return 0,""
+ end,
+ ReaMier_TrackProjectFolderUndo=function(project,id) return project==root and type(id)=="string" end,
+ Undo_BeginBlock2=function(project) assert(project==root and not openUndo) openUndo=project end,
+ Undo_EndBlock2=function(project,name) assert(project==openUndo) openUndo=nil undo[#undo+1]=name end,
  SetProjExtState=function(_,_,id,value)
    write=write+1 lastWrite={id=id,value=value}
    local found
@@ -54,16 +64,17 @@ gfx={w=280,h=345,mouse_x=1,mouse_y=1,mouse_cap=0,mouse_wheel=0,
     if fill==0 and w>20 then rects[#rects+1]={x,y,w,h} end
   end,
   drawstr=function(s) recorded[#recorded+1]=s ink[s]=rgb positions[s]={gfx.x,gfx.y} end,
-  getchar=function(q) return q==65537 and flags or key end,
+  getchar=function(q) if q==65537 then return flags end return key,unicode end,
+  measurestr=function(s) return (utf8.len(s) or #s)*7,13 end,
   showmenu=function(s) notices[#notices+1]=s local response=pick pick=0 return response end,
   getdropfile=function() return 0 end,
   loadimg=function() return -1 end,
 }
 local panel=assert(loadfile("tools/project_panel.lua"))("test")
 local ui=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0},panel.UI)
-local function draw(x,y,cap,press)
+local function draw(x,y,cap,press,letter)
   gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=x or 1,y or 1,cap or 0
-  key=press or 0
+  key,unicode=press or 0,letter or 0
   recorded,rects,ink,positions={},{},{},{}
   assert(ui:draw())
 end
@@ -142,34 +153,65 @@ assert(write==1 and ui.data.entries.g.parent=="f")
 print("project panel: bounded toolbar, responsive rows, reversible search, guarded folder drop")
 
 -- Folder-plus and context use different explicit targets even during global Find.
+local function nameKeys(s)
+  for _,cp in utf8.codes(s) do draw(nil,nil,nil,cp>127 and ((117<<24)|cp) or cp) end
+end
+local function enter() draw(nil,nil,nil,13) end
+local function escape() draw(nil,nil,nil,27) end
 ui:go("")
-folderName="Root bin"
+local beforeWrite, beforeUndo, beforeGuid=write,#undo,guid
 draw(258,330,1)
 draw(258,330,0)
+assert(ui.folderEdit and visible("New folder") and write==beforeWrite and #undo==beforeUndo and guid==beforeGuid)
+nameKeys("Root bin")
+enter()
+draw()
 assert(lastWrite.value=="F\t\t0\tRoot bin" and ui.selected==lastWrite.id and visible("Created in Root"))
-assert(ink["Created in Root"]==0xb2bac6,"creation feedback is not an error")
+assert(ink["Created in Root"]==0xb2bac6 and #undo==beforeUndo+1)
 ui:go("f")
-folderName="Current bin"
 draw(258,330,1)
 draw(258,330,0)
-assert(lastWrite.value=="F\tf\t0\tCurrent bin" and ui.selected==lastWrite.id)
+nameKeys("現在の映像")
+enter()
+assert(lastWrite.value=="F\tf\t0\t現在の映像" and ui.selected==lastWrite.id)
 ui:setQuery("子フォルダー")
-folderName="Nested bin"
 pick=7
 draw(80,83,2)
 draw(80,83,0)
 assert(notices[#notices]:find("New folder inside",1,true))
+assert(ui.folderEdit and visible("New folder") and ui.query=="子フォルダー")
+nameKeys("Nested bin")
+enter()
 assert(lastWrite.value=="F\tg\t0\tNested bin" and ui.path=="f" and ui.query=="子フォルダー")
 ui:setQuery("")
 local prior=write
-folderName=nil
+beforeUndo,beforeGuid=#undo,guid
 draw(258,330,1)
 draw(258,330,0)
-assert(write==prior,"cancel folder naming does not write")
-folderName="   "
+escape()
+assert(write==prior and #undo==beforeUndo and guid==beforeGuid and not ui.folderEdit,"Esc creates no folder")
 draw(258,330,1)
 draw(258,330,0)
-assert(write==prior and ink["Could not create folder"]==0xff9d9a,"invalid name remains an error")
+nameKeys("   ")
+enter()
+draw()
+assert(write==prior and ui.folderEdit and ink["Enter a folder name (1–512 bytes)"]==0xff9d9a,"invalid name stays editable")
+escape()
+-- The inline editor remains reachable from the footer in truly narrow
+-- docks, holds characters inside the editor, and never commits on blur.
+for _,width in ipairs({80,220,530}) do
+  gfx.w=width
+  draw(width-18,330,1)
+  draw(width-18,330,0)
+  assert(ui.folderEdit and visible("New folder") and write==prior)
+  draw(nil,nil,4,6) -- Ctrl+F stays out of Find while the folder input owns keys.
+  assert(ui.query=="" and ui.folderEdit)
+  flags=5
+  enter()
+  assert(not ui.folderEdit and write==prior)
+  flags=7
+end
+gfx.w=280
 -- The sort control and order button do not edit asset metadata.
 pick=4
 draw(27,63,1)
@@ -237,7 +279,7 @@ local function node(id,parent,name,folder)
 end
 ui:go("")
 ui.key,ui.desc,ui.expanded,ui.nextRead="name",false,{},math.huge
-ui.data=setmetatable({entries={
+ui.data=setmetatable({root=1,entries={
  f=node("f","","A folder",true),
  g=node("g","f","Nested",true),
  a=node("a","f","Y child"),
@@ -289,10 +331,54 @@ ui:setQuery("")
 assert(tree()=="f,g,b,a,x,y,c","Find kept expansion and folder context")
 click(10,86,4)
 assert(tree()=="f,x,c" and not ui.expanded.g and not ui.expanded.x)
--- Double click still drills into the folder. A disclosure has never moved assets.
+ext[1][2]="F\t\t0\tA folder" -- reflect the synthetic model's folder natively
+-- Double-click edits the name. Enter on the row and disclosure retain traversal.
 draw(88,86,1) draw(88,86) draw(88,86,1) draw(88,86)
-assert(ui.path=="f" and tree()=="g,a")
-assert(write==prior)
+assert(ui.path=="" and tree()=="f,x,c" and ui.folderEdit and ui.folderEdit.id=="f")
+escape()
+assert(write==prior and not ui.folderEdit)
+-- A non-folder retains activation, while an existing folder uses the same F2 route.
+ui.rowsOwned=true
+draw(nil,nil,nil,26162) -- f2
+assert(ui.folderEdit and ui.folderEdit.id=="f")
+enter()
+assert(not ui.folderEdit and write==prior and ui.path=="")
+-- Different active tabs under the same root, or a newer project change,
+-- cannot commit a formerly visible editor. The Enter must not drill either.
+ui.rowsOwned=true
+draw(nil,nil,nil,26162)
+assert(ui.folderEdit)
+nameKeys("stale")
+tab=2 enter() tab=1
+assert(not ui.folderEdit and write==prior and ui.path=="")
+ui.rowsOwned=true
+draw(nil,nil,nil,26162)
+assert(ui.folderEdit)
+changed=changed+1
+enter()
+assert(not ui.folderEdit and write==prior and ui.path=="")
+ui.nextRead=math.huge
+-- Check UTF-8 codepoint cursor, selection, deleting one complete character and
+-- normal Rename in the real draw loop without changing a folder's stable ID.
+ui.rowsOwned=true
+draw(nil,nil,nil,26162)
+assert(ui.folderEdit)
+nameKeys("ABC")
+draw(nil,nil,nil,1818584692)
+draw(nil,nil,nil,0,0x672c) -- native separate Unicode return ("本")
+draw(nil,nil,nil,8)
+assert(ui.folderEdit.text=="ABC")
+pick=3
+escape()
+draw(88,86,2)
+draw(88,86,0)
+assert(ui.folderEdit and ui.folderEdit.id=="f")
+nameKeys("A 日本のフォルダー")
+enter()
+assert(lastWrite.id=="f" and lastWrite.value=="F\t\t0\tA 日本のフォルダー" and write==prior+1)
+prior=write
+ui.nextRead=math.huge
+
 for _,w in ipairs({0,32,80,128,280,480}) do
   for _,depth in ipairs({0,1,6,1000}) do
     local row=panel.treeRow(w,78,depth,true)
@@ -443,3 +529,15 @@ if arg and arg[1] then
   assert(count==84)
 end
 print("project panel: dense row geometry, nested folder creation, stable asset kinds and checked sorting")
+
+
+if arg[2] then
+  local n=0
+  for line in io.lines(arg[2]) do
+    local a,b,c,d,e=line:match("^([01]) ([01]) ([01]) ([01]) ([01])$")
+    assert(a and panel.projectFolderCommit(a=="1",b=="1",c=="1",d=="1")== (e=="1"),line)
+    n=n+1
+  end
+  assert(n==16)
+end
+print("Project folders: provisional, inline UTF-8 creation and rename, exactly one commit, stale scope and cancellation")

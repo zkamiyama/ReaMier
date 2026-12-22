@@ -76,16 +76,24 @@ std::set<std::string> referenced_scopes(ReaProject* tab, const CompositionEdit& 
     return scopes;
 }
 
+#include "project_folder_undo.inc"
+
 // REAPER can load another RPP into the same ReaProject pointer. Never let an
 // editor from the previous document write into the replacement project.
 project_config_extension_t document_events{
-    [](const char*,ProjectStateContext*,bool,project_config_extension_t*) { return false; },
-    [](ProjectStateContext*,bool,project_config_extension_t*) {},
+    [](const char* line,ProjectStateContext* ctx,bool undo,project_config_extension_t*) {
+        try { return folder_undo::restore(line,ctx,undo); }
+        catch(...) { return false; }
+    },
+    [](ProjectStateContext* ctx,bool undo,project_config_extension_t*) {
+        try { folder_undo::save(ctx,undo); } catch(...) {}
+    },
     [](bool undo,project_config_extension_t*) {
         if (undo) return;
         auto* loading=GetCurrentProjectInLoadSave();
         if (!loading) return;
         observed_changes.erase(loading);
+        folder_undo::forget(loading);
         for (auto it=editing.begin();it!=editing.end();) {
             if (it->first==loading || it->second.root==loading) it=editing.erase(it);
             else {
