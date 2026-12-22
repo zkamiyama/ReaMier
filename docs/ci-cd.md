@@ -38,7 +38,7 @@ GitHubが提供するGPU付きlarger runnerを使う選択肢もあります。�
 
 `v*`タグのpushでは同じビルド・試験を実行し、全ジョブが成功した場合にReleaseのドラフトを作ります。公開用ZIPはその実行で試験したパッケージから作ります。Windows用セットアップはそのWindowsパッケージから作り、同じWindowsジョブで標準フォルダーとポータブルフォルダーへの導入・更新、REAPER実行中の拒否、設定の維持、全ファイルの一致を検査します。ソースアーカイブと、セットアップを含む配布物のSHA-256一覧を添付します。ドラフトの確認後に公開できます。
 
-`main` への push では、コミットメッセージの先頭が [ci.yml](https://github.com/zkamiyama/ReaMier/blob/main/.github/workflows/ci.yml) の Release ジョブに指定した文字列と一致し、依存ジョブがすべて成功すると自動公開します。リリース時は条件、タグ、タイトル、[リリースノート](release-notes.md)のバージョンをそろえます。
+`main` への push では、コミットメッセージの先頭が [ci.yml](https://github.com/zkamiyama/ReaMier/blob/main/.github/workflows/ci.yml) の Release ジョブに指定した文字列と一致し、依存ジョブがすべて成功すると自動公開します。リリース時は条件、タグ、タイトル、[リリースノート](release-notes.md)のバージョンをそろえます。 対応する `release/vX.Y.Z` ブランチからの Pull Request では先に同じ配布用ファイルを作って検証しますが、公開やタグ作成は行いません。公開時は GitHub にアップロードされたドラフトの全ファイル名、サイズと SHA-256 を配布前に照合します。
 
 ## REAPERを起動する試験
 
