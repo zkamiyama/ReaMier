@@ -172,15 +172,23 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
                 k.values.push_back(float(parameter(fx,key.c_str(),-1,0,1)));
                 names.insert(key);
             }
+            const float x=k.values[k.values.size()-(stop_stride(spec.id)-2)];
             const auto out=prefix+"outgoing",in=prefix+"incoming";
-            const double u=parameter(fx,out.c_str(),1./3,0,1);
-            const double v=parameter(fx,in.c_str(),2./3,0,1);
+            const auto automatic=prefix+"auto";
+            double u=parameter(fx,out.c_str(),1./3,0,1);
+            double v=parameter(fx,in.c_str(),2./3,0,1);
+            if(fx.parameters.count(automatic)) {
+                if(format!=Payload::curve || fx.parameters.at(automatic)!=1 || fx.parameters.count(out) ||
+                   fx.parameters.count(in) || x==1.f)
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Invalid Auto curve segment");
+                names.insert(automatic);
+                u=v=-1; // Auto tag in the already validated handle slots; no layout change.
+            }
             if(u>v) throw RenderError(RenderErrorCode::unsupported_effect,"Invalid Bezier handles");
             names.insert(out);
             names.insert(in);
             k.values.push_back(float(u));
             k.values.push_back(float(v));
-            const float x=k.values[k.values.size()-stop_stride(spec.id)];
             if(i==0 ? x!=0 : x<=previous)
                 throw RenderError(RenderErrorCode::unsupported_effect,"Invalid stop order");
             previous=x;

@@ -1723,3 +1723,42 @@ theorem effect_label_selected (before : Nat → Nat) (id label : Nat) (h : label
   simp [updateEffectLabels, h]
 
 end ReaMier
+
+
+namespace ReaMier
+
+-- Scale Bézier ordinates by six, with left/right the (span-scaled) endpoint
+-- tangents. The runtime clamps both to 1.5 times the absolute secant.
+theorem tone_auto_orders_controls (a b l r : Int)
+    (hl : 0 ≤ l) (hr : 0 ≤ r) (lcap : 2*l ≤ 3*(b-a)) (rcap : 2*r ≤ 3*(b-a)) :
+    6*a ≤ 6*a+2*l ∧ 6*a+2*l ≤ 6*b-2*r ∧ 6*b-2*r ≤ 6*b := by omega
+
+theorem tone_auto_orders_descending (a b l r : Int)
+    (hl : l ≤ 0) (hr : r ≤ 0) (lcap : 2*l ≥ 3*(b-a)) (rcap : 2*r ≥ 3*(b-a)) :
+    6*a ≥ 6*a+2*l ∧ 6*a+2*l ≥ 6*b-2*r ∧ 6*b-2*r ≥ 6*b := by omega
+
+-- Nonnegative weights at every point in a cubic Bézier; a weighted
+-- combination stays between the two endpoints (after normalizing).
+def toneBlend (a b c d w x y z : Int) := a*w+b*x+c*y+d*z
+
+theorem tone_auto_bounded (a b c d w x y z : Int)
+    (hw : 0 ≤ w) (hx : 0 ≤ x) (hy : 0 ≤ y) (hz : 0 ≤ z)
+    (hab : a ≤ b) (hbc : b ≤ c) (hcd : c ≤ d) :
+    toneBlend a a a a w x y z ≤ toneBlend a b c d w x y z ∧
+    toneBlend a b c d w x y z ≤ toneBlend d d d d w x y z := by
+  have h1 := Int.mul_le_mul_of_nonneg_right hab hx
+  have h2 := Int.mul_le_mul_of_nonneg_right (Int.le_trans hab hbc) hy
+  have h3 := Int.mul_le_mul_of_nonneg_right (Int.le_trans (Int.le_trans hab hbc) hcd) hz
+  have h4 := Int.mul_le_mul_of_nonneg_right (Int.le_trans (Int.le_trans hab hbc) hcd) hw
+  have h5 := Int.mul_le_mul_of_nonneg_right (Int.le_trans hbc hcd) hx
+  have h6 := Int.mul_le_mul_of_nonneg_right hcd hy
+  unfold toneBlend
+  omega
+
+-- At a shared point the two tangent offsets are proportional to their
+-- respective input spans, so the endpoint slopes in input space agree.
+theorem tone_auto_join (t leftSpan rightSpan : Int) :
+    (t*leftSpan)*rightSpan = (t*rightSpan)*leftSpan := by
+  rw [Int.mul_assoc, Int.mul_comm leftSpan rightSpan, ← Int.mul_assoc]
+
+end ReaMier

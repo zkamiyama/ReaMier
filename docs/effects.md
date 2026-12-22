@@ -152,3 +152,15 @@ Channel Mixer は 3×3 の行列で、行は出力チャンネル、列は入力
 ## Gradient Wipe
 
 Destination Track で切り替え先、Gradient Track で進行順を決める輝度マップを選びます。マップだけを指定すると、指定した輝度の順に透明になります。
+
+
+### Curves interpolation
+
+Curves uses automatic smooth cubic interpolation for the three tonal controls.
+It passes through the five existing knots, preserves a straight diagonal when
+Shadows/Midtones/Highlights are 0.25/0.50/0.75, and keeps each channel between
+its segment's endpoint values. Add or edit variable stops to change the curve's
+shape. Newly enabled variable stops start in **Auto curve** mode. Choose
+**Linear**, **Smooth** (ease in/out), or **Bezier handles…** on a stop to change
+the segment to its right. Existing variable-stop projects keep their saved
+segment modes. Gradient Map and the other ramp editors are unchanged.

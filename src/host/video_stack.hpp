@@ -55,7 +55,7 @@ struct Curve {
 };
 inline bool valid_stop(int previous,int x) { return previous<x && x<=1000000; }
 inline bool valid_handles(int a,int b) { return 0<=a && a<=b && b<=1000000; }
-struct Stop { std::string id; int x; double r,g,b,size=1,opacity=1; bool profile=false; int outgoing=-1,incoming=-1; };
+struct Stop { std::string id; int x; double r,g,b,size=1,opacity=1; bool profile=false; int outgoing=-1,incoming=-1; bool automatic=false; };
 inline int grid_words(int w,int h,int c) {
     return w>=2 && w<=64 && h>=2 && h<=64 && (c==2 || c==3) ? w*h*c : 0;
 }
@@ -91,7 +91,8 @@ struct Entry {
     std::map<std::string,Curve> params;
 };
 // E starts a private effect. P carries numeric keys, R and U select inputs.
-// K/L carry ordered transfer points, M a mesh, W temporal weights and A audio metadata.
+// K/L carry transfer points; optional J is an Auto Curves segment (Q is manual).
+// M carries a mesh, W temporal weights and A audio metadata.
 inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     std::vector<Entry> entries;
     if(data.empty()) return entries;
@@ -103,7 +104,7 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     require(bool(in>>token) && token=="RM1");
     while(in>>token) {
         if(nested && !entries.empty())
-            require(token=="D" || token=="Q" || token=="F" || token=="K" || token=="L" || token=="M" || token=="W");
+            require(token=="D" || token=="Q" || token=="J" || token=="F" || token=="K" || token=="L" || token=="M" || token=="W");
         if(token=="E") {
             points.clear();
             Entry e;
@@ -122,7 +123,7 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             auto& frames=entries.back().frames;
             require(frames.empty() || frames.rbegin()->first<t);
             std::replace(payload.begin(),payload.end(),'~',' ');
-            auto parsed=parse("RM1 E frame fx 1 "+payload,true);
+            auto parsed=parse("RM1 E frame "+entries.back().plugin+" 1 "+payload,true);
             frames.emplace(t,std::move(parsed.front()));
         } else if(token=="D") {
             require(!entries.empty() && entries.back().path.size()<64);
@@ -171,10 +172,15 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             if(k.profile) require(bool(in>>k.size>>k.opacity) && k.size>=0 && k.size<=1 && k.opacity>=0 && k.opacity<=1);
             require(stops.empty() || stops.front().profile==k.profile);
             stops.push_back(k);
+        } else if(token=="J") {
+            require(!entries.empty() && entries.back().plugin=="reamier.curves" && !entries.back().stops.empty());
+            auto& k=entries.back().stops.back();
+            require(!k.profile && k.x<1000000 && !k.automatic && k.outgoing<0);
+            k.automatic=true;
         } else if(token=="Q") {
             require(!entries.empty() && !entries.back().stops.empty());
             auto& k=entries.back().stops.back();
-            require(k.outgoing<0 && bool(in>>k.outgoing>>k.incoming) && valid_handles(k.outgoing,k.incoming));
+            require(!k.automatic && k.outgoing<0 && bool(in>>k.outgoing>>k.incoming) && valid_handles(k.outgoing,k.incoming));
         } else if(token=="R" || token=="G") {
             const auto* field=token=="R"?"map_track":"gradient_track";
             require(!entries.empty() && entries.back().params.count(field));
@@ -221,7 +227,8 @@ inline void write_shape(std::ostream& out,const Entry& e) {
     for(const auto& k:e.stops) {
         out<<(k.profile?" L ":" K ")<<k.id<<" "<<k.x<<" "<<k.r<<" "<<k.g<<" "<<k.b;
         if(k.profile) out<<" "<<k.size<<" "<<k.opacity;
-        if(k.outgoing>=0) out<<" Q "<<k.outgoing<<" "<<k.incoming;
+        if(k.automatic) out<<" J";
+        else if(k.outgoing>=0) out<<" Q "<<k.outgoing<<" "<<k.incoming;
     }
 }
 inline std::string shifted(const std::vector<Entry>& entries,double delta) {

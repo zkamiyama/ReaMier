@@ -59,7 +59,8 @@ local function shape(e)
   for _,k in ipairs(e.stops or {}) do
     local record=table.concat({k.size and "L" or "K",k.id,k.x,num(k.r),num(k.g),num(k.b)}," ")
     if k.size then record=record.." "..num(k.size).." "..num(k.opacity) end
-    if k.outgoing then record=record.." Q "..k.outgoing.." "..k.incoming end
+    if k.auto then record=record.." J"
+    elseif k.outgoing then record=record.." Q "..k.outgoing.." "..k.incoming end
     a[#a+1]=record
   end
   return table.concat(a," ")
@@ -197,7 +198,7 @@ function M.decode(text,defs,pos,nested)
   local e,seen,points
   for token in nextWord do
     if nested and e then
-      assert(token=="D" or token=="Q" or token=="F" or token=="K" or token=="L" or token=="W" or token=="M")
+      assert(token=="D" or token=="Q" or token=="J" or token=="F" or token=="K" or token=="L" or token=="W" or token=="M")
     end
     if token=="E" then
       local id,plugin,on=nextWord(),nextWord(),nextWord()
@@ -284,9 +285,14 @@ function M.decode(text,defs,pos,nested)
       end
       points[k.id]=true
       a[#a+1]=k
+    elseif token=="J" then
+      assert(e and e.def.editor=="curve" and e.stops)
+      local k=assert(e.stops[#e.stops])
+      assert(k.x<1000000 and not k.auto and not k.outgoing)
+      k.auto=true
     elseif token=="Q" then
       local k=assert(e.stops[#e.stops])
-      assert(not k.outgoing)
+      assert(not k.auto and not k.outgoing)
       k.outgoing,k.incoming=assert(math.tointeger(number())),assert(math.tointeger(number()))
       assert(k.outgoing>=0 and k.outgoing<=k.incoming and k.incoming<=1000000)
     elseif token=="R" or token=="G" then

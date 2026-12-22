@@ -573,7 +573,8 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
                 frame.ids.push_back(k.id);
                 const auto prefix="stop_"+std::to_string(n)+"_";
                 frame.values[prefix+"x"]=k.x/1000000.;
-                if(k.outgoing>=0) {
+                if(k.automatic) frame.values[prefix+"auto"]=1;
+                else if(k.outgoing>=0) {
                     frame.values[prefix+"outgoing"]=k.outgoing/1000000.;
                     frame.values[prefix+"incoming"]=k.incoming/1000000.;
                 }
