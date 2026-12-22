@@ -279,3 +279,29 @@ values, keys, and labels also target the displayed owner. The built-in
 Transform, Opacity, Brightness, and eligible take-only Time Remap add actions
 continue to operate across their existing selection, not just the displayed
 owner. A changed selection invalidates an open edit instead of retargeting it.
+
+
+### Gradient Ramp edges
+
+**Gradient Ramp → Edges** changes what happens past the ramp ends, after
+Angle, Scale and Offset. **Extend** is the default, including previously saved
+projects: keep the first and last colors beyond the gradient. **Repeat** tiles
+in the same direction; exactly at a tile boundary, including negative positions,
+it starts again at the first color. **Mirror** alternates direction; each
+join stays continuous, alternating the last color and the first color.
+
+Use a smaller Scale to see more tiles. These modes work with the original
+two colors, legacy variable stops, and both RGB and OKLCH Color Ramp stops.
+The editor strip still shows one original 0–1 ramp. **Coverage** still
+independently chooses source alpha or the whole canvas. Radial Ramp and
+Gradient Map are unchanged.
+
+
+**Direction** shows Up, Up Right, Right and Down Right. Click an arrow once
+to choose that direction. Click the same arrow again to reverse it; a third
+click goes back to the arrow direction. If the ramp already points along
+the arrow, the first click reverses it. The diagonal follows the actual
+render canvas: approximately 29.36° from horizontal for 16:9, 45° for a square,
+and 60.64° for 9:16. It is not based on the Viewer window. If render dimensions
+are unavailable, only the two diagonal buttons are disabled. These buttons
+change Angle only; with an animated Angle they edit its key at the cursor.

@@ -8,6 +8,7 @@ local gridEditor=assert(loadfile(directory.."grid_editor.lua"))()
 local selection=assert(loadfile(directory.."effect_selection.lua"))()
 local toneEditor=assert(loadfile(directory.."tone_curve.lua"))()
 local rampModel=assert(loadfile(directory.."ramp_v2.lua"))()
+local rampDirections=assert(loadfile(directory.."ramp_directions.lua"))()
 local rampEditor=assert(loadfile(directory.."ramp_editor.lua"))()
 local pointCatalog=assert(loadfile(directory.."point_effects.lua"))()
 local layouts=assert(loadfile(directory.."effect_ui.lua"))()
@@ -2682,12 +2683,48 @@ local function loop()
     if y>=76 then row(12,y,w-24,message,false,"context",21,nil,message) end
     return y+24,true
   end
+  local function drawRampDirections(entry,y)
+    if y<76 or y>=h then return end
+    local curve=entry.params.angle_deg
+    if not curve or entry.def.values[1].key~="angle_deg" then return end
+    local current=fx("GetParam",entry,0)
+    local function canvasSize()
+      return rampDirections.canvas(r.ReaMier_GetCompositionSize and r.ReaMier_GetCompositionSize(frame.project))
+    end
+    local width,height=canvasSize()
+    local editable=curve.bridge=="-" and not curve.target and
+      (#curve.keys==0 or not item or (rate>0 and pos>=0 and pos<=r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate))
+    local left,pitch=72,math.min(43,(w-84)//4)
+    row(12,y,60,"Direction",false,"context",24,nil,
+      "Four directions. Click the same arrow again to reverse it. Diagonals use the render aspect.")
+    for n,button in ipairs(rampDirections.buttons) do
+      local left=left+(n-1)*pitch
+      local candidate,selected,direction,opposite=rampDirections.choice(button,current,width,height)
+      local available=editable and candidate~=nil
+      local tip=direction and (direction.." ("..("%.3g°"):format(candidate).."). Click again for "..opposite:lower()..".")
+        or button.name..": Composition render size unavailable."
+      if not editable then tip=tip.." Angle is not editable at this time." end
+      local pick=row(left,y,pitch,"",selected,not available and "disabled" or selected and "tone-tab" or "field",24,nil,tip)
+      rampDirections.draw(gfx,left+pitch*.5,y+12,button.dx,button.dy,available,selected)
+      if pick and available then
+        if not button.angle then
+          local freshW,freshH=canvasSize()
+          candidate=rampDirections.choice(button,current,freshW,freshH)
+        end
+        if candidate and not rampDirections.same(current,candidate) then
+          change("Set Gradient Ramp direction",function() fx("SetParam",entry,0,candidate) end)
+        end
+      end
+    end
+  end
   local editorUndo=edit
   local function draw(e)
     local i=e.index
     local ui=e.point and e.point.ui
     local widget=ui and ui.editor
     local parameters=math.min(fx("GetNumParams",i),e.params)
+    local rampDirection=e.private and i.def.plugin=="reamier.gradient_ramp"
+    local directionMatch=rampDirection and filter~="" and labelMatches("Direction")
     local rampMatch=e.private and i.ramp and filter~="" and
       (labelMatches("Color Ramp") or labelMatches("Point Color") or labelMatches("Position") or labelMatches("Interpolation"))
     local filteredLabels
@@ -2705,7 +2742,7 @@ local function loop()
           if labelMatches(title) and visibleColor(e,j-1,widget) then colorMatch=true break end
         end
       end
-      if not rampMatch and not colorMatch and not next(filteredLabels) then return end
+      if not directionMatch and not rampMatch and not colorMatch and not next(filteredLabels) then return end
     end
     local color=labelColor(e)
     local edit=e.private and change or edit
@@ -3150,6 +3187,11 @@ local function loop()
         end
       end
       y=y+25
+    end
+    if rampDirection and (filter=="" or directionMatch) then
+      drawRampDirections(i,y)
+      y=y+25
+      if directionMatch then matches=matches+1 end
     end
     local graphKind=({curve="Curves",map="Gradient Map",palette="False Color",
                      profile=e.point and #e.point.values==9 and "Beam" or "Particles"})[widget] or "Ramp"

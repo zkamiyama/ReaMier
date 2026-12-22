@@ -10,16 +10,23 @@ for _,d in ipairs(source) do defs[d.plugin]=d end
 local map=assert(defs["reamier.gradient_map"])
 local noop=function() end
 
-local function fixture(width,legacy)
-  local entry=video.new(map,"real-ramp")
+local function fixture(width,legacy,definition)
+  local entry=video.new(definition or map,"real-ramp")
   if legacy=="animated" then video.put(entry.params.low_r,0,.1) video.put(entry.params.low_r,2,.7)
   elseif legacy=="linked" then entry.params.low_r.bridge="envelope"
-  elseif legacy=="pivot" then entry.params.pivot.base=.50123456 end
+  elseif legacy=="pivot" then entry.params.pivot.base=.50123456
+  elseif legacy=="angle-keys" then
+    video.put(entry.params.angle_deg,0,10)
+    video.put(entry.params.angle_deg,2,20)
+  end
   local raw=video.encode({entry})
+  if definition and definition.plugin=="reamier.gradient_ramp" then
+    raw=raw:gsub(" P edge_mode 0 %- 0", "")
+  end
   local initial=raw
   local project,cursor,rev,nonce,writes,begins,ends=101,1,100,0,0,0,0
-  local states,boxes,queued,menu,key,input={}, {},nil,nil,0,nil
-  local rawPreview,uid=0,0
+  local states,boxes,queued,menu,key,input,lastMenu={}, {},nil,nil,0,nil,nil
+  local rawPreview,uid,renderSize=0,0,"1920 1080"
   reaper={
     CountSelectedMediaItems=function() return 0 end,
     CountSelectedTracks=function() return 1 end,
@@ -44,8 +51,9 @@ local function fixture(width,legacy)
     MarkProjectDirty=noop,UpdateArrange=noop,atexit=noop,
     defer=function(fn) queued=fn end,
     genGuid=function() uid=uid+1 return "{point-"..uid.."}" end,
+    ReaMier_GetCompositionSize=function(p) assert(p==project) return renderSize end,
     ReaMier_RampPreview=function(owner,packed,count,at)
-      assert(owner==project and packed:find("^reamier%.gradient_map [01] "))
+      assert(owner==project and packed:sub(1,#entry.def.plugin+1)==entry.def.plugin.." ")
       if count==1 then rawPreview=rawPreview+1 return "RGB 0.25 0.5 0.75" end
       return ("406080"):rep(count)
     end,
@@ -60,7 +68,7 @@ local function fixture(width,legacy)
     drawstr=function(s,_,right,bottom) boxes[s]={gfx.x,gfx.y,right,bottom} end,
     measurestr=function(s) return #s*7,14 end,
     getchar=function(q) if q then return 7 end return key end,
-    showmenu=function() return assert(menu) end}
+    showmenu=function(text) lastMenu=text return assert(menu) end}
   loadfile=function(path,...)
     if path:match("workspace%.lua$") then
       return function() return function() return function() return true end,noop end end
@@ -89,7 +97,27 @@ local function fixture(width,legacy)
   function f.time(time) cursor=time f.frame() end
   function f.input(v) input=v end
   function f.menu(v) menu=v end
+  function f.lastMenu() return lastMenu end
+  function f.entry() return assert(video.decode(raw,defs,cursor)[1]) end
   function f.previews() return rawPreview end
+  function f.size(w,h)
+    renderSize=w and (w.." "..h) or nil
+    f.frame()
+  end
+  function f.pickChoice(label)
+    local y=f.row(label)[2]
+    local match
+    for _,b in pairs(boxes) do
+      if b[2]==y and b[1]>width/2 then match=b break end
+    end
+    assert(match,label.." has no value")
+    f.click(match[1]+4,y+4)
+  end
+  function f.direction(n)
+    local scale=math.min(1,width/270)
+    local x=(72+(n-.5)*math.min(43,(math.max(width,270)-84)//4))*scale
+    f.click(x,f.row("Direction")[2]+4)
+  end
   return f,initial
 end
 
@@ -178,3 +206,84 @@ assert(math.abs(x-353333.3333333333)<1e-6 and math.abs(rgb[1]-.2)<1e-12)
 local pkt=editor.packet(d,2,model)
 assert(pkt:find("b 353333%.3333333") and not pkt:find("b 353333 "))
 print("Color Ramp: 220/255/530 physical widths; independent position/RGB keys, stable point IDs, single-writes, crossing rejection, handles, migration safety")
+
+-- An existing fixed RPP has no P edge_mode. Merely opening it does not
+-- change its bytes; the new choice is independent of Coverage and stop shape.
+for _,width in ipairs({220,255,530}) do
+  local f,old=fixture(width,nil,assert(defs["reamier.gradient_ramp"]))
+  assert(not old:find("edge_mode",1,true))
+  f.row("Edges")
+  f.menu(1)
+  f.pickChoice("Edges")
+  assert(f.lastMenu()=="!Extend|Repeat|Mirror" and f.raw()==old)
+  f.check(0)
+  f.menu(2)
+  f.pickChoice("Edges")
+  f.check(1)
+  assert(f.entry().params.edge_mode.base==1 and f.entry().params.coverage.base==0)
+  f.pickChoice("Edges")
+  assert(f.lastMenu()=="Extend|!Repeat|Mirror")
+  f.check(1)
+  f.pickChoice("Coverage")
+  assert(f.lastMenu()=="!Input|Canvas")
+  f.check(2)
+  assert(f.entry().params.edge_mode.base==1 and f.entry().params.coverage.base==1)
+  f.push("Use Color Ramp editor")
+  f.check(3)
+  local prior=f.ramp()
+  f.menu(3)
+  f.pickChoice("Edges")
+  f.check(4)
+  local after=f.ramp()
+  assert(f.entry().params.edge_mode.base==2 and f.entry().params.coverage.base==1)
+  assert(#prior.points==#after.points and prior.points[1].id==after.points[1].id and after.mode==0)
+end
+print("Gradient Ramp Edges at 220/255/530: inherited Extend/no-write, checked Repeat/Mirror, separate Coverage, one Undo per change and stable modern stop IDs")
+
+for _,width in ipairs({220,255,530}) do
+  local f=fixture(width,nil,assert(defs["reamier.gradient_ramp"]))
+  local function angle(expected,count)
+    local e=f.entry()
+    assert(math.abs(e.params.angle_deg.base-expected)<1e-6,("expected %.9g got %.9g"):format(expected,e.params.angle_deg.base))
+    assert(e.params.scale.base==1 and e.params.offset.base==0 and e.params.coverage.base==0 and e.params.edge_mode.base==0)
+    f.check(count)
+  end
+  f.direction(3) angle(-180,1)
+  f.direction(3) angle(0,2)
+  f.direction(3) angle(-180,3)
+  f.direction(1) angle(-90,4)
+  f.direction(1) angle(90,5)
+  f.direction(1) angle(-90,6)
+  f.direction(2) angle(-29.357753543,7)
+  f.direction(2) angle(150.642246457,8)
+  f.direction(2) angle(-29.357753543,9)
+  f.direction(4) angle(29.357753543,10)
+  f.direction(4) angle(-150.642246457,11)
+  f.direction(4) angle(29.357753543,12)
+  f.size(100,100)
+  f.direction(2) angle(-45,13)
+  f.direction(2) angle(135,14)
+  f.size(1080,1920)
+  f.direction(4) angle(60.642246457,15)
+  f.direction(4) angle(-119.357753543,16)
+  f.size(nil)
+  f.direction(2) angle(-119.357753543,16)
+  f.direction(4) angle(-119.357753543,16)
+  f.direction(3) angle(0,17)
+  f.direction(3) angle(-180,18)
+end
+print("Four Gradient Ramp direction buttons: repeatable cardinals and aspect-aware diagonals, unavailable-size no-op and 220/255/530 px")
+do
+  local f=fixture(530,"angle-keys",assert(defs["reamier.gradient_ramp"]))
+  f.direction(4)
+  local first=f.entry().params.angle_deg
+  assert(first.base==0 and #first.keys==3 and first.keys[1][1]==0 and first.keys[1][2]==10
+    and first.keys[2][1]==1 and math.abs(first.keys[2][2]-29.357753543)<1e-7
+    and first.keys[3][1]==2 and first.keys[3][2]==20)
+  f.direction(4)
+  local second=f.entry().params.angle_deg
+  assert(#second.keys==3 and second.keys[2][1]==1 and math.abs(second.keys[2][2]+150.642246457)<1e-7
+    and second.keys[1][2]==10 and second.keys[3][2]==20)
+  f.check(2)
+end
+print("Direction updates only the playhead Angle key; surrounding and base values unchanged")

@@ -3,6 +3,7 @@
 #include "fusion.hpp"
 #include "kernel_layout.hpp"
 #include "render_parameters.hpp"
+#include "ramp_options.hpp"
 #include "reamier/point_registry.hpp"
 #include "spatial_footprint.hpp"
 #include <algorithm>
@@ -142,6 +143,16 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
         neutral=neutral && value==def.initial;
         k.values.push_back(float(value));
         names.emplace(def.key);
+    }
+    if(spec.id==PointId::gradient_ramp) {
+        // Process-local Gradient Ramp options v1: Coverage bit 0, Edges bits
+        // 1–2, in its pre-existing word 10. Serialized keys remain separate.
+        // Do not move the legacy or tagged Color Ramp payload at word 11.
+        if(k.values.size()!=12 || std::string_view(spec.parameters[10].key)!="coverage" ||
+           std::string_view(spec.parameters[11].key)!="edge_mode")
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid Gradient Ramp option layout");
+        k.values[10]=float(gradient_ramp_options(int(k.values[10]),int(k.values[11])));
+        k.values.pop_back();
     }
     const auto format=payload(spec.id);
     if((format==Payload::warp || format==Payload::colors) && fx.parameters.count("grid_width")) {

@@ -727,6 +727,15 @@ int native_project_dimension(ReaProject* project, const char* name, int fallback
     const auto* address = static_cast<const int*>(projectconfig_var_addr(project, offset));
     return address && *address > 0 ? *address : fallback;
 }
+std::pair<int,int> composition_canvas(ReaProject* project) {
+    const Scene defaults;
+    int width=native_project_dimension(project,"projvidw",defaults.width);
+    int height=native_project_dimension(project,"projvidh",defaults.height);
+    char setting[256]{};
+    if(GetProjExtState(project,"ReaMier","width",setting,sizeof(setting))>0) width=std::stoi(setting);
+    if(GetProjExtState(project,"ReaMier","height",setting,sizeof(setting))>0) height=std::stoi(setting);
+    return {width,height};
+}
 bool set_video_size(ReaProject* project, int width, int height) {
     if (!project) project = EnumProjects(-1, nullptr, 0);
     if (!canvas_fits(width,height,worker && worker->configuration().backend!=RenderBackend::cpu)) return false;
@@ -870,13 +879,10 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
     try {
         audit_project(project);
         prepared->scene.frame_rate = frame_rate(project);
-        prepared->scene.width = native_project_dimension(project, "projvidw", prepared->scene.width);
-        prepared->scene.height = native_project_dimension(project, "projvidh", prepared->scene.height);
+        const auto [width,height]=composition_canvas(project);
+        prepared->scene.width=width;
+        prepared->scene.height=height;
         char setting[256]{};
-        if (GetProjExtState(project, "ReaMier", "width", setting, sizeof(setting)) > 0)
-            prepared->scene.width = std::stoi(setting);
-        if (GetProjExtState(project, "ReaMier", "height", setting, sizeof(setting)) > 0)
-            prepared->scene.height = std::stoi(setting);
         if (GetProjExtState(project, "ReaMier", "native_background", setting, sizeof(setting)) > 0)
             prepared->native_background = std::strcmp(setting, "0") != 0;
         auto* settings_root = project_root(project);
@@ -2961,12 +2967,29 @@ void* ramp_preview_vararg(void** args,int count) {
     return const_cast<char*>(color_ramp_preview(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]),
         int(reinterpret_cast<intptr_t>(args[2])),*static_cast<const double*>(args[3])));
 }
+const char* get_composition_size(ReaProject* project) {
+    static char dimensions[32]{};
+    try {
+        if(!project || project!=EnumProjects(-1,nullptr,0) || !project_root(project)) return "";
+        const auto [width,height]=composition_canvas(project);
+        // Report valid configured render geometry even when the active
+        // backend may need to fall back for a large supported canvas.
+        if(!canvas_fits(width,height,true)) return "";
+        std::snprintf(dimensions,sizeof(dimensions),"%d %d",width,height);
+        return dimensions;
+    } catch(...) { return ""; }
+}
+void* composition_size_vararg(void** args,int count) {
+    return const_cast<char*>(count==1 ? get_composition_size(static_cast<ReaProject*>(args[0])) : "");
+}
 void* viewer_pick_vararg(void** args,int count) {
     return reinterpret_cast<void*>(static_cast<intptr_t>(count==2 &&
         begin_viewer_pick(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]))));
 }
 struct ApiRegistration { const char* name; void* pointer; void* wrapper; const char* definition; };
 ApiRegistration apis[] = {
+    {"ReaMier_GetCompositionSize",reinterpret_cast<void*>(get_composition_size),reinterpret_cast<void*>(composition_size_vararg),
+        "const char*\0ReaProject*\0project\0Read the current active composition's render width and height, or an empty string if unavailable."},
     {"ReaMier_RampPreview",reinterpret_cast<void*>(color_ramp_preview),reinterpret_cast<void*>(ramp_preview_vararg),
         "const char*\0ReaProject*,const char*,int,double\0project,points,samples,position\0Sample a bounded Color Ramp using the active owner's working profile. Read-only; sRGB reference strip or one raw RGB sample."},
     {"ReaMier_ProjectRoot",reinterpret_cast<void*>(project_root),reinterpret_cast<void*>(root_vararg),"ReaProject*\0ReaProject*\0project\0Root of this composition editor."},

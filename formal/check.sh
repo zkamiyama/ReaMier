@@ -58,3 +58,6 @@ lean -DwarningAsError=true --run EffectCatalogOracle.lean > "$tmp/effect-catalog
 
 lean -DwarningAsError=true --run EffectSelectionOracle.lean > "$tmp/effect-selection"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/effect_selection.lua "$tmp/effect-selection"
+
+lean -DwarningAsError=true --run GradientRampOracle.lean > "$tmp/gradient-ramp-directions"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/ramp_directions.lua "$tmp/gradient-ramp-directions"
