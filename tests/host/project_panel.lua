@@ -62,6 +62,16 @@ ui:go("f")
 draw()
 assert(visible("Root / 編集素材") and visible("素材 0001 ロングタイトル") and visible("Offline"))
 assert(not visible("Seconds"))
+gfx.h=35
+draw(130,8,1)
+assert(visible("Find") and not visible("Sort:") and ui.query=="素材")
+draw(130,8,0)
+gfx.h=18
+draw(130,8,1)
+assert(not visible("Find") and ui.query=="素材","hidden toolbar cannot receive click")
+draw(130,8,0)
+gfx.h=345
+ui:setQuery("")
 gfx.w=480
 draw()
 assert(visible("Seconds") and visible("12.00"))

@@ -347,18 +347,18 @@ local function typeIcon(e,x,y)
   color(style.secondary)
   if e.folder then
     gfx.rect(x,y+5,13,8,0)
-    gfx.line(x,y+4,x+4,y+4)
-    gfx.line(x+4,y+4,x+6,y+6)
+    gfx.line(x,y+4,x+5,y+4)
   elseif e.path then
     gfx.rect(x,y+3,13,10,0)
     if Panel.previewType(e.path)=="audio" then
-      gfx.line(x+2,y+8,x+4,y+6)
-      gfx.line(x+4,y+6,x+7,y+11)
-      gfx.line(x+7,y+11,x+10,y+7)
+      gfx.line(x+3,y+7,x+3,y+10)
+      gfx.line(x+6,y+5,x+6,y+11)
+      gfx.line(x+9,y+7,x+9,y+10)
     else
-      gfx.line(x+4,y+5,x+4,y+11)
-      gfx.line(x+4,y+5,x+9,y+8)
-      gfx.line(x+9,y+8,x+4,y+11)
+      gfx.line(x+4,y+4,x+4,y+12)
+      gfx.line(x+8,y+4,x+8,y+12)
+      gfx.line(x+1,y+8,x+4,y+8)
+      gfx.line(x+8,y+8,x+11,y+8)
     end
   else
     gfx.rect(x,y+3,13,10,0)
@@ -377,7 +377,7 @@ end
 function UI:go(id)
   self.multi={}
   self.path,self.scroll,self.query,self.selected=id,0,"",nil
-  self.searchContext=nil
+  self.searchContext,self.click=nil,nil
 end
 function UI:setQuery(query)
   if query==nil or query==self.query then return end
@@ -399,7 +399,7 @@ function UI:setQuery(query)
     if self.query=="" then self.searchContext={path=self.path,scroll=self.scroll,selected=self.selected,multi=self.multi} end
     self.query,self.scroll,self.selected,self.multi=query,0,nil,{}
   end
-  self.click,self.drag=0,nil
+  self.click,self.drag=nil,nil
 end
 function UI:show(error)
   self.status=error~="" and error or nil
@@ -429,7 +429,7 @@ function UI:dropTarget(e,hover,index,buttons,x,y)
   local b=buttonAt(buttons,x,y)
   local folder,box
   if b and b.id=="root" then folder,box="",{b.x,2,b.w,topBar-4}
-  elseif self.query=="" and y>=topBar and y<folderBar and self.path~="" then
+  elseif gfx.h>=folderBar and self.query=="" and y>=topBar and y<folderBar and self.path~="" then
     local current=self.data.entries[self.path]
     if current then folder,box=current.parent,{4,topBar+1,gfx.w-8,folderBar-topBar-2} end
   elseif hover and hover.folder then
@@ -556,13 +556,13 @@ function UI:press(e,x,y,now,buttons)
   self.status=nil
   local button=buttonAt(buttons,x,y)
   if button then self:action(button.id,x,y)
-  elseif y>=topBar and y<folderBar then
+  elseif gfx.h>=folderBar and y>=topBar and y<folderBar then
     if self.query~="" then self:setQuery("")
     else
       local folder=self.data.entries[self.path]
       if folder then self:go(folder.parent) end
     end
-  elseif y>=folderBar and y<rowsTop then
+  elseif gfx.h>=rowsTop and y>=folderBar and y<rowsTop then
     local n=menu(x,y,"Name|Label|Duration|Uses||Reverse order")
     if n==5 then self.desc=not self.desc elseif n>0 then self.key=sortKeys[n] end
     self.scroll=0
@@ -571,7 +571,7 @@ function UI:press(e,x,y,now,buttons)
     elseif gfx.mouse_cap&4~=0 then
       self.multi[e.id]=not self.multi[e.id] or nil
       self.selected=nil
-    elseif self.selected==e.id and now-self.click<0.35 then self:open(e) self.click=0
+    elseif self.selected==e.id and self.click and now-self.click<0.35 then self:open(e) self.click=nil
     else
       if not self.multi[e.id] then self.multi={[e.id]=true} end
       self.selected,self.click,self.drag=e.id,now,{id=e.id,x=x,y=y}
@@ -612,27 +612,29 @@ function UI:draw()
   local x,y,cap=gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap
   local index=(y-rowsTop)//rowH+1
   local hover=x>=0 and x<w and index>0 and index<=limit and rows[index+self.scroll] or nil
-  local buttons=toolbar(w)
+  local buttons=h>=topBar and toolbar(w) or {}
   local hot=buttonAt(buttons,x,y)
   local wide=w>=480
   rect(0,0,w,h,style.panel)
-  rect(0,0,w,topBar,style.raised)
+  if h>=topBar then rect(0,0,w,topBar,style.raised) end
   for _,b in ipairs(buttons) do
     if hot==b then rect(b.x,2,b.w,topBar-4,style.hover) end
     text(b.x+4,5,b.label,b.id=="find" and style.accent or style.primary,b.w-6)
   end
   local folder=self.data.entries[self.path]
-  if self.query~="" then
+  if h>=folderBar and self.query~="" then
     text(8,topBar+5,"Search: "..self.query,style.primary,w-74)
     text(math.max(w-63,6),topBar+5,"Clear",style.accent,60)
-  else
+  elseif h>=folderBar then
     text(8,topBar+5,(folder and "<  " or "")..folderPath(self.data,self.path),style.secondary,w-16)
   end
   local editor=r.EnumProjects(-1,"")~=root
-  rect(0,folderBar,w,rowsTop-folderBar,style.raised)
-  rect(0,rowsTop-1,w,1,style.divider)
-  text(8,folderBar+3,"Sort: "..self.key..(self.desc and "  v" or "  ^"),style.secondary,w-16)
-  if wide then text(w-122,folderBar+3,"Seconds     Uses",style.secondary,118) end
+  if h>=rowsTop then
+    rect(0,folderBar,w,rowsTop-folderBar,style.raised)
+    rect(0,rowsTop-1,w,1,style.divider)
+    text(8,folderBar+3,"Sort: "..self.key..(self.desc and "  v" or "  ^"),style.secondary,w-16)
+    if wide then text(w-122,folderBar+3,"Seconds     Uses",style.secondary,118) end
+  end
   for i=1,limit do
     local e=rows[i+self.scroll]
     if not e then break end
@@ -652,7 +654,7 @@ function UI:draw()
       text(w-42,top+4,tostring(e.uses),style.secondary,38)
     end
   end
-  if #rows==0 then
+  if #rows==0 and limit>0 then
     text(8,rowsTop+7,self.query~="" and "No matching assets." or "Import footage or create a folder.",style.secondary,w-16)
   end
   if footer>0 then
@@ -694,16 +696,18 @@ function UI:draw()
     local kind=hover.folder and "Folder" or hover.path and Panel.previewType(hover.path) or "Composition"
     info=kind.." / "..hover.name..(hover.offline and " / Offline" or "")
   end
-  rect(0,math.max(0,h-statusH),w,math.min(h,statusH),style.raised)
-  text(8,math.max(0,h-statusH)+3,self.status or info or
-    (#rows.." items"..(editor and " / Editor: save Root" or "")),
-    (self.status or target and not target.allowed) and style.error or style.secondary,w-16)
+  if h>=rowsTop+statusH then
+    rect(0,h-statusH,w,statusH,style.raised)
+    text(8,h-statusH+3,self.status or info or (#rows.." items"..(editor and " / Editor: save Root" or "")),
+      (self.status or target and not target.allowed) and style.error or style.secondary,w-16)
+  end
   if cap&1==1 and self.cap&1==0 then self:press(hover,x,y,now,buttons) end
   if cap&2==2 and self.cap&2==0 and hover then self:context(hover,x,y) end
-  if cap&1==0 then self.drag=nil end
+  local cancelled=key==27 and drag~=nil
+  if cap&1==0 or cancelled then self.drag=nil end
   local selected=self.data.entries[self.selected]
   if key==13 and selected then self:open(selected)
-  elseif key==27 and self.drag then self.drag=nil
+  elseif cancelled then self.click=nil
   elseif (key==27 or key==8) and self.query~="" then self:setQuery("")
   elseif key==6 then self:action("find",x,y)
   elseif key==19 then r.Main_OnCommand(40026,0)
