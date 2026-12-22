@@ -21,7 +21,8 @@
 
 using namespace reamier;
 namespace {
-int checks = 0, cases = 0, auto_cases = 0, maximum_error = 0;
+int checks = 0, cases = 0, auto_cases = 0, adaptive_cases = 0, maximum_error = 0;
+enum class ParitySeries { primary, adaptive };
 void require(bool ok, const std::string& message) { ++checks; if (!ok) throw std::runtime_error(message); }
 // Run these without a driver, including on machines with no Vulkan device.
 VKAPI_ATTR VkResult VKAPI_CALL fake_wait(VkDevice,const VkSemaphoreWaitInfo*,std::uint64_t) {
@@ -91,7 +92,8 @@ void report(const std::filesystem::path& path, const RendererDiagnostics& d, boo
         << ",\n  \"fallback_reason\": " << quoted(d.fallback_reason)
         << ",\n  \"gpu_frames\": " << d.gpu_frames << ",\n  \"cpu_frames\": " << d.cpu_frames
         << ",\n  \"gpu_attempts\": " << d.gpu_attempts
-        << ",\n  \"cases\": " << cases << ",\n  \"checks\": " << checks
+        << ",\n  \"cases\": " << cases << ",\n  \"adaptive_budget_cases\": " << adaptive_cases
+        << ",\n  \"checks\": " << checks
         << ",\n  \"parity_max_error\": " << maximum_error
         << ",\n  \"failure_fallback_verified\": " << (fallback ? "true" : "false")
         << ",\n  \"software_auto_selected\": " << (auto_software ? "true" : "false")
@@ -120,7 +122,8 @@ Scene scene(const std::filesystem::path& root) {
 Effect effect(const std::string& service, std::map<std::string, double> parameters) {
     Effect result; result.id = service; result.service = service; result.parameters = std::move(parameters); return result;
 }
-Frame compare(Renderer& cpu, Renderer& gpu, const Scene& value, Time time, const std::string& label, int tolerance = 1) {
+Frame compare(Renderer& cpu, Renderer& gpu, const Scene& value, Time time, const std::string& label,
+              int tolerance = 1, ParitySeries series = ParitySeries::primary) {
     const auto expected = cpu.render(value, time), actual = gpu.render(value, time);
     require(expected.width == actual.width && expected.height == actual.height && expected.rgba.size() == actual.rgba.size(), label + ": dimensions differ");
     for (std::size_t i = 0; i < expected.rgba.size(); ++i) {
@@ -130,7 +133,8 @@ Frame compare(Renderer& cpu, Renderer& gpu, const Scene& value, Time time, const
                 + " expected " + std::to_string(expected.rgba[i]) + " actual " + std::to_string(actual.rgba[i]));
         if (i % 4 != 3) require(actual.rgba[i] <= actual.rgba[(i / 4) * 4 + 3], label + ": non-premultiplied output");
     }
-    if(gpu.diagnostics().requested_backend==RenderBackend::automatic) ++auto_cases;
+    if(series==ParitySeries::adaptive) ++adaptive_cases;
+    else if(gpu.diagnostics().requested_backend==RenderBackend::automatic) ++auto_cases;
     else ++cases;
     return actual;
 }
@@ -160,13 +164,27 @@ int main(int argc, char** argv) {
                 budget_options.software_only=true;
                 budget_options.auto_gpu_budget=true;
                 Renderer adaptive(budget_options);
-                uniform(compare(cpu,adaptive,value,Time(0),"Auto software memory"),{255,0,0,255},"Auto software memory");
-                const auto budget=adaptive.diagnostics();
-                require(budget.gpu_frames==1 && budget.gpu_budget_known &&
-                        budget.gpu_memory.kind==memory::Kind::software &&
-                        budget.gpu_budget_bytes>0 && budget.gpu_budget_bytes<=512*memory::MiB &&
-                        budget.gpu_peak_bytes<=budget.gpu_budget_bytes,
-                        "Real software Vulkan adapter did not apply the measured Auto cap");
+                // This is a separate renderer lifetime. Keep independent parity
+                // accounting so the existing main-renderer no-fallback guard
+                // compares against only the frames that renderer performed.
+                auto validate_budget=[&]{
+                    const auto budget=adaptive.diagnostics();
+                    require(budget.gpu_frames==static_cast<std::uint64_t>(adaptive_cases) &&
+                            budget.cpu_frames==0 && budget.gpu_attempts==1 && budget.gpu_available &&
+                            budget.fallback_reason.empty() && budget.gpu_budget_known &&
+                            budget.gpu_memory.kind==memory::Kind::software &&
+                            budget.gpu_budget_bytes>0 && budget.gpu_budget_bytes<=512*memory::MiB &&
+                            budget.gpu_peak_bytes<=budget.gpu_budget_bytes,
+                            "Retained software Vulkan renderer did not honor its Auto cap");
+                };
+                uniform(compare(cpu,adaptive,value,Time(0),"Auto software memory red",1,ParitySeries::adaptive),
+                        {255,0,0,255},"Auto software memory red");
+                validate_budget();
+                auto alternate=value;
+                alternate.tracks.front().clips.front().source_id="blue";
+                uniform(compare(cpu,adaptive,alternate,Time(1,25),"Auto software memory blue",1,ParitySeries::adaptive),
+                        {0,0,255,255},"Auto software memory blue");
+                validate_budget();
                 detail::GpuCompositor owned(true,true);
                 auto work=scene(root);
                 auto& c=work.tracks.front().clips.front();
