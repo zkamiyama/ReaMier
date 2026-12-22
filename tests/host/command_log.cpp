@@ -1,4 +1,5 @@
 #include "command_log.hpp"
+#include "viewer_decode_trace.hpp"
 #include <cassert>
 #include <sstream>
 #include <thread>
@@ -6,6 +7,18 @@
 #include <iostream>
 using namespace reamier::host::command_log;
 int main() {
+    using namespace rv::decode_trace;
+    Work request;
+    request.add(18,19,45,50); // Failed direct surface performed decode work.
+    request.add(19,22,50,50); // CPU fallback is still part of this request.
+    assert(request.cpu==4 && request.gpu==5);
+    Work next;
+    next.add(22,22,50,50); // cached frame or gap; same renderer lifetime
+    assert(next.cpu==0 && next.gpu==0);
+    next.add(22,1,50,0); // reset never replays historical counts
+    assert(next.cpu==0 && next.gpu==0);
+    assert(!attributable(false,true,true) && !attributable(true,false,false) &&
+           attributable(true,true,false) && attributable(true,false,true));
     Journal j;
     assert(j.read(0).empty());
     assert(row_count(0,99,96)==0 && row_count(97,0,96)==96 && row_count(20,10,96)==10);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer.hpp"
 #include "command_log.hpp"
+#include "viewer_decode_trace.hpp"
 #include <chrono>
 #include <sstream>
 #include <iomanip>
@@ -131,6 +132,7 @@ struct Result {
     std::shared_ptr<Image> image;
     bool gpu=false, surface_attempt=false;
     RendererDiagnostics diagnostic;
+    decode_trace::Work decode;
     DisplayChips chips;
 };
 struct Engine {
@@ -154,6 +156,15 @@ struct Engine {
             renderer=std::make_unique<Renderer>(opts);
             cache.reset();
         }
+        // Establish a fresh baseline on the actual renderer selected for
+        // this request. Its cached pixels and lifetime counters outlive tabs.
+        result.diagnostic=renderer->diagnostics();
+        auto observe=[&] {
+            auto next=renderer->diagnostics();
+            result.decode.add(result.diagnostic.cpu_decode_frames,next.cpu_decode_frames,
+                              result.diagnostic.gpu_decode_jobs,next.gpu_decode_jobs);
+            result.diagnostic=std::move(next);
+        };
         Scene scene=snap->scene;
         scene.snapshot=snap;scene.preview_history=true;scene.placebo_finish=false;
         scene.float_baked=snap->preview_float;scene.baked=snap->preview_bake;
@@ -175,8 +186,10 @@ struct Engine {
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
             renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
+            // Observe direct work even if its presentation failed, then take
+            // a separate delta if the same request renders a readback fallback.
+            observe();
             if(result.gpu) {
-                result.diagnostic=renderer->diagnostics();
                 cache.reset();previous.reset();
                 result.chips={std::make_shared<ColorDisplay>(s),s,scene.profile(scene.bake_owner).space,true};
                 return result;
@@ -187,11 +200,11 @@ struct Engine {
             a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
             scene.capture=[a](std::vector<float> pixels){a->data=std::move(pixels);};
             renderer->render(scene,time);
+            observe();
             if(a->data.size()!=size_t(a->w)*a->h*4) throw std::runtime_error("No working-space pixels");
             previous=snap;previousTime=time;cache=std::move(a);
         }
         auto& a=*cache;
-        result.diagnostic=renderer->diagnostics();
         result.image=cache;
         if(s.mode && (!b || b->w!=a.w || b->h!=a.h || b->space!=a.space))
             throw std::runtime_error("Capture B again at the same dimensions and working space");
@@ -440,6 +453,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.settings.look.clear();v.settings.raw=false;++v.settings.colorRevision;
         v.dirty=true;
     }
+    if(v.source!=project || options.backend!=v.currentBackend) {
+        v.have_decode=false;
+        v.have_gpu_decode=false;
+    }
     if(v.source!=project || w.dirty || v.locked!=locked || options.backend!=v.currentBackend){
         v.currentBackend=options.backend;
         v.source=project;v.locked=locked;w.dirty=false;v.dirty=true;
@@ -586,6 +603,8 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     v.guide=std::move(next);
     if(v.dirty){++v.generation;v.dirty=false;v.shown.reset();}
     if(w.chromeDirty)v.paint(); // Repaint UI only; no canvas pixel payload.
+    auto rate=snap->scene.frame_rate;
+    const auto time=frame_time(std::llround(seconds*rate.to_double()),rate);
     if(v.pending.valid()){
         if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         try{
@@ -603,12 +622,15 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
                     v.last_render_backend=r.diagnostic.active_backend;
                     clog::emit(clog::Level::info,"viewer","renderer backend",safe_backend(v.last_render_backend));
                 }
-                if(r.diagnostic.cpu_decode_frames && !v.have_decode) {
-                    clog::emit(clog::Level::info,"viewer","MLT source frame decoded","CPU source pixels validated");
+                const bool current_trace=decode_trace::attributable(v.shown==snap,playing,v.stamp==time);
+                if(current_trace && r.decode.cpu && !v.have_decode) {
+                    clog::emit(clog::Level::info,"viewer","MLT source frames decoded",
+                        "Accepted Viewer request read count="+std::to_string(r.decode.cpu));
                     v.have_decode=true;
                 }
-                if(r.diagnostic.gpu_decode_jobs && !v.have_gpu_decode) {
-                    clog::emit(clog::Level::trace,"viewer","GPU decode work observed","GPU decode job counter is nonzero");
+                if(current_trace && r.decode.gpu && !v.have_gpu_decode) {
+                    clog::emit(clog::Level::trace,"viewer","GPU decode work observed",
+                        "Accepted Viewer request job count="+std::to_string(r.decode.gpu));
                     v.have_gpu_decode=true;
                 }
                 v.error.clear();v.image=r.image;v.gpu=r.gpu;v.chips=std::move(r.chips);
@@ -623,8 +645,6 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         }
     }
     if(moved && v.settings.inspect)v.paint();
-    auto rate=snap->scene.frame_rate;
-    const auto time=frame_time(std::llround(seconds*rate.to_double()),rate);
     if(v.shown==snap && v.stamp==time)return;
     v.shown=snap;v.stamp=time;v.submitted=v.generation;
     auto settings=v.settings;

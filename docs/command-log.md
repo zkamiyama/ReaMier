@@ -17,7 +17,9 @@ cursor inside it, and open the Viewer. Look for a **media** eligibility summary
 and preparation events, then a decoded frame / Viewer delivery or specific
 limiting state. A Sound track's items are not sent through this video model.
 A completed output frame can still be empty (for example, at a gap);
-the **source frame decoded** report is separate. Check existing **Status →
+the Viewer reports new decode work only for an accepted request on the
+currently viewed scope. A cached frame can display without reporting new
+decode, and an accepted request can involve multiple sources. Check existing **Status →
 Media Sources** and **Rendering** for operator details. Neither a successful
 package test nor this trace identifies the root cause on a different Windows
 machine.

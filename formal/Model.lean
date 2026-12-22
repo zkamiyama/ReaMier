@@ -2208,3 +2208,17 @@ def commandLogPoll (paused elapsed : Bool) : Bool := !paused && elapsed
 theorem command_log_pause_stops_reads (elapsed : Bool) : commandLogPoll true elapsed = false := rfl
 
 end ReaMier
+
+namespace ReaMier
+def acceptedViewerReads (generation snapshot playing frame : Bool) (before after : Nat) : Nat :=
+  if generation && snapshot && (playing || frame) then after-before else 0
+
+theorem viewer_decode_stale_generation (snapshot playing frame : Bool) (b a : Nat) :
+    acceptedViewerReads false snapshot playing frame b a = 0 := rfl
+theorem viewer_decode_stale_snapshot (playing frame : Bool) (b a : Nat) :
+    acceptedViewerReads true false playing frame b a = 0 := rfl
+theorem viewer_decode_stale_stopped_frame (b a : Nat) :
+    acceptedViewerReads true true false false b a = 0 := rfl
+theorem viewer_decode_lifetime_not_replayed (g s p f : Bool) (n : Nat) :
+    acceptedViewerReads g s p f n n = 0 := by simp [acceptedViewerReads]
+end ReaMier
