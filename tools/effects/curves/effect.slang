@@ -74,7 +74,7 @@ float4 effect_curves(int2 xy,float4 src) {
     float4 a=control4(0);
     float mode=p.parameter_span.y>4 ? control(4) : 0.f;
     bool alphaCurve=mode<=-2.f;
-    if(a.w==0.f || mode==-3.f) return src;
+    if(alphaCurve && (a.w==0.f || mode==-3.f)) return src;
     if(src.a<=0.f) {
         if(!alphaCurve) return src;
         // Premultiplied zero-alpha has no recoverable color. Raised alpha reveals black.
