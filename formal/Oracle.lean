@@ -220,7 +220,15 @@ def emitViewerColorCases : IO Unit := do
           for covered in [false,true] do
             IO.println s!"colorPick {bit armed} {bit current} {bit single} {bit onCanvas} {bit covered} {bit (allowColorPick armed current single onCanvas covered)}"
 
+def emitVecCases : IO Unit := do
+  for a in [1,2,3,4,5] do
+    for b in [0,1,2,3,4,5] do
+      for k in [0,1,2,3,4,5] do
+        for f in [:8] do
+          IO.println s!"fixedVec {a} {b} {k} {bit (f.testBit 0)} {bit (f.testBit 1)} {bit (f.testBit 2)} {vecRoute a b k (f.testBit 0) (f.testBit 1) (f.testBit 2)}"
+
 def emitViewerCoverageCases : IO Unit := do
+  emitVecCases
   for i in [0, 1, 15, 51, 127, 255] do
     for b in [0, 1, 15, 51, 127, 255] do
       for a in [0, 1, 63, 127, 128, 254, 255] do

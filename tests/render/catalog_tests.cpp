@@ -89,6 +89,33 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
     return output;
 }
 
+static void fixed_rgb(Renderer& renderer,bool gpu) {
+    // Exercise the actual fixed shader with separate sampled component values,
+    // not a precomputed color. The other color + alpha stay untouched.
+    auto scene=point_fixture::source();
+    auto paint=point_fixture::effect("reamier.checkerboard",{{"size_px",128},{"height_px",128}});
+    const auto spec=point_effect(paint.service);
+    int members=0;
+    for(int i=0;i<spec->count;++i) if(std::string_view(spec->parameters[i].key).rfind("dark_",0)==0 &&
+        spec->parameters[i].native_curve && spec->parameters[i].vector_curve) ++members;
+    if(members!=3) throw std::runtime_error("Fixed RGB does not have exactly three receivers");
+    scene.tracks.front().effects={paint};
+    scene.animation=[&](const std::string& effect,const std::string& key,Time)->std::optional<double>{
+        if(effect!=paint.id) return {};
+        if(key=="dark_r") return .125;
+        if(key=="dark_g") return .375;
+        if(key=="dark_b") return .75;
+        return {};
+    };
+    const auto before=renderer.diagnostics().gpu_frames;
+    const auto values=point_fixture::capture(renderer,scene);
+    if(gpu && renderer.diagnostics().gpu_frames!=before+1) throw std::runtime_error("Fixed RGB fell back");
+    for(std::size_t i=0;i<values.size();i+=4)
+        if(std::abs(values[i]-.0625f)>1e-6 || std::abs(values[i+1]-.1875f)>1e-6 ||
+           std::abs(values[i+2]-.375f)>1e-6 || values[i+3]!=.5f)
+            throw std::runtime_error("Fixed RGB uses the wrong independently sampled component");
+}
+
 static void tone_curves(Renderer& renderer,bool gpu) {
     auto scene=point_fixture::source();
     scene.tracks[0].clips[0].rgb=0xd99849;
@@ -544,6 +571,7 @@ static int parity() {
     auto frames=pointRenderer.diagnostics().gpu_frames;
     std::cout<<frames<<" catalog frames on "<<pointRenderer.diagnostics().vk_renderer<<"\n";
     variable_payload(pointRenderer,true);
+    fixed_rgb(pointRenderer,true);
     tone_curves(pointRenderer,true);
     tone_channels(pointRenderer,true);
     tone_alpha(pointRenderer,true);
@@ -564,6 +592,7 @@ int main(int argc,char** argv) {
     if(!fused) throw std::runtime_error("Missing affine/gain parameter stream");
     Renderer cpu;
     variable_payload(cpu,false);
+    fixed_rgb(cpu,false);
     tone_curves(cpu,false);
     tone_channels(cpu,false);
     tone_alpha(cpu,false);

@@ -69,6 +69,11 @@ for effect in catalog:
 # integer is eligible, but neither widgets nor pair-only axes owe native FX.
 fields = {e["key"]: e["canonical_coupled"] for e in catalog}
 assert {"top_left_x", "top_left_y"} <= fields["corner_pin"]
+vectors = {e["key"]: e.get("fixed_vectors", ()) for e in catalog}
+assert sum(kind=="xy" for vs in vectors.values() for _,kind,_,_ in vs)==36
+assert sum(kind=="rgb" for vs in vectors.values() for _,kind,_,_ in vs)==34
+assert not any(vectors[k] for k in ("fill","gradient_map","gradient_ramp","radial_ramp","curves"))
+assert not any(kind=="rgba" for vs in vectors.values() for _,kind,_,_ in vs)
 assert {"slope_r", "slope_g", "slope_b"} <= fields["cdl"]
 assert {"input_black", "input_white"} <= fields["levels"]
 cpp, lua = (dict((p.name,data) for p,data in outputs(catalog))[k]
@@ -79,7 +84,10 @@ def policy(effect, key, expected):
     assert f"native_curve={str(expected).lower()}" in row
 policy("posterize","levels",True)
 policy("rgb_gain","red",False)
-policy("corner_pin","top_left_x",False)
+policy("corner_pin","top_left_x",True)
+policy("checkerboard","dark_g",True)
+policy("fill","red",False)
+policy("gradient_map","low_g",False)
 policy("levels","input_black",False)
 policy("levels","gamma",True)
 policy("gradient_wipe","map_track",False)

@@ -201,6 +201,10 @@ function M.encode(stack)
         a[#a+1]=(p.key=="map_track" and "R " or "G ")..c.target
       end
       for _,k in ipairs(c.keys) do a[#a+1]=num(k[1]).." "..num(k[2]) end
+      if c.vector_range then
+        assert(c.bridge~="-" and not c.target and #c.keys==0)
+        a[#a+1]="V "..p.key.." "..num(c.vector_range[1]).." "..num(c.vector_range[2])
+      end
     end
   end
   return table.concat(a," ")
@@ -347,11 +351,18 @@ function M.decode(text,defs,pos,nested)
       assert(not k.auto and not k.outgoing)
       k.outgoing,k.incoming=assert(math.tointeger(number())),assert(math.tointeger(number()))
       assert(k.outgoing>=0 and k.outgoing<=k.incoming and k.incoming<=1000000)
+    elseif token=="V" then
+      local field=nextWord()
+      assert(e and seen[field])
+      local c=e.params[field]
+      local low,high=number(),number()
+      assert(c.bridge~="-" and not c.target and #c.keys==0 and not c.vector_range and low<high)
+      c.vector_range={low,high}
     elseif token=="R" or token=="G" then
       local field=token=="R" and "map_track" or "gradient_track"
       assert(e and seen[field])
       local c=e.params[field]
-      assert(not c.target and c.bridge=="-" and #c.keys==0)
+      assert(not c.target and not c.vector_range and c.bridge=="-" and #c.keys==0)
       c.target=assert(nextWord())
     else
       local name=nextWord()

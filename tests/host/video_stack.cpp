@@ -1,6 +1,29 @@
 #include "video_stack.hpp"
 #include <cassert>
 int main() {
+    // V is appended after its P numeric keys; only verified vector owners opt in.
+    {
+        const auto noMarker=video::parse("RM1 E a reamier.checkerboard 1 P dark_r .125 {old} 0");
+        const auto current=video::parse("RM1 E a reamier.checkerboard 1 P dark_r .125 {new} 0 V dark_r 0 1");
+        const auto& a=noMarker[0].params.at("dark_r");
+        const auto& b=current[0].params.at("dark_r");
+        assert(!video::vector_binding(true,a.vector_range,0,1));
+        assert(video::vector_binding(false,a.vector_range,-16384,16384));
+        assert(video::vector_binding(true,b.vector_range,0,1));
+        assert(!video::vector_binding(true,b.vector_range,-65504,65504));
+        const auto copied=video::parse(video::shifted(current,2));
+        assert(copied[0].params.at("dark_r").vector_range==b.vector_range);
+        for(auto invalid:{"RM1 E a reamier.checkerboard 1 V dark_r 0 1",
+                          "RM1 E a reamier.checkerboard 1 P dark_r 0 - 0 V dark_r 0 1",
+                          "RM1 E a reamier.checkerboard 1 P dark_r 0 b 0 V dark_r 0 1 V dark_r 0 1",
+                          "RM1 E a reamier.checkerboard 1 P dark_r 0 b 0 V dark_r 1 0",
+                          "RM1 E a reamier.checkerboard 1 P dark_r 0 b 1 0 .25 V dark_r 0 1"}) {
+            bool rejected=false;
+            try {video::parse(invalid);}catch(const std::runtime_error&){rejected=true;}
+            assert(rejected);
+        }
+    }
+
     static_assert(video::remap_binding(true,true,true));
     static_assert(!video::remap_binding(true,true,false));
     assert(video::split_control("old",{{"old","new"},{"new","next"}})=="new");

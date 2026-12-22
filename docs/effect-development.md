@@ -186,3 +186,31 @@ a rebuild. The SDK does not execute arbitrary Lua callbacks.
 ### 色のスウォッチ宣言
 
 `color('Low','low_r')` は連続する RGB 3成分を、ひとつの色行に表示する任意の UI 宣言です。`*_r/g/b`、`*_red/green/blue`、`red/green/blue` の順序に対応します。パラメーターID、保存形式、描画や各チャンネルのキーは変わりません。色を表す項目にだけ使い、行列・ゲイン・しきい値などには使いません。
+### Fixed vector eligibility
+
+`tools/fixed_vectors.json` is the stock host allowlist. An entry pins the
+engine component IDs, arity and normalization ranges. The same generated
+registry exposes the individual receivers to Lua and the renderer; an
+override UI layout does not grant automation eligibility. XY and RGB are
+shipped. Arity 4 is verified in the transaction model but no stock RGBA
+property is declared. An independent Alpha, Merge amount or Mix is not an
+RGB component.
+
+An explicit first group key allocates independent REAPER receivers only at
+the chosen local time (no implicit t=0). Newly eligible component bindings
+emit the optional `V <component> <min> <max>` record referencing the just
+serialized `P` binding. Only an exact pinned range is read as a new
+component receiver; older obsolete GUIDs stay inert. C++ split serialization
+preserves the marker. Transform Position continues to accept its older scalar
+bindings. For a range change, migrate authored envelopes before enabling a
+new range; do not reinterpret normalized Arrange values.
+
+A whole vector writes its owner only once, after generation of all component
+keys succeeds. The track/item snapshot is bounded; an incomplete snapshot,
+foreign/missing envelope or unsupported automation item causes a safe refusal.
+The only permitted byte difference on verified track restore is the observed
+REAPER default top-level `LANEREC -1 -1 -1 0` inserted between its
+`FIXEDLANES` and `REC` headers. A nondefault or nested line, FX, GUID,
+visibility, activity and point changes are never masked.
+Preserve native point shape/tension and independent envelope visibility. Keep
+ramp topology and shape-frame interpolation out of this model.
