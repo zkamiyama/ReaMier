@@ -31,6 +31,11 @@ Renderer::Renderer(RendererOptions opts,std::string):impl_(std::make_unique<Impl
 }
 Renderer::~Renderer()=default;
 RendererDiagnostics Renderer::diagnostics() const {return impl_->diagnostic;}
+bool Renderer::preview_busy() const noexcept {return false;}
+CompletedPreview Renderer::complete_preview(const Scene& scene,Time time){
+    present(scene,time,{});
+    return {};
+}
 bool Renderer::present(const Scene& scene,Time,const PreviewSink&){
     if(scene.viewed_source=="test:gpu-fallback") ++impl_->diagnostic.gpu_decode_jobs;
     return false;

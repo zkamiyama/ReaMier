@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -20,6 +21,41 @@ struct VulkanPreview { void* device; void* buffer;
     std::shared_ptr<void>* presentation=nullptr;
 };
 using PreviewSink=std::function<void(VulkanPreview texture,int width,int height)>;
+
+namespace preview_ownership {
+constexpr bool reusable(bool held) noexcept {return !held;}
+constexpr bool consumable(bool held,bool consumer) noexcept {return held && consumer;}
+}
+// One reserved, GPU-complete private Viewer buffer. Move to the WSI worker
+// without retaining a borrowed callback argument. The anchor owns the renderer
+// device and prevents reuse until the final copy completes or the lease drops.
+class CompletedPreview {
+    friend class Renderer;
+    std::shared_ptr<void> anchor_;
+    void *device_{},*buffer_{},*instance_{},*physical_{},*queue_{};
+    unsigned family_{};
+    std::shared_ptr<void>* presentation_{};
+    int width_{},height_{};
+    CompletedPreview(std::shared_ptr<void> anchor,VulkanPreview handles,int w,int h):
+        anchor_(std::move(anchor)),device_(handles.device),buffer_(handles.buffer),
+        instance_(handles.instance),physical_(handles.physical),queue_(handles.queue),
+        family_(handles.family),presentation_(handles.presentation),width_(w),height_(h) {}
+public:
+    CompletedPreview()=default;
+    CompletedPreview(CompletedPreview&&) noexcept=default;
+    CompletedPreview& operator=(CompletedPreview&&) noexcept=default;
+    CompletedPreview(const CompletedPreview&)=delete;
+    CompletedPreview& operator=(const CompletedPreview&)=delete;
+    explicit operator bool() const noexcept {return bool(anchor_);}
+    // The caller must finish all native reads of the buffer before returning.
+    // Unused, rejected and exceptional paths release the same one-slot lease.
+    bool consume(const std::function<bool(VulkanPreview,int,int)>& present) && {
+        auto owner=std::move(anchor_);
+        return preview_ownership::consumable(bool(owner),bool(present)) &&
+            present({device_,buffer_,instance_,physical_,queue_,family_,presentation_},width_,height_);
+    }
+};
+
 
 Affine compose(const Affine&, const Affine&);
 Affine inverse(const Affine&);
@@ -152,6 +188,8 @@ public:
     Frame render(const Scene& scene, Time absolute_project_time);
     // False requests the normal host frame path. No CPU image is allocated for presentation.
     bool present(const Scene&,Time,const PreviewSink&);
+    bool preview_busy() const noexcept;
+    CompletedPreview complete_preview(const Scene&,Time);
     // A preview may omit unavailable sources. The supplied scene is a private
     // per-frame copy. Export and callers of render() remain strict.
     Frame preview(Scene& scene, Time time, std::string& warning);
@@ -165,7 +203,7 @@ public:
 
 private:
     class Impl;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
 };
 
 } // namespace reamier

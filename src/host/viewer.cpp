@@ -139,6 +139,7 @@ struct Result {
     RendererDiagnostics diagnostic;
     decode_trace::Work decode;
     DisplayChips chips;
+    CompletedPreview completed;
 };
 struct Work {
     Snapshot snap;
@@ -149,6 +150,8 @@ struct Work {
     std::shared_ptr<Image> b;
     requests::Stamp stamp;
     perf::Row trace;
+    bool force_readback=false;
+    decode_trace::Work previous_decode;
 };
 struct Done {
     Snapshot snap;
@@ -157,7 +160,8 @@ struct Done {
     perf::Row trace;
     Result result;
     std::exception_ptr error;
-    bool cancelled=false;
+    bool cancelled=false,busy=false,readback_retry=false;
+    std::optional<Work> fallback;
 };
 // Ignore offline paths; these already do not drive Viewer presentation.
 bool same_options(const RendererOptions& a,const RendererOptions& b) {
@@ -168,6 +172,7 @@ bool same_options(const RendererOptions& a,const RendererOptions& b) {
         a.workers==b.workers && a.parallel_bytes==b.parallel_bytes;
 }
 struct ViewerCancelled {};
+struct ViewerLeaseBusy {};
 struct Engine {
     std::unique_ptr<Renderer> renderer;
     std::shared_ptr<Image> cache;
@@ -193,7 +198,8 @@ struct Engine {
         const bool neutral=!s.raw && s.path.empty() && snap->scene.ocio_config.empty() && !s.roi &&
             !s.exposure && s.gamma==1 && s.zoom==1 && !s.overscan && !s.panX && !s.panY &&
             snap->scene.profile(snap->scene.bake_owner).space!=4;
-        const bool surface=direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
+        const bool surface=!work.force_readback && direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
+        if(renderer && renderer->preview_busy()) throw ViewerLeaseBusy{};
         if(!renderer || !same_options(opts,rendererOptions)){
             perf::Scope setup(perf::Stage::renderer_init);
             rendererOptions=opts;opts.viewer_surface=true;
@@ -236,20 +242,15 @@ struct Engine {
             result.surface_attempt=true;
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
-            renderer->present(scene,time,[&](VulkanPreview v,int w,int h){
-                if(cancelled() || (ticket.playing && perf::ns()>ticket.deadline)) return;
-                perf::Scope display_call(perf::Stage::direct_present_api);
-                result.gpu=present(target,v,w,h,[&]{return admission.commit(ticket,perf::ns());});
-            });
-            // Observe direct work even if its presentation failed, then take
-            // a separate delta if the same request renders a readback fallback.
+            result.completed=renderer->complete_preview(scene,time);
             observe();
-            if(result.gpu) {
+            if(result.completed) {
                 cache.reset();previous.reset();
                 result.chips={std::make_shared<ColorDisplay>(s),s,scene.profile(scene.bake_owner).space,true};
-                return result;
+                return result; // No WSI calls under the renderer or compositor lock.
             }
         }
+        result.surface_attempt=result.surface_attempt || work.force_readback;
         stop();
         if(ticket.playing && perf::ns()>ticket.deadline)
             throw ViewerCancelled{};
@@ -294,19 +295,67 @@ struct Engine {
         return result;
     }
 };
+void add_phases(perf::Row& row,const perf::Values& extra) noexcept {
+    for(std::size_t i=0;i<extra.size();++i){
+        row.phases[i].wall_ns+=extra[i].wall_ns;
+        row.phases[i].count+=extra[i].count;
+    }
+}
 Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcept {
     Done done;done.snap=req.snap;done.time=req.time;done.stamp=req.stamp;done.trace=req.trace;
     const bool measured=done.trace.ticket.id!=0;
     std::optional<perf::Sample> sample;
-    if(measured){sample.emplace();done.trace.begin=perf::ns();}
+    if(measured){
+        sample.emplace();
+        if(!done.trace.begin)done.trace.begin=perf::ns();
+    }
     {
         perf::Binding bind(sample?&*sample:nullptr);
         try { done.result=engine.draw(req,admission); }
         catch(const ViewerCancelled&) {done.cancelled=true;}
+        catch(const ViewerLeaseBusy&) {done.busy=true;}
         catch(const RenderError& e) {done.cancelled=e.code()==RenderErrorCode::cancelled;done.error=std::current_exception();}
         catch(...) {done.error=std::current_exception();}
     }
-    if(measured){done.trace.finished=perf::ns();done.trace.phases=sample->read();}
+    if(measured){done.trace.finished=perf::ns();add_phases(done.trace,sample->read());}
+    if(req.force_readback && !done.busy){
+        done.result.decode.cpu=decode_trace::sum(req.previous_decode.cpu,done.result.decode.cpu);
+        done.result.decode.gpu=decode_trace::sum(req.previous_decode.gpu,done.result.decode.gpu);
+    }
+    if(done.result.completed || (done.busy && req.force_readback))
+        done.fallback.emplace(std::move(req));
+    return done;
+}
+Done present_work(Done done,requests::Admission& admission) noexcept {
+    auto& r=done.result;
+    const auto stamp=done.stamp;
+    const auto expired=[&]{return !admission.current(stamp) || (stamp.playing && perf::ns()>stamp.deadline);};
+    std::optional<perf::Sample> sample;
+    if(done.trace.ticket.id) sample.emplace();
+    {
+        perf::Binding bind(sample?&*sample:nullptr);
+        if(!expired()){
+            perf::Scope display_call(perf::Stage::direct_present_api);
+            // The lease releases immediately after transfer completion, even
+            // if swapchain presentation fails. It does not escape this worker.
+            try {
+                r.gpu=std::move(r.completed).consume([&](VulkanPreview view,int w,int h){
+                    return present(done.fallback->target,view,w,h,[&]{return admission.commit(stamp,perf::ns());});
+                });
+            } catch (...) { r.gpu=false; }
+        }
+        r.completed={};
+    }
+    if(sample)add_phases(done.trace,sample->read());
+    done.cancelled=!r.gpu && expired();
+    done.readback_retry=!r.gpu && !done.cancelled;
+    if(done.readback_retry){
+        // The native buffer is display-referred. It does not provide the FP32
+        // working pixels and color processor required by the existing fallback.
+        done.fallback->force_readback=true;
+        done.fallback->previous_decode=r.decode;
+        done.fallback->trace=done.trace;
+    } else done.fallback.reset();
     return done;
 }
 struct Session {
@@ -332,6 +381,12 @@ struct Session {
     requests::Worker<Work,Done> worker{[engine=Engine{},&gate=admission](Work w) mutable {
         return render_work(engine,std::move(w),gate);
     }};
+    requests::Worker<Done,Done> presenter{[&gate=admission](Done w) {
+        return present_work(std::move(w),gate);
+    }};
+    std::optional<Done> awaiting_present;
+    std::optional<Work> fallback;
+    bool presenting=false;
     requests::Stamp wanted;
     perf::Row desiredTrace;
     Snapshot requested;
@@ -343,6 +398,7 @@ struct Session {
     bool closing=false,reopen=false,reopenFlip=false;
     void forget() {
         admission.invalidate();wanted={};requested.reset();playhead.reset();playTick=0;
+        awaiting_present.reset();fallback.reset();
     }
     std::shared_ptr<Image> image,b;
     void* owner=nullptr;
@@ -538,7 +594,8 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             discarded->trace.event=perf::Event::discarded_on_close;
             discarded->trace.at=perf::ns();trace.append(discarded->trace);
         }
-        v.worker.try_close();
+        v.presenter.try_close();
+        if(v.presenter.exited())v.worker.try_close(); // retire WSI before its renderer owner
         if(v.worker.exited()){
             const bool reopen=v.reopen,flip=v.reopenFlip;
             shutdown();
@@ -751,7 +808,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.desiredTrace=point;
     }
     if(w.chromeDirty)v.paint(); // Chrome is independent of canvas pixels.
-    if(auto done=v.worker.try_take()){
+    auto observed=v.presenter.try_take();
+    if(observed)v.presenting=false;
+    else observed=v.worker.try_take();
+    if(auto& done=observed;done){
         auto& completed=done->trace;
         auto& r=done->result;
         const auto finish=[&](perf::Event result) noexcept {
@@ -773,7 +833,12 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
                             r.diagnostic.active_backend=="cpu"?perf::Route::cpu:perf::Route::unreported;
         }
         if(!accepted) finish(perf::Event::stale);
-        else if(done->error) {
+        else if(r.completed) v.awaiting_present.emplace(std::move(*done));
+        else if(done->readback_retry || done->busy){
+            if(done->fallback)v.fallback=std::move(done->fallback);
+            if(done->stamp.id==v.wanted.id) v.submittedId=0;
+            finish(perf::Event::busy);
+        } else if(done->error) {
             v.lastAccepted=done->stamp.id;
             if(!v.have_failure) clog::emit(clog::Level::error,"viewer","frame failed",
                 done->snap->error.empty()?"Renderer or viewing transform failed; see Viewer footer":"Current snapshot is invalid; see Status");
@@ -819,18 +884,26 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         }
     }
     if(moved && v.settings.inspect)v.paint();
-    if(v.submittedId!=v.wanted.id){
+    if(v.awaiting_present && !v.presenting){
+        std::optional<Done> replaced;
+        if(v.presenter.try_submit(std::move(*v.awaiting_present),replaced)){
+            v.awaiting_present.reset();v.presenting=true;
+        }
+    }
+    if(!v.presenting && !v.awaiting_present && v.submittedId!=v.wanted.id){
         auto row=v.desiredTrace;
         if(row.ticket.id) row.submitted=perf::ns();
         auto settings=v.settings;
         if(picking) settings.inspect=true;
         if(v.freeze){settings.inspect=true;settings.mode=0;}
-        Work work{snap,time,options,Target{w.platform,w.canvas,w.w,w.h,v.guide},
-                  std::move(settings),v.b,v.wanted,row};
+        Work ordinary{snap,time,options,Target{w.platform,w.canvas,w.w,w.h,v.guide},
+                      std::move(settings),v.b,v.wanted,row};
+        const bool retry=v.fallback && v.fallback->stamp.id==v.wanted.id;
+        if(!retry)v.fallback.reset();
         std::optional<Work> replaced;
-        if(v.worker.try_submit(std::move(work),replaced)){
-            v.submittedId=v.wanted.id;
-            if(row.ticket.id){row.event=perf::Event::submitted;row.at=perf::ns();trace.append(row);}
+        if(v.worker.try_submit(retry?std::move(*v.fallback):std::move(ordinary),replaced)){
+            v.submittedId=v.wanted.id;v.fallback.reset();
+            if(row.ticket.id && !retry){row.event=perf::Event::submitted;row.at=perf::ns();trace.append(row);}
             if(replaced)discarded(replaced->trace);
         }else event(perf::Event::busy);
     }else event(v.lastAccepted==v.wanted.id?perf::Event::repeat:perf::Event::busy);

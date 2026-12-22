@@ -2273,3 +2273,25 @@ theorem viewer_scheduler_mode_boundary (a b r w l c d : Nat) :
     viewerRequestAccept a b r w l c d true false = false := by
   simp [viewerRequestAccept]
 end ReaMier
+
+namespace ReaMier
+-- The renderer wrapper and its move-only present lease are independent
+-- owners. Generation/queue admission remains the separate Viewer policy.
+def previewLeaseAllowsRender (held : Bool) : Bool := !held
+def previewLeaseAllowsConsume (held consumer : Bool) : Bool := held && consumer
+def previewLeaseKeepsStorage (wrapper : Bool) (lease : Option Nat) : Bool :=
+  wrapper || lease.isSome
+
+def previewLeaseReturn (lease : Option Nat) (id : Nat) : Option Nat :=
+  if lease = some id then none else lease
+
+theorem preview_lease_no_reuse_while_held : previewLeaseAllowsRender true = false := rfl
+theorem preview_lease_empty_unconsumable (consumer : Bool) :
+    previewLeaseAllowsConsume false consumer = false := rfl
+theorem preview_lease_outlives_wrapper (id : Nat) : previewLeaseKeepsStorage false (some id) = true := rfl
+theorem preview_lease_old_token_preserves_new (old current : Nat) (h : current ≠ old) :
+    previewLeaseReturn (some current) old = some current := by simp [previewLeaseReturn, h]
+theorem preview_lease_return_reclaims_last_owner (id : Nat) :
+    previewLeaseKeepsStorage false (previewLeaseReturn (some id) id) = false := by
+  simp [previewLeaseReturn, previewLeaseKeepsStorage]
+end ReaMier

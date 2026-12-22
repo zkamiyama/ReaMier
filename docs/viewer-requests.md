@@ -45,3 +45,32 @@ existing queue waits, and no wait is added to the REAPER timer. Buffer and
 device references borrowed from `VulkanPreview` are not retained past the
 synchronous renderer callback. Fully decoupled native present ownership and
 scan-out completion are outside this patch.
+
+## Completed native lease and WSI rail
+
+A windowed private renderer now returns its completed RGBA32F display buffer
+as a move-only lease after its composition completion wait. An independent
+bounded WSI worker consumes it. The existing buffer slot stays allocated and
+charged to the renderer; reservation does not allocate another image/slot or
+move the Vulkan device between threads. The renderer implementation and its
+private device outlive the wrapper if an accepted lease is still in flight.
+Renderer reuse reports busy until the lease returns, without holding the
+renderer/frame lock or waiting on the host or render worker. Two simultaneous
+GPU composites are not part of this one-slot design.
+
+The WSI worker submits the copy with its own fence, waits for that buffer's
+last use, and then rechecks generation immediately before native presentation.
+No app-owned present semaphore is held by the platform; acquired images with
+no valid presentation are retired safely. Queue-wide idle is reserved for
+swapchain retirement, not each successful copy. The fence is not a display
+scan-out event. A host close invalidates present admission immediately and
+retires the two workers before destroying the window; normal UI ticks do not
+join them. Request trace render timing and WSI copy/wait/admission remain
+distinguishable.
+
+A current WSI failure can still recomposite once using the existing FP32
+working-space fallback, only after the source lease is returned. The display
+buffer alone does not provide equivalent working-space pixels, A/B samples or
+the existing color processor. Stale or expired WSI work does not request a
+fallback. Media preparation, offline output, transfer/working color and cache
+format are not changed.
