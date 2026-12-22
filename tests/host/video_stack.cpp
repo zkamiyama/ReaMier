@@ -27,6 +27,19 @@ int main() {
                         std::string("RM1 E a reamier.curves 1 K p 0 0 0 0 J Q 0 1000000 K q 1000000 1 1 1")}) {
         try { video::parse(bad); return 1; } catch(const std::runtime_error&) {}
     }
+    const std::string tone="C 0 m0 0 0 C 0 m1 1000000 1 C 1 r0 0 0 C 1 r1 250000 0.5 C 1 r2 1000000 1 C 2 g0 0 0 C 2 g1 1000000 1 C 3 b0 0 0 C 3 b1 1000000 1";
+    const auto all=video::parse("RM1 E tone reamier.curves 1 "+tone);
+    assert(all[0].has_tones() && all[0].tones[1][1].x==250000 && all[0].tones[2].size()==2);
+    assert(video::shifted(all,0)=="RM1 E tone reamier.curves 1 "+tone);
+    auto shape=tone;
+    std::replace(shape.begin(),shape.end(),' ','~');
+    const auto with_tone_key=video::parse("RM1 E tone reamier.curves 1 T 2 "+shape);
+    assert(video::parse(video::shifted(with_tone_key,1))[0].frames.at(1).tones[1][1].id=="r1");
+    for(const auto& bad:{"RM1 E tone reamier.curves 1 C 0 a 0 0 C 0 b 1000000 1",
+                        "RM1 E tone reamier.gradient_map 1 C 0 a 0 0",
+                        "RM1 E tone reamier.curves 1 C 4 a 0 0"}) {
+        try { video::parse(bad); return 1; } catch(const std::runtime_error&) {}
+    }
     auto mesh=video::parse("RM1 E a b 1 M 2 2 2 0 0 0 0 0 0 1 -1");
     assert(video::parse(video::shifted(mesh,2))[0].grid.at(7)==-1);
     assert(video::grid_words(64,64,3)==12288 && !video::grid_words(65,2,2));

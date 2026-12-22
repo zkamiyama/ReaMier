@@ -164,3 +164,21 @@ shape. Newly enabled variable stops start in **Auto curve** mode. Choose
 **Linear**, **Smooth** (ease in/out), or **Bezier handles…** on a stop to change
 the segment to its right. Existing variable-stop projects keep their saved
 segment modes. Gradient Map and the other ramp editors are unchanged.
+
+### Independent Curves channels
+
+New Curves instances start at identity. Select **RGB** to edit the master
+transfer or **Red**, **Green**, or **Blue** to edit an individual transfer.
+The graph is square: horizontal is normalized input (black → white) and
+vertical is output (black → white). Click to add/select a point, drag to
+adjust its input and output, and use **Remove** or **Reset** (selected channel
+only). Endpoint inputs stay at 0 and 1; endpoint outputs can move. Drag
+previews stay in the graph until release, which commits one undoable edit.
+
+Rendering applies RGB master first, then each independent component in the
+scene-linear working space. Points can intentionally rise and fall; adjacent
+segments share smooth bounded tangents rather than overshooting each segment.
+Alpha is unchanged. Within the normal input range a fully diagonal curve is
+identity; outside it the original excursion below black or above white is
+added to the mapped endpoint rather than clipped. Older Curves instances
+retain their existing fixed/legacy stop controls and saved rendering path.

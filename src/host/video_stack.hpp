@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <locale>
 #include <iomanip>
@@ -74,6 +75,7 @@ inline bool hex_field(const std::string& data,std::size_t limit) {
         std::all_of(data.begin(),data.end(),[](char c){return nibble(c)>=0;});
 }
 struct Vertex { std::string id; double components[6]{}; };
+struct ToneKnot { std::string id; int x; double y; };
 struct Entry {
     int textWidth=0,textHeight=0;
     std::string fontHex,textHex,maskHex;
@@ -86,12 +88,17 @@ struct Entry {
     int columns=0,rows=0,channels=0;
     std::vector<double> grid;
     std::vector<Stop> stops;
+    std::array<std::vector<ToneKnot>,4> tones;
+    bool has_tones() const {
+        return std::any_of(tones.begin(),tones.end(),[](const auto& a){return !a.empty();});
+    }
     std::string id,plugin,upstream;
     bool enabled{};
     std::map<std::string,Curve> params;
 };
 // E starts a private effect. P carries numeric keys, R and U select inputs.
-// K/L carry transfer points; optional J is an Auto Curves segment (Q is manual).
+// C carries a knot in one of four normalized tonal curves.
+// K/L carry legacy transfer points; optional J is an Auto Curves segment (Q is manual).
 // M carries a mesh, W temporal weights and A audio metadata.
 inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     std::vector<Entry> entries;
@@ -104,7 +111,7 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     require(bool(in>>token) && token=="RM1");
     while(in>>token) {
         if(nested && !entries.empty())
-            require(token=="D" || token=="Q" || token=="J" || token=="F" || token=="K" || token=="L" || token=="M" || token=="W");
+            require(token=="D" || token=="C" || token=="Q" || token=="J" || token=="F" || token=="K" || token=="L" || token=="M" || token=="W");
         if(token=="E") {
             points.clear();
             Entry e;
@@ -172,6 +179,15 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             if(k.profile) require(bool(in>>k.size>>k.opacity) && k.size>=0 && k.size<=1 && k.opacity>=0 && k.opacity<=1);
             require(stops.empty() || stops.front().profile==k.profile);
             stops.push_back(k);
+        } else if(token=="C") {
+            require(!entries.empty() && entries.back().plugin=="reamier.curves");
+            int c=0;
+            ToneKnot k{};
+            require(bool(in>>c>>k.id>>k.x>>k.y) && c>=0 && c<4 &&
+                    points.insert(k.id).second && k.y>=0 && k.y<=1);
+            auto& a=entries.back().tones[c];
+            require(a.size()<64 && (a.empty()?k.x==0:valid_stop(a.back().x,k.x)));
+            a.push_back(k);
         } else if(token=="J") {
             require(!entries.empty() && entries.back().plugin=="reamier.curves" && !entries.back().stops.empty());
             auto& k=entries.back().stops.back();
@@ -204,7 +220,8 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     for(const auto& e:entries) {
         require(e.stops.empty() || e.stops.back().x==1000000);
         require(e.path.empty() || e.path.size()>=3);
-        const int shapes=int(!e.path.empty())+int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
+        if(e.has_tones()) for(const auto& a:e.tones) require(a.size()>=2 && a.back().x==1000000);
+        const int shapes=int(e.has_tones())+int(!e.path.empty())+int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
         require(nested?shapes==1:shapes+int(!e.frames.empty())<=1);
     }
     return entries;
@@ -230,6 +247,8 @@ inline void write_shape(std::ostream& out,const Entry& e) {
         if(k.automatic) out<<" J";
         else if(k.outgoing>=0) out<<" Q "<<k.outgoing<<" "<<k.incoming;
     }
+    for(std::size_t c=0;c<e.tones.size();++c)
+        for(const auto& k:e.tones[c]) out<<" C "<<c<<" "<<k.id<<" "<<k.x<<" "<<k.y;
 }
 inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     std::ostringstream out;

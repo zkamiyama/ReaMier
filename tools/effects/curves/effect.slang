@@ -52,6 +52,24 @@ float toneStopChannel(float inputValue,int channel) {
     return lerp(a,b,t);
 }
 
+float toneChannel(float inputValue,int channel) {
+    int start=int(control(5+channel));
+    int lo=0, hi=int(control(start))-1;
+    int last=hi;
+    float t=saturate(inputValue);
+    while(hi-lo>1) {
+        int mid=lo+(hi-lo)/2;
+        if(control(start+1+2*mid)<=t) lo=mid;
+        else hi=mid;
+    }
+    int i=start+1+2*lo, j=i+2;
+    float x0=control(i), x1=control(j), dx=x1-x0;
+    float y0=control(i+1), y1=control(j+1), d=(y1-y0)/dx;
+    float l=lo>0 ? toneTangent((y0-control(i-1))/(x0-control(i-2)),d) : d;
+    float r=hi<last ? toneTangent(d,(control(j+3)-y1)/(control(j+2)-x1)) : d;
+    return toneCubic(y0,y1,l*dx,r*dx,(t-x0)/dx);
+}
+
 float4 effect_curves(int2 xy,float4 src) {
     float4 a=control4(0);
     if(src.a<=0.f) return src;
@@ -59,7 +77,12 @@ float4 effect_curves(int2 xy,float4 src) {
     float3 v=straightFX(src);
     float3 x=float3(decodeChannel(v.r,space),decodeChannel(v.g,space),decodeChannel(v.b,space));
     float3 q;
-    if(p.parameter_span.y>4) {
+    if(p.parameter_span.y>4 && control(4)<0.f) {
+        float3 master=float3(toneChannel(x.r,0),toneChannel(x.g,0),toneChannel(x.b,0));
+        q=float3(toneChannel(master.r,1),toneChannel(master.g,2),toneChannel(master.b,3));
+        x=lerp(x,q+(x-saturate(x)),a.w);
+        return patternFX(float3(encodeChannel(x.r,space),encodeChannel(x.g,space),encodeChannel(x.b,space)),src.a);
+    } else if(p.parameter_span.y>4) {
         q=float3(toneStopChannel(x.r,0),toneStopChannel(x.g,1),toneStopChannel(x.b,2));
     } else {
         float m=min(a.y,a.z);

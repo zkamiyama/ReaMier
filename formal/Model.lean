@@ -1762,3 +1762,34 @@ theorem tone_auto_join (t leftSpan rightSpan : Int) :
   rw [Int.mul_assoc, Int.mul_comm leftSpan rightSpan, ← Int.mul_assoc]
 
 end ReaMier
+
+
+namespace ReaMier
+
+def toneSet (table : Nat → Nat → Int) (channel point : Nat) (value : Int) : Nat → Nat → Int :=
+  fun c n => if c == channel && n == point then value else table c n
+
+theorem tone_point_channel_isolated (a : Nat → Nat → Int) (selected point c n : Nat) (v : Int)
+    (h : c ≠ selected) : toneSet a selected point v c n = a c n := by
+  simp [toneSet, h]
+
+theorem tone_point_identity_preserved (a : Nat → Nat → Int) (channel point other : Nat) (v : Int)
+    (h : other ≠ point) : toneSet a channel point v channel other = a channel other := by
+  simp [toneSet, h]
+
+def toneMoveX (endpoint : Bool) (previous original next proposed : Int) : Int :=
+  if endpoint then original else min (next-1) (max (previous+1) proposed)
+
+theorem tone_move_keeps_endpoint (p x n proposal : Int) :
+    toneMoveX true p x n proposal = x := rfl
+
+theorem tone_move_between_neighbours (p x n proposal : Int) (h : p+1 < n) :
+    p < toneMoveX false p x n proposal ∧ toneMoveX false p x n proposal < n := by
+  simp only [toneMoveX, Bool.false_eq_true, if_false]
+  omega
+
+def toneCompose (master component : Int → Int) (x : Int) := component (master x)
+
+theorem tone_identity_input (x : Int) : toneCompose id id x = x := rfl
+
+end ReaMier
