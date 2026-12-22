@@ -70,3 +70,7 @@ lean -DwarningAsError=true --run InspectorTintOracle.lean > "$tmp/inspector-tint
 
 lean -DwarningAsError=true --run ProjectDensityOracle.lean > "$tmp/project-density"
 (cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/project_density.lua "$tmp/project-density")
+
+lean -DwarningAsError=true --run StudioStatusOracle.lean > "$tmp/studio-status"
+"${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/studio_status.cpp -o "$tmp/studio-status-test"
+"$tmp/studio-status-test" < "$tmp/studio-status"
