@@ -6,6 +6,13 @@
 #include <X11/Xutil.h>
 #include <atomic>
 #include <X11/keysym.h>
+#include <X11/Xutil.h>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#ifdef REAMIER_VIEWER_OCIO
+#include <OpenColorIO/OpenColorIO.h>
+#endif
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -22,7 +29,9 @@ Frame Renderer::render(const Scene& scene,Time) {
     std::vector<float> pixels(std::size_t(scene.width)*scene.height*4,0.f);
     for(int y=0;y<scene.height;++y) for(int x=0;x<scene.width/2;++x) {
         auto* p=pixels.data()+4*(std::size_t(y)*scene.width+x);
-        p[0]=.125f;p[1]=.25f;p[2]=.375f;p[3]=.5f;
+        if(scene.profile("").space==4) {
+            p[0]=2.5f;p[1]=-.0625f;p[2]=4.f;p[3]=1.f;
+        } else {p[0]=.125f;p[1]=.25f;p[2]=.375f;p[3]=.5f;}
     }
     scene.capture(std::move(pixels));
     return {};
@@ -37,7 +46,13 @@ std::optional<double> SampledParameter::sample(double) const {return {};}
 }
 namespace rv {
 bool present(const Target&,reamier::VulkanPreview,int,int){return false;}
-bool edit(Settings&,char){return false;}
+bool edit(Settings& s,char field) {
+    if(field=='e') s.exposure=1;
+    else if(field=='g') s.gamma=2;
+    else if(field=='o') s.look="Warm";
+    else return false;
+    return true;
+}
 void lock(){}
 }
 
@@ -171,6 +186,97 @@ int main() try {
     wait();
     check(capture(viewer).at(underline)==reamier::appearance::dark.accent_action,"Switched palette lost selected B");
     check(frozen==capture(canvas) && afterPickCount==reamier::renders.load(),"Theme modified stored B/Viewer canvas");
+    const auto aButton=buttons.buttons[0];
+    click(aButton.x+aButton.w/2,aButton.y+aButton.h/2);
+    wait();
+
+    const std::array<double,6> chips{2.5,-.0625,4,3,.5,6};
+    check(rv::hdr_color_chips(reinterpret_cast<void*>(1),chips)=="viewer","Wrong owner previews colors");
+#ifdef REAMIER_VIEWER_OCIO
+    namespace OC=OCIO_NAMESPACE;
+    const auto path=std::filesystem::temp_directory_path()/("reamier-chip-"+std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count())+".ocio");
+    struct Cleanup {std::filesystem::path p;~Cleanup(){std::error_code e;std::filesystem::remove(p,e);}} cleanup{path};
+    auto config=OC::Config::Create();
+    config->setMajorVersion(2);
+    auto aces=OC::ColorSpace::Create();
+    aces->setName("ACEScg");
+    config->addColorSpace(aces);
+    config->setRole(OC::ROLE_DEFAULT,"ACEScg");
+    config->setRole(OC::ROLE_SCENE_LINEAR,"ACEScg");
+    auto out=OC::ColorSpace::Create();
+    out->setName("DisplayRGB");
+    auto view=OC::MatrixTransform::Create();
+    const double viewScale[]{.125,.25,.125,1};
+    double matrix[16]{},offset[4]{};
+    OC::MatrixTransform::Scale(matrix,offset,viewScale);
+    view->setMatrix(matrix);
+    out->setTransform(view,OC::COLORSPACE_DIR_FROM_REFERENCE);
+    config->addColorSpace(out);
+    config->addDisplayView("Fixture","Soft","DisplayRGB","");
+    auto warm=OC::Look::Create();
+    warm->setName("Warm"); warm->setProcessSpace("ACEScg");
+    auto grade=OC::MatrixTransform::Create();
+    const double lookScale[]{.5,.5,.5,1};
+    const double lookOffset[]{.03125,.125,0,0};
+    OC::MatrixTransform::Scale(matrix,offset,lookScale);
+    grade->setMatrix(matrix);grade->setOffset(lookOffset);warm->setTransform(grade);
+    config->addLook(warm);
+    config->validate();
+    {std::ofstream f(path);config->serialize(f);}
+    auto previous=snap;
+    snap=std::make_shared<reamier::host::PreparedProject>(*previous);
+    snap->scene.working[""]={4,4};
+    snap->scene.ocio_config=path.string();
+    snap->scene.ocio_display="Fixture";
+    snap->scene.ocio_view="Soft";
+    tick();
+    check(rv::hdr_color_chips(&owner,chips)=="pending","Old space/config after snapshot change");
+    wait();
+    auto key=[&](KeySym symbol) {
+        XEvent event=escape;
+        event.xkey.keycode=XKeysymToKeycode(display,symbol);
+        XSendEvent(display,viewer,False,KeyPressMask,&event);
+        XSync(display,False);
+        tick();
+        wait();
+    };
+    for(auto symbol:{XK_e,XK_g,XK_o}) key(symbol);
+    const auto response=rv::hdr_color_chips(&owner,chips);
+    std::string mode,space,originalChip,currentChip;
+    float ev=0,gamma=0;
+    std::istringstream answer(response);
+    if(!(answer>>mode>>space>>originalChip>>currentChip>>ev>>gamma)) throw std::runtime_error("Malformed HDR response: "+response);
+    check(mode=="ocio" && space=="ACEScg" && ev==1 && gamma==2 &&
+        response.find("Fixture / Soft / Warm")!=std::string::npos,"View metadata differs after a change");
+    auto expectedBest=[&](int i) {
+        unsigned packed=0;
+        for(int j=0;j<3;++j) {
+            auto exact=(chips[i+j]*2*lookScale[j]+lookOffset[j])*viewScale[j];
+            packed=(packed<<8)|unsigned(255*std::sqrt(std::clamp(exact,0.,1.))+.5);
+        }
+        return packed;
+    };
+    const auto aHex=std::stoul(originalChip,nullptr,16);
+    check(aHex==expectedBest(0) && std::stoul(currentChip,nullptr,16)==expectedBest(3),
+          "HDR/negative view, EV, Look, gamma and final display-code oracle differ");
+    auto* pixel=XGetImage(display,canvas,330,180,1,1,AllPlanes,ZPixmap);
+    if(!pixel) throw std::runtime_error("X11 could not read Viewer color");
+    const auto shown=XGetPixel(pixel,0,0)&0xffffff;
+    XDestroyImage(pixel);
+    check(shown==aHex,"Scope chip disagrees with the actual native Viewer pixel");
+    key(XK_c);
+    check(rv::hdr_color_chips(&owner,chips)=="rgb","Channel mode was not rejected");
+    for(int j=0;j<4;++j) key(XK_c);
+    auto valid=snap;
+    snap=std::make_shared<reamier::host::PreparedProject>(*valid);
+    snap->scene.ocio_config=path.string()+"-missing";
+    tick();
+    check(rv::hdr_color_chips(&owner,chips)=="pending","Old config leaked before redraw");
+    wait();
+    check(rv::hdr_color_chips(&owner,chips)=="error","Missing OCIO config showed fallback as a precise chip");
+    std::cout<<"Real OCIO HDR fixed color chips match Viewer pixels; EV, gamma, Look, wrong owner and same-owner invalidation passed\n";
+#endif
     rv::shutdown();
     XCloseDisplay(display);
     std::cout<<"Native X11 Viewer Dark/Light chrome, unchanged canvas/render count, focus, A/B, press/release, picker and Escape passed\n";

@@ -227,8 +227,18 @@ def emitVecCases : IO Unit := do
         for f in [:8] do
           IO.println s!"fixedVec {a} {b} {k} {bit (f.testBit 0)} {bit (f.testBit 1)} {bit (f.testBit 2)} {vecRoute a b k (f.testBit 0) (f.testBit 1) (f.testBit 2)}"
 
+
+def emitHDRChipCases : IO Unit := do
+  for same in [false,true] do
+    for settled in [false,true] do
+      for rgb in [false,true] do
+        for profile in [false,true] do
+          IO.println s!"hdrChip {bit same} {bit settled} {bit rgb} {bit profile} {bit (hdrChipReady same settled rgb profile)}"
+
+
 def emitViewerCoverageCases : IO Unit := do
   emitVecCases
+  emitHDRChipCases
   for i in [0, 1, 15, 51, 127, 255] do
     for b in [0, 1, 15, 51, 127, 255] do
       for a in [0, 1, 63, 127, 128, 254, 255] do

@@ -13,6 +13,9 @@ end
 local map=assert(defs["reamier.gradient_map"])
 local mixer=assert(defs["reamier.channel_mixer"])
 assert(map.ui.colors[1]=="Low" and map.ui.colors[4]=="Middle" and map.ui.colors[7]=="High")
+assert(map.ui.sceneLinearColors[1] and map.ui.sceneLinearColors[4] and map.ui.sceneLinearColors[7])
+assert(defs["reamier.fill"].ui.sceneLinearColors[1] and not defs["reamier.chroma_key"].ui.sceneLinearColors[1])
+assert(not ui.evaluate("color('Bad','low_r','arbitrary')",map,"ui"))
 assert(next(mixer.ui.colors)==nil and next(defs["reamier.rgb_gain"].ui.colors)==nil)
 assert(not ui.evaluate("color('Bad','red_r')",mixer,"ui"))
 assert(not ui.evaluate("color('A','low_r')\ncolor('B','low_r')",map,"ui"))
@@ -32,7 +35,7 @@ local function fixture(width,effect,animated,seed)
   local track,project,cursor,rev=1,101,1,100
   local writes,begins,ends,picks,menus=0,0,0,0,0
   local state,boxes,key,queued={}, {},0
-  local inputResult,inputEdit
+  local inputResult,inputEdit,preview,captured,warning
   reaper={
     CountSelectedMediaItems=function() return 0 end,
     CountSelectedTracks=function() return 1 end,
@@ -59,6 +62,14 @@ local function fixture(width,effect,animated,seed)
     atexit=function() end,
     defer=function(fn) queued=fn end,
     genGuid=function() return "{pick-"..(picks+1).."}" end,
+    ReaMier_HdrColorChips=function(owner,values)
+      assert(owner==project)
+      captured=values
+      return preview or "viewer"
+    end,
+    ReaMier_DecodeViewerSample=function(sample)
+      return sample -- Native X11 and compiled host tests exercise the real transfer function.
+    end,
     ReaMier_BeginViewerPick=function(owner,token)
       assert(owner==project)
       picks=picks+1
@@ -75,7 +86,7 @@ local function fixture(width,effect,animated,seed)
       if inputEdit then inputEdit() end
       return true,inputResult or seeded
     end,
-    ShowMessageBox=function(msg) error(msg) end,
+    ShowMessageBox=function(msg) warning=msg end,
   }
   local function nop() end
   gfx={w=width,h=620,texth=14,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,setfont=nop,
@@ -116,6 +127,8 @@ local function fixture(width,effect,animated,seed)
   function f.target() track=2 end
   function f.project() project=102 end
   function f.input(value,onOpen) inputResult,inputEdit=value,onOpen end
+  function f.preview(value) preview=value frame(0,0) return captured end
+  function f.warning() return warning end
   function f.check(n,count,s)
     assert(writes==n and begins==n and ends==n and picks==count,("got %d writes, %d Undo starts, %d Undo ends, %d picks"):format(writes,begins,ends,picks))
     if s then assert(menus==s) end
@@ -239,3 +252,38 @@ assert(not stale.row("Apply"))
 stale.check(0,0,1)
 assert(stale.payload()==stale.original())
 print("Seeded visual color draft: no-op Apply and exact entry, cancel/escape, unchanged HDR, one write for explicit apply, no stale retargeting")
+
+local hdrEditor=fixture(255,map,nil,{1.5,-.25,.03125})
+hdrEditor.press("Low",195)
+local exact=hdrEditor.preview("ocio ACEScg 507fc0 957f20 1.5 2\nMonitor / Test / Warm")
+assert(exact:match("^1.5 %-0.25 0.03125 1.5 %-0.25 0.03125$"))
+assert(hdrEditor.row("Viewer OCIO • SDR preview"))
+hdrEditor.input("2.25,-0.125,0.07")
+hdrEditor.press("RGB...",20)
+assert(hdrEditor.preview("error"):match("^1.5 %-0.25 0.03125 2.25 %-0.125 "))
+assert(hdrEditor.row("Viewer transform unavailable"))
+hdrEditor.check(0,0,1)
+hdrEditor.press("Apply",111)
+hdrEditor.check(1,0,1)
+local c=hdrEditor.curves()
+assert(c.low_r.base==2.25 and c.low_g.base==-.125 and c.low_b.base==.07)
+local signedState=hdrEditor.payload()
+hdrEditor.press("Use Color Ramp editor",32)
+assert(hdrEditor.row("Signed or HDR values cannot be converted to normalized ramp points."))
+assert(hdrEditor.payload()==signedState, "Normalization refusal changed authored signed values")
+assert(not hdrEditor.curves().low_r.vector_range and hdrEditor.curves().low_r.bridge=="-",
+  "Static HDR accidentally acquired an Arrange receiver")
+for _,d in ipairs({defs["reamier.fill"],map}) do
+  for start in pairs(d.ui.sceneLinearColors) do
+    for j=start,start+2 do
+      local p=d.values[j]
+      assert(p.low==-65504 and p.high==65504 and not p.native_curve and not p.vector_curve,
+        d.plugin.." reinterpreted a scene-linear channel as an Arrange receiver")
+    end
+  end
+end
+hdrEditor.check(1,0,1)
+local untag=fixture(255,defs["reamier.chroma_key"])
+untag.press("Key Color",195)
+assert(untag.preview("ocio ACEScg 000000 000000 0 1\nUnused")==nil)
+print("HDR color draft keeps signed working RGB, communicates current Viewer or error, blocks normalized variable-stop conversion")

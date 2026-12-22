@@ -33,6 +33,17 @@ constexpr bool native_field(std::string_view effect,std::string_view key) {
 }
 static_assert(!native_field("reamier.gradient_wipe","map_track"));
 static_assert(!native_field("reamier.invert","channel"));
+constexpr bool static_hdr_triplet(std::string_view effect, int count) {
+    const auto* def=point_effect(effect);
+    for (int n=0;n<count;++n) {
+        const auto& p=def->parameters[n];
+        if (p.native_curve || p.vector_curve || p.low!=-65504 || p.high!=65504) return false;
+    }
+    return true;
+}
+static_assert(static_hdr_triplet("reamier.fill",3));
+static_assert(static_hdr_triplet("reamier.gradient_map",9));
+static_assert(native_field("reamier.fill","mix"));
 static std::string id(int n) { return n ? std::to_string(n) : ""; }
 static bool accepted(Scene& s) {
     try { validate_scene(s); return true; }
@@ -378,6 +389,9 @@ int main() {
             int changed,safe;
             std::cin>>a>>b>>c>>d>>changed>>safe>>v;
             ok=video::fixed_vec_route(a,b,c,d,changed,safe)==v;
+        } else if (op=="hdrChip") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::allow_hdr_chip(a,b,c,d)==bool(v);
         } else if (op=="guideEdit") {
             std::cin>>a>>b>>c>>d>>v;
             ok=rv::guide_edit(a,b,c,d)==bool(v);
@@ -542,5 +556,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=23368;
+    return errors || cases!=23384;
 }

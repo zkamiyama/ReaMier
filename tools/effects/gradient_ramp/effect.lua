@@ -98,6 +98,19 @@ return [=[
         "Input",
         "Canvas"
       ]
+    ],
+    [
+      "edge_mode",
+      "Edges",
+      0,
+      0,
+      2,
+      1,
+      [
+        "Extend",
+        "Repeat",
+        "Mirror"
+      ]
     ]
   ],
   "halo": 0,

@@ -88,7 +88,7 @@ struct ColorDisplay {
         throw std::runtime_error("OpenColorIO is unavailable in this build");
 #endif
     }
-    unsigned color(Pixel p,int space,const Settings& s,bool diff)const{
+    unsigned color(Pixel p,int space,const Settings& s,bool diff,bool check=false)const{
         if(s.channel==4) {
             const unsigned a=unsigned(255*grade(p[3],1)+.5f);
             return a*0x10101;
@@ -102,23 +102,34 @@ struct ColorDisplay {
         if(cpu)cpu->applyRGB(rgb);
 #endif
         if(!s.raw && !ocio)convert_rgb(rgb,2,1);
+        if(check && (!std::isfinite(rgb[0]) || !std::isfinite(rgb[1]) || !std::isfinite(rgb[2])))
+            throw std::runtime_error("Nonfinite display RGB");
         auto q=channel({rgb[0],rgb[1],rgb[2],alpha},s.channel);
         unsigned out=0;
         for(int i=0;i<3;i++)out=(out<<8)|unsigned(grade(q[i],s.gamma)*std::clamp(alpha,0.f,1.f)*255+.5f);
         return out;
     }
 };
+// Published only with the matching finished render. The editor and Viewer
+// use the very same CPU processor, including the loaded config/LUT revision.
+struct DisplayChips {
+    std::shared_ptr<const ColorDisplay> processor;
+    Settings settings;
+    int workingSpace=0;
+    bool direct=false;
+};
 struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
     bool gpu=false;
+    DisplayChips chips;
 };
 struct Engine {
     std::unique_ptr<Renderer> renderer;
     std::shared_ptr<Image> cache;
     Snapshot previous;
     Time previousTime{};
-    std::unique_ptr<ColorDisplay> display;
+    std::shared_ptr<const ColorDisplay> display;
     Settings last;
     RenderBackend backend=RenderBackend::automatic;
     Result draw(Snapshot snap,Time time,RendererOptions opts,Target target,Settings s,std::shared_ptr<Image> b){
@@ -154,7 +165,11 @@ struct Engine {
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
             renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
-            if(result.gpu){cache.reset();previous.reset();return result;}
+            if(result.gpu) {
+                cache.reset();previous.reset();
+                result.chips={std::make_shared<ColorDisplay>(s),s,scene.profile(scene.bake_owner).space,true};
+                return result;
+            }
         }
         if(!cache || snap!=previous || time!=previousTime){
             auto a=std::make_shared<Image>();
@@ -169,9 +184,11 @@ struct Engine {
         if(s.mode && (!b || b->w!=a.w || b->h!=a.h || b->space!=a.space))
             throw std::runtime_error("Capture B again at the same dimensions and working space");
         if(!display || s.path!=last.path || s.display!=last.display || s.view!=last.view ||
-            s.look!=last.look || s.raw!=last.raw || s.exposure!=last.exposure || s.channel!=last.channel){
-            display=std::make_unique<ColorDisplay>(s);last=s;
+            s.look!=last.look || s.raw!=last.raw || s.exposure!=last.exposure || s.channel!=last.channel ||
+            s.colorRevision!=last.colorRevision){
+            display=std::make_shared<ColorDisplay>(s);last=s;
         }
+        result.chips={display,s,a.space,false};
         View view{target.w,target.h,a.w,a.h,s.zoom,s.panX,s.panY,s.overscan};
         result.pixels.resize(size_t(view.w)*view.h,0x121417);
         int cut=int(s.wipe*view.w);
@@ -196,6 +213,8 @@ struct Session {
     Window window;
     Engine engine;
     Settings settings;
+    DisplayChips chips;
+    std::string projectPath,projectDisplay,projectView;
     std::future<Result> pending;
     std::shared_ptr<Image> image,b;
     void* owner=nullptr;
@@ -294,6 +313,54 @@ void set_theme(appearance::Theme new_theme){
         session->window.chromeDirty=true;
     }
 }
+
+std::string hdr_color_chips(void* project,const std::array<double,6>& working) {
+    if(!session || !project || !session->owner || session->source!=project || session->locked ||
+       session->window.close || session->window.w<=0 || session->window.h<=0) return "viewer";
+#ifdef REAMIER_DOCK
+    if(session->window.placement<=0) return "viewer";
+#endif
+    const auto& v=*session;
+    const auto& s=v.settings;
+    const auto& p=v.chips;
+    if(s.channel || s.mode || s.roi || s.overlayMode) return "rgb";
+    if(!v.error.empty()) return "error";
+    const auto& a=p.settings;
+    const bool fresh=!v.dirty && !v.pending.valid() && v.shown && s.path==a.path && s.display==a.display &&
+        s.view==a.view && s.look==a.look && s.raw==a.raw && s.exposure==a.exposure && s.gamma==a.gamma &&
+        s.colorRevision==a.colorRevision;
+    if(!allow_hdr_chip(v.source==project,fresh,!s.channel,p.workingSpace>=1 && p.workingSpace<=4 &&
+        bool(p.processor))) return "pending";
+    // A direct GPU surface is not the OCIO CPU path. Provide the default sRGB
+    // conversion as a labeled reference rather than claiming display parity.
+    try {
+        std::ostringstream result;
+        result.imbue(std::locale::classic());
+        result<<(p.direct ? "reference" : s.raw ? "raw" : p.processor->ocio ? "ocio" : "default")<<" "<<
+            (p.workingSpace==4 ? "ACEScg" : "Linear-Rec.709")<<" ";
+        for(int j=0;j<6;j+=3) {
+            Pixel rgba{0,0,0,1};
+            for(int i=0;i<3;++i) {
+                if(!std::isfinite(working[j+i]) || std::abs(working[j+i])>1e30) return "error";
+                rgba[i]=float(working[j+i]);
+            }
+            reamier::convert_rgb(rgba.data(),scene_linear_space(p.workingSpace),p.workingSpace);
+            result<<std::hex<<std::setw(6)<<std::setfill('0')<<
+                p.processor->color(rgba,p.workingSpace,s,false,true)<<" ";
+        }
+        result<<std::dec<<std::setprecision(5)<<s.exposure<<" "<<s.gamma<<"\n";
+        auto clean=[](const std::string& x) {
+            auto copy=x;
+            for(char& c:copy) if(static_cast<unsigned char>(c)<32 || c==127) c=' ';
+            return copy;
+        };
+        if(!s.raw && p.processor->ocio) {
+            result<<clean(s.display)<<" / "<<clean(s.view);
+            if(!s.look.empty()) result<<" / "<<clean(s.look);
+        } else result<<(s.raw ? "Raw" : "sRGB");
+        return result.str();
+    }catch(const std::exception&) { return "error"; }
+}
 void shutdown(){session.reset();}
 void toggle(){
     if(session){session->window.close=true;return;}
@@ -334,7 +401,15 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds))return;
     if(v.owner!=root){
         v.owner=root;v.b.reset();v.image.reset();v.freeze=false;v.settings={};
-        v.settings.path=snap->scene.ocio_config;v.settings.display=snap->scene.ocio_display;v.settings.view=snap->scene.ocio_view;
+        v.projectPath.clear();v.projectDisplay.clear();v.projectView.clear();
+        v.dirty=true;
+    }
+    if(v.projectPath!=snap->scene.ocio_config || v.projectDisplay!=snap->scene.ocio_display ||
+       v.projectView!=snap->scene.ocio_view) {
+        v.projectPath=v.settings.path=snap->scene.ocio_config;
+        v.projectDisplay=v.settings.display=snap->scene.ocio_display;
+        v.projectView=v.settings.view=snap->scene.ocio_view;
+        v.settings.look.clear();v.settings.raw=false;++v.settings.colorRevision;
         v.dirty=true;
     }
     if(v.source!=project || w.dirty || v.locked!=locked || options.backend!=v.currentBackend){
@@ -488,7 +563,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         try{
             auto r=v.pending.get();
             if(v.submitted==v.generation){
-                v.error.clear();v.image=r.image;v.gpu=r.gpu;
+                v.error.clear();v.image=r.image;v.gpu=r.gpu;v.chips=std::move(r.chips);
                 if(v.freeze && r.image){v.b=r.image;v.freeze=false;v.settings.mode=1;v.dirty=true;}
                 v.paint(r.pixels);
             }

@@ -218,3 +218,27 @@ REAPER default top-level `LANEREC -1 -1 -1 0` inserted between its
 visibility, activity and point changes are never masked.
 Preserve native point shape/tension and independent envelope visibility. Keep
 ramp topology and shape-frame interpolation out of this model.
+
+### Scene-linear color editor contract
+
+Named RGB groups alone do not imply scene-linear color. Use the optional literal
+`color('Label','first_r','scene_linear')` only where the effect’s shader evaluates
+the triplet in scene-linear composition primaries. The current HDR ranges are
+explicitly declared on the Fill and fixed Gradient Map schema, including the
+negative domain that was verified in the kernels. Other color groups keep their
+original interpretation and schema. No OCIO inverse is used for an edit or pick.
+
+Design references: [Houdini Color Editor](https://www.sidefx.com/docs/houdini/ref/windows/coloreditor)
+uses an expanded color UI with original/current and a separate image sampler;
+[Blender Color Picker](https://docs.blender.org/manual/en/latest/interface/controls/templates/color_picker.html)
+separates scene-linear values from perceptual display; [Krita LUT Management](https://docs.krita.org/en/reference_manual/dockers/lut_management.html)
+separates input state from Display/View and exposure.
+[OpenColorIO's developer guide](https://opencolorio.readthedocs.io/en/latest/guides/developing/developing.html)
+documents applying a cached forward CPU processor for display. ReaMier shares
+the completed Viewer's native processor for Original/Current swatches; only
+the output chips become SDR display bytes, not the input floats. These stock
+HDR triplets are not in the pinned Arrange vector allowlist. Their storage must
+never be recast as a normalized [0,1] receiver. Gradient Map's explicit
+Color Ramp conversion refuses signed/HDR values without editing the owner;
+ordinary normalized ramp point colors still reject out-of-range channels.
+Alpha and the separate Mix/dry/wet controls are not part of an RGB edit.

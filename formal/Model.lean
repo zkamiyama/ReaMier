@@ -899,7 +899,7 @@ def pointArity (id : Nat) : Nat :=
   | 21 => 4 | 22 => 8 | 23 => 5 | 24 => 3 | 25 => 1
   | 26 => 4 | 27 => 4 | 28 => 7 | 29 => 2 | 30 => 3
   | 31 => 3 | 32 => 5 | 33 => 3 | 34 => 4 | 35 => 12
-  | 36 => 11 | 37 => 11 | 38 => 11 | 39 => 4 | 40 => 8
+  | 36 => 11 | 37 => 12 | 38 => 11 | 39 => 4 | 40 => 8
   | 41 => 4 | 42 => 7 | 43 => 4 | 44 => 3 | 45 => 4
   | 46 => 3 | 47 => 3 | 48 => 8 | 49 => 3 | 50 => 6
   | 51 => 5 | 52 => 7 | 53 => 3 | 54 => 4 | 55 => 3
@@ -1791,6 +1791,19 @@ theorem vec_rollback_preserves_every_component (old candidate : List α) (same :
 theorem vec_wrong_owner_preserves_every_component (old candidate : List α) (success : Bool) :
     vecPublish old candidate success false = old := by simp [vecPublish]
 
+-- A preview is a forward-only read from the matching, completed Viewer
+-- transform. Stale/error/unsupported states have no displayed color.
+def hdrChipReady (same settled rgb profile : Bool) : Bool := same && settled && rgb && profile
+
+theorem hdr_chip_wrong_owner (settled rgb profile : Bool) :
+    hdrChipReady false settled rgb profile = false := by simp [hdrChipReady]
+
+theorem hdr_chip_stale (same rgb profile : Bool) :
+    hdrChipReady same false rgb profile = false := by simp [hdrChipReady]
+
+theorem hdr_chip_wrong_space (same settled rgb : Bool) :
+    hdrChipReady same settled rgb false = false := by simp [hdrChipReady]
+
 theorem swatch_cancel_preserves (current : Bool) (old : α) (draft : Option α) :
     swatchColor false current old draft = old := by simp [swatchColor]
 
@@ -2131,5 +2144,52 @@ theorem media_status_wait_is_not_ready : mediaStatus true true false true = 3 :=
 theorem media_status_ready : mediaStatus true true false false = 4 := rfl
 theorem media_status_no_frame_without_counter : recordedWorkerFrame false false false = false := rfl
 theorem backend_menu_noop : backendMenuChange true = false := rfl
+
+end ReaMier
+
+namespace ReaMier
+
+def gradientOptions (coverage edge : Nat) : Nat := coverage + 2*edge
+
+theorem gradient_coverage_independent (coverage edge : Nat) (h : coverage < 2) :
+    gradientOptions coverage edge % 2 = coverage := by
+  unfold gradientOptions
+  omega
+
+theorem gradient_edge_independent (coverage edge : Nat) (h : coverage < 2) :
+    gradientOptions coverage edge / 2 = edge := by
+  unfold gradientOptions
+  omega
+
+-- A signed quarter-unit lattice is sufficient to pin orientation, exact
+-- integer seams, and either side of seams without rounding ambiguity.
+def gradientRepeatQuarter (x : Int) : Int := x % 4
+def gradientMirrorQuarter (x : Int) : Int :=
+  let q := x % 8
+  min q (8-q)
+
+theorem gradient_repeat_negative_seam : gradientRepeatQuarter (-4) = 0 := rfl
+theorem gradient_repeat_negative_wrap : gradientRepeatQuarter (-1) = 3 := rfl
+theorem gradient_mirror_even_seam : gradientMirrorQuarter (-8) = 0 := rfl
+theorem gradient_mirror_odd_seam : gradientMirrorQuarter (-4) = 4 := rfl
+theorem gradient_mirror_adjacent_seam :
+    gradientMirrorQuarter (-5) = 3 ∧ gradientMirrorQuarter (-3) = 3 := by decide
+
+end ReaMier
+
+namespace ReaMier
+
+def gradientReverse (angle : Int) : Int := angle % 360 - 180
+
+theorem gradient_reverse_range (angle : Int) :
+    -180 ≤ gradientReverse angle ∧ gradientReverse angle < 180 := by
+  unfold gradientReverse
+  omega
+
+theorem gradient_reverse_involutive (angle : Int)
+    (lo : -180 ≤ angle) (hi : angle < 180) :
+    gradientReverse (gradientReverse angle) = angle := by
+  unfold gradientReverse
+  omega
 
 end ReaMier
