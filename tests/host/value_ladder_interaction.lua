@@ -78,9 +78,11 @@ local function fixture(width,height,disc,min,max,base,published)
   end
   function f.overlay(expected)
     for _,bounds in ipairs(rect) do
-      if bounds[3]==104 and bounds[5]==0 then
+      local scale=gfx.w>=220 and gfx.w<270 and gfx.w/270 or 1
+      if math.abs(bounds[3]-104*scale)<1 and bounds[5]==0 then
         local x,y,w,h=table.unpack(bounds)
-        assert(x>=2 and y>=2 and x+w<=gfx.w-2 and y+h<=gfx.h-2)
+        assert(x>=math.ceil(2*scale) and y>=math.ceil(2*scale) and x+w<=gfx.w-1 and y+h<=gfx.h-1)
+        if scale==1 then assert(x+w<=gfx.w-2 and y+h<=gfx.h-2) end
         local items={}
         for _,p in ipairs(paint) do
           if p[2]>=x and p[2]<=x+w and p[3]>=y and p[3]<=y+h then items[p[1]]=true end
@@ -184,3 +186,18 @@ short.frame(168,110,0)
 short.assertCount(0)
 assert(not short.preview() and not short.overlay({}))
 print("Value Ladder signed ticks, safe rebasing, bounded popup, stale/no-op and one-Undo commit passed")
+
+for _,width in ipairs({220,255,530}) do
+  local f=fixture(width,345,false,0,1,.5)
+  local scale=width<270 and width/270 or 1
+  local x,y=math.ceil((width<270 and 155 or 410)*scale),math.ceil(110*scale)
+  f.frame(x,y,64)
+  assert(f.overlay({"1","0.01","0.5"}))
+  f.frame(x+math.ceil(4*scale),y,64)
+  nearly(f.preview(),.51)
+  f.assertCount(0)
+  f.frame(x+math.ceil(4*scale),y,0)
+  f.assertCount(1)
+  nearly(f.base(),.51)
+end
+print("Scaled Value Ladder selects one logical tick and commits one Undo at 220/255/530 px")

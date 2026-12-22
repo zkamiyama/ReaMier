@@ -166,6 +166,17 @@ shape. Newly enabled variable stops start in **Auto curve** mode. Choose
 the segment to its right. Existing variable-stop projects keep their saved
 segment modes. Gradient Map and the other ramp editors are unchanged.
 
+### Effect Controls in a narrow dock
+
+At widths of 220–269 REAPER gfx units the whole panel scales from a
+270-unit logical layout. Font, icons, sliders and pointer targets share
+one scale, with a minimum scale of 22/27; long parameter names may clip.
+At 270 units or wider the standard layout scale is unchanged. Below 220,
+widen the panel to continue. Native menus/dialogs and REAPER's own window
+position and DPI handling are unchanged. Vertical scrolling remains
+available, and resizing cancels uncommitted drags rather than applying
+them to a different control.
+
 ### Independent Curves channels
 
 Curves instances added from the Effect Controls catalog start at identity. Select **RGB** to edit the master

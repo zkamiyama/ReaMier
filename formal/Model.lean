@@ -1875,3 +1875,39 @@ theorem tone_alpha_mix_clear (oldColor newColor dry wet : Int) :
     toneMixPremul oldColor 0 newColor 0 dry wet = 0 := by simp [toneMixPremul, tonePremul]
 
 end ReaMier
+
+
+namespace ReaMier
+
+abbrev slimEffectDock (width : Nat) := width >= 220 ∧ width < 270
+
+def effectDockScale (width : Nat) : Nat × Nat :=
+  if slimEffectDock width then (width, 270) else (1, 1)
+
+theorem effect_scale_no_enlarge (w : Nat) :
+    (effectDockScale w).1 ≤ (effectDockScale w).2 := by
+  unfold effectDockScale
+  split <;> simp_all [slimEffectDock] <;> omega
+
+theorem effect_scale_minimum (w : Nat) :
+    22*(effectDockScale w).2 ≤ 27*(effectDockScale w).1 := by
+  unfold effectDockScale
+  split <;> simp_all [slimEffectDock] <;> omega
+
+theorem effect_scale_normal (w : Nat) (h : w ≥ 270) : effectDockScale w = (1,1) := by
+  simp [effectDockScale, slimEffectDock, Nat.not_lt.mpr h]
+
+theorem effect_scale_below_guard (w : Nat) (h : w < 220) : effectDockScale w = (1,1) := by
+  simp [effectDockScale, slimEffectDock, Nat.not_le.mpr h]
+
+-- Cross-multiplication preserves exact half-open ownership: an adjacent
+-- logical target cannot also consume the same physical pointer position.
+def effectDockHit (s : Nat × Nat) (left right physical : Nat) :=
+  left*s.1 ≤ physical*s.2 ∧ physical*s.2 < right*s.1
+
+theorem effect_scale_disjoint_adjacent (s : Nat × Nat) (l boundary r x : Nat)
+    (h : effectDockHit s l boundary x) : ¬ effectDockHit s boundary r x := by
+  unfold effectDockHit at *
+  omega
+
+end ReaMier

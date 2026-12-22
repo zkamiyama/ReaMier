@@ -46,3 +46,6 @@ lean -DwarningAsError=true --run ToneAlphaOracle.lean > "$tmp/tone-alpha"
 # Project presentation decisions use Lua in the host, not a parallel C++ implementation.
 lean -DwarningAsError=true --run ProjectPanel.lean > "$tmp/project-panel"
 (cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/project_panel.lua "$tmp/project-panel")
+
+lean -DwarningAsError=true --run EffectScaleOracle.lean > "$tmp/effect-scale"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/effect_panel_scale.lua "$tmp/effect-scale"

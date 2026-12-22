@@ -518,46 +518,49 @@ print("Obsolete controls ignore native FX without writing on display; missing el
 -- The same assertions catch a reintroduction of font glyphs via the draw call log.
 for _,width in ipairs({220,240,255,280,300,359,360,490}) do
   local keys=fixture(width,nil,true)
-  local k=width<360 and 20 or 24
-  local x=width-(width<360 and 66 or 80)
-  local y=110
+  local logical=math.max(width,270)
+  local scale=width/logical
+  local k=logical<360 and 20 or 24
+  local x=logical-(logical<360 and 66 or 80)
+  local y=110*scale
+  local function edge(px) return math.ceil(px*scale) end
   local function lineFrom(xx,yy)
     for _,line in ipairs(keys.lines) do
-      if line[1]==xx and line[2]==yy and line[5]==1 then return true end
+      if math.abs(line[1]-xx*scale)<1e-9 and math.abs(line[2]-yy*scale)<1e-9 and line[5]==1 then return true end
     end
   end
-  assert(lineFrom(x+k//2+7,y-4) and lineFrom(x+k+k//2-4,y) and lineFrom(x+2*k+k//2-7,y-4),"missing key graphics")
+  assert(lineFrom(x+k//2+7,106) and lineFrom(x+k+k//2-4,110) and lineFrom(x+2*k+k//2-7,106),"missing key graphics")
   assert(not keys.drawn["◆"] and not keys.drawn["◇"] and not keys.drawn["›"] and not keys.drawn["⌄"])
-  keys.frame(x+k-1,y,true)
+  keys.frame(edge(x+k)-1,y,true)
   assert(keys.cursor()==0)
   keys.check(0,0,0)
-  keys.frame(x+k-1,y,false)
+  keys.frame(edge(x+k)-1,y,false)
   local filled=assert(keys.fills[1],"present key has a filled diamond")
-  assert(filled.color[3]==1 and filled.color[1]<.65 and filled.coords[1]==x+k+k//2-4)
-  keys.frame(x+k-1,y,false)
+  assert(filled.color[3]==1 and filled.color[1]<.65 and math.abs(filled.coords[1]-(x+k+k//2-4)*scale)<1e-9)
+  keys.frame(edge(x+k)-1,y,false)
   assert(keys.tip()=="Previous keyframe")
   keys.cursor(1)
-  keys.frame(x+2*k,y,true)
+  keys.frame(edge(x+2*k),y,true)
   assert(keys.cursor()==2)
   keys.check(0,0,0)
-  keys.frame(x+2*k,y,false)
+  keys.frame(edge(x+2*k),y,false)
   keys.cursor(1)
-  keys.frame(x+k,y,true)
+  keys.frame(edge(x+k),y,true)
   assert(keys.cursor()==1 and #keys.proxy().env.points==3 and #keys.state(1).params.value.keys==0)
   keys.check(1,1,1)
-  keys.frame(x+k,y,false)
+  keys.frame(edge(x+k),y,false)
   assert(keys.tip()=="")
-  keys.frame(x+2*k-1,y,true)
+  keys.frame(edge(x+2*k)-1,y,true)
   assert(keys.cursor()==1 and #keys.proxy().env.points==2 and #keys.state(1).params.value.keys==0)
   keys.check(1,2,2)
   keys.frame(0,0,false)
   -- Gap keeps a click just to the left of the key group from starting a value edit.
-  keys.frame(x-1,y,true)
-  keys.frame(x-12,y,true)
+  keys.frame(edge(x)-1,y,true)
+  keys.frame(edge(x-12),y,true)
   assert(keys.scrub()=="")
-  keys.frame(x-12,y,false)
+  keys.frame(edge(x-12),y,false)
   keys.check(1,2,2)
-  assert(keys.boxes["Transform"][2]==124,"unexpected parameter row pitch")
+  assert(math.abs(keys.boxes["Transform"][2]-124*scale)<1e-9,"unexpected parameter row pitch")
 end
 print("Vector disclosure and key graphics, tooltip, independent hit boundaries and compact pitch passed")
 
@@ -798,37 +801,51 @@ print("Unified native scalar curves: track/take, first key, Arrange edits, typed
 -- alter presentation only and stay with the effect ID on its owning target.
 do
   local panel=fixture(255)
+  local logical,scale=270,255/270
+  local function clickAt(x,y) return math.ceil(x*scale), math.ceil(y*scale) end
+  local function paint(x,y,w,h)
+    local xx,yy=clickAt(x,y)
+    return swatch(panel,xx,yy,math.ceil((x+w)*scale)-xx,math.ceil((y+h)*scale)-yy)
+  end
+  local function logicalTap(x,y)
+    local xx,yy=clickAt(x,y)
+    tap(panel,xx,yy)
+  end
+  local function hover(x,y)
+    local xx,yy=clickAt(x,y)
+    panel.frame(xx,yy,false) panel.frame(xx,yy,false)
+  end
   local raw=panel.raw()
-  local header=assert(swatch(panel,0,76,255,22),"missing darker effect header")
+  local header=assert(paint(0,76,logical,22),"missing darker effect header")
   assert(header[1]<.125 and header[2]<.137 and header[3]<.153)
-  local checkbox=assert(swatch(panel,31,81,13,13),"missing drawn checkbox")
+  local checkbox=assert(paint(31,81,13,13),"missing drawn checkbox")
   assert(checkbox[3]>checkbox[1] and not panel.drawn.Fx)
-  panel.frame(37,86,false) panel.frame(37,86,false)
+  hover(37,86)
   assert(panel.tip()=="Bypass effect")
-  tap(panel,37,86)
+  logicalTap(37,86)
   assert(not panel.state(1).enabled and not panel.drawn.Fx)
-  panel.frame(37,86,false)
+  hover(37,86)
   assert(panel.tip()=="Enable effect")
   panel.labelChoice(9) -- None + eight colors = Blue.
-  tap(panel,240,86)
+  logicalTap(255,86)
   assert(panel.labels(1)=="EL1|private:opacity-1=8" and panel.labels(2)=="")
-  local sw=assert(swatch(panel,54,83,8,8),"missing swatch from persisted color")
-  local tint=assert(swatch(panel,0,99,255,22),"missing low-saturation group tint")
+  local sw=assert(paint(54,83,8,8),"missing swatch from persisted color")
+  local tint=assert(paint(0,99,logical,22),"missing low-saturation group tint")
   assert(sw[1]==0x66/255 and sw[2]==0x8b/255 and sw[3]==0xcc/255 and tint[3]>.153 and tint[3]<.192)
   local changed=panel.raw()
   assert(changed==raw:gsub("reamier.opacity 1","reamier.opacity 0"))
-  tap(panel,240,86)
+  logicalTap(255,86)
   assert(select(2,panel.labels(1))==1 and panel.raw()==changed) -- No-op leaves Undo alone.
   panel.check(1,2,2)
   panel.select(2)
   panel.frame(0,0,false)
-  assert(not swatch(panel,54,83,8,8))
+  assert(not paint(54,83,8,8))
   panel.select(1)
   panel.frame(0,0,false)
-  assert(swatch(panel,54,83,8,8))
+  assert(paint(54,83,8,8))
   panel.labelChoice(1)
-  tap(panel,240,86)
-  assert(panel.labels(1)=="" and not swatch(panel,54,83,8,8) and panel.raw()==changed)
+  logicalTap(255,86)
+  assert(panel.labels(1)=="" and not paint(54,83,8,8) and panel.raw()==changed)
   panel.check(1,3,3)
 end
 
@@ -980,15 +997,47 @@ do
   p.width(220)
   p.height(280)
   p.frame(0,0,false)
-  assert(toneModule.box(220,0).size==178)
+  local dock=assert(toneModule.box(270,0))
+  local scale=220/270
+  local expected=math.ceil((dock.x+dock.size+1)*scale)-math.ceil(dock.x*scale)
   p.wheel(-4)
   p.frame(0,0,false)
   local visible
   for _,r in ipairs(p.rects) do if r.color[1]==.078 then
     visible=true
-    assert(r[3]==179 and r[2]>=76 and r[2]+r[4]<=280,"square plot must scroll without overlaying header")
+    assert(r[3]==expected and r[2]>=math.ceil(76*scale) and r[2]+r[4]<=280,"square plot must scroll without overlaying header")
   end end
   assert(visible,"Curves canvas must be reachable while scrolling")
   p.check(7,7,7)
 end
 print("Curves editor: new identity, RGB/Alpha isolation, lazily persisted alpha, add/drag/remove/reset, stale/Esc and one Undo, square dock clipping")
+
+-- Both widths below 270 share one logical viewport. Changing physical scale
+-- mid-gesture still invalidates that gesture rather than retargeting its click.
+do
+  local p=fixture(220)
+  local x,y=135,90
+  p.frame(x,y,true)
+  p.frame(x+11,y,true)
+  assert(p.scrub()~="")
+  p.width(255)
+  p.frame(x+11,y,false)
+  p.check(0,0,0)
+  assert(p.scrub()=="" and p.state(1).params.value.base==.5)
+  local function tapValue()
+    p.frame(159,104,true)
+    p.frame(159,104,false)
+  end
+  tapValue()
+  p.frame(159,104,false,string.byte("."))
+  p.frame(159,104,false,string.byte("3"))
+  p.frame(159,104,false,13)
+  assert(p.state(1).params.value.base==.3)
+  p.check(1,1,1)
+  p.width(219)
+  p.frame(150,90,true)
+  assert(p.drawn["Widen Effect Controls"] and not p.drawn.Opacity)
+  p.frame(150,90,false)
+  p.check(1,1,1)
+end
+print("Physical resize cancels a scaled drag; typed edit commits once; 219px guard remains")
