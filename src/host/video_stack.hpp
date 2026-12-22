@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <algorithm>
+#include <array>
+#include "ramp_v2.hpp"
 #include <cmath>
 #include <locale>
 #include <iomanip>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -25,6 +28,19 @@ inline bool external_stage(const std::string& name) {
     return name.rfind("@node:",0)==0 && pos!=std::string::npos && pos>6 && pos+1<name.size()
         && name.find('|',pos+1)==std::string::npos;
 }
+constexpr bool native_curve_binding(bool eligible,bool target,bool linked) {
+    return eligible && !target && linked;
+}
+inline bool vector_binding(bool needs_range,const std::optional<std::pair<double,double>>& range,double low,double high) {
+    return !needs_range || (range && range->first==low && range->second==high);
+}
+constexpr int fixed_vec_route(int arity,int bound,int keyed,bool clock,bool changed,bool safe) {
+    if(!safe || arity<2 || arity>4 || bound<0 || bound>arity || keyed<0 || keyed>bound) return 0;
+    if(clock) return keyed==arity ? 4 : 3;
+    if(!changed) return 1;
+    if(bound==0) return 2;
+    return bound==arity ? 5 : 0;
+}
 inline int source(bool bound,bool active,bool keyed) {
     return bound && active ? 2 : keyed ? 1 : 0;
 }
@@ -43,6 +59,7 @@ struct Curve {
     double base{};
     std::string bridge;
     std::map<double,double> keys;
+    std::optional<std::pair<double,double>> vector_range;
     double eval(double t,bool hold=false) const {
         if(keys.empty()) return base;
         auto right=keys.lower_bound(t);
@@ -55,7 +72,7 @@ struct Curve {
 };
 inline bool valid_stop(int previous,int x) { return previous<x && x<=1000000; }
 inline bool valid_handles(int a,int b) { return 0<=a && a<=b && b<=1000000; }
-struct Stop { std::string id; int x; double r,g,b,size=1,opacity=1; bool profile=false; int outgoing=-1,incoming=-1; };
+struct Stop { std::string id; int x; double r,g,b,size=1,opacity=1; bool profile=false; int outgoing=-1,incoming=-1; bool automatic=false; };
 inline int grid_words(int w,int h,int c) {
     return w>=2 && w<=64 && h>=2 && h<=64 && (c==2 || c==3) ? w*h*c : 0;
 }
@@ -74,6 +91,7 @@ inline bool hex_field(const std::string& data,std::size_t limit) {
         std::all_of(data.begin(),data.end(),[](char c){return nibble(c)>=0;});
 }
 struct Vertex { std::string id; double components[6]{}; };
+struct ToneKnot { std::string id; int x; double y; };
 struct Entry {
     int textWidth=0,textHeight=0;
     std::string fontHex,textHex,maskHex;
@@ -86,12 +104,19 @@ struct Entry {
     int columns=0,rows=0,channels=0;
     std::vector<double> grid;
     std::vector<Stop> stops;
+    ramp::Data color_ramp;
+    std::array<std::vector<ToneKnot>,5> tones;
+    bool has_tones() const {
+        return std::any_of(tones.begin(),tones.end(),[](const auto& a){return !a.empty();});
+    }
     std::string id,plugin,upstream;
     bool enabled{};
     std::map<std::string,Curve> params;
 };
 // E starts a private effect. P carries numeric keys, R and U select inputs.
-// K/L carry ordered transfer points, M a mesh, W temporal weights and A audio metadata.
+// C carries a knot in an RGB master, component, or optional alpha curve.
+// K/L carry legacy transfer points; optional J is an Auto Curves segment (Q is manual).
+// M carries a mesh, W temporal weights and A audio metadata.
 inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     std::vector<Entry> entries;
     if(data.empty()) return entries;
@@ -103,7 +128,7 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     require(bool(in>>token) && token=="RM1");
     while(in>>token) {
         if(nested && !entries.empty())
-            require(token=="D" || token=="Q" || token=="F" || token=="K" || token=="L" || token=="M" || token=="W");
+            require(token=="D" || token=="C" || token=="Q" || token=="J" || token=="F" || token=="K" || token=="L" || token=="M" || token=="W");
         if(token=="E") {
             points.clear();
             Entry e;
@@ -122,7 +147,7 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             auto& frames=entries.back().frames;
             require(frames.empty() || frames.rbegin()->first<t);
             std::replace(payload.begin(),payload.end(),'~',' ');
-            auto parsed=parse("RM1 E frame fx 1 "+payload,true);
+            auto parsed=parse("RM1 E frame "+entries.back().plugin+" 1 "+payload,true);
             frames.emplace(t,std::move(parsed.front()));
         } else if(token=="D") {
             require(!entries.empty() && entries.back().path.size()<64);
@@ -160,6 +185,34 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             require(count>0);
             e.grid.resize(count);
             for(auto& v:e.grid) require(bool(in>>v) && v>=(e.channels==2?-1:0) && v<=1);
+        } else if(token=="I") {
+            require(!entries.empty());
+            auto& owner=entries.back();
+            require(ramp::supported(owner.plugin) && owner.color_ramp.mode==-1);
+            require(bool(in>>owner.color_ramp.mode) && owner.color_ramp.mode>=0 && owner.color_ramp.mode<=1);
+        } else if(token=="B") {
+            require(!entries.empty());
+            auto& data=entries.back().color_ramp;
+            require(data.mode>=0 && data.points.size()<ramp::max_points);
+            ramp::Point point;
+            int count=0;
+            require(bool(in>>point.id>>point.x>>point.color[0]>>point.color[1]>>point.color[2]>>
+                         point.basis>>point.u>>point.v>>count) &&
+                    points.insert(point.id).second && count>=0 && count<=ramp::max_keys);
+            double last=-1e20;
+            for(int k=0;k<count;++k) {
+                double t; int x;
+                require(bool(in>>t>>x) && std::isfinite(t) && t>last);
+                last=t; point.positions.emplace(t,x);
+            }
+            require(bool(in>>count) && count>=0 && count<=ramp::max_keys);
+            last=-1e20;
+            for(int k=0;k<count;++k) {
+                double t; ramp::RGB c{};
+                require(bool(in>>t>>c[0]>>c[1]>>c[2]) && std::isfinite(t) && t>last);
+                last=t; point.colors.emplace(t,c);
+            }
+            data.points.push_back(std::move(point));
         } else if(token=="K" || token=="L") {
             require(!entries.empty());
             auto& stops=entries.back().stops;
@@ -171,15 +224,37 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             if(k.profile) require(bool(in>>k.size>>k.opacity) && k.size>=0 && k.size<=1 && k.opacity>=0 && k.opacity<=1);
             require(stops.empty() || stops.front().profile==k.profile);
             stops.push_back(k);
+        } else if(token=="C") {
+            require(!entries.empty() && entries.back().plugin=="reamier.curves");
+            int c=0;
+            ToneKnot k{};
+            require(bool(in>>c>>k.id>>k.x>>k.y) && c>=0 && c<5 &&
+                    points.insert(k.id).second && k.y>=0 && k.y<=1);
+            auto& a=entries.back().tones[c];
+            require(a.size()<64 && (a.empty()?k.x==0:valid_stop(a.back().x,k.x)));
+            a.push_back(k);
+        } else if(token=="J") {
+            require(!entries.empty() && entries.back().plugin=="reamier.curves" && !entries.back().stops.empty());
+            auto& k=entries.back().stops.back();
+            require(!k.profile && k.x<1000000 && !k.automatic && k.outgoing<0);
+            k.automatic=true;
         } else if(token=="Q") {
             require(!entries.empty() && !entries.back().stops.empty());
             auto& k=entries.back().stops.back();
-            require(k.outgoing<0 && bool(in>>k.outgoing>>k.incoming) && valid_handles(k.outgoing,k.incoming));
+            require(!k.automatic && k.outgoing<0 && bool(in>>k.outgoing>>k.incoming) && valid_handles(k.outgoing,k.incoming));
+        } else if(token=="V") {
+            std::string field;
+            double low,high;
+            require(!entries.empty() && bool(in>>field>>low>>high) && std::isfinite(low) &&
+                    std::isfinite(high) && low<high && entries.back().params.count(field));
+            auto& c=entries.back().params.at(field);
+            require(c.bridge!="-" && c.target.empty() && c.keys.empty() && !c.vector_range);
+            c.vector_range=std::make_pair(low,high);
         } else if(token=="R" || token=="G") {
             const auto* field=token=="R"?"map_track":"gradient_track";
             require(!entries.empty() && entries.back().params.count(field));
             auto& c=entries.back().params.at(field);
-            require(c.keys.empty() && c.bridge=="-" && c.target.empty() && bool(in>>c.target));
+            require(c.keys.empty() && !c.vector_range && c.bridge=="-" && c.target.empty() && bool(in>>c.target));
         } else {
             std::string name;
             Curve c;
@@ -198,7 +273,13 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
     for(const auto& e:entries) {
         require(e.stops.empty() || e.stops.back().x==1000000);
         require(e.path.empty() || e.path.size()>=3);
-        const int shapes=int(!e.path.empty())+int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
+        if(e.has_tones()) for(std::size_t channel=0;channel<e.tones.size();++channel) {
+            const auto& a=e.tones[channel];
+            if(channel==4 && a.empty()) continue; // Older RGB packets imply identity alpha.
+            require(a.size()>=2 && a.back().x==1000000);
+        }
+        if(e.color_ramp.mode>=0) require(ramp::valid(e.color_ramp));
+        const int shapes=int(e.color_ramp.mode>=0)+int(e.has_tones())+int(!e.path.empty())+int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
         require(nested?shapes==1:shapes+int(!e.frames.empty())<=1);
     }
     return entries;
@@ -221,8 +302,11 @@ inline void write_shape(std::ostream& out,const Entry& e) {
     for(const auto& k:e.stops) {
         out<<(k.profile?" L ":" K ")<<k.id<<" "<<k.x<<" "<<k.r<<" "<<k.g<<" "<<k.b;
         if(k.profile) out<<" "<<k.size<<" "<<k.opacity;
-        if(k.outgoing>=0) out<<" Q "<<k.outgoing<<" "<<k.incoming;
+        if(k.automatic) out<<" J";
+        else if(k.outgoing>=0) out<<" Q "<<k.outgoing<<" "<<k.incoming;
     }
+    for(std::size_t c=0;c<e.tones.size();++c)
+        for(const auto& k:e.tones[c]) out<<" C "<<c<<" "<<k.id<<" "<<k.x<<" "<<k.y;
 }
 inline std::string shifted(const std::vector<Entry>& entries,double delta) {
     std::ostringstream out;
@@ -234,6 +318,20 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
         if(!e.audio.empty()) out<<" A "<<e.audio<<" "<<e.bands;
         if(!e.upstream.empty()) out<<" U "<<e.upstream;
         write_shape(out,e);
+        if(e.color_ramp.mode>=0) {
+            out<<" I "<<e.color_ramp.mode;
+            for(const auto& point:e.color_ramp.points) {
+                out<<" B "<<point.id<<" "<<point.x;
+                for(double v:point.color) out<<" "<<v;
+                out<<" "<<point.basis<<" "<<point.u<<" "<<point.v<<" "<<point.positions.size();
+                for(const auto& k:point.positions) out<<" "<<k.first-delta<<" "<<k.second;
+                out<<" "<<point.colors.size();
+                for(const auto& k:point.colors) {
+                    out<<" "<<k.first-delta;
+                    for(double v:k.second) out<<" "<<v;
+                }
+            }
+        }
         for(const auto& key:e.frames) {
             std::ostringstream payload;
             payload.imbue(std::locale::classic());
@@ -248,6 +346,7 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
             out<<" P "<<pair.first<<" "<<c.base<<" "<<c.bridge<<" "<<c.keys.size();
             if(!c.target.empty()) out<<(pair.first=="map_track"?" R ":" G ")<<c.target;
             for(auto k:c.keys) out<<" "<<k.first-delta<<" "<<k.second;
+            if(c.vector_range) out<<" V "<<pair.first<<" "<<c.vector_range->first<<" "<<c.vector_range->second;
         }
     }
     return out.str();

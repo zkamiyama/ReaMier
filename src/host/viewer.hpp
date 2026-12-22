@@ -2,6 +2,8 @@
 #pragma once
 #include "runtime.hpp"
 #include "viewer_math.hpp"
+#include "viewer_chrome.hpp"
+#include "ui_theme_tokens.hpp"
 namespace rv {
 struct Settings {
     std::string overlayId;
@@ -9,6 +11,7 @@ struct Settings {
     std::string path,display,view,look;
     float exposure=0,gamma=1;
     int channel=0,mode=0;
+    unsigned colorRevision=0;
     double wipe=.5,zoom=1,overscan=0,panX=0,panY=0;
     bool roi=false,inspect=false,raw=false;
     int x0=0,y0=0,x1=0,y1=0;
@@ -24,23 +27,34 @@ struct Window {
     void release();
     bool arrange(bool audio,bool enabled,bool flip);
     int w=0,h=0,mx=0,my=0,buttons=0;
+    int dpi=100,hover=-1,page=0,pointerMask=0;
+    bool chromeDirty=true,focused=false;
+    reamier::appearance::Theme theme=reamier::appearance::fallback;
+    void setFocus(bool focus) {if(focused!=focus){focused=focus;chromeDirty=true;}}
+    int bar() const {return chrome::scaled(chrome::toolbar_height,dpi);}
+    void resize(int width,int height);
+    void pointer(int x,int y,int mask);
     bool close=false,dirty=true;
-    std::string keys;
+    std::string keys,caption;
+    void* font=nullptr;
+    std::optional<std::pair<int,int>> leftPress;
     void open();
     void poll();
-    void paint(const std::vector<unsigned>&,const std::string&,const std::string&);
+    void paint(const std::vector<unsigned>&,const std::string&,const chrome::State&);
     ~Window();
 };
 struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{};};
 bool present(const Target&,reamier::VulkanPreview,int,int);
 void toggle();
 void show(bool flip=false);
+void set_theme(reamier::appearance::Theme);
 void disposePanel(Window&);
 bool active();
+std::string hdr_color_chips(void* project,const std::array<double,6>& working);
 void shutdown();
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,
-          std::string request={},std::string* response=nullptr,bool playing=false,std::string overlay={});
+          std::string request={},std::string* response=nullptr,bool playing=false,std::string overlay={},std::string pick={});
 }
 namespace rv {
 bool edit(Settings&,char);

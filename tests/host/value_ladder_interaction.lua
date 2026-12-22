@@ -8,7 +8,7 @@ local transform={plugin="reamier.transform",values={
 local opacity={plugin="reamier.opacity",values={{key="value",initial=.5}}}
 local function fixture(width,height,disc,min,max,base,published)
   local def={plugin="reamier.ladder_fixture",name="Fixture",values={{
-    key="value",label="Fixture value",initial=base,low=min,high=max,discrete=disc,choices={}}}}
+    key="value",label="Fixture value",initial=base,low=min,high=max,discrete=disc,choices={},native_curve=true}}}
   local entry=video.new(def,"ladder-1")
   if published then entry.params.value.bridge="{missing-fixture}" end
   local stack=video.encode({entry,video.new(transform,"transform-1"),video.new(opacity,"opacity-1")})
@@ -19,6 +19,8 @@ local function fixture(width,height,disc,min,max,base,published)
   local state,paint,rect={},{},{}
   local queued,key,flags=nil,0,7
   reaper={
+    CountSelectedMediaItems=function() return 0 end,
+    CountSelectedTracks=function() return 1 end,
     GetSelectedMediaItem=function() return nil end,
     GetSelectedTrack=function() return picked end,
     GetTrackName=function() return true,"Ladder fixture" end,
@@ -78,9 +80,11 @@ local function fixture(width,height,disc,min,max,base,published)
   end
   function f.overlay(expected)
     for _,bounds in ipairs(rect) do
-      if bounds[3]==104 and bounds[5]==0 then
+      local scale=gfx.w>=220 and gfx.w<270 and gfx.w/270 or 1
+      if math.abs(bounds[3]-104*scale)<1 and bounds[5]==0 then
         local x,y,w,h=table.unpack(bounds)
-        assert(x>=2 and y>=2 and x+w<=gfx.w-2 and y+h<=gfx.h-2)
+        assert(x>=math.ceil(2*scale) and y>=math.ceil(2*scale) and x+w<=gfx.w-1 and y+h<=gfx.h-1)
+        if scale==1 then assert(x+w<=gfx.w-2 and y+h<=gfx.h-2) end
         local items={}
         for _,p in ipairs(paint) do
           if p[2]>=x and p[2]<=x+w and p[3]>=y and p[3]<=y+h then items[p[1]]=true end
@@ -184,3 +188,18 @@ short.frame(168,110,0)
 short.assertCount(0)
 assert(not short.preview() and not short.overlay({}))
 print("Value Ladder signed ticks, safe rebasing, bounded popup, stale/no-op and one-Undo commit passed")
+
+for _,width in ipairs({220,255,530}) do
+  local f=fixture(width,345,false,0,1,.5)
+  local scale=width<270 and width/270 or 1
+  local x,y=math.ceil((width<270 and 155 or 410)*scale),math.ceil(110*scale)
+  f.frame(x,y,64)
+  assert(f.overlay({"1","0.01","0.5"}))
+  f.frame(x+math.ceil(4*scale),y,64)
+  nearly(f.preview(),.51)
+  f.assertCount(0)
+  f.frame(x+math.ceil(4*scale),y,0)
+  f.assertCount(1)
+  nearly(f.base(),.51)
+end
+print("Scaled Value Ladder selects one logical tick and commits one Undo at 220/255/530 px")

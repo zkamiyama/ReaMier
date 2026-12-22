@@ -129,6 +129,63 @@ def packages(root):
         yield directory, entry
 
 
+def canonical_controls(directory, parameters):
+    """Exclude controls belonging to stock coupled editors, never a user profile."""
+    fields = [p[0] for p in parameters]
+    paired = set()
+    for file, calls in {"ui.lua": {"pad", "wheel"}, "viewer.lua": {"point"}}.items():
+        path = directory / file
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf8").splitlines():
+            match = re.fullmatch(r"\s*([a-z]+)\('\s*([^'\r\n]+)'\s*,\s*'([a-z0-9_]+)'\)\s*", line)
+            if not match or match[1] not in calls:
+                continue
+            op, first, second = match.groups()
+            if op == "wheel":
+                at = fields.index(second)
+                paired.update(fields[at:at+3])
+            else:
+                paired.update((first, second))
+    return paired
+
+
+def supports_native_curve(entry, pkey, kind):
+    rgb = pkey in ("red", "green", "blue") or pkey.endswith(("_r", "_g", "_b", "_red", "_green", "_blue"))
+    return (kind not in ("enum", "toggle", "track") and "editor" not in entry
+            and not rgb and pkey not in entry.get("canonical_coupled", ()))
+
+
+def fixed_vectors(root, records):
+    # This is shipping metadata, not a user's optional UI profile. Pin the
+    # normalization bounds: native envelope values are persisted in [0, 1].
+    entries = {entry["key"]: entry for entry in records}
+    file = root / "tools/fixed_vectors.json"
+    if not file.exists():
+        return
+    used = set()
+    for service, kind, label, components in json.loads(file.read_text(encoding="utf8")):
+        entry = entries.get(service)
+        arity = {"xy": 2, "rgb": 3, "rgba": 4}.get(kind)
+        if (not entry or "editor" in entry or entry["id"] >= 1024 or not arity or
+                len(components) != arity or not LABEL.fullmatch(label)):
+            raise ValueError(f"Invalid fixed vector declaration: {service}.{label}")
+        keys = [p[0] for p in entry["parameters"]]
+        fields = [x[0] for x in components]
+        if any(x not in keys or (service, x) in used for x in fields):
+            raise ValueError(f"Missing or overlapping vector member: {service}.{label}")
+        first = keys.index(fields[0])
+        if fields != keys[first:first+arity]:
+            raise ValueError(f"Non-contiguous vector members: {service}.{label}")
+        for key, low, high in components:
+            p = entry["parameters"][keys.index(key)]
+            if p[3:5] != [low, high] or p[5] == 1 or key.endswith("_track"):
+                raise ValueError(f"Fixed vector normalization/shape changed: {service}.{key}")
+            used.add((service, key))
+        entry.setdefault("fixed_vectors", []).append((first+1, kind, label, arity))
+        entry.setdefault("vector_fields", set()).update(fields)
+
+
 def catalog_records(root):
     records = []
     for directory, entry in packages(root):
@@ -136,7 +193,11 @@ def catalog_records(root):
             entry.setdefault("group", "Stylize" if entry.get("spatial") else "Color")
         if "temporal" in entry:
             entry["spatial"] = True
+        entry["canonical_coupled"] = canonical_controls(directory, entry["parameters"])
+        if entry.get("ordered_pair"):
+            entry["canonical_coupled"].update(p[0] for p in entry["parameters"][:2])
         records.append(entry)
+    fixed_vectors(root, records)
     records.sort(key=lambda e:e["id"])
     return validate(records)
 
@@ -201,7 +262,7 @@ def outputs(records):
            "enum class PointId : int {"]
     cpp += [f"    {e['key']} = {e['id']}," for e in records]
     cpp += ["};",
-            "struct PointParameter { const char* key; double initial, low, high; bool discrete; bool hold; };",
+            "struct PointParameter { const char* key; double initial, low, high; bool discrete; bool hold; bool native_curve; bool vector_curve=false; };",
             "struct PointEffect {",
             "    PointId id;",
             "    const char* service;",
@@ -231,6 +292,10 @@ def outputs(records):
         editor = f'editor={quote(e["editor"])}, ' if "editor" in e else ""
         if "gradient" in e:
             editor += "gradient=true, "
+        vectors = ", ".join(f"[{i}]={{kind={quote(k)},label={quote(l)},arity={a}}}"
+                            for i,k,l,a in e.get("fixed_vectors", ()))
+        if vectors:
+            editor += f"fixed_vectors={{{vectors}}}, "
         lua += [f'  {{ {editor}group={quote(group)}, name={quote(name)}, plugin={quote(plugin)}, values={{']
         for idx, (pkey, label, initial, low, high, step, *choices) in enumerate(params, 1):
             discrete = str(step == 1).lower()
@@ -238,8 +303,12 @@ def outputs(records):
                     else "track" if pkey.endswith("_track") else "integer" if step == 1
                     else "angle" if pkey.endswith("_deg") else "float")
             hold = str(kind in ("enum","toggle","track")).lower()
-            cpp += [f"        {{\"{pkey}\", {initial}, {low}, {high}, {discrete}, {hold}}},"]
-            lua += ["    { key=" + quote(pkey) + ", label=" + quote(label) + ", low=" + str(low) + ", high=" + str(high) + ", initial=" + str(initial) + ", discrete=" + discrete + ", kind=" + quote(kind) + ", hold=" + hold + ", choices={" +
+            member = pkey in e.get("vector_fields", ())
+            native = str(member or supports_native_curve(e, pkey, kind)).lower()
+            vector = ", vector_curve=true, vector_range_required=true" if member else ""
+            cpp_vector = ", true" if member else ""
+            cpp += [f"        {{\"{pkey}\", {initial}, {low}, {high}, {discrete}, {hold}, {native}{cpp_vector}}},"]
+            lua += ["    { key=" + quote(pkey) + ", label=" + quote(label) + ", low=" + str(low) + ", high=" + str(high) + ", initial=" + str(initial) + ", discrete=" + discrete + ", kind=" + quote(kind) + ", hold=" + hold + ", native_curve=" + native + vector + ", choices={" +
                     ",".join(quote(c) for c in (choices[0] if choices else [])) + "} },"]
         lua += ["  } },"]
     cpp += ["};", "inline constexpr PointEffect point_effects[] = {", *entries, "};",

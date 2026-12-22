@@ -20,3 +20,5 @@ MLT and FFmpeg are dynamically linked. ABI-compatible modified builds may replac
 ReaMier uses the Vulkan loader on the host. The Linux CI runs software Vulkan tests with Mesa lavapipe. These packages do not include Mesa.
 
 The `melt` executable is GPL even when MLT's optional GPL modules are disabled. The dependency recipe uses it only for a build diagnostic and moves it out of the distributed runtime. REAPER itself is proprietary, is not included, and must be obtained and used under its own terms.
+
+Viewer Lock, Picker and toolbar page icons derive from the three named [Lucide SVGs](assets/ui/icons/README.md). The pinned ISC/Feather MIT notice is installed under `licenses/Lucide/LUCIDE-LICENSE`.

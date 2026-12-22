@@ -1,7 +1,7 @@
 -- Compare the production Lua gates and paint/hit columns to the Lean oracle.
 reaper={}
 local impl=assert(loadfile("../tools/effect_controls.lua"))("test")
-local count,widths,envelopes,ladder,curves,offsets,duplicates,searchRows=0,0,0,0,0,0,0,0
+local count,widths,envelopes,ladder,curves,offsets,duplicates,searchRows,nativeBounds=0,0,0,0,0,0,0,0,0
 for line in io.lines(arg[1]) do
   local w,value,previous,nextKey,keyWidth=line:match("^width (%d+) (%d+) (%d+) (%d+) (%d+)$")
   local readOnly,offset=line:match("^propertyOffset ([01]) (%d+)$")
@@ -10,7 +10,11 @@ for line in io.lines(arg[1]) do
   local bound,active,legacy,keyAction,route=line:match("^curve ([01]) ([01]) ([01]) ([01]) (%l+)$")
   local readable,items,points,copy=line:match("^nativeDuplicate ([01]) (%d+) (%d+) ([01])$")
   local rowActive,searching,matched,visible=line:match("^searchRow ([01]) ([01]) ([01]) ([01])$")
-  if rowActive then
+  local eligible,target,linked,owns=line:match("^nativeBound ([01]) ([01]) ([01]) ([01])$")
+  if eligible then
+    assert(impl.nativeCurveBinding(eligible=="1",target=="1",linked=="1")==(owns=="1"),line)
+    nativeBounds=nativeBounds+1
+  elseif rowActive then
     assert(impl.searchRowVisible(rowActive=="1",searching=="1",matched=="1")==(visible=="1"),line)
     searchRows=searchRows+1
   elseif readable then
@@ -45,7 +49,7 @@ for line in io.lines(arg[1]) do
     count=count+1
   end
 end
-assert(count==16 and widths==805 and envelopes==4 and ladder==1806 and curves==16 and offsets==2 and duplicates==24 and searchRows==8)
+assert(count==16 and widths==805 and envelopes==4 and ladder==1806 and curves==16 and offsets==2 and duplicates==24 and searchRows==8 and nativeBounds==8)
 assert(impl.unitSuffix({key="rotation_degrees"},false)==" deg")
 assert(impl.unitSuffix(nil,true)==" s" and impl.unitSuffix({key="unknown"},false)=="")
-print("16 numeric editor cases, 4 envelope cases, 805 Effect Controls widths, 1806 ladder cases, 16 scalar curve routes, 24 Duplicate gates and 8 search gates, 0 differences")
+print("16 numeric editor cases, 4 envelope cases, 805 Effect Controls widths, 1806 ladder cases, 16 scalar curve routes, 24 Duplicate gates 8 search gates and 8 native eligibility gates, 0 differences")

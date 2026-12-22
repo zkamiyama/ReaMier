@@ -30,6 +30,15 @@ inline float grade(float x,float gamma){
 constexpr bool allow_sample(bool inspect,bool current,bool single,bool covered) {
     return inspect && current && single && covered;
 }
+constexpr bool allow_color_pick(bool armed,bool current,bool single,bool on_canvas,bool covered) {
+    return armed && current && single && on_canvas && covered;
+}
+constexpr bool allow_hdr_chip(bool same,bool settled,bool rgb,bool profile) {
+    return same && settled && rgb && profile;
+}
+constexpr int scene_linear_space(int space) {
+    return space==4 ? 4 : 2; // The decoded RGB retains the composition's primaries.
+}
 inline std::optional<std::array<float,3>> sample_rgb(Pixel p) {
     if(!(p[3]>0) || !std::isfinite(p[3])) return {};
     std::array<float,3> rgb{};

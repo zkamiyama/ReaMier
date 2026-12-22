@@ -89,6 +89,228 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
     return output;
 }
 
+static void fixed_rgb(Renderer& renderer,bool gpu) {
+    // The prepared host Effect contains one base value for each sampled
+    // parameter. Missing fields are deliberately not queried by evaluate_effect.
+    auto scene=point_fixture::source();
+    auto paint=point_fixture::effect("reamier.checkerboard",{{"size_px",128},{"height_px",128},
+        {"dark_r",.25},{"dark_g",.5},{"dark_b",.875}});
+    const auto spec=point_effect(paint.service);
+    int members=0;
+    for(int i=0;i<spec->count;++i) if(std::string_view(spec->parameters[i].key).rfind("dark_",0)==0 &&
+        spec->parameters[i].native_curve && spec->parameters[i].vector_curve) ++members;
+    if(members!=3) throw std::runtime_error("Fixed RGB does not have exactly three receivers");
+    scene.tracks.front().effects={paint};
+    const std::array<point_fixture::RGB,2> expected{{{.125,.375,.75},{.625,.0625,.4375}}};
+    scene.animation=[&](const std::string& effect,const std::string& key,Time time)->std::optional<double>{
+        if(effect!=paint.id) return {};
+        const auto& at=expected[time==Time{}?0:1];
+        if(key=="dark_r") return at[0];
+        if(key=="dark_g") return at[1];
+        if(key=="dark_b") return at[2];
+        return {};
+    };
+    for(int frame=0;frame<2;++frame) {
+        std::vector<float> values;
+        scene.capture=[&](std::vector<float> actual){values=std::move(actual);};
+        const auto before=renderer.diagnostics().gpu_frames;
+        const auto result=renderer.render(scene,Time(2*frame,5));
+        const auto diag=renderer.diagnostics();
+        if(gpu && diag.gpu_frames!=before+1) throw std::runtime_error("Fixed RGB fell back: "+diag.fallback_reason);
+        if(!result.rgba.empty() || values.size()!=std::size_t(scene.width*scene.height*4))
+            throw std::runtime_error("Fixed RGB did not capture the working RGBA32F frame");
+        for(std::size_t i=0;i<values.size();++i) {
+            const double target=i%4==3 ? .5 : .5*expected[frame][i%4];
+            if(!std::isfinite(values[i]) || std::abs(values[i]-target)>1e-6) {
+                throw std::runtime_error("Fixed RGB "+diag.active_backend+" frame "+std::to_string(frame)+
+                    " pixel ("+std::to_string(i/4%scene.width)+","+std::to_string(i/4/scene.width)+
+                    ") component "+std::to_string(i%4)+" expected "+std::to_string(target)+
+                    " got "+std::to_string(values[i]));
+            }
+        }
+    }
+}
+
+static void hdr_fixed_colors(Renderer& renderer,bool gpu) {
+    const std::array<float,3> pigment{2.75f,-.25f,4.125f};
+    for(int space:{1,2,4}) for(bool fill:{false,true}) for(float mix:{0.f,.25f,1.f}) {
+        auto scene=point_fixture::source(space);
+        const auto source=point_fixture::capture(renderer,scene);
+        auto fx=point_fixture::effect(fill?"reamier.fill":"reamier.gradient_map",{{"mix",mix}});
+        for(int j=0;j<3;++j) {
+            if(fill) fx.parameters[std::array<const char*,3>{"red","green","blue"}[j]]=pigment[j];
+            else for(const auto* prefix:{"low_","middle_","high_"})
+                fx.parameters[std::string(prefix)+"rgb"[j]]=pigment[j];
+        }
+        scene.tracks.front().effects={fx};
+        auto before=renderer.diagnostics().gpu_frames;
+        const auto packet=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=before+1)
+            throw std::runtime_error("HDR fixed color fell back from Vulkan");
+        for(std::size_t i=0;i<packet.size();++i) {
+            auto channel=i%4;
+            auto input=source[i]/.5f;
+            if(channel!=3 && space==1)
+                input=input<=.04045f ? input/12.92f : std::pow((input+.055f)/1.055f,2.4f);
+            auto value=channel==3 ? .5f : input*(1-mix)+mix*pigment[channel];
+            if(channel!=3 && space==1) value=point_fixture::encode(value);
+            auto expected=channel==3 ? value : value*.5f;
+            if(!std::isfinite(packet[i]) || std::abs(packet[i]-expected)>6e-6f)
+                throw std::runtime_error("Signed/HDR wet/dry channel mismatch: "+fx.service);
+        }
+        fx.parameters[fill?"red":"low_r"]=65505;
+        bool rejected=false;
+        try {standalone_point(fx,*point_effect(fx.service));}catch(const RenderError&){rejected=true;}
+        if(!rejected) throw std::runtime_error("Out of range HDR fixed color accepted");
+    }
+}
+
+static void tone_curves(Renderer& renderer,bool gpu) {
+    auto scene=point_fixture::source();
+    scene.tracks[0].clips[0].rgb=0xd99849;
+    auto fixed=point_fixture::effect("reamier.curves");
+    auto automatic=fixed;
+    const double knots[]{0,.15,.5,.85,1};
+    // Independent cubic Bézier oracle. For the fixed default, endpoint slopes
+    // are .6 and inner slopes .84, 1.4, .84 per unit of input.
+    const double knotsSlope[]{.6,.84,1.4,.84,.6};
+    for(int i=0;i<5;++i) {
+        auto prefix="stop_"+std::to_string(i)+"_";
+        automatic.parameters[prefix+"x"]=i/4.;
+        for(auto c:{"r","g","b"}) automatic.parameters[prefix+c]=knots[i];
+        if(i<4) automatic.parameters[prefix+"auto"]=1;
+    }
+    auto manual=automatic;
+    manual.parameters.erase("stop_0_auto"); // deliberately Linear
+    auto mixed=fixed;
+    mixed.parameters["mix"]=.45;
+    auto identity=fixed;
+    identity.parameters={{"shadows",.25},{"midtones",.5},{"highlights",.75}};
+    for(const auto& effect:{fixed,automatic,manual,mixed,identity}) {
+        scene.tracks[0].effects={effect};
+        const auto before=renderer.diagnostics().gpu_frames;
+        const auto result=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=before+1)
+            throw std::runtime_error("Curves software Vulkan fallback");
+        for(std::size_t n=0;n<result.size();++n) {
+            const int c=n%4;
+            double expected=.5;
+            if(c<3) {
+                double x=point_fixture::decode(c==0?0xd9:(c==1?0x98:0x49));
+                const int i=int(4*x);
+                const double t=4*x-i, f=1-t;
+                const double a=knots[i], b=knots[i+1];
+                const double u=a+knotsSlope[i]/12, v=b-knotsSlope[i+1]/12;
+                const double q=f*f*f*a+3*f*f*t*u+3*f*t*t*v+t*t*t*b;
+                expected=.5*(effect.parameters==identity.parameters ? x :
+                    effect.parameters==manual.parameters && i==0 ? a+(b-a)*t :
+                    effect.parameters==mixed.parameters ? .55*x+.45*q : q);
+            }
+            if(!std::isfinite(result[n]) || std::abs(result[n]-expected)>1e-5)
+                throw std::runtime_error("Curves renderer sample mismatch at "+std::to_string(n));
+        }
+    }
+    std::cout<<"Curves fixed/Auto/Linear/Mix/identity rendered "<<(gpu?"on software Vulkan":"on CPU")<<"\n";
+}
+
+static std::map<std::string,double> tone_packet() {
+    std::map<std::string,double> p={{"tone_mode",1}};
+    for(int c=0;c<4;++c) {
+        auto k="tone_"+std::to_string(c)+"_";
+        p[k+"0_x"]=p[k+"0_y"]=0;
+        p[k+"1_x"]=p[k+"1_y"]=1;
+    }
+    return p;
+}
+
+static void tone_channels(Renderer& renderer,bool gpu) {
+    auto scene=point_fixture::source();
+    scene.tracks[0].clips[0].rgb=0xd99849;
+    for(int variant=0;variant<5;++variant) {
+        auto p=tone_packet();
+        if(variant>=1 && variant<=3) {
+            auto key="tone_"+std::to_string(variant)+"_";
+            p[key+"0_y"]=.1;
+            p[key+"1_y"]=.6;
+        }
+        if(variant==4) {
+            p["tone_0_0_y"]=.2; p["tone_0_1_y"]=.9;
+            p["tone_1_0_y"]=.1; p["tone_1_1_y"]=.6;
+        }
+        const double expected[]{point_fixture::decode(0xd9),point_fixture::decode(0x98),point_fixture::decode(0x49)};
+        scene.tracks[0].effects={point_fixture::effect("reamier.curves",p)};
+        const auto frames=renderer.diagnostics().gpu_frames;
+        const auto result=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=frames+1)
+            throw std::runtime_error("Independent Curves used CPU fallback");
+        for(std::size_t i=0;i<result.size();++i) {
+            int c=i%4;
+            double v=c==3 ? 1 : expected[c];
+            if(c<3 && variant==4) v=.2+.7*v; // normalized master before the component
+            if(c<3 && (variant==c+1 || (variant==4 && c==0))) v=.1+.5*v;
+            if(!std::isfinite(result[i]) || std::abs(result[i]-.5*v)>1e-5)
+                throw std::runtime_error("Independent Curves channel or master order");
+        }
+    }
+    std::cout<<"Independent Curves identity, R/G/B isolation and noncommuting master order "
+        <<(gpu?"on software Vulkan":"on CPU")<<"\n";
+}
+
+static std::map<std::string,double> alpha_packet(double black=0,double white=1) {
+    auto p=tone_packet();
+    p["tone_4_0_x"]=0;
+    p["tone_4_1_x"]=1;
+    p["tone_4_0_y"]=black;
+    p["tone_4_1_y"]=white;
+    return p;
+}
+
+static void tone_alpha(Renderer& renderer,bool gpu) {
+    // Exercise the renderer in both linear and encoded working formats.
+    for(int working:{1,2}) {
+        auto scene=point_fixture::source(working);
+        for(int variant=0;variant<6;++variant) {
+            auto p=alpha_packet();
+            double start=.5, alpha=start, redWeight=1;
+            if(variant==1) { p["tone_4_1_y"]=.5; alpha=.25; }
+            if(variant==2) { p["tone_4_0_y"]=.4; alpha=.7; }
+            if(variant==3) {
+                p["tone_4_1_y"]=.5;
+                p["tone_1_1_y"]=0;
+                p["mix"]=.25;
+                alpha=.4375;
+                redWeight=(.75*start)/alpha; // noncommuting straight vs premul blend
+            }
+            if(variant==4) { p["tone_4_1_y"]=0; alpha=0; }
+            if(variant==5) {
+                scene.tracks.front().clips.front().opacity=0;
+                p["tone_4_0_y"]=.4;
+                p["tone_0_0_y"]=.2;
+                alpha=.4; // No hidden straight RGB survives zero input alpha.
+            }
+            scene.tracks.front().effects={point_fixture::effect("reamier.curves",p)};
+            const auto count=renderer.diagnostics().gpu_frames;
+            const auto values=point_fixture::capture(renderer,scene);
+            if(gpu && renderer.diagnostics().gpu_frames!=count+1)
+                throw std::runtime_error("Alpha Curves software Vulkan fallback");
+            const int color[]{0x80,0x40,0x20};
+            for(std::size_t i=0;i<values.size();++i) {
+                const int c=i%4;
+                double expected=alpha;
+                if(c<3) {
+                    const double straight=variant==5?0:point_fixture::decode(color[c])*(c==0?redWeight:1);
+                    expected=(working==1?point_fixture::encode(straight):straight)*alpha;
+                }
+                if(!std::isfinite(values[i]) || std::abs(values[i]-expected)>1e-5)
+                    throw std::runtime_error("Alpha Curves coverage, straight color, or Mix at variant "+std::to_string(variant)+
+                        " ch "+std::to_string(c)+" expected "+std::to_string(expected)+" got "+std::to_string(values[i]));
+            }
+        }
+    }
+    std::cout<<"Alpha Curves: identity, reduction/increase, zero, zero lift to black and premultiplied Mix "
+        <<(gpu?"on software Vulkan":"on CPU")<<"\n";
+}
+
 static void variable_payload(Renderer& renderer,bool gpu) {
     auto checkPackage=[&](const char* service,unsigned rgb,std::array<double,4> expected) {
         auto scene=point_fixture::source();
@@ -271,6 +493,236 @@ static void variable_payload(Renderer& renderer,bool gpu) {
     throw std::runtime_error("Sparse audio tail accepted");
 }
 
+static std::map<std::string,double> ramp_packet(int mode,int basis) {
+    std::map<std::string,double> p={{"ramp_mode",mode}};
+    const double at[]{0,.5,1};
+    const point_fixture::RGB colors[]{{1,0,0},{0,.8,.1},{0,0,1}};
+    for(int i=0;i<3;++i) {
+        const auto k="ramp_"+std::to_string(i)+"_";
+        p[k+"x"]=at[i]; p[k+"basis"]=i==0 ? basis : 0;
+        p[k+"r"]=colors[i][0]; p[k+"g"]=colors[i][1]; p[k+"b"]=colors[i][2];
+        p[k+"u"]=.2; p[k+"v"]=.85;
+    }
+    return p;
+}
+
+static void color_ramps(Renderer& renderer,bool gpu) {
+    using namespace point_fixture;
+    const auto close=[](float a,double b,double eps=2e-5) {
+        if(!std::isfinite(a) || std::abs(a-b)>eps)
+            throw std::runtime_error("Color Ramp expected "+std::to_string(b)+" got "+std::to_string(a));
+    };
+    for(int basis=0;basis<3;++basis) {
+        auto fx=effect("reamier.gradient_ramp",ramp_packet(0,basis));
+        auto rgb=preview_color_ramp(fx,2,{0,.125f,.25f,.499f,.5f,1},false);
+        constexpr double t=.25,r=1-t;
+        const double q=basis==1 ? 0 : basis==0 ? t : t*(3*r*(r*.2+t*.85)+t*t);
+        close(rgb[0][0],1); close(rgb[1][0],1-q); close(rgb[1][1],q*.8); close(rgb[1][2],q*.1);
+        close(rgb[4][1],.8); close(rgb[5][2],1);
+        if(basis==1) close(rgb[3][0],1);
+        const auto reference=preview_color_ramp(fx,2,{.125f},true);
+        close(reference[0][0],encode(1-q)); close(reference[0][1],encode(q*.8));
+    }
+    // Standard D65 red ↔ blue, shorter hue arc through magenta. Retain
+    // the negative green rather than clipping it into the working gamut.
+    auto hue=ramp_packet(1,0);
+    hue["ramp_1_r"]=0; hue["ramp_1_g"]=0; hue["ramp_1_b"]=1;
+    auto magenta=preview_color_ramp(effect("reamier.gradient_ramp",hue),2,{.25f},false)[0];
+    close(magenta[0],.491764,4e-4); close(magenta[1],-.025644,4e-4); close(magenta[2],.538366,4e-4);
+    auto ap1=hue;
+    const point_fixture::RGB primaries[]{{.61309740,.07019372,.02061559},{.04737945,.01345240,.86981463}};
+    for(int i=0;i<2;++i) {
+        const auto prefix="ramp_"+std::to_string(i)+"_";
+        for(int c=0;c<3;++c) ap1[prefix+std::string(1,"rgb"[c])]=primaries[i][c];
+    }
+    const auto m709=preview_color_ramp(effect("reamier.gradient_ramp",hue),2,{.25f},true)[0];
+    const auto map1=preview_color_ramp(effect("reamier.gradient_ramp",ap1),4,{.25f},true)[0];
+    for(int c=0;c<3;++c) close(m709[c],map1[c],4e-4);
+    for(int s=1;s<=4;++s) for(int mode=0;mode<2;++mode)
+        for(const char* plugin:{"reamier.gradient_ramp","reamier.radial_ramp","reamier.gradient_map"}) {
+            auto scene=source(s);
+            auto fx=effect(plugin,ramp_packet(mode,2));
+            scene.tracks[0].effects={fx};
+            const auto old=renderer.diagnostics().gpu_frames;
+            const auto dry=source(s);
+            auto result=capture(renderer,scene);
+            if(gpu && renderer.diagnostics().gpu_frames!=old+1)
+                throw std::runtime_error("Color Ramp used CPU fallback");
+            const auto ungraded=capture(renderer,dry);
+            std::vector<float> xs;
+            const bool map=fx.service=="reamier.gradient_map";
+            const bool radial=fx.service=="reamier.radial_ramp";
+            auto decode_working=[&](double x) {
+                if(s==1) return x<=.04045 ? x/12.92 : std::pow((x+.055)/1.055,2.4);
+                if(s==3) return x<.081 ? x/4.5 : std::pow((x+.099)/1.099,1/.45);
+                return x;
+            };
+            auto encode_working=[&](double x) {
+                if(s==1) return encode(x);
+                if(s==3) return x<.018 ? x*4.5 : 1.099*std::pow(x,.45)-.099;
+                return x;
+            };
+            const point_fixture::RGB luma_weights=s==4 ? point_fixture::RGB{.27222872,.67408177,.05368952}:
+                                                       point_fixture::RGB{.2126,.7152,.0722};
+            for(int y=0;y<scene.height;++y) for(int x=0;x<scene.width;++x) {
+                float t=0;
+                if(map) {
+                    for(int c=0;c<3;++c) t+=float(luma_weights[c]*decode_working(ungraded[c]/.5));
+                } else if(radial)
+                    t=float(std::hypot(x+.5-scene.width*.5,y+.5-scene.height*.5)/(scene.height*.5));
+                else t=(x+.5f)/scene.width;
+                xs.push_back(std::clamp(t,0.f,1.f));
+            }
+            auto rgb=preview_color_ramp(fx,s,xs,false);
+            for(std::size_t n=0;n<rgb.size();++n) {
+                for(int c=0;c<3;++c) close(result[4*n+c],.5*(map ? encode_working(rgb[n][c]):rgb[n][c]),8e-5);
+                close(result[4*n+3],.5);
+            }
+        }
+    std::cout<<"Color Ramp normalized points, Hold/Bézier, signed OKLCH/ACEScg and shared preview vs 24 renders "
+             <<(gpu?"on software Vulkan":"on CPU")<<" without fallback\n";
+}
+
+static int gradient_edges(Renderer& renderer,bool gpu) {
+    using namespace point_fixture;
+    const auto near=[](double actual,double expected,const std::string& where) {
+        if(!std::isfinite(actual) || std::abs(actual-expected)>7e-5)
+            throw std::runtime_error(where+": expected "+std::to_string(expected)+", read "+std::to_string(actual));
+    };
+    const point_fixture::RGB stops[]{{.2,.4,.6},{.68,.18,.34},{.82,.62,.12}};
+    // Independent seam oracles on a signed quarter-unit lattice. Odd Mirror
+    // seams (including -1) give the exact end color, Repeat always restarts.
+    constexpr std::array<int,17> repeat{0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0};
+    constexpr std::array<int,17> mirror{0,1,2,3,4,3,2,1,0,1,2,3,4,3,2,1,0};
+    auto applyEdge=[&](int mode,int y,int x,bool vertical) {
+        if(!vertical) {
+            const int quarter=x-14; // width=32, scale=1/8, offset=1/64, theta=0.
+            if(mode==0) return std::clamp(quarter/4.,0.,1.);
+            const auto& expect=mode==1 ? repeat : mirror;
+            const auto idx=quarter< -8 ? quarter+16 : quarter>8 ? quarter-16 : quarter;
+            return expect[idx+8]/4.;
+        }
+        // The orthogonal fixture uses a non-dyadic offset to avoid accidental
+        // exact seams when a platform's sin/cos approximation is near 90°.
+        const double u=.5+((y+.5-13./2)/13.-.031)/.125;
+        if(mode==0) return std::clamp(u,0.,1.);
+        if(mode==1) return u-std::floor(u);
+        const double n=std::floor(u);
+        return int(n)%2==0 ? u-n : 1-(u-n);
+    };
+    const auto run=[&](Scene scene,const Effect& fx) {
+        scene.tracks[0].effects={fx};
+        const auto before=renderer.diagnostics().gpu_frames;
+        auto out=capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=before+1)
+            throw std::runtime_error("Gradient Ramp edge sample fell back to CPU: "+renderer.diagnostics().fallback_reason);
+        return out;
+    };
+    int frames=0;
+    for(int form=0;form<4;++form) {
+        auto fx=effect("reamier.gradient_ramp",{{"scale",.125},{"offset",1./64}});
+        if(form==0) {
+            for(int c=0;c<3;++c) {
+                fx.parameters["start_"+std::string(1,"rgb"[c])]=stops[0][c];
+                fx.parameters["end_"+std::string(1,"rgb"[c])]=stops[2][c];
+            }
+        } else if(form==1) {
+            for(int j=0;j<3;++j) {
+                const auto k="stop_"+std::to_string(j)+"_";
+                fx.parameters[k+"x"]=j*.5;
+                for(int c=0;c<3;++c) fx.parameters[k+std::string(1,"rgb"[c])]=stops[j][c];
+            }
+            fx.parameters["stop_0_outgoing"]=.2;
+            fx.parameters["stop_0_incoming"]=.85;
+        } else {
+            fx.parameters=ramp_packet(form-2,2);
+            fx.parameters["scale"]=.125; fx.parameters["offset"]=1./64;
+            for(int j=0;j<3;++j) for(int c=0;c<3;++c)
+                fx.parameters["ramp_"+std::to_string(j)+"_"+std::string(1,"rgb"[c])]=stops[j][c];
+        }
+        auto scene=source(); scene.width=32; scene.height=13;
+        auto historical=run(scene,fx);
+        ++frames;
+        for(bool vertical:{false,true}) for(int coverage:{0,1}) for(int mode:{0,1,2}) {
+            auto next=fx;
+            next.parameters["coverage"]=coverage; next.parameters["edge_mode"]=mode;
+            if(vertical) {next.parameters["angle_deg"]=90;next.parameters["offset"]=.031;}
+            auto actual=run(scene,next);
+            ++frames;
+            if(!vertical && !coverage && !mode && actual!=historical)
+                throw std::runtime_error("Missing Edges changed default Extend on an old payload");
+            const auto packet=standalone_point(next,*point_effect(next.service));
+            const std::size_t words=form==0 ? 11 : form==1 ? 29 : 34;
+            if(packet.values.size()!=words || int(packet.scalar(10))!=coverage+2*mode ||
+               (form==1 && packet.scalar(11)!=0) ||
+               (form>=2 && packet.scalar(11)!=1-form))
+                throw std::runtime_error("Gradient Ramp stop payload moved when packing Edges");
+            if(form>=2) {
+                const std::vector<float> probes{0,.25f,.5f,.75f,1};
+                if(preview_color_ramp(next,2,probes,true)!=preview_color_ramp(fx,2,probes,true))
+                    throw std::runtime_error("Edges/Coverage leaked into the normalized Color Ramp strip");
+            }
+            std::vector<float> u;
+            for(int y=0;y<scene.height;++y) for(int x=0;x<scene.width;++x)
+                u.push_back(float(applyEdge(mode,y,x,vertical)));
+            const auto rgb=form==3 ? preview_color_ramp(fx,2,u,false) : std::vector<std::array<float,3>>{};
+            const double alpha=coverage ? 1. : .5;
+            for(std::size_t n=0;n<u.size();++n) {
+                const double x=u[n];
+                const int lo=form==0 || x<.5 ? 0 : 1;
+                const int hi=form==0 ? 2 : lo+1;
+                const double t=form==0 ? x : 2*x-lo;
+                const double r=1-t;
+                const double mix=form==0 || lo!=0 ? t : 3*r*r*t*.2+3*r*t*t*.85+t*t*t;
+                const auto where="Gradient Ramp form="+std::to_string(form)+" edges="+std::to_string(mode)+
+                    " coverage="+std::to_string(coverage)+" vertical="+std::to_string(vertical)+
+                    " pixel="+std::to_string(n);
+                for(int c=0;c<3;++c)
+                    near(actual[n*4+c],alpha*(form==3 ? rgb[n][c] : stops[lo][c]+(stops[hi][c]-stops[lo][c])*mix),where);
+                near(actual[n*4+3],alpha,where+" alpha");
+            }
+        }
+    }
+    std::cout<<"Gradient Ramp Edges: "<<frames<<" "<<(gpu?"software Vulkan":"CPU")
+        <<" frames, signed seams, orientation, old defaults, unchanged strip and independent coverage\n";
+    return frames;
+}
+
+static int gradient_directions(Renderer& renderer,bool gpu) {
+    using namespace point_fixture;
+    const int sizes[][2]{{32,18},{19,19},{18,32}};
+    int count=0;
+    for(const auto& size:sizes) {
+        const double w=size[0],h=size[1];
+        for(int sy:{-1,1}) for(int sx:{-1,1}) {
+            auto scene=source();
+            scene.width=size[0]; scene.height=size[1];
+            const double angle=std::atan2(sy*h,sx*w)*180/3.14159265358979323846;
+            const auto fx=effect("reamier.gradient_ramp",{{"angle_deg",angle}});
+            scene.tracks[0].effects={fx};
+            const auto before=renderer.diagnostics().gpu_frames;
+            const auto frame=capture(renderer,scene);
+            if(gpu && renderer.diagnostics().gpu_frames!=before+1)
+                throw std::runtime_error("Gradient Ramp diagonal fell back to CPU: "+renderer.diagnostics().fallback_reason);
+            for(int y=0;y<scene.height;++y) for(int x=0;x<scene.width;++x) {
+                // A unit axis along the true screen-space opposite-corner
+                // vector is proportional to (sx*W, sy*H). Its norm cancels.
+                const double expected=.5*(.5+(sx*w*(x+.5-w*.5)+sy*h*(y+.5-h*.5))/(w*w+h*h));
+                const auto n=std::size_t(y*scene.width+x)*4;
+                for(int c=0;c<4;++c) {
+                    const double v=c==3 ? .5 : expected;
+                    if(!std::isfinite(frame[n+c]) || std::abs(frame[n+c]-v)>1e-5)
+                        throw std::runtime_error("Gradient Ramp did not run between actual composition corners");
+                }
+            }
+            ++count;
+        }
+    }
+    std::cout<<"Gradient Ramp: "<<count<<" actual corner directions on landscape, square and portrait "
+             <<(gpu?"software Vulkan":"CPU")<<" frames\n";
+    return count;
+}
+
 static int parity() {
     RendererOptions options;
     options.backend=RenderBackend::gpu;
@@ -308,10 +760,30 @@ static int parity() {
     auto frames=pointRenderer.diagnostics().gpu_frames;
     std::cout<<frames<<" catalog frames on "<<pointRenderer.diagnostics().vk_renderer<<"\n";
     variable_payload(pointRenderer,true);
+    fixed_rgb(pointRenderer,true);
+    hdr_fixed_colors(pointRenderer,true);
+    tone_curves(pointRenderer,true);
+    tone_channels(pointRenderer,true);
+    tone_alpha(pointRenderer,true);
+    color_ramps(pointRenderer,true);
+    if(gradient_edges(pointRenderer,true)!=52 || gradient_directions(pointRenderer,true)!=12) return 1;
     return frames!=149;
 }
 
 int main(int argc,char** argv) {
+    if(argc==2 && std::string_view(argv[1])=="--gradient-edges-cpu") {
+        Renderer r;
+        return gradient_edges(r,false)!=52 || gradient_directions(r,false)!=12;
+    }
+    if(argc==2 && std::string_view(argv[1])=="--gradient-edges-software-vulkan") {
+        RendererOptions o;
+        o.backend=RenderBackend::gpu;
+        o.software_only=true;
+        o.allow_software_vulkan=true;
+        o.tile_rows=4;
+        Renderer r(o);
+        return gradient_edges(r,true)!=52 || gradient_directions(r,true)!=12;
+    }
     if(argc==2 && std::string_view(argv[1])=="--software-vulkan") return parity();
     if(argc!=1) return 2;
     bool fused=false;
@@ -323,7 +795,17 @@ int main(int argc,char** argv) {
     },[](const Effect&){});
     if(!fused) throw std::runtime_error("Missing affine/gain parameter stream");
     Renderer cpu;
+    hdr_fixed_colors(cpu,false);
     variable_payload(cpu,false);
+    RendererOptions fixedOptions;
+    fixedOptions.backend=RenderBackend::cpu;
+    Renderer fixedCpu(fixedOptions);
+    fixed_rgb(fixedCpu,false);
+    tone_curves(cpu,false);
+    tone_channels(cpu,false);
+    tone_alpha(cpu,false);
+    color_ramps(cpu,false);
+    if(gradient_edges(cpu,false)!=52 || gradient_directions(cpu,false)!=12) return 1;
     Pixels image;
     for(int i=0;i<width*height;++i) {
         float a=i%9==0 ? 0.f : (i%11==0 ? .8f : .5f);
@@ -348,6 +830,28 @@ int main(int argc,char** argv) {
     smooth["stop_0_incoming"]=1;
     smooth["stop_1_x"]=.5;
     const Pixel eighth{.0625f,.0625f,.0625f,.5f};
+    if(!same(sample("reamier.curves",eighth),Pixel{.03375f,.03375f,.03375f,.5f}) ||
+       !same(sample("reamier.curves",{-.1f,.625f,.125f,.5f}),Pixel{-.1f,.625f,.075f,.5f}) ||
+       !same(sample("reamier.curves",eighth,{{"mix",0}}),eighth))
+        throw std::runtime_error("Smooth fixed curve, out-of-range passthrough or Mix=0");
+    // Tight, unevenly spaced stops with different directions per channel.
+    std::map<std::string,double> variable={{"stop_0_x",0},{"stop_0_r",0},{"stop_0_g",1},{"stop_0_b",.2},{"stop_0_auto",1},
+        {"stop_1_x",.125},{"stop_1_r",.9},{"stop_1_g",.3},{"stop_1_b",.2},{"stop_1_auto",1},
+        {"stop_2_x",1},{"stop_2_r",.4},{"stop_2_g",.6},{"stop_2_b",.9}};
+    if(!same(sample("reamier.curves",Pixel{.03125f,.03125f,.03125f,.5f},variable),
+             Pixel{.28125f,.28125f,.1f,.5f}))
+        throw std::runtime_error("Auto turns must flatten, stay between knots and preserve flat spans");
+    for(int invalid=0;invalid<4;++invalid) {
+        auto args=variable;
+        if(invalid==0) args["stop_2_auto"]=1;
+        if(invalid==1) args["stop_1_auto"]=.5;
+        if(invalid==2) args["stop_0_outgoing"]=0;
+        bool rejected=false;
+        try { standalone_point(point_fixture::effect(invalid==3?"reamier.gradient_map":"reamier.curves",args),
+                               *point_effect(invalid==3?"reamier.gradient_map":"reamier.curves")); }
+        catch(const RenderError&) { rejected=true; }
+        if(!rejected) throw std::runtime_error("Invalid Auto stop payload accepted");
+    }
     if(!same(sample("reamier.curves",eighth,smooth),Pixel{.078125f,0,.0390625f,.5f}))
         throw std::runtime_error("Cubic stop interpolation");
     if(!same(sample("reamier.curves",quarter),Pixel{.075f,.075f,.075f,.5f}) ||
@@ -355,6 +859,64 @@ int main(int argc,char** argv) {
        !same(sample("reamier.luma_to_alpha",quarter),Pixel{.03125f,.03125f,.03125f,.125f}) ||
        !same(sample("reamier.alpha_convert",quarter,{{"premultiply",0}}),Pixel{.25f,.25f,.25f,.5f}))
         throw std::runtime_error("Independent color and matte samples");
+    const Pixel alphaSource{.4f,.2f,.1f,.5f}, transparent{0.f,0.f,0.f,0.f};
+    const auto identityAlpha=sample("reamier.curves",alphaSource,alpha_packet());
+    const auto identityClear=sample("reamier.curves",transparent,alpha_packet());
+    if(identityAlpha.x!=alphaSource.x || identityAlpha.y!=alphaSource.y || identityAlpha.z!=alphaSource.z ||
+       identityAlpha.w!=alphaSource.w || !same(identityClear,transparent))
+        throw std::runtime_error("Identity Alpha must preserve input and transparent black");
+    auto premul=alpha_packet(0,.5);
+    premul["tone_1_1_y"]=0;
+    premul["mix"]=.25;
+    auto raised=alpha_packet(.4,1);
+    raised["tone_0_0_y"]=.2;
+    if(!same(sample("reamier.curves",alphaSource,alpha_packet(0,.5)),Pixel{.2f,.1f,.05f,.25f}) ||
+       !same(sample("reamier.curves",alphaSource,alpha_packet(.4,1)),Pixel{.56f,.28f,.14f,.7f}) ||
+       !same(sample("reamier.curves",alphaSource,alpha_packet(0,0)),transparent) ||
+       !same(sample("reamier.curves",alphaSource,premul),Pixel{.3f,.175f,.0875f,.4375f}) ||
+       !same(sample("reamier.curves",transparent,raised),Pixel{0,0,0,.4f}))
+        throw std::runtime_error("Alpha Curves scalar premultiplied oracle");
+    raised["mix"]=0;
+    if(!same(sample("reamier.curves",transparent,raised),transparent))
+        throw std::runtime_error("Alpha Curves Mix=0 must not raise alpha");
+    auto broken=alpha_packet();
+    broken.erase("tone_4_1_y");
+    bool alphaRejected=false;
+    try { standalone_point(point_fixture::effect("reamier.curves",broken),*point_effect("reamier.curves")); }
+    catch(const RenderError&) { alphaRejected=true; }
+    if(!alphaRejected) throw std::runtime_error("Incomplete Alpha curve accepted");
+    auto channels=tone_packet();
+    if(!same(sample("reamier.curves",Pixel{-.125f,.625f,.125f,.5f},channels),
+             Pixel{-.125f,.625f,.125f,.5f}))
+        throw std::runtime_error("New Curves identity clipped HDR/headroom");
+    // Intentional solarization in red, zero tangent at the peak and RGB isolation.
+    channels["tone_1_1_x"]=.25; channels["tone_1_1_y"]=1;
+    channels["tone_1_2_x"]=1; channels["tone_1_2_y"]=0;
+    if(!same(sample("reamier.curves",Pixel{.125f,.25f,.125f,.5f},channels),Pixel{.5f,.25f,.125f,.5f}))
+        throw std::runtime_error("Intentional nonmonotone channel peak or independent position lost");
+    const auto monotone=[&](float from,float to,bool descending) {
+        float previous=descending?1:-1;
+        for(int i=0;i<=32;++i) {
+            const auto x=from+(to-from)*i/32;
+            const auto result=sample("reamier.curves",Pixel{x*.5f,.25f,.125f,.5f},channels);
+            if(!(0<=result.x && result.x<=.5f && (descending?previous>=result.x:previous<=result.x)))
+                throw std::runtime_error("Tonal segment escaped its endpoints or reversed");
+            previous=result.x;
+        }
+    };
+    monotone(0,.25f,false);
+    monotone(.25f,1,true);
+    for(int invalid=0;invalid<4;++invalid) {
+        auto args=channels;
+        if(invalid==0) args.erase("tone_1_0_y");
+        if(invalid==1) args["tone_1_1_x"]=1;
+        if(invalid==2) args["stop_0_x"]=0;
+        if(invalid==3) args["tone_mode"]=0;
+        bool rejected=false;
+        try { standalone_point(point_fixture::effect("reamier.curves",args),*point_effect("reamier.curves")); }
+        catch(const RenderError&) { rejected=true; }
+        if(!rejected) throw std::runtime_error("Invalid independent Curves payload accepted");
+    }
     int count=0;
     for(const auto& spec:point_effects) {
         if(int(spec.id)<20 || int(spec.id)>168) continue;

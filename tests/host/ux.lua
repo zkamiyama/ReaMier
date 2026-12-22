@@ -52,8 +52,14 @@ local function frame()
   reaper.GetExtState=function() return "" end
   reaper.atexit=noop
   reaper.defer=noop
+  local frameTrack={}
+  reaper.EnumProjects=function() return 0 end
+  reaper.CountSelectedMediaItems=function() return 1 end
+  reaper.CountSelectedTracks=function() return 0 end
   reaper.GetSelectedMediaItem=function() return item end
-  reaper.GetMediaItemTrack=function() return {} end
+  reaper.GetMediaItemTrack=function() return frameTrack end
+  reaper.GetTrackGUID=function() return "retime-track" end
+  reaper.GetSetMediaItemInfo_String=function() return true,"retime-item" end
   reaper.GetSetMediaTrackInfo_String=function(_,k) return true,k:find("kind") and "video" or "" end
   reaper.GetSetMediaItemTakeInfo_String=function() return true,"" end
   reaper.GetTakeName=function() return "素材" end
@@ -62,7 +68,7 @@ local function frame()
   reaper.TakeFX_GetCount=function() return 1 end
   local remapId,reads="guid",0
   reaper.GetSetMediaItemTakeInfo_String=function(_,k)
-    return true,k=="P_EXT:ReaMier.timeRemap" and remapId or ""
+    return true,k=="GUID" and "retime-take" or k=="P_EXT:ReaMier.timeRemap" and remapId or ""
   end
   reaper.TakeFX_GetFXName=function() return true,"User renamed this control" end
   reaper.TakeFX_GetNamedConfigParm=function() return true,"ReaMier/video_control_v1.jsfx" end
@@ -232,11 +238,10 @@ end
 
 local controls=assert(loadfile("tools/effect_controls.lua"))("test")
 local catalog=assert(loadfile("tools/point_effects.lua"))()
-local menu,index=controls.catalogMenu(catalog,"")
-assert(#index==#catalog and menu:find(">Transform",1,true))
-local _,trackIndex=controls.catalogMenu(catalog,"",true)
-assert(#trackIndex==#catalog and #catalog>=183 and catalog[183].name=="Rolling Shutter")
-local _,filtered=controls.catalogMenu(catalog,"lens")
+local takeCatalog=controls.effectCatalog(catalog,"",true)
+local trackCatalog=controls.effectCatalog(catalog,"",false)
+assert(#takeCatalog==#catalog+4 and #trackCatalog==#catalog+3 and catalog[183].name=="Rolling Shutter")
+local filtered=controls.effectCatalog(catalog,"lens",false)
 assert(#filtered==3 and filtered[3].name=="Lens Reveal" and filtered[1].name=="Lens" and filtered[2].name=="Lens Flare")
 local samples={}
 for i=1,256 do samples[i]=math.sin(2*math.pi*8*(i-1)/256) end
@@ -299,7 +304,76 @@ local serial=0
 local points=editor.makeStops("Curves",function(n)return ({.1,.5,.75})[n+1] end,
   function() serial=serial+1 return tostring(serial) end)
 assert(#points==5 and points[5].x==1000000)
-assert(editor.sampleStops(points,125000)==.05)
+local function near(a,b,tol) assert(math.abs(a-b)<(tol or 1e-9),a.." vs "..b) end
+assert(points[1].auto and points[4].auto and not points[5].auto)
+-- At x=1/8, the first segment's secant is .4 and its next tangent is capped at .6.
+near(editor.sampleStops(points,125000),.04375)
+local tones=editor.curvePoints(.15,.5,.85)
+near(editor.toneValue(tones,.125),.0675)
+near(editor.toneValue(tones,.375),.3075)
+for j=0,4 do near(editor.toneValue(tones,j/4),tones[j+1]) end
+for _,values in ipairs({tones,editor.curvePoints(.25,.5,.75),editor.curvePoints(.1,.1,.9),
+                        editor.curvePoints(.9,.3,.2),editor.curvePoints(0,0,0)}) do
+  local prev=-1
+  for j=0,4096 do
+    local x=j/4096
+    local y=editor.toneValue(values,x)
+    assert(prev<=y+1e-12 and y>=-1e-12 and y<=1+1e-12)
+    if values[2]==.25 and values[3]==.5 then near(y,x) end
+    prev=y
+  end
+  for _,x in ipairs({.25,.5,.75}) do
+    local h=1e-7
+    local y=editor.toneValue(values,x)
+    near((y-editor.toneValue(values,x-h))/h,(editor.toneValue(values,x+h)-y)/h,1e-5)
+  end
+end
+local def=editor.pointByPlugin["reamier.curves"]
+local curveDefs={[def.plugin]=def,[ramp.plugin]=ramp}
+local authored=stack.new(def,"smooth")
+authored.stops=points
+local baked=stack.encode({authored})
+assert(baked:match(" J "))
+local savedPoints=stack.decode(baked,curveDefs)[1].stops
+near(editor.sampleStops(savedPoints,125000),.04375)
+points[1].auto=nil
+near(editor.sampleStops(points,125000),.05) -- legacy and deliberately selected Linear
+points[1].outgoing,points[1].incoming=0,1000000
+near(editor.sampleStops(points,62500),.015625) -- legacy Smooth/ease
+assert(not pcall(stack.decode,baked:gsub(" J "," J J ",1),curveDefs))
+assert(not pcall(stack.decode,baked:gsub("reamier.curves","reamier.gradient_map"),curveDefs))
+assert(not pcall(stack.decode,baked:gsub(" J "," J Q 0 1000000 ",1),curveDefs))
+local turning={{x=0,r=0,g=1,b=.2,auto=true},{x=200000,r=.9,g=.3,b=.2,auto=true},
+               {x=1000000,r=.4,g=.6,b=.9}}
+for j=1,2 do
+  local a,b=turning[j],turning[j+1]
+  for n=0,50 do
+    local rgb={editor.sampleStops(turning,a.x+(b.x-a.x)*n/50)}
+    for i,key in ipairs({"r","g","b"}) do
+      assert(rgb[i]>=math.min(a[key],b[key])-1e-12 and rgb[i]<=math.max(a[key],b[key])+1e-12)
+    end
+  end
+end
+-- Graph must paint a real sampled curve, not just update the shader.
+local segments={}
+gfx={mouse_x=-1,mouse_y=-1,set=function() end,rect=function() end,circle=function() end,
+     line=function(x0,y0,x1,y1) segments[#segments+1]={x0,y0,x1,y1} end}
+editor.graph("Curves",0,0,128,function(n) return ({.15,.5,.85})[n+1] end,nil,false)
+local sample
+for _,l in ipairs(segments) do if l[3]==16 and l[1]<l[3] then sample=l[4] end end
+assert(sample,"No sampled stroke between control vertices")
+near(1-sample/110,.0675)
+-- Exercise explicit modes through the same menu callbacks used by the editor.
+gfx.mouse_x,gfx.mouse_y=0,95
+local function edit(_,cb) cb() end
+for _,mode in ipairs({3,6,4}) do
+  gfx.showmenu=function(menu) assert(menu:match("Auto curve")) return mode end
+  editor.customGraph(points,true,0,0,100,100,true,edit)
+  if mode==3 then near(editor.sampleStops(points,125000),.05)
+  elseif mode==6 then near(editor.sampleStops(points,125000),.04375)
+  else near(editor.sampleStops(points,62500),.015625) end
+end
+gfx=nil
 assert(editor.sampleStops(points,1000000)==1)
 for _,def in pairs(editor.pointByPlugin) do
   assert(not def.layoutError,def.layoutError)
@@ -479,7 +553,8 @@ local function numericPanel()
     w=500,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0}
   reaper={GetExtState=function() return "" end,SetExtState=function(_,k,v) if k=="scrub" then preview=v end end,atexit=nop,
     defer=function(f) draw=f end,GetSelectedMediaItem=function() return item end,
-    GetMediaItemTrack=function() return track end,GetActiveTake=function() return take end,
+    CountSelectedMediaItems=function() return 1 end,CountSelectedTracks=function() return 0 end,
+    GetTrackGUID=function() return "number-track" end,GetMediaItemTrack=function() return track end,GetActiveTake=function() return take end,
     GetSetMediaTrackInfo_String=function(_,k) return true,k:find("kind") and "video" or "" end,
     GetSetMediaItemTakeInfo_String=function(_,k,s,write)
       if k=="P_EXT:ReaMier.timeRemap" or k=="P_EXT:ReaMier.layer" or k=="P_EXT:ReaMier.effectLabels" then return true,"" end

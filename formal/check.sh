@@ -22,6 +22,7 @@ python3 audit.py "$tmp"
 lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tmp/cases" >&2; exit 1; }
 "${CXX:-c++}" -std=c++17 -I../include -I../src/host compare.cpp ../src/core/model.cpp ../src/host/edit_state.cpp -o "$tmp/compare"
 "$tmp/compare" < "$tmp/cases"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/fixed_vector.lua "$tmp/cases"
 lean -DwarningAsError=true --run NumericOracle.lean > "$tmp/numeric"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/numeric_contract.lua "$tmp/numeric"
 
@@ -31,3 +32,48 @@ lean -DwarningAsError=true --run NumericOracle.lean > "$tmp/numeric"
 
 lean -DwarningAsError=true --run EffectLabelOracle.lean > "$tmp/effect-labels"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/effect_labels.lua "$tmp/effect-labels"
+
+"${REAMIER_LUA:-lua5.4}" ../tests/host/grouped_color_interaction.lua
+
+lean -DwarningAsError=true --run ToneOracle.lean > "$tmp/tone"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/tone_oracle.lua "$tmp/tone"
+
+lean -DwarningAsError=true --run ToneChannelsOracle.lean > "$tmp/tone-channels"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/tone_channels.lua "$tmp/tone-channels"
+
+lean -DwarningAsError=true --run ToneAlphaOracle.lean > "$tmp/tone-alpha"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/tone_alpha.lua "$tmp/tone-alpha"
+
+# Project presentation decisions use Lua in the host, not a parallel C++ implementation.
+lean -DwarningAsError=true --run ProjectPanel.lean > "$tmp/project-panel"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/project_panel.lua "$tmp/project-panel")
+
+lean -DwarningAsError=true --run EffectScaleOracle.lean > "$tmp/effect-scale"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/effect_panel_scale.lua "$tmp/effect-scale"
+
+lean -DwarningAsError=true --run EffectCatalogOracle.lean > "$tmp/effect-catalog"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/effect_catalog.lua "$tmp/effect-catalog"
+
+"${REAMIER_LUA:-lua5.4}" ../tests/host/color_ramp.lua
+
+lean -DwarningAsError=true --run EffectSelectionOracle.lean > "$tmp/effect-selection"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/effect_selection.lua "$tmp/effect-selection"
+
+python3 ../tools/generate_ui_theme.py --check
+lean -DwarningAsError=true --run AppearanceOracle.lean > "$tmp/appearance"
+"${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/ui_theme.cpp -o "$tmp/theme"
+"$tmp/theme" < "$tmp/appearance"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/ui_theme.lua "$tmp/appearance"
+
+lean -DwarningAsError=true --run InspectorTintOracle.lean > "$tmp/inspector-tint"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/effect_controls_theme.lua "$tmp/inspector-tint"
+
+lean -DwarningAsError=true --run ProjectDensityOracle.lean > "$tmp/project-density"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/project_density.lua "$tmp/project-density")
+
+lean -DwarningAsError=true --run StudioStatusOracle.lean > "$tmp/studio-status"
+"${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/studio_status.cpp -o "$tmp/studio-status-test"
+"$tmp/studio-status-test" < "$tmp/studio-status"
+
+lean -DwarningAsError=true --run GradientRampOracle.lean > "$tmp/gradient-ramp-directions"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/ramp_directions.lua "$tmp/gradient-ramp-directions"

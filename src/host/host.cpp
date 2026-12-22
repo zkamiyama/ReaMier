@@ -5,6 +5,7 @@
 #include "video_stack.hpp"
 #include "workspace.hpp"
 #include "viewer.hpp"
+#include "studio_status.hpp"
 #include "comp_bake.hpp"
 #include "../render/checkpoints.hpp"
 #include <chrono>
@@ -27,9 +28,11 @@
 #include <cstdlib>
 #include <cctype>
 #include <condition_variable>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <locale>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -351,18 +354,21 @@ void convert_item(MediaItem* item, bool video, Rational fps) {
     }
 }
 
-struct ParameterDefinition { const char* key; double minimum; double maximum; bool hold=false; };
+struct ParameterDefinition {
+    const char* key; double minimum; double maximum; bool hold=false; bool native_curve=false; bool vector_curve=false;
+};
 std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& service) {
     if (is_plugin(plugin, REAMIER_SERVICE_TIME_REMAP)) {
         service = REAMIER_SERVICE_TIME_REMAP;
         return {{"source_time", 0, time_remap_max_seconds}};
     }
-    if (is_plugin(plugin, REAMIER_SERVICE_OPACITY)) { service = REAMIER_SERVICE_OPACITY; return {{"value", 0, 1}}; }
-    if (is_plugin(plugin, REAMIER_SERVICE_BRIGHTNESS)) { service = REAMIER_SERVICE_BRIGHTNESS; return {{"gain", 0, 4}}; }
+    if (is_plugin(plugin, REAMIER_SERVICE_OPACITY)) { service = REAMIER_SERVICE_OPACITY; return {{"value", 0, 1, false, true}}; }
+    if (is_plugin(plugin, REAMIER_SERVICE_BRIGHTNESS)) { service = REAMIER_SERVICE_BRIGHTNESS; return {{"gain", 0, 4, false, true}}; }
     if (is_plugin(plugin, REAMIER_SERVICE_TRANSFORM)) {
         service = REAMIER_SERVICE_TRANSFORM;
-        return {{"translate_x", -16384, 16384}, {"translate_y", -16384, 16384},
-                {"scale_x", .01, 16}, {"scale_y", .01, 16}, {"rotation_degrees", -3600, 3600}};
+        return {{"translate_x", -16384, 16384, false, true}, {"translate_y", -16384, 16384, false, true},
+                {"scale_x", .01, 16, false, true}, {"scale_y", .01, 16, false, true},
+                {"rotation_degrees", -3600, 3600, false, true}};
     }
     if (const auto* point = point_effect(plugin)) {
         service = point->service;
@@ -371,7 +377,7 @@ std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& 
         parameters.reserve(size);
         for (int i = 0; i < size; ++i) {
             const auto& p = point->parameters[i];
-            parameters.push_back({p.key, p.low, p.high, p.hold});
+            parameters.push_back({p.key, p.low, p.high, p.hold, p.native_curve, p.vector_curve});
         }
         return parameters;
     }
@@ -387,6 +393,22 @@ bool remap_control(MediaItem_Take* take,int index) {
         !owner.empty() && owner==guid(TakeFX_GetFXGUID(take,index)));
 }
 constexpr auto stack_key="P_EXT:ReaMier.videoStack";
+StructuredFrame ramp_frame(const video::ramp::Data& data,double local_time) {
+    StructuredFrame f;
+    f.values["ramp_mode"]=data.mode;
+    for(std::size_t i=0;i<data.points.size();++i) {
+        const auto& point=data.points[i];
+        f.ids.push_back(point.id);
+        const auto p="ramp_"+std::to_string(i)+"_";
+        const auto rgb=video::ramp::color(point,local_time);
+        f.values[p+"x"]=video::ramp::position(point,local_time)/video::ramp::unit;
+        f.values[p+"r"]=rgb[0]; f.values[p+"g"]=rgb[1]; f.values[p+"b"]=rgb[2];
+        f.values[p+"basis"]=point.basis;
+        f.values[p+"u"]=point.u/double(video::ramp::unit);
+        f.values[p+"v"]=point.v/double(video::ramp::unit);
+    }
+    return f;
+}
 std::string new_id();
 std::string append_video(MediaTrack* track,MediaItem_Take* take,const char* plugin) {
     auto data=take ? take_text(take,stack_key) : track_text(track,stack_key);
@@ -502,11 +524,16 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
     const auto stack=video::parse(take ? take_text(take,stack_key) : track_text(track,stack_key));
     if(stack.empty()) return effects;
     std::map<std::string,int> bridges;
-    for(int i=0;i<count;++i)
-        if(fx_id(track,take,i)==REAMIER_PLUGIN_CONTROL && !remap_control(take,i))
-            bridges.emplace(guid(take ? TakeFX_GetFXGUID(take,i) : TrackFX_GetFXGUID(track,i)),i);
+    for(int i=0;i<count;++i) {
+        const auto id=guid(take ? TakeFX_GetFXGUID(take,i) : TrackFX_GetFXGUID(track,i));
+        if(id.empty()) continue;
+        const bool control=fx_id(track,take,i)==REAMIER_PLUGIN_CONTROL && !remap_control(take,i);
+        auto result=bridges.emplace(id,control ? i : -1);
+        if(!result.second) result.first->second=-1; // Ambiguous native ownership never resolves.
+    }
     std::size_t samples=0;
     for(const auto& existing:prepared.automation) if(existing.values) samples+=existing.values->size();
+    std::size_t ramp_frames=0;
     for(const auto& entry:stack) {
         Effect fx;
         fx.id=(take ? take_text(take,"GUID") : guid(GetTrackGUID(track)))+"|"+entry.id;
@@ -573,7 +600,8 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
                 frame.ids.push_back(k.id);
                 const auto prefix="stop_"+std::to_string(n)+"_";
                 frame.values[prefix+"x"]=k.x/1000000.;
-                if(k.outgoing>=0) {
+                if(k.automatic) frame.values[prefix+"auto"]=1;
+                else if(k.outgoing>=0) {
                     frame.values[prefix+"outgoing"]=k.outgoing/1000000.;
                     frame.values[prefix+"incoming"]=k.incoming/1000000.;
                 }
@@ -585,9 +613,31 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
                     frame.values[prefix+"opacity"]=k.opacity;
                 }
             }
+            if(data.has_tones()) {
+                frame.values["tone_mode"]=1;
+                for(std::size_t c=0;c<data.tones.size();++c)
+                    for(std::size_t n=0;n<data.tones[c].size();++n) {
+                        const auto& k=data.tones[c][n];
+                        const auto prefix="tone_"+std::to_string(c)+"_"+std::to_string(n)+"_";
+                        frame.ids.push_back(std::to_string(c)+":"+k.id);
+                        frame.values[prefix+"x"]=k.x/1000000.;
+                        frame.values[prefix+"y"]=k.y;
+                    }
+            }
             return frame;
         };
-        if(entry.frames.empty()) {
+        if(entry.color_ramp.mode>=0) {
+            auto times=video::ramp::times(entry.color_ramp);
+            ramp_frames+=std::max(std::size_t(1),times.size())*entry.color_ramp.points.size();
+            if(ramp_frames>16384) throw std::runtime_error("Ramp animation budget exceeded on this track or take");
+            if(times.empty()) fx.parameters=ramp_frame(entry.color_ramp,0).values;
+            else {
+                auto frames=std::make_shared<StructuredFrames>();
+                for(double t:times)
+                    frames->emplace(start+t/take_rate,ramp_frame(entry.color_ramp,t));
+                fx.frames=frames;
+            }
+        } else if(entry.frames.empty()) {
             auto fields=unpack(entry);
             fx.parameters.insert(fields.values.begin(),fields.values.end());
         } else {
@@ -609,14 +659,16 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             }
             if(!fx.enabled) continue;
             TrackEnvelope* env=nullptr;
-            auto bridge=bridges.find(c.bridge);
-            if(bridge!=bridges.end()) {
+            const bool bound=video::native_curve_binding(def->native_curve,!c.target.empty(),c.bridge!="-") &&
+                video::vector_binding(def->vector_curve,c.vector_range,def->minimum,def->maximum);
+            auto bridge=bound ? bridges.find(c.bridge) : bridges.end();
+            if(bridge!=bridges.end() && bridge->second>=0) {
                 int i=bridge->second;
                 if(take ? TakeFX_GetEnabled(take,i) && !TakeFX_GetOffline(take,i)
                         : TrackFX_GetEnabled(track,i) && !TrackFX_GetOffline(track,i))
                     env=take ? TakeFX_GetEnvelope(take,i,0,false) : GetFXEnvelope(track,i,0,false);
             }
-            const auto route=video::source(c.bridge!="-",active_envelope(env),!c.keys.empty());
+            const auto route=video::source(bound,active_envelope(env),!c.keys.empty());
             if(!route) continue;
             const auto window=automation_window(start,end,fps);
             SampledParameter curve;
@@ -675,6 +727,15 @@ int native_project_dimension(ReaProject* project, const char* name, int fallback
     if (offset < 0 || size != sizeof(int)) return fallback;
     const auto* address = static_cast<const int*>(projectconfig_var_addr(project, offset));
     return address && *address > 0 ? *address : fallback;
+}
+std::pair<int,int> composition_canvas(ReaProject* project) {
+    const Scene defaults;
+    int width=native_project_dimension(project,"projvidw",defaults.width);
+    int height=native_project_dimension(project,"projvidh",defaults.height);
+    char setting[256]{};
+    if(GetProjExtState(project,"ReaMier","width",setting,sizeof(setting))>0) width=std::stoi(setting);
+    if(GetProjExtState(project,"ReaMier","height",setting,sizeof(setting))>0) height=std::stoi(setting);
+    return {width,height};
 }
 bool set_video_size(ReaProject* project, int width, int height) {
     if (!project) project = EnumProjects(-1, nullptr, 0);
@@ -819,13 +880,10 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
     try {
         audit_project(project);
         prepared->scene.frame_rate = frame_rate(project);
-        prepared->scene.width = native_project_dimension(project, "projvidw", prepared->scene.width);
-        prepared->scene.height = native_project_dimension(project, "projvidh", prepared->scene.height);
+        const auto [width,height]=composition_canvas(project);
+        prepared->scene.width=width;
+        prepared->scene.height=height;
         char setting[256]{};
-        if (GetProjExtState(project, "ReaMier", "width", setting, sizeof(setting)) > 0)
-            prepared->scene.width = std::stoi(setting);
-        if (GetProjExtState(project, "ReaMier", "height", setting, sizeof(setting)) > 0)
-            prepared->scene.height = std::stoi(setting);
         if (GetProjExtState(project, "ReaMier", "native_background", setting, sizeof(setting)) > 0)
             prepared->native_background = std::strcmp(setting, "0") != 0;
         auto* settings_root = project_root(project);
@@ -1662,6 +1720,31 @@ reamier::update::Updater& release_updater() {
     return updater;
 }
 #endif
+struct ViewerPick { ReaProject* project; int revision; double cursor; std::string token; };
+std::optional<ViewerPick> viewer_pick;
+bool begin_viewer_pick(ReaProject* project,const char* token) {
+    if(!project || project!=EnumProjects(-1,nullptr,0) || !rv::active() || audio_workspace ||
+       (GetPlayStateEx(project)&5) || !token) return false;
+    const std::string value(token);
+    if(value.empty() || value.size()>64 || !std::all_of(value.begin(),value.end(),[](char c) {
+        return (c>='0' && c<='9') || (c>='A' && c<='Z') || (c>='a' && c<='z') || c=='{' || c=='}' || c=='-' || c=='_';
+    })) return false;
+    const auto route=std::atomic_load(&preview_route);
+    if(route && route->editor==project) return false;
+    const double cursor=GetCursorPositionEx(project);
+    if(!std::isfinite(cursor)) return false;
+    viewer_pick=ViewerPick{project,GetProjectStateChangeCount(project),cursor,value};
+    SetExtState("ReaMier.Controls","viewerPickReply","",false);
+    SetExtState("ReaMier.Controls","viewerPick",value.c_str(),false);
+    return true;
+}
+void finish_viewer_pick(const std::string& result) {
+    if(!viewer_pick) return;
+    const auto reply=viewer_pick->token+" "+result;
+    SetExtState("ReaMier.Controls","viewerPickReply",reply.c_str(),false);
+    SetExtState("ReaMier.Controls","viewerPick","",false);
+    viewer_pick.reset();
+}
 void timer() {
     if (in_update || !worker || !preparation) return;
     in_update = true;
@@ -1694,6 +1777,14 @@ void timer() {
         else ++it;
     }
     clean_workspaces(live);
+    if(viewer_pick) {
+        auto* editor=EnumProjects(-1,nullptr,0);
+        const auto* token=GetExtState("ReaMier.Controls","viewerPick");
+        if(!token || viewer_pick->token!=token) viewer_pick.reset();
+        else if(!rv::active() || audio_workspace || !editor || editor!=viewer_pick->project ||
+                (GetPlayStateEx(editor)&5) || GetProjectStateChangeCount(editor)!=viewer_pick->revision ||
+                GetCursorPositionEx(editor)!=viewer_pick->cursor) finish_viewer_pick("cancel");
+    }
     if(rv::active()) {
         auto* editor=EnumProjects(-1,nullptr,0);
         try {
@@ -1705,12 +1796,16 @@ void timer() {
             std::string response;
             const auto* diagnostic=GetExtState("ReaMier.Controls","overlay");
             const std::string overlay=diagnostic ? diagnostic : "";
-            auto view=scrub_view(editor,id,worker->snapshot(id));
-            const auto* request=GetExtState("ReaMier.Controls","guide");
+            auto snapshot=worker->snapshot(id);
+            auto view=viewer_pick ? snapshot : scrub_view(editor,id,std::move(snapshot));
+            const auto* rawGuide=GetExtState("ReaMier.Controls","guide");
+            const std::string guide=rawGuide ? rawGuide : "";
+            if(pinned || !root || !view) finish_viewer_pick("cancel");
             rv::tick(root,id,view,pinned?t*route->scale+route->offset:t,
-                     worker->configuration(),pinned,audio_workspace,request ? request : "",&response,
-                     (GetPlayStateEx(editor)&1)!=0,overlay);
-            if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
+                     worker->configuration(),pinned,audio_workspace,guide,&response,
+                     (GetPlayStateEx(editor)&1)!=0,overlay,viewer_pick ? viewer_pick->token : "");
+            if(response.rfind("@pick ",0)==0) finish_viewer_pick(response.substr(6));
+            else if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
             else if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
         } catch(const std::exception& e){worker->error(editor,e.what());}
     }
@@ -2040,10 +2135,12 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
+    {"REAMIER_APPEARANCE_DARK","ReaMier: Appearance: Studio Dark",Command::ui_dark},
+    {"REAMIER_APPEARANCE_LIGHT","ReaMier: Appearance: Studio Light",Command::ui_light},
     {"REAMIER_SHOW_VIEWER","ReaMier: Show workspace Viewer",Command::show_viewer},
     {"REAMIER_DOCK_VIEWER","ReaMier: Dock or float Viewer",Command::dock_viewer},
     {"REAMIER_VIEWER","ReaMier: Toggle native Viewer",Command::viewer},
@@ -2108,16 +2205,104 @@ Action actions[] = {
     {"REAMIER_CLEAR_VIDEO_REFERENCE", "ReaMier: Clear original video association for selected items", Command::detach},
     {"REAMIER_ASSOCIATE_VIDEO", "ReaMier: Associate original video with selected items", Command::associate_video},
     {"REAMIER_STATUS", "ReaMier: Show video preparation status", Command::status},
+    {"REAMIER_STATUS_OVERVIEW", "ReaMier: Status: Overview", Command::status_overview},
+    {"REAMIER_STATUS_SOURCES", "ReaMier: Status: Media sources", Command::status_sources},
+    {"REAMIER_STATUS_RENDERING", "ReaMier: Status: Rendering", Command::status_rendering},
+    {"REAMIER_STATUS_ENVIRONMENT", "ReaMier: Status: Environment", Command::status_environment},
+    {"REAMIER_BACKEND_AUTO", "ReaMier: Settings: Automatic rendering backend", Command::backend_auto},
+    {"REAMIER_BACKEND_CPU", "ReaMier: Settings: CPU rendering backend (Experimental)", Command::backend_cpu},
+    {"REAMIER_BACKEND_GPU", "ReaMier: Settings: GPU rendering backend (Vulkan)", Command::backend_gpu},
     {"REAMIER_CANCEL_RENDER_PREPARATION", "ReaMier: Cancel opening Render after preparation", Command::cancel_render},
     {"REAMIER_VIDEO_SIZE", "ReaMier: Set project video dimensions", Command::video_size},
     {"REAMIER_PERFORMANCE", "ReaMier: Preview and memory settings", Command::performance},
     {"REAMIER_RENDER_BACKEND", "ReaMier: Set rendering backend (auto, cpu [Experimental], gpu)", Command::render_backend},
 };
+std::optional<studio_status::View> studio_status_view(Command command) {
+    using studio_status::View;
+    switch(command) {
+    case Command::status_overview: return View::overview;
+    case Command::status_sources: return View::sources;
+    case Command::status_rendering: return View::rendering;
+    case Command::status_environment: return View::environment;
+    default: return {};
+    }
+}
+std::optional<RenderBackend> studio_backend_choice(Command command) {
+    switch(command) {
+    case Command::backend_auto: return RenderBackend::automatic;
+    case Command::backend_cpu: return RenderBackend::cpu;
+    case Command::backend_gpu: return RenderBackend::gpu;
+    default: return {};
+    }
+}
+studio_status::Readback studio_status_readback(ReaProject* project) {
+    using studio_status::RenderWait;
+    studio_status::Readback r;
+    if (!worker) return r;
+    if(pending_render) r.render_wait=pending_render->project==project ? RenderWait::this_project : RenderWait::other_project;
+    const auto snapshot=worker->snapshot(project);
+    r.has_snapshot=bool(snapshot);
+    if (snapshot) {
+        for(const auto& asset:snapshot->scene.media) {
+            switch(asset.state) {
+            case MediaState::ready: ++r.sources.ready;break;
+            case MediaState::preparing: ++r.sources.preparing;break;
+            case MediaState::missing: ++r.sources.missing;break;
+            case MediaState::failed: ++r.sources.failed;break;
+            case MediaState::unsupported: ++r.sources.unsupported;break;
+            }
+        }
+        r.ensure_native_background=snapshot->native_background;
+        r.proxy_count=snapshot->proxies.size();
+        r.non_visual=snapshot->non_visual_items;
+        r.export_error=snapshot->export_error;
+        r.solo=std::any_of(snapshot->scene.tracks.begin(),snapshot->scene.tracks.end(),[](const auto& track){return track.solo;});
+        for(const auto& entry:snapshot->media_errors) {
+            if(entry.second.empty() || std::find(r.source_errors.begin(),r.source_errors.end(),entry.second)!=r.source_errors.end())continue;
+            if(r.source_errors.size()>=studio_status::issue_limit){r.more_source_errors=true;break;}
+            r.source_errors.push_back(entry.second);
+        }
+        char dissolves[16]{};
+        if(auto* root=project_root(project))GetProjExtState(root,"ReaMier","auto_dissolve",dissolves,sizeof(dissolves));
+        r.automatic_dissolves=std::strcmp(dissolves,"0")!=0;
+    }
+    const auto options=worker->configuration();
+    const auto diagnostics=worker->diagnostics();
+    r.backend=backend_name(options.backend);
+    r.software_only=options.software_only;
+    r.last_backend=diagnostics.active_backend;
+    r.cpu_frames=diagnostics.cpu_frames;
+    r.gpu_frames=diagnostics.gpu_frames;
+    r.direct_frames=diagnostics.direct_presentations;
+    r.fallback=diagnostics.fallback_reason;
+    r.vulkan_device=diagnostics.vk_renderer;
+    r.last_error=worker->last_error(project);
+    r.preview_bytes=options.preview_bytes;
+    r.disk_bytes=options.disk_bytes;
+    r.gpu_bytes=options.buffer_limit;
+    r.preview_divisor=options.preview_divisor;
+    r.compress=options.compress_preview;
+    r.tools_available=ffmpeg_tools.available;
+    r.tools_description=ffmpeg_tools.source+" ("+ffmpeg_tools.version+")";
+    r.ffmpeg=ffmpeg_tools.ffmpeg;
+    r.ffprobe=ffmpeg_tools.ffprobe;
+    r.preparation_error=ffmpeg_tools.error;
+    if(windows_runtime){
+        const auto libraries=windows_runtime->diagnostics();
+        r.mlt_libraries=libraries.ffmpeg_source;
+        r.mlt_directory=libraries.ffmpeg_directory;
+    }
+    return r;
+}
 // The SDK allows us to modify menus only in this callback. REAPER owns the
 // tree once inserted; no HMENU is kept across a menu rebuild or plugin unload.
 int action_id(Command command) {
     for(const auto& action:actions) if(action.command==command) return action.numeric;
     return 0;
+}
+const char* appearance_state() {
+    const auto* raw=GetExtState(appearance::section,appearance::key);
+    return raw ? raw : "";
 }
 constexpr char reamier_menu_id[]="ReaMier main menu";
 bool reamier_top_menu=false;
@@ -2128,6 +2313,8 @@ void on_custom_menu(const char* name,void* native,int phase) {
     if(!own && !tcp && (reamier_top_menu || std::strcmp(name,"Main extensions"))) return;
     const auto menu=static_cast<HMENU>(native);
     constexpr Command workspace_commands[]={Command::audio,Command::video,Command::compositing};
+    constexpr Command backend_commands[]={Command::backend_auto,Command::backend_cpu,Command::backend_gpu};
+    const auto backend=worker ? worker->configuration().backend : RenderBackend::automatic;
     const char* current=GetExtState("ReaMier.UI","mode");
     if(phase==1) {
         if(tcp) return;
@@ -2146,6 +2333,10 @@ void on_custom_menu(const char* name,void* native,int phase) {
         check(Command::effects,visible("controls"));
         check(Command::project_panel,visible("project"));
         check(Command::show_viewer,rv::active());
+        const auto theme=appearance::parse(appearance_state());
+        check(Command::ui_dark,theme==appearance::Theme::dark);
+        check(Command::ui_light,theme==appearance::Theme::light);
+        for(const auto command:backend_commands)check(command,studio_backend_choice(command)==backend);
         const auto it=workspaces.find(project_root(EnumProjects(-1,nullptr,0)));
         check(Command::lock_viewer,it!=workspaces.end() && it->second.viewer);
         return;
@@ -2153,9 +2344,10 @@ void on_custom_menu(const char* name,void* native,int phase) {
     if(phase!=0) return;
     const auto root=own ? menu : CreatePopupMenu();
     if(!root) return;
-    const auto add=[](HMENU dest,Command command,const char* label) {
+    const auto add=[](HMENU dest,Command command,const char* label,bool marked=false) {
         if(const int id=action_id(command))
-            InsertMenu(dest,GetMenuItemCount(dest),MF_BYPOSITION|MF_STRING,static_cast<UINT_PTR>(id),label);
+            InsertMenu(dest,GetMenuItemCount(dest),MF_BYPOSITION|MF_STRING|(marked?MF_CHECKED:0),
+                       static_cast<UINT_PTR>(id),label);
     };
     const auto submenu=[&](const char* label,auto populate) {
         if(const auto sub=CreatePopupMenu()) {
@@ -2177,6 +2369,29 @@ void on_custom_menu(const char* name,void* native,int phase) {
             add(sub,Command::dock_viewer,"Dock / Float Viewer");
             add(sub,Command::lock_viewer,"Toggle Viewer Lock");
         });
+        submenu("Settings",[&](HMENU settings) {
+            if(const auto themes=CreatePopupMenu()) {
+                add(themes,Command::ui_dark,"Studio Dark");
+                add(themes,Command::ui_light,"Studio Light");
+                InsertMenu(settings,GetMenuItemCount(settings),MF_BYPOSITION|MF_POPUP,
+                           reinterpret_cast<UINT_PTR>(themes),"Appearance");
+            }
+            add(settings,Command::performance,"Preview and Memory...");
+            if(const auto backends=CreatePopupMenu()) {
+                add(backends,Command::backend_auto,"Automatic",backend==RenderBackend::automatic);
+                add(backends,Command::backend_cpu,"CPU (Experimental)",backend==RenderBackend::cpu);
+                add(backends,Command::backend_gpu,"GPU (Vulkan)",backend==RenderBackend::gpu);
+                InsertMenu(settings,GetMenuItemCount(settings),MF_BYPOSITION|MF_POPUP,
+                           reinterpret_cast<UINT_PTR>(backends),"Rendering Backend");
+            }
+        });
+        submenu("Status",[&](HMENU status) {
+            add(status,Command::status_overview,"Overview...");
+            add(status,Command::status_sources,"Media Sources...");
+            add(status,Command::status_rendering,"Rendering...");
+            add(status,Command::status_environment,"Environment...");
+            add(status,Command::status,"Full Diagnostics...");
+        });
     }
     submenu("Create",[&](HMENU sub) {
         add(sub,Command::create_video,"Video Track");
@@ -2185,7 +2400,6 @@ void on_custom_menu(const char* name,void* native,int phase) {
         add(sub,Command::create_null,"Null");
     });
     add(root,Command::mark_video,"Mark selected tracks as Video (parks audio)");
-    if(!tcp) add(root,Command::status,"Video preparation status");
     if(!tcp) add(root,Command::check_updates,"Check for Updates...");
     if(!own)
         InsertMenu(menu,GetMenuItemCount(menu),MF_BYPOSITION|MF_POPUP,reinterpret_cast<UINT_PTR>(root),"ReaMier");
@@ -2219,6 +2433,26 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
     auto cmd=action->command;
+    // Status reports and a no-op selection never enter the project Undo/capture path.
+    if(const auto view=studio_status_view(cmd)){
+        if(!worker){ShowMessageBox("ReaMier is not initialized.",studio_status::title(*view),0);return true;}
+        const auto text=studio_status::message(*view,studio_status_readback(project));
+        ShowMessageBox(text.c_str(),studio_status::title(*view),0);
+        return true;
+    }
+    if(const auto choice=studio_backend_choice(cmd)){
+        if(!worker || (studio_status::changes_backend(worker->configuration().backend,*choice) &&
+                       !set_renderer_backend(backend_name(*choice))))
+            ShowMessageBox("Cannot apply the rendering backend.","ReaMier Settings",0);
+        return true;
+    }
+    if(cmd==Command::ui_dark || cmd==Command::ui_light) {
+        const auto theme=cmd==Command::ui_light ? appearance::Theme::light : appearance::Theme::dark;
+        if(appearance::should_write(appearance_state(),theme))
+            SetExtState(appearance::section,appearance::key,appearance::wire(theme),true);
+        rv::set_theme(theme);
+        return true; // Profile chrome only: no project Undo, capture or renderer reset.
+    }
     if(cmd==Command::check_updates) {
 #ifdef _WIN32
         release_updater().check(REAMIER_VERSION,GetResourcePath(),update_notice);
@@ -2573,7 +2807,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             char value[256]{};
             std::snprintf(value,sizeof(value),"%d,%d,%d,%d,%d",int(cfg.preview_bytes>>20),int(cfg.disk_bytes>>20),
                           int(cfg.compress_preview),cfg.preview_divisor,int(cfg.buffer_limit>>20));
-            if(GetUserInputs("Preview and memory",5,"RAM MiB,Disk MiB (0 off),LZ4 (0/1),Preview divisor (1/2/3/4/8),GPU MiB (16-1024)",value,sizeof(value))){
+            if(GetUserInputs("ReaMier Settings: Preview and Memory",5,"Preview RAM (MiB),Disk cache (MiB; 0 off),LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (16-1024 MiB)",value,sizeof(value))){
                 if(!parse_performance(value,cfg)) throw std::runtime_error("Invalid memory or preview setting");
                 worker->configure(cfg);
                 SetExtState("ReaMier","performance",value,true);
@@ -2809,10 +3043,148 @@ void* render_vararg(void** args, int count) {
     if (count != 3 || !args[1]) return nullptr;
     return reinterpret_cast<void*>(static_cast<intptr_t>(render_frame_file(static_cast<ReaProject*>(args[0]), *static_cast<double*>(args[1]), static_cast<const char*>(args[2]))));
 }
+const char* color_ramp_preview(ReaProject* project,const char* packed,int count,double position) {
+    static std::string result;
+    result.clear();
+    try {
+        if(!project || project!=EnumProjects(-1,nullptr,0) || !packed ||
+           std::strlen(packed)>65536 || count<1 || count>512 || !(position>=0 && position<=1)) return "";
+        auto* root=project_root(project);
+        if(!root) return "";
+        const auto owner=editing.find(project);
+        if(root!=project && owner==editing.end()) return "";
+        auto load=[&](const std::string& id,Working& w) {
+            char raw[4096]{};
+            return GetProjExtState(root,"ReaMier",("working."+id).c_str(),raw,sizeof(raw))<=0 ||
+                parse_working(raw,w,id.empty());
+        };
+        Working root_work{1,1},local_work;
+        if(!load("",root_work) || (owner!=editing.end() && !load(owner->second.source,local_work))) return "";
+        const auto space=resolve_working(root_work,local_work).space;
+        std::istringstream in(packed);
+        in.imbue(std::locale::classic());
+        Effect e;
+        int mode=0,n=0;
+        if(!(in>>e.service>>mode>>n) || !video::ramp::supported(e.service) || mode<0 || mode>1 ||
+           n<2 || n>video::ramp::max_points) return "";
+        e.parameters["ramp_mode"]=mode;
+        for(int i=0;i<n;++i) {
+            std::string id;
+            double x,r,g,b;
+            int basis,u,v;
+            if(!(in>>id>>x>>r>>g>>b>>basis>>u>>v) || id.size()>80 || !video::ramp::tick(u) ||
+               !video::ramp::tick(v)) return "";
+            const auto key="ramp_"+std::to_string(i)+"_";
+            e.parameters[key+"x"]=x/video::ramp::unit;
+            e.parameters[key+"r"]=r; e.parameters[key+"g"]=g; e.parameters[key+"b"]=b;
+            e.parameters[key+"basis"]=basis;
+            e.parameters[key+"u"]=u/double(video::ramp::unit);
+            e.parameters[key+"v"]=v/double(video::ramp::unit);
+        }
+        std::string trailing;
+        if(in>>trailing) return "";
+        std::vector<float> x;
+        for(int i=0;i<count;++i) x.push_back(count==1 ? float(position) : float(i)/float(count-1));
+        auto rgb=preview_color_ramp(e,space,x,count!=1);
+        if(count==1) {
+            std::ostringstream out;
+            out.imbue(std::locale::classic());
+            out<<std::setprecision(9)<<"RGB "<<rgb[0][0]<<" "<<rgb[0][1]<<" "<<rgb[0][2];
+            result=out.str();
+        } else {
+            static constexpr char hex[]="0123456789abcdef";
+            for(const auto& c:rgb) for(float v:c) {
+                if(!std::isfinite(v)) return "";
+                const auto b=unsigned(std::lround(std::clamp(v,0.f,1.f)*255.f));
+                result.push_back(hex[b>>4]); result.push_back(hex[b&15]);
+            }
+        }
+        return result.c_str();
+    } catch(...) { return ""; }
+}
+void* ramp_preview_vararg(void** args,int count) {
+    if(count!=4 || !args[3]) return const_cast<char*>("");
+    return const_cast<char*>(color_ramp_preview(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]),
+        int(reinterpret_cast<intptr_t>(args[2])),*static_cast<const double*>(args[3])));
+}
+const char* get_composition_size(ReaProject* project) {
+    static char dimensions[32]{};
+    try {
+        if(!project || project!=EnumProjects(-1,nullptr,0) || !project_root(project)) return "";
+        const auto [width,height]=composition_canvas(project);
+        // Report valid configured render geometry even when the active
+        // backend may need to fall back for a large supported canvas.
+        if(!canvas_fits(width,height,true)) return "";
+        std::snprintf(dimensions,sizeof(dimensions),"%d %d",width,height);
+        return dimensions;
+    } catch(...) { return ""; }
+}
+void* composition_size_vararg(void** args,int count) {
+    return const_cast<char*>(count==1 ? get_composition_size(static_cast<ReaProject*>(args[0])) : "");
+}
+const char* decode_viewer_sample(const char* sample) {
+    static thread_local std::string result;
+    std::size_t limit=0;
+    if(sample) while(limit<192 && sample[limit]) ++limit;
+    if(limit==0 || limit==192) return "";
+    std::istringstream input(std::string(sample,limit));
+    input.imbue(std::locale::classic());
+    std::string name,extra;
+    float rgb[3]{};
+    if(!(input>>name>>rgb[0]>>rgb[1]>>rgb[2]) || input>>extra) return "";
+    int space=0;
+    for(int i=1;i<=4;++i) if(name==spaces[i]) space=i;
+    if(!space) return "";
+    const int destination=rv::scene_linear_space(space);
+    convert_rgb(rgb,space,destination); // Never apply or invert Viewer OCIO, EV or Gamma for a pick.
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text<<spaces[destination]<<std::setprecision(9);
+    for(float v:rgb) {
+        if(!std::isfinite(v)) return "";
+        text<<" "<<v;
+    }
+    result=text.str();
+    return result.c_str();
+}
+void* decode_viewer_sample_vararg(void** args,int count) {
+    return count==1?const_cast<char*>(decode_viewer_sample(static_cast<const char*>(args[0]))):nullptr;
+}
+const char* hdr_color_chips(ReaProject* project,const char* working) {
+    static thread_local std::string result;
+    if(!project || project!=EnumProjects(-1,nullptr,0) || audio_workspace) return "viewer";
+    if(GetPlayStateEx(project)&5) return "pending";
+    std::size_t limit=0;
+    if(working) while(limit<256 && working[limit]) ++limit;
+    if(limit==0 || limit==256) return "error";
+    std::istringstream input(std::string(working,limit));
+    input.imbue(std::locale::classic());
+    std::array<double,6> values{};
+    for(auto& value:values) if(!(input>>value)) return "error";
+    std::string extra;
+    if(input>>extra) return "error";
+    result=rv::hdr_color_chips(project,values);
+    return result.c_str();
+}
+void* hdr_chips_vararg(void** args,int count) {
+    return count==2?const_cast<char*>(hdr_color_chips(static_cast<ReaProject*>(args[0]),
+                                                     static_cast<const char*>(args[1]))):nullptr;
+}
+void* viewer_pick_vararg(void** args,int count) {
+    return reinterpret_cast<void*>(static_cast<intptr_t>(count==2 &&
+        begin_viewer_pick(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]))));
+}
 struct ApiRegistration { const char* name; void* pointer; void* wrapper; const char* definition; };
 ApiRegistration apis[] = {
+    {"ReaMier_GetCompositionSize",reinterpret_cast<void*>(get_composition_size),reinterpret_cast<void*>(composition_size_vararg),
+        "const char*\0ReaProject*\0project\0Read the current active composition's render width and height, or an empty string if unavailable."},
+    {"ReaMier_RampPreview",reinterpret_cast<void*>(color_ramp_preview),reinterpret_cast<void*>(ramp_preview_vararg),
+        "const char*\0ReaProject*,const char*,int,double\0project,points,samples,position\0Sample a bounded Color Ramp using the active owner's working profile. Read-only; sRGB reference strip or one raw RGB sample."},
     {"ReaMier_ProjectRoot",reinterpret_cast<void*>(project_root),reinterpret_cast<void*>(root_vararg),"ReaProject*\0ReaProject*\0project\0Root of this composition editor."},
     {"ReaMier_ProjectCommand",reinterpret_cast<void*>(project_command),reinterpret_cast<void*>(project_vararg),"const char*\0const char*,const char*,int,double\0operation,source,trackIndex,time\0List, open or insert a composition. Track is one-based, zero selects automatically."},
+    {"ReaMier_DecodeViewerSample",reinterpret_cast<void*>(decode_viewer_sample),reinterpret_cast<void*>(decode_viewer_sample_vararg),"const char*\0const char*\0sample\0Decode the sampled project RGB to scene-linear values in the same primaries."},
+    {"ReaMier_HdrColorChips",reinterpret_cast<void*>(hdr_color_chips),reinterpret_cast<void*>(hdr_chips_vararg),"const char*\0ReaProject*,const char*\0project,working\0Preview two scene-linear RGB triples using the active Viewer. Read-only; working values are not transformed or saved."},
+    {"ReaMier_BeginViewerPick",reinterpret_cast<void*>(begin_viewer_pick),reinterpret_cast<void*>(viewer_pick_vararg),"bool\0ReaProject*,const char*\0project,token\0Arm a single RGB pick in the current stopped Viewer. Main thread only."},
     {"ReaMier_GetVersion", reinterpret_cast<void*>(get_version), reinterpret_cast<void*>(version_vararg), "const char*\0\0\0ReaMier version."},
     {"ReaMier_GetDecoderCapabilities", reinterpret_cast<void*>(get_decoder_capabilities), reinterpret_cast<void*>(decoder_capabilities_vararg), "const char*\0\0\0JSON describing validated CLI tools and public native API limits. Main thread only."},
     {"ReaMier_GetRenderDiagnostics", reinterpret_cast<void*>(get_render_diagnostics), reinterpret_cast<void*>(render_diagnostics_vararg), "const char*\0\0\0JSON identifying the last completed render backend, Vulkan device and CPU fallback. Main thread only."},
@@ -2852,7 +3224,7 @@ bool rv::edit(Settings& settings,char field){
         if(!s.path.empty() && (!ask("Viewer OCIO","Display",s.display) ||
             !ask("Viewer OCIO","View",s.view) ||
             !ask("Viewer OCIO","Look (blank for default)",s.look)))return false;
-        s.raw=false;
+        s.raw=false;++s.colorRevision;
     }else{
         bool ev=field=='e';
         std::string value=std::to_string(ev?s.exposure:s.gamma);
@@ -2898,6 +3270,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
     if (info->caller_version != REAPER_PLUGIN_VERSION || !info->GetFunc || REAPERAPI_LoadAPI(info->GetFunc)) return 0;
     reaper_host = info;
     try {
+        rv::set_theme(appearance::parse(appearance_state()));
         const auto resource = std::filesystem::u8path(GetResourcePath());
         const auto script = resource / "UserPlugins" / "ReaMier" / "normalize_media.py";
         const auto cache = resource / "ReaMier" / "media";

@@ -3,8 +3,14 @@
 Edit the single descriptor at `tools/effects/<key>/effect.lua`. The build
 generator produces the Lua controls and C++ registry from those descriptors.
 Projects store `reamier.<key>` and stable parameter keys. Ordinary edits
-require no REAPER FX instance. Publishing a parameter creates one instance of
-`video_control_v1.jsfx` and binds its normalized Value envelope by GUID.
+require no REAPER FX instance. The first key on an independently editable scalar
+creates one `video_control_v1.jsfx` receiver and binds its normalized Value
+envelope by GUID. The generated native-curve eligibility is shared by C++ and
+Lua. Color groups, dedicated editors, ordered inputs, track references and
+categorical selectors keep their own internal controls instead. User UI
+profiles can restrict new envelope creation but do not replace the native
+source of an already bound eligible scalar. Obsolete non-scalar binding
+tokens do not take ownership of any host FX.
 Time Remap uses a separate instance of the same file and its Source Time
 envelope. A take stores the matching GUID in `P_EXT:ReaMier.timeRemap`.
 
@@ -166,11 +172,73 @@ New kinds of payloads or scheduling require host changes.
 Each parameter uses the catalog order of key, label,
 default, minimum, maximum, step and optional choice array. Use a step of
 one for integers. Keep names and keys stable after shipping. The host
-routes the resulting controls through the same edit, keyframe, publish,
-persistence and Undo paths as the built-in effects.
+routes the resulting controls through the same edit, keyframe, persistence and
+Undo paths as the built-in effects. Native envelopes are created automatically
+only for the eligible scalar fields when the first key is added.
 
 Run `python3 tools/generate_point_effects.py` and commit the generated
 adapters, package shader and test cases. Run `bash formal/check.sh`, rebuild,
 then run the CPU and software Vulkan catalog tests. Use Reload UI for
 panel-only edits after installation. A kernel or schema change requires
 a rebuild. The SDK does not execute arbitrary Lua callbacks.
+
+
+### 色のスウォッチ宣言
+
+`color('Low','low_r')` は連続する RGB 3成分を、ひとつの色行に表示する任意の UI 宣言です。`*_r/g/b`、`*_red/green/blue`、`red/green/blue` の順序に対応します。パラメーターID、保存形式、描画や各チャンネルのキーは変わりません。色を表す項目にだけ使い、行列・ゲイン・しきい値などには使いません。
+### Fixed vector eligibility
+
+`tools/fixed_vectors.json` is the stock host allowlist. An entry pins the
+engine component IDs, arity and normalization ranges. The same generated
+registry exposes the individual receivers to Lua and the renderer; an
+override UI layout does not grant automation eligibility. XY and RGB are
+shipped. Arity 4 is verified in the transaction model but no stock RGBA
+property is declared. An independent Alpha, Merge amount or Mix is not an
+RGB component.
+
+An explicit first group key allocates independent REAPER receivers only at
+the chosen local time (no implicit t=0). Newly eligible component bindings
+emit the optional `V <component> <min> <max>` record referencing the just
+serialized `P` binding. Only an exact pinned range is read as a new
+component receiver; older obsolete GUIDs stay inert. C++ split serialization
+preserves the marker. Transform Position continues to accept its older scalar
+bindings. For a range change, migrate authored envelopes before enabling a
+new range; do not reinterpret normalized Arrange values.
+
+A whole vector writes its owner only once, after generation of all component
+keys succeeds. The track/item snapshot is bounded; an incomplete snapshot,
+foreign/missing envelope or unsupported automation item causes a safe refusal.
+Before restoring a chunk, the panel compares the full owner and reverses
+successful new-receiver allocations (by GUID) or point writes narrowly.
+An unchanged owner needs no rewrite. On a Video track, new receivers go
+directly before the stock last Audio Gate to avoid a separate Reorder FX undo.
+The only permitted byte difference on verified track restore is the observed
+REAPER default top-level `LANEREC -1 -1 -1 0` inserted between its
+`FIXEDLANES` and `REC` headers. A nondefault or nested line, FX, GUID,
+visibility, activity and point changes are never masked.
+Preserve native point shape/tension and independent envelope visibility. Keep
+ramp topology and shape-frame interpolation out of this model.
+
+### Scene-linear color editor contract
+
+Named RGB groups alone do not imply scene-linear color. Use the optional literal
+`color('Label','first_r','scene_linear')` only where the effect’s shader evaluates
+the triplet in scene-linear composition primaries. The current HDR ranges are
+explicitly declared on the Fill and fixed Gradient Map schema, including the
+negative domain that was verified in the kernels. Other color groups keep their
+original interpretation and schema. No OCIO inverse is used for an edit or pick.
+
+Design references: [Houdini Color Editor](https://www.sidefx.com/docs/houdini/ref/windows/coloreditor)
+uses an expanded color UI with original/current and a separate image sampler;
+[Blender Color Picker](https://docs.blender.org/manual/en/latest/interface/controls/templates/color_picker.html)
+separates scene-linear values from perceptual display; [Krita LUT Management](https://docs.krita.org/en/reference_manual/dockers/lut_management.html)
+separates input state from Display/View and exposure.
+[OpenColorIO's developer guide](https://opencolorio.readthedocs.io/en/latest/guides/developing/developing.html)
+documents applying a cached forward CPU processor for display. ReaMier shares
+the completed Viewer's native processor for Original/Current swatches; only
+the output chips become SDR display bytes, not the input floats. These stock
+HDR triplets are not in the pinned Arrange vector allowlist. Their storage must
+never be recast as a normalized [0,1] receiver. Gradient Map's explicit
+Color Ramp conversion refuses signed/HDR values without editing the owner;
+ordinary normalized ramp point colors still reject out-of-range channels.
+Alpha and the separate Mix/dry/wet controls are not part of an RGB edit.

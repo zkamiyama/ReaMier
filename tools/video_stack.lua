@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Owner-local storage. Only stable IDs and numbers enter the RPP.
 local M={}
+local directory=debug.getinfo(1,"S").source:match("^@(.+[/\\])") or ""
+local ramp=assert(loadfile(directory.."ramp_v2.lua"))()
 function M.new(def,id)
   local e={id=id,def=def,enabled=true,params={}}
   for _,p in ipairs(def.values) do e.params[p.key]={base=p.initial,keys={},bridge="-"} end
@@ -59,8 +61,14 @@ local function shape(e)
   for _,k in ipairs(e.stops or {}) do
     local record=table.concat({k.size and "L" or "K",k.id,k.x,num(k.r),num(k.g),num(k.b)}," ")
     if k.size then record=record.." "..num(k.size).." "..num(k.opacity) end
-    if k.outgoing then record=record.." Q "..k.outgoing.." "..k.incoming end
+    if k.auto then record=record.." J"
+    elseif k.outgoing then record=record.." Q "..k.outgoing.." "..k.incoming end
     a[#a+1]=record
+  end
+  for c,knots in ipairs(e.tones or {}) do
+    for _,k in ipairs(knots) do
+      a[#a+1]=table.concat({"C",c-1,k.id,k.x,num(k.y)}," ")
+    end
   end
   return table.concat(a," ")
 end
@@ -72,7 +80,7 @@ local function copy(value)
   return result
 end
 local function snapshot(e)
-  return copy({path=e.path,grid=e.grid,weights=e.weights,ghosts=e.ghosts,stops=e.stops})
+  return copy({path=e.path,grid=e.grid,weights=e.weights,ghosts=e.ghosts,stops=e.stops,tones=e.tones})
 end
 local function compatible(a,b)
   if type(a)~=type(b) then return false end
@@ -105,7 +113,7 @@ local function sample(e,t)
     left=right
   end
   data=data or copy(left[2])
-  e.path,e.grid,e.weights,e.ghosts,e.stops=data.path,data.grid,data.weights,data.ghosts,data.stops
+  e.path,e.grid,e.weights,e.ghosts,e.stops,e.tones=data.path,data.grid,data.weights,data.ghosts,data.stops,data.tones
   e._shape=shape(e)
 end
 function M.shapeKey(e,t)
@@ -164,7 +172,20 @@ function M.encode(stack)
       a[#a+1]="U "..e.upstream
     end
     prior[e.id]=true
-    if e.frames then
+    if e.ramp then
+      assert(not e.frames and shape(e)=="" and ramp.supported(e.def.plugin))
+      assert(ramp.validate(e.ramp))
+      a[#a+1]="I "..e.ramp.mode
+      for _,point in ipairs(e.ramp.points) do
+        a[#a+1]=table.concat({"B",point.id,point.x,num(point.rgb[1]),num(point.rgb[2]),num(point.rgb[3]),
+          point.basis,point.u,point.v,#point.xKeys}," ")
+        for _,k in ipairs(point.xKeys) do a[#a+1]=num(k[1]).." "..k[2] end
+        a[#a+1]=tostring(#point.rgbKeys)
+        for _,k in ipairs(point.rgbKeys) do
+          a[#a+1]=table.concat({num(k[1]),num(k[2][1]),num(k[2][2]),num(k[2][3])}," ")
+        end
+      end
+    elseif e.frames then
       for _,key in ipairs(e.frames) do
         a[#a+1]="T "..num(key[1]).." "..shape(key[2]):gsub(" ","~")
       end
@@ -180,6 +201,10 @@ function M.encode(stack)
         a[#a+1]=(p.key=="map_track" and "R " or "G ")..c.target
       end
       for _,k in ipairs(c.keys) do a[#a+1]=num(k[1]).." "..num(k[2]) end
+      if c.vector_range then
+        assert(c.bridge~="-" and not c.target and #c.keys==0)
+        a[#a+1]="V "..p.key.." "..num(c.vector_range[1]).." "..num(c.vector_range[2])
+      end
     end
   end
   return table.concat(a," ")
@@ -197,7 +222,7 @@ function M.decode(text,defs,pos,nested)
   local e,seen,points
   for token in nextWord do
     if nested and e then
-      assert(token=="D" or token=="Q" or token=="F" or token=="K" or token=="L" or token=="W" or token=="M")
+      assert(token=="D" or token=="C" or token=="Q" or token=="J" or token=="F" or token=="K" or token=="L" or token=="W" or token=="M")
     end
     if token=="E" then
       local id,plugin,on=nextWord(),nextWord(),nextWord()
@@ -266,6 +291,26 @@ function M.decode(text,defs,pos,nested)
         assert(g[n]>=(g.channels==2 and -1 or 0) and g[n]<=1)
       end
       e.grid=g
+    elseif token=="I" then
+      assert(e and ramp.supported(e.def.plugin) and not e.ramp)
+      e.ramp={mode=assert(math.tointeger(number())),points={}}
+    elseif token=="B" then
+      assert(e and e.ramp and #e.ramp.points<ramp.maxPoints)
+      local id=assert(nextWord())
+      assert(not points[id])
+      local x=assert(math.tointeger(number()))
+      local rgb={number(),number(),number()}
+      local basis,u,v=math.tointeger(number()),math.tointeger(number()),math.tointeger(number())
+      assert(basis and u and v)
+      local point=ramp.point(id,x,rgb,basis,u,v)
+      local px=assert(math.tointeger(number()))
+      assert(px>=0 and px<=ramp.maxKeys)
+      for _=1,px do point.xKeys[#point.xKeys+1]={number(),assert(math.tointeger(number()))} end
+      local cc=assert(math.tointeger(number()))
+      assert(cc>=0 and cc<=ramp.maxKeys)
+      for _=1,cc do point.rgbKeys[#point.rgbKeys+1]={number(),{number(),number(),number()}} end
+      points[id]=true
+      e.ramp.points[#e.ramp.points+1]=point
     elseif token=="K" or token=="L" then
       if token=="L" then
         assert(e and e.def.editor=="profile")
@@ -284,16 +329,40 @@ function M.decode(text,defs,pos,nested)
       end
       points[k.id]=true
       a[#a+1]=k
+    elseif token=="C" then
+      assert(e and e.def.plugin=="reamier.curves")
+      local channel=assert(math.tointeger(number()))+1
+      assert(channel>=1 and channel<=5)
+      e.tones=e.tones or {{},{},{},{}}
+      local a=e.tones[channel] or {}
+      e.tones[channel]=a
+      local k={id=assert(nextWord()),x=assert(math.tointeger(number())),y=number()}
+      assert(not points[k.id] and #a<64 and k.y>=0 and k.y<=1 and k.x<=1000000 and
+        (#a==0 and k.x==0 or #a>0 and k.x>a[#a].x))
+      points[k.id]=true
+      a[#a+1]=k
+    elseif token=="J" then
+      assert(e and e.def.editor=="curve" and e.stops)
+      local k=assert(e.stops[#e.stops])
+      assert(k.x<1000000 and not k.auto and not k.outgoing)
+      k.auto=true
     elseif token=="Q" then
       local k=assert(e.stops[#e.stops])
-      assert(not k.outgoing)
+      assert(not k.auto and not k.outgoing)
       k.outgoing,k.incoming=assert(math.tointeger(number())),assert(math.tointeger(number()))
       assert(k.outgoing>=0 and k.outgoing<=k.incoming and k.incoming<=1000000)
+    elseif token=="V" then
+      local field=nextWord()
+      assert(e and seen[field])
+      local c=e.params[field]
+      local low,high=number(),number()
+      assert(c.bridge~="-" and not c.target and #c.keys==0 and not c.vector_range and low<high)
+      c.vector_range={low,high}
     elseif token=="R" or token=="G" then
       local field=token=="R" and "map_track" or "gradient_track"
       assert(e and seen[field])
       local c=e.params[field]
-      assert(not c.target and c.bridge=="-" and #c.keys==0)
+      assert(not c.target and not c.vector_range and c.bridge=="-" and #c.keys==0)
       c.target=assert(nextWord())
     else
       local name=nextWord()
@@ -313,12 +382,20 @@ function M.decode(text,defs,pos,nested)
     end
   end
   for _,entry in ipairs(stack) do
+    if entry.ramp then
+      assert(not entry.frames and shape(entry)=="")
+      assert(ramp.validate(entry.ramp))
+    end
     if entry.frames then
       assert(shape(entry)=="")
       sample(entry,pos or 0)
     end
     assert(not entry.path or #entry.path>=3)
     assert(not entry.stops or entry.stops[#entry.stops].x==1000000)
+    if entry.tones then
+      assert(not (entry.stops or entry.path or entry.grid or entry.ghosts or entry.weights))
+      for _,a in ipairs(entry.tones) do assert(#a>=2 and a[#a].x==1000000) end
+    end
   end
   return stack
 end

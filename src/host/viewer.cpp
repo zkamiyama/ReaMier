@@ -88,7 +88,7 @@ struct ColorDisplay {
         throw std::runtime_error("OpenColorIO is unavailable in this build");
 #endif
     }
-    unsigned color(Pixel p,int space,const Settings& s,bool diff)const{
+    unsigned color(Pixel p,int space,const Settings& s,bool diff,bool check=false)const{
         if(s.channel==4) {
             const unsigned a=unsigned(255*grade(p[3],1)+.5f);
             return a*0x10101;
@@ -102,23 +102,34 @@ struct ColorDisplay {
         if(cpu)cpu->applyRGB(rgb);
 #endif
         if(!s.raw && !ocio)convert_rgb(rgb,2,1);
+        if(check && (!std::isfinite(rgb[0]) || !std::isfinite(rgb[1]) || !std::isfinite(rgb[2])))
+            throw std::runtime_error("Nonfinite display RGB");
         auto q=channel({rgb[0],rgb[1],rgb[2],alpha},s.channel);
         unsigned out=0;
         for(int i=0;i<3;i++)out=(out<<8)|unsigned(grade(q[i],s.gamma)*std::clamp(alpha,0.f,1.f)*255+.5f);
         return out;
     }
 };
+// Published only with the matching finished render. The editor and Viewer
+// use the very same CPU processor, including the loaded config/LUT revision.
+struct DisplayChips {
+    std::shared_ptr<const ColorDisplay> processor;
+    Settings settings;
+    int workingSpace=0;
+    bool direct=false;
+};
 struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
     bool gpu=false;
+    DisplayChips chips;
 };
 struct Engine {
     std::unique_ptr<Renderer> renderer;
     std::shared_ptr<Image> cache;
     Snapshot previous;
     Time previousTime{};
-    std::unique_ptr<ColorDisplay> display;
+    std::shared_ptr<const ColorDisplay> display;
     Settings last;
     RenderBackend backend=RenderBackend::automatic;
     Result draw(Snapshot snap,Time time,RendererOptions opts,Target target,Settings s,std::shared_ptr<Image> b){
@@ -154,7 +165,11 @@ struct Engine {
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
             renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
-            if(result.gpu){cache.reset();previous.reset();return result;}
+            if(result.gpu) {
+                cache.reset();previous.reset();
+                result.chips={std::make_shared<ColorDisplay>(s),s,scene.profile(scene.bake_owner).space,true};
+                return result;
+            }
         }
         if(!cache || snap!=previous || time!=previousTime){
             auto a=std::make_shared<Image>();
@@ -169,9 +184,11 @@ struct Engine {
         if(s.mode && (!b || b->w!=a.w || b->h!=a.h || b->space!=a.space))
             throw std::runtime_error("Capture B again at the same dimensions and working space");
         if(!display || s.path!=last.path || s.display!=last.display || s.view!=last.view ||
-            s.look!=last.look || s.raw!=last.raw || s.exposure!=last.exposure || s.channel!=last.channel){
-            display=std::make_unique<ColorDisplay>(s);last=s;
+            s.look!=last.look || s.raw!=last.raw || s.exposure!=last.exposure || s.channel!=last.channel ||
+            s.colorRevision!=last.colorRevision){
+            display=std::make_shared<ColorDisplay>(s);last=s;
         }
+        result.chips={display,s,a.space,false};
         View view{target.w,target.h,a.w,a.h,s.zoom,s.panX,s.panY,s.overscan};
         result.pixels.resize(size_t(view.w)*view.h,0x121417);
         int cut=int(s.wipe*view.w);
@@ -196,6 +213,8 @@ struct Session {
     Window window;
     Engine engine;
     Settings settings;
+    DisplayChips chips;
+    std::string projectPath,projectDisplay,projectView;
     std::future<Result> pending;
     std::shared_ptr<Image> image,b;
     void* owner=nullptr;
@@ -206,12 +225,12 @@ struct Session {
     bool flip=false;
     bool dirty=true,freeze=false,gpu=false,locked=false;
     int oldX=0,oldY=0,buttons=0,anchorX=0,anchorY=0;
-    std::string error,guideRequest,sampleStatus;
+    std::string error,guideRequest,sampleStatus,pickToken,pickStatus;
     Guide guide;
     bool dragging=false;
     int dragIndex=-1;
     unsigned generation=0,submitted=0;
-    void input(int iw,int ih){
+    void input(int iw,int ih,bool picking){
         auto& s=settings;auto& w=window;
         for(char key:w.keys){
             switch(std::tolower(static_cast<unsigned char>(key))){
@@ -237,7 +256,7 @@ struct Session {
             dirty=true;
         }
         w.keys.clear();
-        if(w.buttons && w.my>=0 && w.my<w.h){
+        if(!picking && w.buttons && w.my>=0 && w.my<w.h){
             if((w.buttons&2) && (buttons&2)){s.panX+=w.mx-oldX;s.panY+=w.my-oldY;dirty=true;}
             if((w.buttons&1) && !dragging){
                 if(s.roi){
@@ -253,33 +272,102 @@ struct Session {
         buttons=w.buttons;oldX=w.mx;oldY=w.my;
     }
     void paint(const std::vector<unsigned>& pixels={}){
-        static const char* modes[]={"A","B","Wipe","Difference"};
-        static const char* channels[]={"RGB","R","G","B","Alpha"};
         auto& s=settings;auto& w=window;
-        std::ostringstream title,status;
-        title<<"ReaMier Viewer  |  "<<modes[s.mode]<<"  "<<channels[s.channel]<<(locked?"  LOCK":"")
-            <<(gpu?"  Vulkan":"  FP32")<<"  EV "<<s.exposure<<"  Gamma "<<s.gamma<<"  "<<int(s.zoom*100)<<"% fit  "
-            <<(s.raw?"Raw":s.path.empty()?"sRGB":s.display+" / "+s.view+" / "+s.look)
-            <<(b?"  B stored":"  V: capture B")<<(s.roi?"  ROI":"");
-        if(!error.empty())status<<error;
-        else if(s.inspect && image){
+        chrome::State ui;
+        ui.mode=s.mode;ui.channel=s.channel;ui.stored=bool(b);
+        ui.roi=s.roi;ui.inspect=s.inspect;ui.overscan=s.overscan!=0;
+        ui.locked=locked;ui.raw=s.raw;ui.ocio=!s.path.empty();
+        std::ostringstream status,meta,ev,gamma;
+        ev<<std::setprecision(3)<<s.exposure;gamma<<std::setprecision(3)<<s.gamma;
+        ui.exposure=ev.str();ui.gamma=gamma.str();
+        if(!error.empty()){status<<error;ui.issue=true;}
+        else if(!pickToken.empty()){
+            status<<(pickStatus.empty()?"Pick RGB: click the current image   Esc: cancel":pickStatus.c_str());
+            ui.issue=true; // The pending action instruction takes precedence over hover help.
+        }
+        else if(s.inspect && image && inside(0,w.w,w.mx) && inside(0,w.h,w.my)){
             View view{w.w,w.h,image->w,image->h,s.zoom,s.panX,s.panY,s.overscan};
             auto [x,y]=view.source(w.mx,w.my);
             status<<(sampleStatus.empty()?"P: sample RGB":sampleStatus.c_str())<<"   ";
             status<<x<<", "<<y<<"  "<<spaces[image->space]<<" premult  A";
-            for(float v:image->at(x,y)) status<<" "<<std::setprecision(9)<<v;
-            if(b){status<<"   B";for(float v:b->at(x,y)) status<<" "<<v;}
-        }else status<<"V  Store B    C  Channels    I  Pixel values    S  Overscan    1  Actual size    Wheel  Zoom    Right drag  Pan    U  Raw";
-        w.paint(pixels,title.str(),status.str());
+            for(float c:image->at(x,y))status<<" "<<std::setprecision(9)<<c;
+            if(b){status<<"   B";for(float c:b->at(x,y))status<<" "<<c;}
+        }else if(s.raw)status<<"Raw display";
+        else if(!s.path.empty())status<<s.display<<" / "<<s.view<<(s.look.empty()?"":" / "+s.look);
+        else status<<"sRGB display";
+        meta<<int(s.zoom*100)<<"%   |   "<<(gpu?"Vulkan":"FP32");
+        ui.status=status.str();ui.meta=meta.str();
+        w.paint(pixels,"ReaMier Viewer",ui);
     }
 };
 std::unique_ptr<Session> session;
+appearance::Theme theme=appearance::fallback;
 }
 bool active(){return bool(session);}
+void set_theme(appearance::Theme new_theme){
+    if(theme==new_theme)return;
+    theme=new_theme;
+    if(session){
+        session->window.theme=theme;
+        // A palette change is a chrome repaint, not a new Viewer frame.
+        session->window.chromeDirty=true;
+    }
+}
+
+std::string hdr_color_chips(void* project,const std::array<double,6>& working) {
+    if(!session || !project || !session->owner || session->source!=project || session->locked ||
+       session->window.close || session->window.w<=0 || session->window.h<=0) return "viewer";
+#ifdef REAMIER_DOCK
+    if(session->window.placement<=0) return "viewer";
+#endif
+    const auto& v=*session;
+    const auto& s=v.settings;
+    const auto& p=v.chips;
+    if(s.channel || s.mode || s.roi || s.overlayMode) return "rgb";
+    if(!v.error.empty()) return "error";
+    const auto& a=p.settings;
+    const bool fresh=!v.dirty && !v.pending.valid() && v.shown && s.path==a.path && s.display==a.display &&
+        s.view==a.view && s.look==a.look && s.raw==a.raw && s.exposure==a.exposure && s.gamma==a.gamma &&
+        s.colorRevision==a.colorRevision;
+    if(!allow_hdr_chip(v.source==project,fresh,!s.channel,p.workingSpace>=1 && p.workingSpace<=4 &&
+        bool(p.processor))) return "pending";
+    // A direct GPU surface is not the OCIO CPU path. Provide the default sRGB
+    // conversion as a labeled reference rather than claiming display parity.
+    try {
+        std::ostringstream result;
+        result.imbue(std::locale::classic());
+        result<<(p.direct ? "reference" : s.raw ? "raw" : p.processor->ocio ? "ocio" : "default")<<" "<<
+            (p.workingSpace==4 ? "ACEScg" : "Linear-Rec.709")<<" ";
+        for(int j=0;j<6;j+=3) {
+            Pixel rgba{0,0,0,1};
+            for(int i=0;i<3;++i) {
+                if(!std::isfinite(working[j+i]) || std::abs(working[j+i])>1e30) return "error";
+                rgba[i]=float(working[j+i]);
+            }
+            reamier::convert_rgb(rgba.data(),scene_linear_space(p.workingSpace),p.workingSpace);
+            result<<std::hex<<std::setw(6)<<std::setfill('0')<<
+                p.processor->color(rgba,p.workingSpace,s,false,true)<<" ";
+        }
+        result<<std::dec<<std::setprecision(5)<<s.exposure<<" "<<s.gamma<<"\n";
+        auto clean=[](const std::string& x) {
+            auto copy=x;
+            for(char& c:copy) if(static_cast<unsigned char>(c)<32 || c==127) c=' ';
+            return copy;
+        };
+        if(!s.raw && p.processor->ocio) {
+            result<<clean(s.display)<<" / "<<clean(s.view);
+            if(!s.look.empty()) result<<" / "<<clean(s.look);
+        } else result<<(s.raw ? "Raw" : "sRGB");
+        return result.str();
+    }catch(const std::exception&) { return "error"; }
+}
 void shutdown(){session.reset();}
 void toggle(){
     if(session){session->window.close=true;return;}
-    auto v=std::make_unique<Session>();v->window.open();session=std::move(v);
+    auto v=std::make_unique<Session>();
+    v->window.theme=theme;
+    v->window.open();
+    session=std::move(v);
 }
 void show(bool flip){
     if(!session)toggle();
@@ -287,10 +375,11 @@ void show(bool flip){
     session->flip=flip;
     session->dirty=true;
 }
-void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing,std::string overlay){
+void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing,std::string overlay,std::string pick){
     if(!session)return;
     auto& v=*session;auto& w=v.window;
     w.poll();
+    auto pressed=std::exchange(w.leftPress,std::nullopt);
 #ifdef REAMIER_DOCK
     if(!w.close){
         bool visible=w.arrange(hidden,true,v.flip);
@@ -306,23 +395,70 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }
     if(!root || !snap){
         if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();++v.generation;}
+        if(w.chromeDirty)v.paint();
         return;
     }
     if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds))return;
     if(v.owner!=root){
         v.owner=root;v.b.reset();v.image.reset();v.freeze=false;v.settings={};
-        v.settings.path=snap->scene.ocio_config;v.settings.display=snap->scene.ocio_display;v.settings.view=snap->scene.ocio_view;
+        v.projectPath.clear();v.projectDisplay.clear();v.projectView.clear();
+        v.dirty=true;
+    }
+    if(v.projectPath!=snap->scene.ocio_config || v.projectDisplay!=snap->scene.ocio_display ||
+       v.projectView!=snap->scene.ocio_view) {
+        v.projectPath=v.settings.path=snap->scene.ocio_config;
+        v.projectDisplay=v.settings.display=snap->scene.ocio_display;
+        v.projectView=v.settings.view=snap->scene.ocio_view;
+        v.settings.look.clear();v.settings.raw=false;++v.settings.colorRevision;
         v.dirty=true;
     }
     if(v.source!=project || w.dirty || v.locked!=locked || options.backend!=v.currentBackend){
         v.currentBackend=options.backend;
         v.source=project;v.locked=locked;w.dirty=false;v.dirty=true;
     }
+    if(v.pickToken!=pick) {
+        v.pickToken=std::move(pick);
+        v.pickStatus.clear();
+        v.dirty=true;
+        pressed.reset(); // Never consume a click queued before arming a new token.
+    }
+    const bool picking=!v.pickToken.empty();
     bool moved=w.mx!=v.oldX || w.my!=v.oldY;
     if(moved) v.sampleStatus.clear();
-    if(w.keys=="p" || w.keys=="P") {
-        const bool current=!playing && !v.dirty && !v.pending.valid() && v.error.empty() &&
-            v.shown==snap && v.image && v.stamp==frame_time(std::llround(seconds*snap->scene.frame_rate.to_double()),snap->scene.frame_rate);
+    const bool current=!playing && !v.dirty && !v.pending.valid() && v.error.empty() &&
+        v.shown==snap && v.image && v.stamp==frame_time(std::llround(seconds*snap->scene.frame_rate.to_double()),snap->scene.frame_rate);
+    if(picking) {
+        const auto& s=v.settings;
+        if(w.keys.find(char(27))!=std::string::npos) {
+            w.keys.erase(std::remove(w.keys.begin(),w.keys.end(),char(27)),w.keys.end());
+            if(response) *response="@pick cancel";
+        } else if(pressed) {
+            // Only a native button-down event inside the Viewer canvas can
+            // sample. No screen/clipboard paths or queued delayed click.
+            auto [x,y]=*pressed;
+            const bool canvas=inside(0,w.w,x) && inside(0,w.h,y);
+            const bool single=!locked && !s.roi && !s.mode && !s.overlayMode && overlay.empty() && w.keys.empty();
+            std::optional<std::array<float,3>> rgb;
+            if(current && canvas && single) {
+                View image{w.w,w.h,v.image->w,v.image->h,s.zoom,s.panX,s.panY,s.overscan};
+                auto uv=image.source(x,y);
+                rgb=sample_rgb(v.image->at(uv.first,uv.second));
+            }
+            if(response && allow_color_pick(picking,current,single,canvas,bool(rgb))) {
+                std::ostringstream color;
+                color.imbue(std::locale::classic());
+                color<<"@pick "<<spaces[v.image->space]<<std::setprecision(9);
+                for(auto value:*rgb) color<<" "<<value;
+                *response=color.str();
+            } else {
+                v.pickStatus=!single ? "Pick RGB: use Viewer A without ROI or an overlay   Esc: cancel" :
+                    !current ? "Pick RGB: wait for the current frame and click again   Esc: cancel" :
+                    "Pick RGB: click a non-transparent pixel inside the image   Esc: cancel";
+                v.paint();
+            }
+        }
+    }
+    if(!picking && (w.keys=="p" || w.keys=="P")) {
         const auto& s=v.settings;
         std::optional<std::array<float,3>> rgb;
         if(current) {
@@ -357,7 +493,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         settingsRef.overlayMode=mode;
         v.dirty=true;
     }
-    if(!guide_edit(!request.empty(),locked,playing,settingsRef.roi || settingsRef.mode!=0))
+    if(picking || !guide_edit(!request.empty(),locked,playing,settingsRef.roi || settingsRef.mode!=0))
         request.clear();
     if(v.guideRequest!=request) {
         v.guideRequest=request;
@@ -395,11 +531,11 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         }
         return result;
     };
-    if(!(v.buttons&1) && (w.buttons&1)) {
+    if(!picking && !(v.buttons&1) && (w.buttons&1)) {
         v.dragIndex=projectHandles().hit(w.mx,w.my);
         v.dragging=v.dragIndex>=0;
     }
-    v.input(snap->scene.width,snap->scene.height);
+    v.input(snap->scene.width,snap->scene.height,picking);
     view={w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
     if(settingsRef.roi || settingsRef.mode!=0) coords.clear();
     Guide next=projectHandles();
@@ -421,12 +557,13 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(next.points!=v.guide.points) v.dirty=true;
     v.guide=std::move(next);
     if(v.dirty){++v.generation;v.dirty=false;v.shown.reset();}
+    if(w.chromeDirty)v.paint(); // Repaint UI only; no canvas pixel payload.
     if(v.pending.valid()){
         if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         try{
             auto r=v.pending.get();
             if(v.submitted==v.generation){
-                v.error.clear();v.image=r.image;v.gpu=r.gpu;
+                v.error.clear();v.image=r.image;v.gpu=r.gpu;v.chips=std::move(r.chips);
                 if(v.freeze && r.image){v.b=r.image;v.freeze=false;v.settings.mode=1;v.dirty=true;}
                 v.paint(r.pixels);
             }
@@ -438,6 +575,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(v.shown==snap && v.stamp==time)return;
     v.shown=snap;v.stamp=time;v.submitted=v.generation;
     auto settings=v.settings;
+    if(picking) settings.inspect=true; // CPU pixels only while explicitly armed.
     if(v.freeze){settings.inspect=true;settings.mode=0;}
     Target target{w.platform,w.canvas,w.w,w.h,v.guide};
     v.pending=std::async(std::launch::async,[&v,snap,time,options,target,settings,b=v.b]{

@@ -125,8 +125,19 @@ def applies (owner folder targetOwner targetFolder : Nat) :=
   owner == targetOwner && folder == targetFolder
 theorem isolated (a b c d : Nat) (h : a ≠ c ∨ b ≠ d) :
     applies a b c d = false := by simp [applies]; omega
-end ReaMier
+-- 8-bit alpha compositing is a chrome-only operation over a known opaque base.
+def viewerCoverage (ink background alpha : Nat) : Nat :=
+  (ink * alpha + background * (255 - alpha) + 127) / 255
 
+theorem viewer_coverage_clear (i b : Nat) : viewerCoverage i b 0 = b := by
+  simp only [viewerCoverage, Nat.mul_zero, Nat.sub_zero, Nat.zero_add]
+  omega
+
+theorem viewer_coverage_solid (i b : Nat) : viewerCoverage i b 255 = i := by
+  simp only [viewerCoverage, Nat.sub_self, Nat.mul_zero, Nat.add_zero]
+  omega
+
+end ReaMier
 namespace ReaMier
 
 def window (a b : Int) : Bool :=
@@ -888,7 +899,7 @@ def pointArity (id : Nat) : Nat :=
   | 21 => 4 | 22 => 8 | 23 => 5 | 24 => 3 | 25 => 1
   | 26 => 4 | 27 => 4 | 28 => 7 | 29 => 2 | 30 => 3
   | 31 => 3 | 32 => 5 | 33 => 3 | 34 => 4 | 35 => 12
-  | 36 => 11 | 37 => 11 | 38 => 11 | 39 => 4 | 40 => 8
+  | 36 => 11 | 37 => 12 | 38 => 11 | 39 => 4 | 40 => 8
   | 41 => 4 | 42 => 7 | 43 => 4 | 44 => 3 | 45 => 4
   | 46 => 3 | 47 => 3 | 48 => 8 | 49 => 3 | 50 => 6
   | 51 => 5 | 52 => 7 | 53 => 3 | 54 => 4 | 55 => 3
@@ -1196,6 +1207,20 @@ theorem loader_preserves_order (hw sw : Bool) :
 -- An external envelope overrides a curve only while bound and active.
 def videoRoute (bound active keyed : Bool) : Nat :=
   if bound && active then 2 else if keyed then 1 else 0
+def videoNativeBound (eligible target linked : Bool) : Bool :=
+  eligible && !target && linked
+
+theorem obsolete_manual_uses_internal (target linked active keyed : Bool) :
+    videoRoute (videoNativeBound false target linked) active keyed = if keyed then 1 else 0 := by
+  simp [videoNativeBound, videoRoute]
+
+theorem reference_never_native (eligible linked active keyed : Bool) :
+    videoRoute (videoNativeBound eligible true linked) active keyed = if keyed then 1 else 0 := by
+  cases eligible <;> rfl
+
+theorem eligible_active_native :
+    videoNativeBound true false true = true := by rfl
+
 theorem private_video (active keyed : Bool) :
     videoRoute false active keyed = if keyed then 1 else 0 := by simp [videoRoute]
 theorem exposed_video (keyed : Bool) : videoRoute true true keyed = 2 := rfl
@@ -1721,5 +1746,450 @@ theorem effect_label_unrelated (readable : Bool) (before : Nat → Nat) (id labe
 theorem effect_label_selected (before : Nat → Nat) (id label : Nat) (h : label ≤ 16) :
     updateEffectLabels true before id label id = label := by
   simp [updateEffectLabels, h]
+
+end ReaMier
+
+namespace ReaMier
+def allowColorPick (armed current single onCanvas covered : Bool) : Bool :=
+  armed && current && single && onCanvas && covered
+
+-- The inline color editor owns only a draft. In particular, accepting the
+-- current visual display must not normalize the stored working-space color.
+def swatchColor (confirmed current : Bool) (original : α) (draft : Option α) : α :=
+  if confirmed && current then draft.getD original else original
+
+-- A fixed vector is switched only at one cursor. Ordinary editing can update a
+-- complete native group or a static group, never implicitly finish a partial one.
+def vecRoute (arity bound keyed : Nat) (clock changed safe : Bool) : Nat :=
+  if !(safe && decide (2 ≤ arity ∧ arity ≤ 4 ∧ bound ≤ arity ∧ keyed ≤ bound)) then 0
+  else if clock then (if keyed == arity then 4 else 3)
+  else if !changed then 1
+  else if bound == 0 then 2
+  else if bound == arity then 5 else 0
+
+theorem vec_route_stale (a b k : Nat) (clock changed : Bool) :
+    vecRoute a b k clock changed false = 0 := by simp [vecRoute]
+
+theorem vec_four_member_group_completes :
+    vecRoute 4 2 1 true false true = 3 := by decide
+
+theorem vec_static_does_not_allocate :
+    vecRoute 3 0 0 false true true = 2 := by decide
+
+theorem vec_partial_apply_is_blocked :
+    vecRoute 3 2 2 false true true = 0 := by decide
+
+theorem vec_full_clock_removes_cursor_key :
+    vecRoute 3 3 3 true false true = 4 := by decide
+
+def vecPublish (before after : List α) (success sameOwner : Bool) : List α :=
+  if success && sameOwner then after else before
+
+theorem vec_rollback_preserves_every_component (old candidate : List α) (same : Bool) :
+    vecPublish old candidate false same = old := by simp [vecPublish]
+
+theorem vec_wrong_owner_preserves_every_component (old candidate : List α) (success : Bool) :
+    vecPublish old candidate success false = old := by simp [vecPublish]
+
+-- A preview is a forward-only read from the matching, completed Viewer
+-- transform. Stale/error/unsupported states have no displayed color.
+def hdrChipReady (same settled rgb profile : Bool) : Bool := same && settled && rgb && profile
+
+theorem hdr_chip_wrong_owner (settled rgb profile : Bool) :
+    hdrChipReady false settled rgb profile = false := by simp [hdrChipReady]
+
+theorem hdr_chip_stale (same rgb profile : Bool) :
+    hdrChipReady same false rgb profile = false := by simp [hdrChipReady]
+
+theorem hdr_chip_wrong_space (same settled rgb : Bool) :
+    hdrChipReady same settled rgb false = false := by simp [hdrChipReady]
+
+theorem swatch_cancel_preserves (current : Bool) (old : α) (draft : Option α) :
+    swatchColor false current old draft = old := by simp [swatchColor]
+
+theorem swatch_untouched_preserves (confirmed current : Bool) (old : α) :
+    swatchColor confirmed current old none = old := by
+  cases confirmed <;> cases current <;> rfl
+
+theorem swatch_stale_preserves (confirmed : Bool) (old : α) (draft : Option α) :
+    swatchColor confirmed false old draft = old := by simp [swatchColor]
+
+theorem color_pick_requires_arm (c s x a : Bool) :
+    allowColorPick false c s x a = false := by rfl
+
+theorem color_pick_rejects_stale (armed s x a : Bool) :
+    allowColorPick armed false s x a = false := by simp [allowColorPick]
+
+theorem color_pick_rejects_outside (armed c s a : Bool) :
+    allowColorPick armed c s false a = false := by simp [allowColorPick]
+
+theorem color_pick_requires_image (armed c s x : Bool) :
+    allowColorPick armed c s x false = false := by simp [allowColorPick]
+
+end ReaMier
+
+namespace ReaMier
+
+-- Scale Bézier ordinates by six, with left/right the (span-scaled) endpoint
+-- tangents. The runtime clamps both to 1.5 times the absolute secant.
+theorem tone_auto_orders_controls (a b l r : Int)
+    (hl : 0 ≤ l) (hr : 0 ≤ r) (lcap : 2*l ≤ 3*(b-a)) (rcap : 2*r ≤ 3*(b-a)) :
+    6*a ≤ 6*a+2*l ∧ 6*a+2*l ≤ 6*b-2*r ∧ 6*b-2*r ≤ 6*b := by omega
+
+theorem tone_auto_orders_descending (a b l r : Int)
+    (hl : l ≤ 0) (hr : r ≤ 0) (lcap : 2*l ≥ 3*(b-a)) (rcap : 2*r ≥ 3*(b-a)) :
+    6*a ≥ 6*a+2*l ∧ 6*a+2*l ≥ 6*b-2*r ∧ 6*b-2*r ≥ 6*b := by omega
+
+-- Nonnegative weights at every point in a cubic Bézier; a weighted
+-- combination stays between the two endpoints (after normalizing).
+def toneBlend (a b c d w x y z : Int) := a*w+b*x+c*y+d*z
+
+theorem tone_auto_bounded (a b c d w x y z : Int)
+    (hw : 0 ≤ w) (hx : 0 ≤ x) (hy : 0 ≤ y) (hz : 0 ≤ z)
+    (hab : a ≤ b) (hbc : b ≤ c) (hcd : c ≤ d) :
+    toneBlend a a a a w x y z ≤ toneBlend a b c d w x y z ∧
+    toneBlend a b c d w x y z ≤ toneBlend d d d d w x y z := by
+  have h1 := Int.mul_le_mul_of_nonneg_right hab hx
+  have h2 := Int.mul_le_mul_of_nonneg_right (Int.le_trans hab hbc) hy
+  have h3 := Int.mul_le_mul_of_nonneg_right (Int.le_trans (Int.le_trans hab hbc) hcd) hz
+  have h4 := Int.mul_le_mul_of_nonneg_right (Int.le_trans (Int.le_trans hab hbc) hcd) hw
+  have h5 := Int.mul_le_mul_of_nonneg_right (Int.le_trans hbc hcd) hx
+  have h6 := Int.mul_le_mul_of_nonneg_right hcd hy
+  unfold toneBlend
+  omega
+
+-- At a shared point the two tangent offsets are proportional to their
+-- respective input spans, so the endpoint slopes in input space agree.
+theorem tone_auto_join (t leftSpan rightSpan : Int) :
+    (t*leftSpan)*rightSpan = (t*rightSpan)*leftSpan := by
+  rw [Int.mul_assoc, Int.mul_comm leftSpan rightSpan, ← Int.mul_assoc]
+
+end ReaMier
+
+
+namespace ReaMier
+
+def toneSet (table : Nat → Nat → Int) (channel point : Nat) (value : Int) : Nat → Nat → Int :=
+  fun c n => if c == channel && n == point then value else table c n
+
+theorem tone_point_channel_isolated (a : Nat → Nat → Int) (selected point c n : Nat) (v : Int)
+    (h : c ≠ selected) : toneSet a selected point v c n = a c n := by
+  simp [toneSet, h]
+
+theorem tone_point_identity_preserved (a : Nat → Nat → Int) (channel point other : Nat) (v : Int)
+    (h : other ≠ point) : toneSet a channel point v channel other = a channel other := by
+  simp [toneSet, h]
+
+def toneMoveX (endpoint : Bool) (previous original next proposed : Int) : Int :=
+  if endpoint then original else min (next-1) (max (previous+1) proposed)
+
+theorem tone_move_keeps_endpoint (p x n proposal : Int) :
+    toneMoveX true p x n proposal = x := rfl
+
+theorem tone_move_between_neighbours (p x n proposal : Int) (h : p+1 < n) :
+    p < toneMoveX false p x n proposal ∧ toneMoveX false p x n proposal < n := by
+  simp only [toneMoveX, Bool.false_eq_true, if_false]
+  omega
+
+def toneCompose (master component : Int → Int) (x : Int) := component (master x)
+
+theorem tone_identity_input (x : Int) : toneCompose id id x = x := rfl
+
+end ReaMier
+
+
+namespace ReaMier
+
+def tonePremul (straight alpha : Int) := straight * alpha
+
+def toneMixPremul (oldColor oldAlpha newColor newAlpha headroom wet : Int) :=
+  headroom * tonePremul oldColor oldAlpha + wet * tonePremul newColor newAlpha
+
+theorem tone_alpha_no_hidden_rgb (rgb : Int) : tonePremul rgb 0 = 0 := by simp [tonePremul]
+
+theorem tone_alpha_mix_keeps_straight (rgb original adjusted dry wet : Int) :
+    toneMixPremul rgb original rgb adjusted dry wet = tonePremul rgb (dry*original+wet*adjusted) := by
+  simp only [toneMixPremul, tonePremul, Int.mul_add]
+  congr 1
+  · rw [← Int.mul_assoc, Int.mul_comm dry rgb, Int.mul_assoc]
+  · rw [← Int.mul_assoc, Int.mul_comm wet rgb, Int.mul_assoc]
+
+theorem tone_alpha_zero_lift_black (hidden targetAlpha dry wet : Int) :
+    toneMixPremul hidden 0 0 targetAlpha dry wet = 0 := by simp [toneMixPremul, tonePremul]
+
+theorem tone_alpha_mix_clear (oldColor newColor dry wet : Int) :
+    toneMixPremul oldColor 0 newColor 0 dry wet = 0 := by simp [toneMixPremul, tonePremul]
+
+end ReaMier
+
+
+namespace ReaMier
+
+abbrev slimEffectDock (width : Nat) := width >= 220 ∧ width < 270
+
+def effectDockScale (width : Nat) : Nat × Nat :=
+  if slimEffectDock width then (width, 270) else (1, 1)
+
+theorem effect_scale_no_enlarge (w : Nat) :
+    (effectDockScale w).1 ≤ (effectDockScale w).2 := by
+  unfold effectDockScale
+  split <;> simp_all [slimEffectDock] <;> omega
+
+theorem effect_scale_minimum (w : Nat) :
+    22*(effectDockScale w).2 ≤ 27*(effectDockScale w).1 := by
+  unfold effectDockScale
+  split <;> simp_all [slimEffectDock] <;> omega
+
+theorem effect_scale_normal (w : Nat) (h : w ≥ 270) : effectDockScale w = (1,1) := by
+  simp [effectDockScale, slimEffectDock, Nat.not_lt.mpr h]
+
+theorem effect_scale_below_guard (w : Nat) (h : w < 220) : effectDockScale w = (1,1) := by
+  simp [effectDockScale, slimEffectDock, Nat.not_le.mpr h]
+
+-- Cross-multiplication preserves exact half-open ownership: an adjacent
+-- logical target cannot also consume the same physical pointer position.
+def effectDockHit (s : Nat × Nat) (left right physical : Nat) :=
+  left*s.1 ≤ physical*s.2 ∧ physical*s.2 < right*s.1
+
+theorem effect_scale_disjoint_adjacent (s : Nat × Nat) (l boundary r x : Nat)
+    (h : effectDockHit s l boundary x) : ¬ effectDockHit s boundary r x := by
+  unfold effectDockHit at *
+  omega
+
+end ReaMier
+
+namespace ReaMier
+
+-- A catalog activation uses the exact captured scope and a visible matching row.
+def effectCatalogActivation (sameScope shown requested : Bool) : Bool :=
+  sameScope && shown && requested
+
+theorem effect_catalog_stale (shown requested : Bool) :
+    effectCatalogActivation false shown requested = false := rfl
+
+theorem effect_catalog_hidden (sameScope requested : Bool) :
+    effectCatalogActivation sameScope false requested = false := by
+  cases sameScope <;> rfl
+
+theorem effect_catalog_ready : effectCatalogActivation true true true = true := rfl
+
+def effectChoiceTextRight (right : Nat) : Nat := right - 18
+
+theorem effect_choice_arrow_disjoint (right : Nat) (h : right ≥ 18) :
+    effectChoiceTextRight right + 6 = right - 12 := by
+  unfold effectChoiceTextRight
+  omega
+
+end ReaMier
+
+namespace ReaMier
+
+def rampGap (left right : Int) : Bool := decide (left + 2 ≤ right)
+
+-- On a segment of the union of adjacent tracks' key times, both point
+-- positions are affine. Integer weights represent exact rational fractions.
+theorem ramp_gap_affine (a b c d n m : Int)
+    (left : rampGap a c = true) (right : rampGap b d = true)
+    (n0 : 0 ≤ n) (m0 : 0 ≤ m) :
+    n*a + m*b + 2*(n+m) ≤ n*c + m*d := by
+  have h₁ : a + 2 ≤ c := of_decide_eq_true left
+  have h₂ : b + 2 ≤ d := of_decide_eq_true right
+  have h₃ := Int.mul_le_mul_of_nonneg_left h₁ n0
+  have h₄ := Int.mul_le_mul_of_nonneg_left h₂ m0
+  rw [Int.mul_add] at h₃ h₄
+  rw [Int.mul_add, Int.mul_comm 2 n, Int.mul_comm 2 m]
+  omega
+
+def rampEditTrack (editColor : Bool) (position color newValue : Int) : Int × Int :=
+  if editColor then (position,newValue) else (newValue,color)
+
+theorem ramp_color_keeps_position (x c next : Int) : (rampEditTrack true x c next).1 = x := rfl
+theorem ramp_position_keeps_color (x c next : Int) : (rampEditTrack false x c next).2 = c := rfl
+theorem ramp_collision_rejected (x : Int) : rampGap x x = false := by
+  unfold rampGap
+  simp
+  omega
+theorem ramp_edge_gap : rampGap 999998 1000000 = true := rfl
+
+end ReaMier
+
+namespace ReaMier
+
+-- The host supplies a unique ordered selection snapshot, not click events.
+-- Previously selected IDs still present keep their relative order.
+def observedSelection (old fresh : List Nat) : List Nat :=
+  old.filter fresh.contains ++ fresh.filter (fun id => !(old.contains id))
+
+theorem selection_start_host_order (fresh : List Nat) :
+    observedSelection [] fresh = fresh := by simp [observedSelection]
+
+theorem selection_oldest_survives (first : Nat) (old fresh : List Nat)
+    (present : fresh.contains first = true) :
+    (observedSelection (first::old) fresh).head? = some first := by
+  have h : first ∈ fresh := by simpa using present
+  simp [observedSelection, h]
+
+theorem selection_empty_clears (old : List Nat) :
+    observedSelection old [] = [] := by simp [observedSelection]
+
+def effectsOwner (items tracks : List Nat) : Option Nat := items.head?.orElse (fun _ => tracks.head?)
+
+theorem selection_item_first (first : Nat) (items tracks : List Nat) :
+    effectsOwner (first::items) tracks = some first := rfl
+
+theorem selection_track_only (tracks : List Nat) : effectsOwner [] tracks = tracks.head? := rfl
+
+def selectionCommit (ownerReady sameProject sameEpoch sameRevision : Bool) : Bool :=
+  ownerReady && sameProject && sameEpoch && sameRevision
+
+theorem selection_stale_epoch (owner project rev : Bool) :
+    selectionCommit owner project false rev = false := by cases owner <;> cases project <;> rfl
+
+theorem selection_stale_project (owner epoch rev : Bool) :
+    selectionCommit owner false epoch rev = false := by cases owner <;> rfl
+
+end ReaMier
+
+namespace ReaMier
+
+inductive AppearanceTheme where | dark | light deriving DecidableEq
+def appearanceRead (wire : String) : AppearanceTheme :=
+  if wire = "1:light" then .light else .dark
+
+def appearanceChange (wire : String) (desired : AppearanceTheme) : Bool :=
+  appearanceRead wire != desired
+
+theorem appearance_default_dark : appearanceRead "" = .dark := by decide
+theorem appearance_unknown_dark (raw : String) (unknown : raw ≠ "1:light") :
+    appearanceRead raw = .dark := by simp [appearanceRead, unknown]
+theorem appearance_read_light : appearanceRead "1:light" = .light := by decide
+theorem appearance_no_redundant_write (raw : String) :
+    appearanceChange raw (appearanceRead raw) = false := by simp [appearanceChange]
+theorem appearance_other_theme_writes (raw : String) (desired : AppearanceTheme)
+    (different : appearanceRead raw ≠ desired) : appearanceChange raw desired = true := by
+  simpa [appearanceChange, bne_iff_ne] using different
+
+end ReaMier
+
+namespace ReaMier
+
+-- Effect labels are sRGB metadata. Their display tint never mutates the label
+-- or any effect data: only a derived chrome background is painted.
+def inspectorTint (header : Bool) (base label : Nat) : Nat :=
+  if header then (90*base + 10*label + 50)/100 else (95*base + 5*label + 50)/100
+
+theorem inspector_tint_bounded (header : Bool) (base label : Nat)
+    (validBase : base ≤ 255) (validLabel : label ≤ 255) : inspectorTint header base label ≤ 255 := by
+  cases header <;> simp [inspectorTint] <;> omega
+
+theorem inspector_tint_identity (header : Bool) (base : Nat) : inspectorTint header base base = base := by
+  cases header <;> simp [inspectorTint] <;> omega
+
+end ReaMier
+
+namespace ReaMier
+
+def projectDensityPitch (raw : String) : Nat :=
+  if raw = "1:comfortable" then 26 else 18
+
+def projectKeyReady (focused rowsOwned modified pointing : Bool) : Bool :=
+  focused && rowsOwned && !modified && !pointing
+
+def projectKeyMove (count current top direction : Nat) : Nat :=
+  if count = 0 then 0
+  else min count (max 1 (
+    if direction = 1 then (if current = 0 then top else current-1)
+    else if direction = 2 then (if current = 0 then top else current+1)
+    else if direction = 3 then 1 else count))
+
+def projectKeepVisible (count index scroll page : Nat) : Nat :=
+  min (count-page) (if index ≤ scroll then index-1
+                    else if scroll+page < index then index-page else scroll)
+
+theorem project_density_default : projectDensityPitch "" = 18 := by decide
+theorem project_density_comfortable : projectDensityPitch "1:comfortable" = 26 := by decide
+theorem project_key_hidden_rows (focus mod press : Bool) :
+    projectKeyReady focus false mod press = false := by cases focus <;> rfl
+theorem project_key_focus_required (rows mod press : Bool) :
+    projectKeyReady false rows mod press = false := rfl
+theorem project_key_no_pointer_capture (focus rows mod : Bool) :
+    projectKeyReady focus rows mod true = false := by
+  cases focus <;> cases rows <;> cases mod <;> rfl
+theorem project_key_target_bounded (count current top direction : Nat) :
+    projectKeyMove count current top direction ≤ count := by
+  unfold projectKeyMove
+  split
+  · omega
+  · exact Nat.min_le_left _ _
+theorem project_key_scroll_bounded (count index scroll page : Nat) :
+    projectKeepVisible count index scroll page ≤ count-page := by
+  unfold projectKeepVisible
+  omega
+
+end ReaMier
+
+namespace ReaMier
+
+-- A ready report is about the recorded sources only, never about output frames.
+def mediaStatus (snapshot tracked problems preparing : Bool) : Nat :=
+  if !snapshot then 0 else if !tracked then 1 else if problems then 2 else if preparing then 3 else 4
+
+def recordedWorkerFrame (cpu gpu direct : Bool) : Bool := cpu || gpu || direct
+def backendMenuChange (same : Bool) : Bool := !same
+
+theorem media_status_unknown (t p w : Bool) : mediaStatus false t p w = 0 := rfl
+theorem media_status_empty (p w : Bool) : mediaStatus true false p w = 1 := rfl
+theorem media_status_problem_precedes_wait (w : Bool) : mediaStatus true true true w = 2 := rfl
+theorem media_status_wait_is_not_ready : mediaStatus true true false true = 3 := rfl
+theorem media_status_ready : mediaStatus true true false false = 4 := rfl
+theorem media_status_no_frame_without_counter : recordedWorkerFrame false false false = false := rfl
+theorem backend_menu_noop : backendMenuChange true = false := rfl
+
+end ReaMier
+
+namespace ReaMier
+
+def gradientOptions (coverage edge : Nat) : Nat := coverage + 2*edge
+
+theorem gradient_coverage_independent (coverage edge : Nat) (h : coverage < 2) :
+    gradientOptions coverage edge % 2 = coverage := by
+  unfold gradientOptions
+  omega
+
+theorem gradient_edge_independent (coverage edge : Nat) (h : coverage < 2) :
+    gradientOptions coverage edge / 2 = edge := by
+  unfold gradientOptions
+  omega
+
+-- A signed quarter-unit lattice is sufficient to pin orientation, exact
+-- integer seams, and either side of seams without rounding ambiguity.
+def gradientRepeatQuarter (x : Int) : Int := x % 4
+def gradientMirrorQuarter (x : Int) : Int :=
+  let q := x % 8
+  min q (8-q)
+
+theorem gradient_repeat_negative_seam : gradientRepeatQuarter (-4) = 0 := rfl
+theorem gradient_repeat_negative_wrap : gradientRepeatQuarter (-1) = 3 := rfl
+theorem gradient_mirror_even_seam : gradientMirrorQuarter (-8) = 0 := rfl
+theorem gradient_mirror_odd_seam : gradientMirrorQuarter (-4) = 4 := rfl
+theorem gradient_mirror_adjacent_seam :
+    gradientMirrorQuarter (-5) = 3 ∧ gradientMirrorQuarter (-3) = 3 := by decide
+
+end ReaMier
+
+namespace ReaMier
+
+def gradientReverse (angle : Int) : Int := angle % 360 - 180
+
+theorem gradient_reverse_range (angle : Int) :
+    -180 ≤ gradientReverse angle ∧ gradientReverse angle < 180 := by
+  unfold gradientReverse
+  omega
+
+theorem gradient_reverse_involutive (angle : Int)
+    (lo : -180 ≤ angle) (hi : angle < 180) :
+    gradientReverse (gradientReverse angle) = angle := by
+  unfold gradientReverse
+  omega
 
 end ReaMier

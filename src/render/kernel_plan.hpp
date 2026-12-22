@@ -3,6 +3,7 @@
 #include "fusion.hpp"
 #include "kernel_layout.hpp"
 #include "render_parameters.hpp"
+#include "ramp_options.hpp"
 #include "reamier/point_registry.hpp"
 #include "spatial_footprint.hpp"
 #include <algorithm>
@@ -143,6 +144,16 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
         k.values.push_back(float(value));
         names.emplace(def.key);
     }
+    if(spec.id==PointId::gradient_ramp) {
+        // Process-local Gradient Ramp options v1: Coverage bit 0, Edges bits
+        // 1–2, in its pre-existing word 10. Serialized keys remain separate.
+        // Do not move the legacy or tagged Color Ramp payload at word 11.
+        if(k.values.size()!=12 || std::string_view(spec.parameters[10].key)!="coverage" ||
+           std::string_view(spec.parameters[11].key)!="edge_mode")
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid Gradient Ramp option layout");
+        k.values[10]=float(gradient_ramp_options(int(k.values[10]),int(k.values[11])));
+        k.values.pop_back();
+    }
     const auto format=payload(spec.id);
     if((format==Payload::warp || format==Payload::colors) && fx.parameters.count("grid_width")) {
         const int channels=format==Payload::warp ? 2 : 3;
@@ -160,7 +171,76 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
             names.insert(key);
         }
     }
-    if(format==Payload::profile || format==Payload::palette || format==Payload::curve ||
+    if((format==Payload::map || format==Payload::ramp) && fx.parameters.count("ramp_mode")) {
+        const auto mode=fx.parameters.at("ramp_mode");
+        if(mode!=0 && mode!=1)
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid ramp interpolation color space");
+        names.insert("ramp_mode");
+        k.values.push_back(mode==0 ? -1.f : -2.f);
+        const auto count=k.values.size();
+        k.values.push_back(0);
+        float previous=-1;
+        int n=0;
+        for(;n<64;++n) {
+            const auto prefix="ramp_"+std::to_string(n)+"_";
+            if(!fx.parameters.count(prefix+"x")) break;
+            const char* fields[]={"x","r","g","b","basis","u","v"};
+            for(int j=0;j<7;++j) {
+                const auto key=prefix+fields[j];
+                if(!fx.parameters.count(key))
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Incomplete ramp point");
+                const double value=parameter(fx,key.c_str(),0,0,j==4?2:1);
+                const auto f=float(value);
+                if((j==0 && (n==0 ? f!=0 : f<=previous)) || (j==4 && value!=std::floor(value)) ||
+                   (j==6 && f<k.values.back()))
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Invalid ramp point, order, or interpolation");
+                if(j==0) previous=f;
+                names.insert(key);
+                k.values.push_back(f);
+            }
+        }
+        if(n<2 || previous!=1)
+            throw RenderError(RenderErrorCode::unsupported_effect,"Ramp endpoints must be 0 and 1");
+        k.values[count]=float(n);
+    } else if(format==Payload::curve && fx.parameters.count("tone_mode")) {
+        if(fx.parameters.at("tone_mode")!=1)
+            throw RenderError(RenderErrorCode::unsupported_effect,"Invalid tone curve mode");
+        names.insert("tone_mode");
+        const int channels=fx.parameters.count("tone_4_0_x") ? 5 : 4;
+        const auto tag=k.values.size();
+        k.values.push_back(channels==5 ? -2.f : -1.f); // 4-channel packets retain the prior Mix path.
+        const auto offsets=k.values.size();
+        k.values.resize(offsets+channels);
+        bool linearIdentity=true;
+        for(int c=0;c<channels;++c) {
+            k.values[offsets+c]=float(k.values.size());
+            const auto start=k.values.size();
+            k.values.push_back(0.f);
+            float previous=-1;
+            int n=0;
+            for(;n<64;++n) {
+                const auto prefix="tone_"+std::to_string(c)+"_"+std::to_string(n)+"_";
+                const auto x=prefix+"x",y=prefix+"y";
+                if(!fx.parameters.count(x)) break;
+                if(!fx.parameters.count(y))
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Missing tone curve ordinate");
+                const float px=float(parameter(fx,x.c_str(),0,0,1));
+                if(n==0 ? px!=0 : px<=previous)
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Invalid tone curve order");
+                previous=px;
+                const float py=float(parameter(fx,y.c_str(),0,0,1));
+                linearIdentity=linearIdentity && px==py;
+                k.values.push_back(px);
+                k.values.push_back(py);
+                names.insert(x);
+                names.insert(y);
+            }
+            if(n<2 || previous!=1)
+                throw RenderError(RenderErrorCode::unsupported_effect,"Tone curve requires fixed input endpoints");
+            k.values[start]=float(n);
+        }
+        if(channels==5 && linearIdentity) k.values[tag]=-3.f; // Exact identity, including transparent black.
+    } else if(format==Payload::profile || format==Payload::palette || format==Payload::curve ||
        format==Payload::map || format==Payload::ramp) {
         float previous=-1;
         for(std::size_t i=0;;++i) {
@@ -172,15 +252,23 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
                 k.values.push_back(float(parameter(fx,key.c_str(),-1,0,1)));
                 names.insert(key);
             }
+            const float x=k.values[k.values.size()-(stop_stride(spec.id)-2)];
             const auto out=prefix+"outgoing",in=prefix+"incoming";
-            const double u=parameter(fx,out.c_str(),1./3,0,1);
-            const double v=parameter(fx,in.c_str(),2./3,0,1);
+            const auto automatic=prefix+"auto";
+            double u=parameter(fx,out.c_str(),1./3,0,1);
+            double v=parameter(fx,in.c_str(),2./3,0,1);
+            if(fx.parameters.count(automatic)) {
+                if(format!=Payload::curve || fx.parameters.at(automatic)!=1 || fx.parameters.count(out) ||
+                   fx.parameters.count(in) || x==1.f)
+                    throw RenderError(RenderErrorCode::unsupported_effect,"Invalid Auto curve segment");
+                names.insert(automatic);
+                u=v=-1; // Auto tag in the already validated handle slots; no layout change.
+            }
             if(u>v) throw RenderError(RenderErrorCode::unsupported_effect,"Invalid Bezier handles");
             names.insert(out);
             names.insert(in);
             k.values.push_back(float(u));
             k.values.push_back(float(v));
-            const float x=k.values[k.values.size()-stop_stride(spec.id)];
             if(i==0 ? x!=0 : x<=previous)
                 throw RenderError(RenderErrorCode::unsupported_effect,"Invalid stop order");
             previous=x;

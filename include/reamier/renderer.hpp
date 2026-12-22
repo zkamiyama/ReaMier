@@ -28,6 +28,7 @@ Affine transform_matrix(const Effect&);
 Affine parent_matrix(const Scene&, const Clip&, Time,const ParameterEvaluator& evaluator={});
 std::vector<Effect> evaluated(const Scene&, const std::vector<Effect>&, Time);
 std::vector<Effect> inherited(const Scene&, const Clip&, Time);
+std::vector<std::array<float,3>> preview_color_ramp(const Effect&,int space,const std::vector<float>& positions,bool display);
 
 // Owned, tightly packed, premultiplied RGBA8. Fully transparent pixels are
 // canonical (0,0,0,0). Color arithmetic is in the SDR encoded RGB domain.

@@ -2,11 +2,17 @@
 
 選択中のアイテムがあれば、REAPERが返す先頭アイテムのアクティブTakeを優先します。アイテム未選択なら、REAPERが返す先頭トラックを表示します。複数選択時にクリック順は使いません。SolidのTakeを選ぶと、コンテキスト行に色見本と `Solid` が表示されます。タイムライン上のSolidを識別するもので、Projectパネルに素材として追加するわけではありません。数値をクリックして編集し、菱形でカーソル位置のキーを追加・削除します。青い塗りつぶしは現在の位置にキーがある状態です。菱形のすぐ左右に並ぶ矢印で前後のキーに移動します。各ボタンにマウスを置くと操作名が出ます。Automation Itemの編集はArrangeで行います。
 
-見出しの左側に展開とエフェクト有効／無効のチェックボックス、右側に追加操作の「…」があります。パラメーターのグラフアイコンは、既存のネイティブエンベロープをArrangeで表示／非表示にします。青は表示中、灰色は非表示です。エンベロープ未作成時はアイコンが無効です。対象外の専用・選択式パラメーターをArrangeに接続したい場合は、`Link` で REAPER のエンベロープに接続します。`Unlink` は外部エンベロープとの接続を解除し、保存済みの内部キーに戻します。`Lost` は接続先が見つからない状態です。オンライン公開を行う操作ではありません。表示切替では値やキーは変わりません。既定値に戻すにはパラメーター名または値の上で右クリックして `Reset parameter to default` を選びます。編集できる値は狭いドックでも、左から名前、エンベロープ、値、キー操作を高さ22論理pxの1段に並べます。名前は省略表示され、ポインターを置くと全文を確認できます。表示幅が足りない値の単位はホバーで確認できます。追加ボタンは `+ Add effect...` にまとまり、狭いときの専用操作は右クリックメニューに入ります。エンベロープが欠落または編集できない場合は、理由と保存済みの値を独立して表示します。極端に狭い場合は、値の誤操作を防ぐためパネルを広げる案内だけを表示します。
+見出しの左側に展開とエフェクト有効／無効のチェックボックス、右側に追加操作の「…」があります。パラメーターのグラフアイコンは、既存のネイティブエンベロープをArrangeで表示／非表示にします。青は表示中、灰色は非表示です。エンベロープ未作成時はアイコンが無効です。`Lost` はネイティブエンベロープが見つからない状態です。表示切替では値やキーは変わりません。既定値に戻すにはパラメーター名または値の上で右クリックして `Reset parameter to default` を選びます。編集できる値は狭いドックでも、左から名前、エンベロープ、値、キー操作を高さ22論理pxの1段に並べます。名前は省略表示され、ポインターを置くと全文を確認できます。表示幅が足りない値の単位はホバーで確認できます。狭いときの専用操作は右クリックメニューに入ります。エンベロープが欠落または編集できない場合は、理由と保存済みの値を独立して表示します。極端に狭い場合は、値の誤操作を防ぐためパネルを広げる案内だけを表示します。
 
 ## パラメーターを探す
 
 上部の `Find parameter...` 欄に直接入力すると、名前に部分一致するパラメーターとその親エフェクトだけが残ります。大文字小文字を区別せず、例えば `Pos` で `Position X` と `Position Y` を表示します。確定は不要です。検索中は一致した行を展開し、`×` または検索欄で Esc を押して解除すると、元の展開状態に戻ります。
+
+## エフェクトを追加する
+
+すべての幅で `+ Add effect...` を押すと、その場で検索結果に切り替わり、すぐに名前やカテゴリを入力できます。マウスまたは上下キーで選び、クリックまたは Enter（英数字の検索）で追加します。Esc で閉じます。Transform、Opacity、Brightness は既存の REAPER アクションと同じく、選択中の映像アイテムすべて（なければ映像トラックすべて）に追加します。Time Remap はテイク表示だけに出て、選択中の対象テイクへ適用します。その他のエフェクトはパネルに表示中のテイク／トラック1つに追加します。検索を開いただけでは、既定の Transform／Opacity は保存しません。
+
+選択肢やトラック参照は、現在値の右に小さな三角形が付いたフィールドです。値をクリックすると現在の項目にチェックが付いたメニューが開きます。狭いドックで名前が省略されたときは、ポインターを置くと全文を確認できます。数値のドラッグとオン・オフの切り替えは従来どおりです。
 
 ## 数値のキーフレーム
 
@@ -14,7 +20,7 @@
 - 以後は、Effect ControlsとArrangeが同じキーを使います。菱形と前後矢印、直接入力、左右ドラッグ、中ボタンの値ラダー、右クリックのResetは、そのエンベロープを編集します。カーソル上のキーを更新する場合、補間形状・テンション・キー選択は維持します。ドラッグ中は表示プレビューのみで、指を離したときに1回だけ確定します。
 - 旧形式の数値キーは、表示や再生だけでは移行しません。最初にキーまたは値を編集したとき、保存済みのキー時刻・値・直線／ホールドを移し、その編集も同時に確定します。すでに接続されているエンベロープを複製しません。Effect Controlsで最後のキーを消すと、その時点の値を固定値として残し、その補助FXを取り除きます。
 - エンベロープが未作成・所在不明・無効の場合、表示切替ボタンから自動作成しません。すでにあったエンベロープが所在不明または無効になった場合、パネルでは数値を編集できません。Arrangeで接続先を戻すか、直前の変更をUndoしてください。プール等のオートメーションアイテムの編集はArrangeに限定します。
-- RGBの色ピッカー、Viewerハンドルや専用ウィジェット管理の値、選択肢・スイッチ・トラック参照、シェイプ／パスの独自キーはこの自動接続の対象外です。それらの既存の制御と明示的な `Link` を保持します。トラックの時刻はプロジェクト秒、テイクはアイテム先頭からの時間に再生速度を掛けた秒です。
+- RGBの色ピッカー、Viewerハンドルや専用ウィジェット管理の値、大小関係が必要な値のペア、選択肢・スイッチ・トラック参照、シェイプ／パスの独自キーはこの自動接続の対象外です。これらは既存のEffect Controlsの編集・内部キーを使います。手動でエンベロープに接続する操作はありません。過去に対象外の値へ保存された接続情報は無視します。プロジェクトを開いたりパネルに表示したりするだけでは、保存データやFXを変更・削除しません。トラックの時刻はプロジェクト秒、テイクはアイテム先頭からの時間に再生速度を掛けた秒です。
 
 映像エフェクトの順序、値、キーはトラックまたはテイクごとに RPP に保存されます。選択肢、オン・オフ、トラック番号は次のキーまで値を保持します。ほかの内部キーは線形補間します。範囲外では端の値を使います。キーがある項目の値を変更すると、カーソル位置に記録します。
 
@@ -32,26 +38,41 @@ REAPER のリソースディレクトリにある `ReaMier/effects/<エフェク
 
 ## 色とカーブを編集する
 
-- RGB が並ぶ項目では赤の行のラベルを押し、RGB 数値、HSV 数値、Hex、システムの色選択から入力方法を選びます。Hex とシステムの色選択は各色 8 ビットです。範囲外の値を扱う場合は数値を使います。
-- Viewer の A 表示で再生を止め、Lock と ROI を解除します。**I** でピクセル検査を有効にし、画像が表示されたら採色したい位置で **P** を押します。**RGB sampled** が出たら、赤の行から **Viewer sample** を選びます。OCIO 表示変換や露出を適用する前の作業色空間で、アルファで割った RGB を確認して確定します。完全に透明な画素は採色できません。負の値や 1 を超える値も保持し、適用時に各パラメーターの範囲に制限します。色空間が異なる場合の自動変換はありません。検査中は CPU 側のフレームを使うため、採色後に **I** で検査を終了すると直接表示に戻れます。
-- Curves はグラフをクリックすると、横位置に最も近い制御点の高さが変わります。初期モードの制御点は 3 つです。グラフはシェーダーと同じ単調化を適用した、Mix 適用前の形を示します。
+- 色の項目は名前・スウォッチ・スポイトが1行に並びます。スウォッチでインラインの色編集を開き、左の矢印または名前で RGB の数値欄を展開できます。展開した各欄では従来どおり数値、ドラッグ、独立したキーを操作できます。キー付きの色は `[Keys]` と表示し、スウォッチ／スポイトから3成分をまとめて上書きしません。
+- スポイトを押して、停止したアクティブな ReaMier Viewer の A 画像内を1回クリックします。Esc で取り消せます。Viewer Lock、ROI、A/B 比較、診断オーバーレイ、古いフレーム、透明ピクセル、画像外は採色しません。タブ、時刻、対象が変わると取り消します。デスクトップや別のアプリは読みません。
+- 採色値は表示用 OCIO・露出を適用する前の、アルファで割った Viewer ワーキング RGB です。各項目の範囲内に収め、3成分を1回の Undo で保存します。スポイトを有効にしている間だけワーキングピクセルを取得し、完了・取消後に通常の表示経路へ戻ります。色空間の自動変換は行いません。
+- Effect Controls のエフェクト一覧から Curves を追加すると、RGB マスターと R/G/B 個別の単位カーブから始まります。正方形のグラフで点を追加・選択し、横に入力、縦に出力を調整します。旧形式の固定点モードは、最も近い 3 つの内点の高さを従来どおり調整できます。
 - Gradient Map は色帯をクリックすると中央色の位置が変わります。Gradient Ramp と Radial Ramp の色帯は始点色と終点色を示します。
 
 内部エフェクトの可変点、格子、フレアのゴースト、時間サンプルの重みは **+ Shape key** で現在の形を記録できます。最初のキーを作った後は、編集するとカーソル位置にキーが作成または更新されます。**- Shape key** で現在のキーを削除します。最後のキーを消すと、その形で固定されます。
 
 点の ID と順序、格子の寸法、項目の構成が一致する区間では値を線形補間します。点の追加や削除、格子のリサイズなどで構成が変わると、次のキーまで直前の形を保持します。最初のキーより前と最後のキーより後は端の形を使います。元のコントロールに戻すと形のキーもすべて削除されます。
 
-内部エフェクトでは **Edit variable stops from current values** で、現在の値から可変点のグラフを作れます。空いている位置をクリックすると点が増えます。点の位置をクリックして編集または削除します。両端は位置が固定され、削除できません。位置と RGB 値は 0〜1 で入力します。Curves では各チャンネルの出力値を個別に設定できます。
+対応するランプと旧形式の Curves では **Edit variable stops from current values** で、現在の値から可変点のグラフを作れます。空いている位置をクリックすると点が増えます。点の位置をクリックして編集または削除します。両端は位置が固定され、削除できません。位置と RGB 値は 0〜1 で入力します。Curves では各チャンネルの出力値を個別に設定できます。
 
 点をクリックすると、その点から次の点までの補間を選べます。**Linear** は直線、**Smooth** は両端で傾きがゼロになる S 字です。**Bezier handles** では、区間の横幅の 1/3 と 2/3 にある制御点の高さを、始点を 0、終点を 1 とする相対値で指定します。0 ≤ Outgoing ≤ Incoming ≤ 1 の範囲で、RGB と、対応する場合はサイズと不透明度に共通で適用します。元の色や制御点のアニメーションは保持されますが、可変点の使用中は反映されません。**Restore original controls** を押すと可変点を破棄し、元の値とキーに戻ります。
 
-色見本はパラメータの RGB 値を直接表示します。Viewer の OCIO 表示変換は適用しません。検索中や外部 Envelope に接続したエフェクトではグラフを非表示にします。
+行の小さな色見本はパラメータの RGB 値を直接表示します。下記のエディターの Original／Current とは異なります。検索中や外部 Envelope に接続したエフェクトではグラフを非表示にします。
+
+色見本をクリックすると、現在の色から始まるエディターが開きます。**Original** と **Current** を見比べながら、Hue／彩度・明度のパッド、R/G/B の個別欄、**RGB...** で編集できます。**Apply** または Enter で確定し、**Cancel**、Escape、対象・時刻の変更では保存しません。何も変えていない Apply は値の丸め直しも Undo の追加もしません。
+
+**Fill** と **Gradient Map の固定色**は、コンポジションの原色（ACEScg または Rec.709）のシーンリニア RGB を使います。負値と 1 を超える値は有限の float として入力・保存できます。パッドは正値の選択用で、負値の入力は RGB 欄を使います。HDR をレンダーに保持するには、コンポジションの精度を 16f または 32f に設定します（8/16ビット整数の出力は従来どおり範囲外をクリップします）。Gradient Map の可変ストップは従来どおり 0〜1 専用なので、固定色に範囲外の RGB があるときは変換できません。その他の色パラメータは従来の型・範囲のまま **Effect-native RGB** と表示します。
+
+これらのシーンリニア色では、同じプロジェクトの停止中の Viewer A/RGB が有効なら、Original/Current に Viewer と同じ OCIO Display・View・Look、Exposure、Gamma を適用した SDR の色見本を表示します。これはプレビューにだけ適用し、値やスポイトに逆変換をかけません。スポイトは従来どおり Viewer の表示変換前を読み、シーンリニア色に限って sRGB/Rec.709 の伝達関数を復号します。直接描画モードは明示した sRGB 参考表示、設定の読み込み失敗・Viewer Lock・別タブ・更新待ちはパターン表示で区別します。表示用パッドは RGB の入力補助で、OCIO が適用されるのは Original と Current の色見本です。
+
+## 固定長 RGB と XY のキー
+
+対象の色と位置にはグループの時計が付きます。最初に押した時刻にだけ、RGB は 3 本、XY は 2 本の独立した REAPER エンベロープを作成します。既に一部にキーがあればそのキーは変更せず、その時刻にない成分だけを補います。全成分にキーがある時刻で再度押すと、その時刻のキーだけを削除します。別の時刻のキー、カーブ形状、テンション、各エンベロープの表示設定はそのままです。
+
+未アニメーションの色見本や XY 欄を編集してもエンベロープは作りません。全成分にネイティブエンベロープがある場合は、色見本の Apply や XY 入力で現在時刻の全成分を一度に更新できます。一部のみ接続されている場合は、まずグループの時計で補ってください。展開すると従来どおり成分ごとのキーや Arrange の表示を操作でき、グループ編集の Undo は 1 回です。Automation Item、非アクティブ・欠落したエンベロープ、復元を保証できないトラック／アイテムはグループ編集できません。
+
+この版の対象はスキーマを確認した RGB 34、XY 36、および Transform の Position です。Fill と Gradient Map は HDR の正規化範囲との整合を取るまで対象外です。Curves の Alpha、色ランプの可変ストップ、形状データに対するものではありません。既存の RGB には第 4 の Alpha 成分は追加しません。
 
 ## Map Track を選ぶ
 
 映像トラックを名前で選ぶと、そのトラックの素材または平面を参照します。0 は通常はエフェクト自身への入力です。トランジションの切り替え先に 0 を選ぶと透明になります。内部エフェクトでキーがない場合はトラックの GUID を保存するので、並べ替えても参照先が変わりません。参照先を削除した場合は選び直してください。
 
-番号で指定するには Enter video index を選びます。音声トラックを除き、上から 1、2、3 と数えます。キーを追加する場合や Envelope を公開する場合は先に番号指定に切り替えます。キー付きの項目と JSFX は番号を保存するため、並べ替え後に参照先を確認してください。
+番号で指定するには Enter video index を選びます。音声トラックを除き、上から 1、2、3 と数えます。キーを追加する場合は先に番号指定に切り替えます。キー付きの項目と JSFX は番号を保存するため、並べ替え後に参照先を確認してください。
 
 ## REAPER の Envelope で編集する
 
@@ -60,8 +81,6 @@ REAPER のリソースディレクトリにある `ReaMier/effects/<エフェク
 3. Effect Controls で最後のキーを削除すると、その時点の値で固定されます。Undo でカーブを復元できます。
 
 エフェクトの **Duplicate** は対応する標準カーブの時刻・値・補間形状を、元のカーブとは別のエンベロープへ複製します。カーブが見つからない場合やオートメーションアイテムなど未対応の内容を含む場合、固定値に置き換えず複製を中止します。**Copy values** はカーブを複製せず、現在のカーソル位置で評価した値をコピーします。
-
-特殊な項目に残る `Link` / `Unlink` は手動接続用です。接続先は現在の REAPER プロジェクトで、インターネットへの公開ではありません。手動接続を解除すると、接続先での編集を破棄して保存済みの内部キーに戻ります。
 
 エンベロープの値ごとに共通の Video Control を 1 インスタンス使用します。Time Remap は同じファイルの別インスタンスで Source Time (s) を使います。
 
@@ -152,3 +171,141 @@ Channel Mixer は 3×3 の行列で、行は出力チャンネル、列は入力
 ## Gradient Wipe
 
 Destination Track で切り替え先、Gradient Track で進行順を決める輝度マップを選びます。マップだけを指定すると、指定した輝度の順に透明になります。
+
+
+### Curves interpolation
+
+Curves uses automatic smooth cubic interpolation for the three tonal controls.
+It passes through the five existing knots, preserves a straight diagonal when
+Shadows/Midtones/Highlights are 0.25/0.50/0.75, and keeps each channel between
+its segment's endpoint values. Add or edit variable stops to change the curve's
+shape. Newly enabled variable stops start in **Auto curve** mode. Choose
+**Linear**, **Smooth** (ease in/out), or **Bezier handles…** on a stop to change
+the segment to its right. Existing variable-stop projects keep their saved
+segment modes. Gradient Map and the other ramp editors are unchanged.
+
+### Effect Controls in a narrow dock
+
+At widths of 220–269 REAPER gfx units the whole panel scales from a
+270-unit logical layout. Font, icons, sliders and pointer targets share
+one scale, with a minimum scale of 22/27; long parameter names may clip.
+At 270 units or wider the standard layout scale is unchanged. Below 220,
+widen the panel to continue. Native menus/dialogs and REAPER's own window
+position and DPI handling are unchanged. Vertical scrolling remains
+available, and resizing cancels uncommitted drags rather than applying
+them to a different control.
+
+### Independent Curves channels
+
+Curves instances added from the Effect Controls catalog start at identity. Select **RGB** to edit the master
+transfer, **Red**, **Green**, or **Blue** for a color component, or **Alpha**
+(**A** in a narrow dock) to adjust opacity.
+The graph is square: horizontal is normalized input (black → white) and
+vertical is output (black → white). Click to add/select a point, drag to
+adjust its input and output, and use **Remove** or **Reset** (selected channel
+only). Endpoint inputs stay at 0 and 1; endpoint outputs can move. Drag
+previews stay in the graph until release, which commits one undoable edit.
+
+Rendering applies RGB master first, then each independent component in the
+scene-linear working space. Points can intentionally rise and fall; adjacent
+segments share smooth bounded tangents rather than overshooting each segment.
+Alpha is independent of RGB. When an Alpha curve has been edited, **Mix**
+blends the original and adjusted premultiplied RGBA in scene-linear space
+before re-encoding. At zero input alpha there is no stored straight color:
+raising alpha reveals black. Reading an older four-channel curve or selecting
+Alpha does not change its saved data or mix behavior; it receives an
+identity alpha tab until an edit is committed.
+
+Within the normal input range a fully diagonal curve is
+identity; outside it the original excursion below black or above white is
+added to the mapped endpoint rather than clipped. Older Curves instances
+retain their existing fixed/legacy stop controls and saved rendering path.
+Headless/programmatic Curves calls without the independent-channel payload
+intentionally use the legacy scalar parameters, keeping previous projects
+and scripts compatible.
+
+
+### Color Ramp point editor (Gradient Ramp, Radial Ramp, Gradient Map)
+
+Choose **Use Color Ramp editor** in an effect card to convert its normalized
+colors and stops explicitly. A legacy project is not migrated on open. An
+animated stop shape, linked/animated replaced scalar, nonrepresentable Pivot,
+or signed/HDR stop is not converted; the old data is retained. Undo the
+conversion to restore the original controls. Use **Duplicate** to copy a ramp
+with all of its independent keys.
+
+- Click a marker to select it; click empty space on the strip to add a point
+  starting at the sampled color. Inserting on Hold preserves Hold; inserting
+  inside a Bézier span can change its shape. Drag a marker or edit **Position**
+  directly. Endpoint positions stay fixed at 0 and 1; their colors are editable.
+  A point cannot cross its neighbor at any time, even at an off-screen key.
+- The Position and Point Color diamonds key only their respective track. A
+  color key is one grouped RGB value, not three separate channels. Both tracks
+  interpolate linearly over time with held ends. Spatial interpolation to the
+  next point is independently selectable: Linear, Hold, Smooth or explicit
+  bounded Bézier Y handles. Removing a point removes only its own two tracks.
+- **RGB** retains each effect's prior interpolation domain (working RGB for
+  the generators, scene-linear working RGB for Gradient Map). **OKLCH**
+  converts known project/owner working primaries to D65, uses shortest hue
+  (an achromatic endpoint borrows its neighbor's hue), and converts back.
+  This is not Houdini's interpolation algorithm. Stored stop colors remain
+  normalized RGB; neither gamut mapping nor clipping is imposed on the
+  floating-point rendered interpolation. A sample outside the stored RGB
+  range cannot be inserted without changing the color, so insertion is refused.
+- The strip samples the same Slang code and displays an sRGB reference; it
+  is not the Viewer OCIO display transform. No alpha stop track is created;
+  the effect's previously defined coverage, source alpha and Mix still apply.
+  Use the separate Alpha Curves control when appropriate. Internal ramp keys
+  are not native REAPER Arrange envelopes.
+- Limits: 64 points, 64 keys per track, 256 distinct times and 4096 packed
+  point/time pairs per effect, with an owner-level preparation budget.
+
+
+### Which selection Effect Controls edits
+
+Effect Controls shows one owner. If any items are selected, it shows the
+active take of the **oldest selection the panel observed**. A track selected
+as a side effect of selecting an item cannot replace that item. With no items,
+the oldest observed selected track is shown. Deselecting the current owner
+reveals the next one; reselecting moves the deselected item to the end of
+the observed order. Changing the active take changes the controls, not the
+item's rank. If the first item is not on a Video track or has no active
+take, the panel says so instead of silently editing another selected owner.
+
+At first observation, after changing tabs, and when multiple objects become
+selected between two observations, their relative order is the host's
+selection enumeration order. The panel does not claim to know which was
+clicked first in an unobserved batch. This order is local to the session and
+not written to the project.
+
+The panel's own **FX Chain** opens the displayed owner. SDK effects, numeric
+values, keys, and labels also target the displayed owner. The built-in
+Transform, Opacity, Brightness, and eligible take-only Time Remap add actions
+continue to operate across their existing selection, not just the displayed
+owner. A changed selection invalidates an open edit instead of retargeting it.
+
+
+### Gradient Ramp edges
+
+**Gradient Ramp → Edges** changes what happens past the ramp ends, after
+Angle, Scale and Offset. **Extend** is the default, including previously saved
+projects: keep the first and last colors beyond the gradient. **Repeat** tiles
+in the same direction; exactly at a tile boundary, including negative positions,
+it starts again at the first color. **Mirror** alternates direction; each
+join stays continuous, alternating the last color and the first color.
+
+Use a smaller Scale to see more tiles. These modes work with the original
+two colors, legacy variable stops, and both RGB and OKLCH Color Ramp stops.
+The editor strip still shows one original 0–1 ramp. **Coverage** still
+independently chooses source alpha or the whole canvas. Radial Ramp and
+Gradient Map are unchanged.
+
+
+**Direction** shows Up, Up Right, Right and Down Right. Click an arrow once
+to choose that direction. Click the same arrow again to reverse it; a third
+click goes back to the arrow direction. If the ramp already points along
+the arrow, the first click reverses it. The diagonal follows the actual
+render canvas: approximately 29.36° from horizontal for 16:9, 45° for a square,
+and 60.64° for 9:16. It is not based on the Viewer window. If render dimensions
+are unavailable, only the two diagonal buttons are disabled. These buttons
+change Angle only; with an animated Angle they edit its key at the cursor.
