@@ -85,7 +85,7 @@ local function coveragePanel(host,G,palette)
   return function(project,now)
     if not host.ReaMier_GetBridgePreviewCoverage or not host.GetSet_ArrangeView2 or
        not project or not G.h or G.h<42 then memo={} return 4 end
-    local left,right=host.GetSet_ArrangeView2(project,false,0,0)
+    local left,right=host.GetSet_ArrangeView2(project,false,0,0,0,0)
     local width=math.min(math.max(0,math.floor(G.w)-164),8192)
     local revision=host.GetProjectStateChangeCount and host.GetProjectStateChangeCount(project)
     if memo.project~=project or memo.left~=left or memo.right~=right or memo.width~=width or
