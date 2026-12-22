@@ -3,11 +3,13 @@ open ReaMier
 
 def bit (b : Bool) : Nat := if b then 1 else 0
 
-def emitCoreCases : IO Unit := do
+def emitOriginalAlphaCases : IO Unit := do
   for a in [false,true] do
     for d in [false,true] do
       for p in [false,true] do
         IO.println s!"originalAlpha {bit a} {bit d} {bit p} {bit (originalAlphaCanPresent a d p)}"
+
+def emitCoreCases : IO Unit := do
   for a in [false,true] do
     for b in [false,true] do
       for k in [false,true] do
@@ -241,6 +243,7 @@ def emitHDRChipCases : IO Unit := do
 
 
 def emitViewerCoverageCases : IO Unit := do
+  emitOriginalAlphaCases
   emitVecCases
   emitHDRChipCases
   for i in [0, 1, 15, 51, 127, 255] do
