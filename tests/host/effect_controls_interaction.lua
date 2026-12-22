@@ -17,58 +17,139 @@ local withKeys=video.encode({animated,video.new(transform,"transform-1")})
 
 local japanese=string.rep("外部エンベロープの長い値名",8)
 local published={name="External Value Fixture",plugin="reamier.fixture_long_value",values={
-  {key="value",label=japanese,initial=.35,low=0,high=1,choices={}}}}
+  {key="value",label=japanese,initial=.35,low=0,high=1,choices={"Legacy grouping fixture"}}}}
 local linkedValue=video.new(published,"published-1")
 local bridge="{fixture-bridge}"
 linkedValue.params.value.bridge=bridge
 local withEnvelope=video.encode({linkedValue,video.new(opacity,"opacity-1"),video.new(transform,"transform-1")})
 local defs={[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published}
 
-local function fixture(width,binding,keyFixture,takeMetadata)
+local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate)
   local selected,revision,writes,begins,ends=1,200,0,0,0
-  local text=binding and withEnvelope or keyFixture and withKeys or initial
-  local cursor,clock,tip=keyFixture and 1 or 0,0,""
+  local text=virtual and "" or binding and withEnvelope or keyFixture and withKeys or initial
+  local cursor,clock,tip=keyFixture and 1 or (clipStart or 0),0,""
   local states,scratch={[1]=text,[2]=text},{}
   local queued,drawn,boxes,lines,fills,rects={},{},{},{},{},{}
   local color
   local key,menu,deletes=0,0,0
-  local hostBridge=binding=="linked"
-  local confirmed,confirmReset=false,false
   local chunk,nativeWrites,queries=envelopeChunk,0,{}
+  local legacyBridge=binding=="linked"
+  local proxies,serial,fail,lastError,refuseStorage={},0,nil,nil,nil
+  local snapshots={}
+  if legacyBridge then proxies[1]={guid=bridge,legacy=true,env=takeMetadata and takeEnvelope or trackEnvelope,active=true} end
+  local function getProxy(index) return assert(proxies[index+1],"Unknown FX") end
+  local function snapshot(env)
+    local copy={}
+    for i,v in ipairs(env.points) do copy[i]={table.unpack(v)} end
+    return copy
+  end
+  local function mutate(which)
+    if fail==which then fail=nil return false end
+    return true
+  end
+  local function nativeEnvelope(index,param,create)
+    assert(param==0)
+    local proxy=getProxy(index)
+    queries[#queries+1]=takeMetadata and "take" or "track"
+    if create and not proxy.env then
+      assert(not proxy.legacy)
+      proxy.env={points={{0,proxy.value*2,0,0,false}},active=true,items=0}
+    end
+    return proxy.env
+  end
+  local confirmed,confirmReset=false,false
   local project={}
   reaper={
     GetSelectedMediaItem=function() if takeMetadata then return "item" end end,
     GetMediaItemTrack=function(item) assert(item=="item") return selected end,
     GetActiveTake=function(item) assert(item=="item") return "take" end,
     GetTakeName=function(take) assert(take=="take") return "Layer fixture" end,
-    GetMediaItemInfo_Value=function(_,key) assert(key=="D_POSITION") return 0 end,
-    GetMediaItemTakeInfo_Value=function(_,key) assert(key=="D_PLAYRATE") return 1 end,
-    GetSetMediaItemTakeInfo_String=function(take,k,_,write)
-      assert(take=="take" and not write)
+    GetMediaItemInfo_Value=function(_,key)
+      if key=="D_POSITION" then return clipStart or 0 end
+      assert(key=="D_LENGTH") return 8
+    end,
+    GetMediaItemTakeInfo_Value=function(_,key) assert(key=="D_PLAYRATE") return clipRate or 1 end,
+    GetSetMediaItemTakeInfo_String=function(take,k,data,write)
+      assert(take=="take")
       if k=="P_EXT:ReaMier.layer" then return true,takeMetadata end
-      if k==field then return true,binding and withEnvelope or initial end
+      if k=="GUID" then return true,"take-guid" end
+      if k==field then return reaper.GetSetMediaTrackInfo_String(selected,k,data,write) end
       return true,""
     end,
-    TakeFX_GetCount=function() return hostBridge and 1 or 0 end,
-    TakeFX_GetFXGUID=function() return bridge end,
-    TakeFX_GetNamedConfigParm=function() return true,"ReaMier/video_control_v1.jsfx" end,
+    GetSetMediaItemInfo_String=function() return true,"item-guid" end,
     TakeFX_GetEnvelope=function(take,i,p,create)
-      assert(take=="take" and i==0 and p==0 and create==false)
-      queries[#queries+1]="take"
-      return takeEnvelope
+      assert(take=="take")
+      return nativeEnvelope(i,p,create)
     end,
     GetFXEnvelope=function(track,i,p,create)
-      assert(track==selected and i==0 and p==0 and create==false)
-      queries[#queries+1]="track"
-      return trackEnvelope
+      assert(track==selected)
+      return nativeEnvelope(i,p,create)
     end,
     GetEnvelopeStateChunk=function(env,_,undo)
-      assert(env==(takeMetadata and takeEnvelope or trackEnvelope) and undo==false)
+      assert(undo==false)
+      if env.points then
+        local id=tostring(#snapshots+1)
+        snapshots[#snapshots+1]=snapshot(env)
+        return true,id
+      end
+      assert(env==(takeMetadata and takeEnvelope or trackEnvelope))
       return true,chunk
     end,
     SetEnvelopeStateChunk=function(env,updated,undo)
-      assert(env==(takeMetadata and takeEnvelope or trackEnvelope) and undo==true)
-      chunk,nativeWrites=updated,nativeWrites+1
+      assert(undo==true)
+      if env.points then
+        env.points=assert(snapshots[tonumber(updated)])
+      else
+        assert(env==(takeMetadata and takeEnvelope or trackEnvelope))
+        chunk,nativeWrites=updated,nativeWrites+1
+      end
+      return true
+    end,
+    CountEnvelopePoints=function(env) return #env.points end,
+    CountAutomationItems=function(env) return env.items end,
+    GetSetEnvelopeInfo_String=function(env,k,_,write)
+      assert(k=="ACTIVE" and not write)
+      return true,env.active and "1" or "0"
+    end,
+    GetEnvelopeScalingMode=function() return 91 end,
+    ScaleToEnvelopeMode=function(mode,v) assert(mode==91) return v*2 end,
+    ScaleFromEnvelopeMode=function(mode,v) assert(mode==91) return v/2 end,
+    GetEnvelopePointByTime=function(env,t)
+      local r=-1
+      for i,v in ipairs(env.points) do if v[1]<=t then r=i-1 else break end end
+      return r
+    end,
+    GetEnvelopePoint=function(env,index)
+      local v=env.points[index+1]
+      if v then return true,table.unpack(v) end
+      return false
+    end,
+    Envelope_Evaluate=function(env,t)
+      local value=env.points[1][2]
+      for i,p in ipairs(env.points) do
+        if p[1]<=t then
+          value=p[2]
+          local f=env.points[i+1]
+          if f and f[1]>t and p[3]~=1 then value=p[2]+(t-p[1])/(f[1]-p[1])*(f[2]-p[2]) end
+        end
+      end
+      return 1,value
+    end,
+    Envelope_SortPoints=function(env) table.sort(env.points,function(a,b)return a[1]<b[1]end) end,
+    InsertEnvelopePoint=function(env,t,v,shape,tension,selected,_)
+      if not mutate("insert") then return false end
+      env.points[#env.points+1]={t,v,shape,tension,selected}
+      return true
+    end,
+    SetEnvelopePoint=function(env,index,...)
+      if not mutate("point") then return false end
+      local point=assert(env.points[index+1])
+      for j=1,5 do local v=select(j,...) if v~=nil then point[j]=v end end
+      return true
+    end,
+    DeleteEnvelopePointEx=function(env,lane,index)
+      assert(lane==-1 and #env.points>1)
+      table.remove(env.points,index+1)
       return true
     end,
     UpdateItemInProject=function(item) assert(item=="item") end,
@@ -81,17 +162,14 @@ local function fixture(width,binding,keyFixture,takeMetadata)
     TrackCtl_SetToolTip=function(label) tip=label end,
     EnumProjects=function() return project end,
     GetProjectStateChangeCount=function() return revision end,
-    TrackFX_GetCount=function() return hostBridge and 1 or 0 end,
-    TrackFX_GetFXGUID=function() assert(hostBridge) return bridge end,
-    TrackFX_GetNamedConfigParm=function(_,_,k)
-      assert(k=="fx_ident" and hostBridge)
-      return true,"ReaMier/video_control_v1.jsfx"
-    end,
-    TrackFX_Delete=function() assert(hostBridge) hostBridge=false deletes=deletes+1 return true end,
+
     GetSetMediaTrackInfo_String=function(track,k,data,write)
       if k=="P_EXT:ReaMier.kind" then return true,"video" end
       if k==field then
-        if write then states[track]=data revision=revision+1 writes=writes+1 end
+        if write then
+          if refuseStorage and data~=states[track] then refuseStorage=false return false end
+          states[track]=data revision=revision+1 writes=writes+1
+        end
         return true,states[track]
       end
       return true,""
@@ -103,11 +181,39 @@ local function fixture(width,binding,keyFixture,takeMetadata)
     UpdateArrange=function() end, MarkProjectDirty=function() end,
     ShowMessageBox=function(msg,_,kind)
       if kind==4 and msg:find("Remove external envelope",1,true) then return confirmed and 6 or 7 end
+      if fail=="reported" or tostring(msg):match("Could not") or tostring(msg):match("cannot create") then lastError=msg return end
       error(msg)
     end,
     atexit=function() end,
     defer=function(fn) queued[#queued+1]=fn end,
   }
+  for _,prefix in ipairs({"TrackFX_","TakeFX_"}) do
+    local function set(op,f) reaper[prefix..op]=f end
+    set("GetCount",function() return #proxies end)
+    set("AddByName",function(_,plugin,first,second)
+      assert(plugin=="ReaMier/video_control_v1.jsfx")
+      assert(prefix=="TakeFX_" and first==-1 or prefix=="TrackFX_" and first==false and second==-1)
+      serial=serial+1
+      proxies[#proxies+1]={guid="proxy-"..serial,value=0,active=true}
+      return #proxies-1
+    end)
+    set("GetFXGUID",function(_,i)return getProxy(i).guid end)
+    set("GetNamedConfigParm",function(_,i,k)
+      assert(k=="fx_ident" and getProxy(i))
+      return true,"ReaMier/video_control_v1.jsfx"
+    end)
+    set("SetNamedConfigParm",function() return true end)
+    set("SetParam",function(_,i,k,v) assert(k==0) getProxy(i).value=v return true end)
+    set("EndParamEdit",function() end)
+    set("GetEnabled",function(_,i)return getProxy(i).active end)
+    set("GetOffline",function(_,i)return not not getProxy(i).offline end)
+    set("Delete",function(_,i)
+      if not mutate("delete") then return false end
+      assert(table.remove(proxies,i+1))
+      deletes=deletes+1
+      return true
+    end)
+  end
   gfx={w=width,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,
     setfont=function() end,rect=function(x,y,w,h) rects[#rects+1]={x,y,w,h,color=color} end,
     set=function(...) color={...} end,update=function() end,
@@ -156,6 +262,13 @@ local function fixture(width,binding,keyFixture,takeMetadata)
     tip=function() return tip end,
     confirmReset=function() confirmReset=true end,
     native=function() return chunk,nativeWrites,queries[#queries] end,
+    proxy=function(i) return proxies[i or 1] end,
+    fxCount=function() return #proxies end,
+    fails=function(which) fail=which end,
+    storageFails=function() refuseStorage=true end,
+    error=function() return lastError end,
+    revision=function() revision=revision+1 end,
+    raw=function() return states[selected] end,
     loadChunk=function(value) chunk=value end,
     approve=function() confirmed=true end,deletes=function() return deletes end,
   }
@@ -202,7 +315,8 @@ assert(narrow.scrub()=="" and narrow.state(2).params.value.base==.5)
 narrow.check(1,1,1)
 -- Diamond belongs to its own hit region and records a key without editing the value.
 narrow.frame(236,131,true)
-assert(#narrow.state(2).params.value.keys==1 and narrow.state(2).params.value.base==.5)
+assert(#narrow.state(2).params.value.keys==0 and narrow.state(2).params.value.bridge~="-")
+assert(narrow.fxCount()==1 and #narrow.proxy().env.points==1 and narrow.proxy().env.points[1][2]==1)
 narrow.check(2,2,2)
 narrow.frame(0,0,false)
 -- Resting wide layout uses a single row. Click then keyboard edit and confirm once.
@@ -284,20 +398,20 @@ for _,width in ipairs({220,280,359,360,490}) do
   keys.frame(x+48,y,false)
   keys.cursor(1)
   keys.frame(x+24,y,true)
-  assert(keys.cursor()==1 and #keys.state(1).params.value.keys==3)
+  assert(keys.cursor()==1 and #keys.proxy().env.points==3 and #keys.state(1).params.value.keys==0)
   keys.check(1,1,1)
   keys.frame(x+24,y,false)
   assert(keys.tip()=="")
   keys.frame(x+47,y,true)
-  assert(keys.cursor()==1 and #keys.state(1).params.value.keys==2)
-  keys.check(2,2,2)
+  assert(keys.cursor()==1 and #keys.proxy().env.points==2 and #keys.state(1).params.value.keys==0)
+  keys.check(1,2,2)
   keys.frame(0,0,false)
   -- Gap keeps a click just to the left of the key group from starting a value edit.
   keys.frame(x-1,y,true)
   keys.frame(x-12,y,true)
   assert(keys.scrub()=="")
   keys.frame(x-12,y,false)
-  keys.check(2,2,2)
+  keys.check(1,2,2)
   assert(keys.boxes["Transform"][2]==(width<360 and 146 or 124),"unexpected parameter row pitch")
 end
 print("Vector disclosure and key graphics, tooltip, independent hit boundaries and compact pitch passed")
@@ -334,10 +448,7 @@ print("Solid swatch reads typed selected-take color, preserves dark outline and 
 do
   local narrow=fixture(280)
   assert(narrow.drawn.Fx and not narrow.drawn.On and not narrow.drawn.Off)
-  assert(narrow.drawn.Link and not narrow.drawn.Pub)
-  narrow.frame(10,105,false)
-  narrow.frame(10,105,false)
-  assert(narrow.tip()=="Link to REAPER envelope")
+  assert(not narrow.drawn.Link and not narrow.drawn.Pub)
   assert(narrow.state(1).enabled)
   narrow.frame(45,87,true)
   assert(not narrow.state(1).enabled)

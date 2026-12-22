@@ -153,6 +153,32 @@ local function flipEnvelopeVisibility(chunk)
   local visible=toggleFxEnvelopeVisibility(true,bit=="1")
   return chunk:sub(1,bitAt-1)..(visible and "1" or "0")..chunk:sub(bitAt+1),visible
 end
+-- The explicit first key materializes a native curve. Editing static values never does.
+local function numericCurveRoute(bound,active,legacy,keyAction)
+  if bound then return active and "native" or "blocked" end
+  return (legacy or keyAction) and "create" or "static"
+end
+local function scalarNative(def,param)
+  if not param or not (param.low<param.high) or (param.choices and #param.choices>0)
+      or param.kind=="toggle" or param.kind=="track" then return false end
+  local ui=def.ui
+  if ui and ui.editor then return false end
+  if ui then
+    for _,pad in ipairs(ui.pads or {}) do
+      if def.values[pad.x]==param or def.values[pad.y]==param then return false end
+    end
+    for _,wheel in ipairs(ui.wheels or {}) do
+      for j=0,2 do if def.values[wheel.index+j]==param then return false end end
+    end
+  end
+  local viewer=def.viewer or {}
+  if type(viewer[param.key])=="string" then return false end
+  for _,endPoint in pairs(viewer) do if endPoint==param.key then return false end end
+  -- Indexed RGB channels are coupled to a color picker; keep the triple internal.
+  local key=param.key
+  return not (key=="red" or key=="green" or key=="blue" or key:match("_[rgb]$")
+    or key:match("_red$") or key:match("_green$") or key:match("_blue$"))
+end
 local function unitSuffix(param,timeRemap)
   if timeRemap then return " s" end
   if param and (param.kind=="angle" or param.key=="rotation_degrees") then return " deg" end
@@ -552,7 +578,8 @@ local function rgb(values,index)
 end
 if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
-  unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility} end
+  unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
+  numericCurveRoute=numericCurveRoute,scalarNative=scalarNative} end
 local clipboard,drag,numeric
 local tipLabel,tipTime,tipShown
 local function hoverTip(label)
@@ -921,13 +948,168 @@ local function loop()
     stack[#stack+1]=e
     return e
   end
+  local bridgePlugin="ReaMier/video_control_v1.jsfx"
+  local remap=take and select(2,ext(target,"P_EXT:ReaMier.timeRemap","",false))
   local function link(c)
-    if c.bridge=="-" then return end
+    if c.bridge=="-" or c.bridge==remap then return end
+    local found
     for j=0,fx("GetCount")-1 do
       if fx("GetFXGUID",j)==c.bridge then
+        if found then return end
         local ok,id=fx("GetNamedConfigParm",j,"fx_ident")
-        if ok and id=="ReaMier/video_control_v1.jsfx" then return j end
+        if not ok or id~=bridgePlugin then return end
+        found=j
       end
+    end
+    return found
+  end
+  local nativeFX=fx
+  local function bridgeEnvelope(j,create)
+    if j==nil then return end
+    if take then
+      if r.TakeFX_GetEnvelope then return nativeFX("GetEnvelope",j,0,create) end
+    elseif r.GetFXEnvelope then return r.GetFXEnvelope(track,j,0,create) end
+  end
+  local function activeBridge(j,env)
+    if j==nil or not env or not r.GetSetEnvelopeInfo_String then return false end
+    if not nativeFX("GetEnabled",j) or nativeFX("GetOffline",j) then return false end
+    local ok,state=r.GetSetEnvelopeInfo_String(env,"ACTIVE","",false)
+    return ok and state=="1"
+  end
+  local function normalize(param,value)
+    assert(type(value)=="number" and value>=param.low and value<=param.high,"Legacy key outside parameter range")
+    return (value-param.low)/(param.high-param.low)
+  end
+  local function evaluateBridge(env,param)
+    local n,v=r.Envelope_Evaluate(env,pos,48000,1)
+    if n<0 or type(v)~="number" or not (math.abs(v)<math.huge) then return end
+    local norm=r.ScaleFromEnvelopeMode(r.GetEnvelopeScalingMode(env),v)
+    if type(norm)~="number" or not (math.abs(norm)<math.huge) then return end
+    return clamp(enumValue(param,param.low+clamp(norm,0,1)*(param.high-param.low)),param.low,param.high)
+  end
+  local function getNativePoint(env,index)
+    if not env or index<0 then return end
+    local ok,t,v,shape,tension,selected=r.GetEnvelopePoint(env,index)
+    if ok then return t,v,shape,tension,selected end
+  end
+  local function nativeAt(env)
+    if not env then return -1,false end
+    local index=r.GetEnvelopePointByTime(env,pos+1e-8)
+    local t=getNativePoint(env,index)
+    return index,t and math.abs(t-pos)<1e-7 or false
+  end
+  local function assertLocalTime()
+    assert(not item or (rate>0 and pos>=0 and pos<=r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate),"Cursor outside item")
+  end
+  local function prepareNative(entry,param,curve,keys,fallback)
+    assert(read()==original,"Video effects changed. Retry the edit.")
+    assert(curve.bridge=="-" and not curve.target and #keys>0,"Invalid native curve transition")
+    normalize(param,fallback)
+    -- Prevalidate every key before adding the proxy: non-finite/out-of-range
+    -- keys or indistinguishable times cannot be migrated losslessly.
+    local prior
+    for _,key in ipairs(keys) do
+      assert(math.abs(key[1])<math.huge and (not prior or key[1]>prior),"Invalid key time")
+      prior=key[1]
+      normalize(param,key[2])
+    end
+    local count=nativeFX("GetCount")
+    local j
+    if take then j=nativeFX("AddByName",bridgePlugin,-1)
+    else j=nativeFX("AddByName",bridgePlugin,false,-1) end
+    assert(j==count and nativeFX("GetCount")==count+1,"Append a new ReaMier Video Control")
+    local priorKeys,priorBase=curve.keys,curve.base
+    local ok,msg=pcall(function()
+      assert(select(2,nativeFX("GetNamedConfigParm",j,"fx_ident"))==bridgePlugin,"Unexpected native control")
+      local guid=nativeFX("GetFXGUID",j)
+      assert(guid and guid~="","Native control has no identifier")
+      nativeFX("SetNamedConfigParm",j,"renamed_name",entry.def.name.." / "..param.label)
+      assert(nativeFX("SetParam",j,0,normalize(param,fallback)),"Cannot set native control")
+      nativeFX("EndParamEdit",j,0)
+      local env=assert(bridgeEnvelope(j,true),"Cannot create native envelope")
+      assert(activeBridge(j,env) and r.CountAutomationItems(env)==0,"Native envelope unavailable")
+      local count=r.CountEnvelopePoints(env)
+      assert(count<=1,"Unexpected content in new native envelope")
+      local mode=r.GetEnvelopeScalingMode(env)
+      local shape=param.hold and 1 or 0
+      for index,key in ipairs(keys) do
+        local value=r.ScaleToEnvelopeMode(mode,normalize(param,key[2]))
+        if index==1 and count==1 then
+          -- REAPER won't delete the last implicit t=0 point. Move it instead.
+          assert(r.SetEnvelopePoint(env,0,key[1],value,shape,0,false,true),"Could not replace implicit native key")
+        else
+          assert(r.InsertEnvelopePoint(env,key[1],value,shape,0,false,true),"Could not create native key")
+        end
+      end
+      r.Envelope_SortPoints(env)
+      assert(r.CountEnvelopePoints(env)==#keys,"Incomplete native curve")
+      for index,key in ipairs(keys) do
+        local t,v,s=getNativePoint(env,index-1)
+        assert(t and math.abs(t-key[1])<=1e-9 and s==shape
+          and math.abs(r.ScaleFromEnvelopeMode(mode,v)-normalize(param,key[2]))<=1e-9,"Native key did not round-trip")
+      end
+      curve.bridge,curve.keys,curve.base=guid,{},fallback
+      save()
+    end)
+    if not ok then
+      curve.bridge,curve.keys,curve.base="-",priorKeys,priorBase
+      assert(nativeFX("Delete",j),"Could not remove incomplete native control: "..tostring(msg))
+      error(msg)
+    end
+  end
+  local function editNative(entry,param,curve,j,env,index,here,value,nextValue)
+    assertLocalTime()
+    assert(read()==original and link(curve)==j and activeBridge(j,env),"REAPER envelope changed. Retry the edit.")
+    assert(r.CountAutomationItems(env)==0,"Edit automation items in Arrange")
+    local count=r.CountEnvelopePoints(env)
+    if nextValue==nil and here and count==1 then
+      -- Discard only our verified single-point bridge, preserving that value
+      -- as the ordinary slider value and giving Undo one operation to restore.
+      local old,oldKeys,oldBase=curve.bridge,curve.keys,curve.base
+      local before=original
+      curve.bridge,curve.keys,curve.base="-",{},value
+      save()
+      if not nativeFX("Delete",j) then
+        curve.bridge,curve.keys,curve.base=old,oldKeys,oldBase
+        assert(ext(target,field,before,true) and read()==before,"Could not restore original curve binding")
+        original=before
+        error("Could not remove native envelope. The original binding was restored.")
+      end
+      return
+    end
+    local readOK,chunk=r.GetEnvelopeStateChunk(env,"",false)
+    assert(readOK and chunk~="","Could not snapshot native envelope")
+    local old=curve.keys
+    local ok,msg=pcall(function()
+      local oldT,_,oldShape,oldTension,oldSelected=getNativePoint(env,index)
+      if nextValue==nil and here then
+        assert(r.DeleteEnvelopePointEx(env,-1,index),"Could not remove native key")
+        assert(r.CountEnvelopePoints(env)==count-1,"Native key deletion did not round-trip")
+      else
+        local mode=r.GetEnvelopeScalingMode(env)
+        local newValue=r.ScaleToEnvelopeMode(mode,normalize(param,nextValue or value))
+        local expectTime=here and oldT or pos
+        local expectShape=here and oldShape or (param.hold and 1 or 0)
+        if here then
+          assert(r.SetEnvelopePoint(env,index,nil,newValue,nil,nil,nil,true),"Could not update native key")
+        else
+          assert(r.InsertEnvelopePoint(env,pos,newValue,expectShape,0,false,true),"Could not insert native key")
+        end
+        r.Envelope_SortPoints(env)
+        local index,at=nativeAt(env)
+        local t,v,shape,tension,selected=getNativePoint(env,index)
+        assert(at and t and math.abs(t-expectTime)<=1e-9 and math.abs(v-newValue)<=1e-9 and shape==expectShape
+          and (not here or (tension==oldTension and selected==oldSelected))
+          and r.CountEnvelopePoints(env)==count+(here and 0 or 1),"Native key did not round-trip")
+      end
+      if #old>0 then curve.keys={} save() end
+      if item then r.UpdateItemInProject(item) end
+      if r.MarkProjectDirty then r.MarkProjectDirty(r.EnumProjects(-1,"")) end
+    end)
+    if not ok then
+      curve.keys=old
+      assert(r.SetEnvelopeStateChunk(env,chunk,true),"Could not restore native envelope: "..tostring(msg))
+      error(msg)
     end
   end
   local function unlink(c)
@@ -960,7 +1142,6 @@ local function loop()
     end)
     if not ok then fx("Delete",j) c.bridge="-" error(msg) end
   end
-  local remap=take and select(2,ext(target,"P_EXT:ReaMier.timeRemap","",false))
   local timeIndex
   local secondsOps={GetParam=true,GetParamName=true,SetParam=true,EndParamEdit=true,GetEnvelope=true}
   local hostFX=fx
@@ -984,6 +1165,27 @@ local function loop()
       c.target=nil
       if #c.keys==0 then c.base=v else video.put(c,pos,v) end
     elseif op~="EndParamEdit" then error("Unknown effect operation "..op) end
+  end
+  local function setScalar(entry,param,curve,value,j,env,index,here,keyAction,nextValue)
+    local route=numericCurveRoute(curve.bridge~="-",env~=nil,#curve.keys>0,keyAction)
+    if route=="blocked" then error("Native envelope is missing or inactive") end
+    if route=="native" then
+      return editNative(entry,param,curve,j,env,index,here,value,nextValue)
+    elseif route=="static" then
+      curve.base=nextValue
+      return save()
+    end
+    assertLocalTime()
+    local staged={keys={}}
+    for k,key in ipairs(curve.keys) do staged.keys[k]={key[1],key[2]} end
+    local at,exists=video.find(staged,pos)
+    if keyAction and exists then table.remove(staged.keys,at)
+    else video.put(staged,pos,nextValue or value) end
+    if #staged.keys==0 then
+      curve.base,curve.keys=value,{}
+      return save()
+    end
+    prepareNative(entry,param,curve,staged.keys,value)
   end
   local function sendGuide(entry)
     local owner=take and select(2,ext(target,"GUID","",false)) or r.GetTrackGUID(track)
@@ -1148,26 +1350,40 @@ local function loop()
   local y=76-scroll
   -- Unchanged defaults are virtual. Merely selecting a clip must not dirty the RPP.
   local fields={Transform={"Position X","Position Y","Scale X","Scale Y","Rotation"},Opacity={"Opacity"}}
+  local compact,valueX,prevX,nextX=controlColumns(w)
   for _,kind in ipairs({"Transform","Opacity"}) do
     if not found[kind] then
       if y>=76 then row(0,y,w,kind.."   /   Default",false,"heading") divider(y+23) end
       y=y+25
       for n,label in ipairs(fields[kind]) do
         if (kind.." "..label):lower():find(filter,1,true) then
+          local definition=definitions["reamier."..kind:lower()]
+          local param=definition.values[n]
+          local unified=scalarNative(definition,param)
+          local valueY=y+(compact and unified and paramHeight or 0)
           if y>=76 and y<h then
-            row(16,y,w-128,label)
+            local left=unified and valueX or w-108
+            local width=unified and (prevX-valueX-6) or 108
+            row(16,y,(compact and unified and w or left)-32,label,false,nil,paramHeight)
             local initial=defaults(kind,n-1)
-            local definition=definitions["reamier."..kind:lower()]
-            local param=definition.values[n]
-            numericField(w-108,y,108,"default:"..kind..":"..n,initial,param.low,param.high,param,function(value)
+            numericField(left,valueY,width,"default:"..kind..":"..n,initial,param.low,param.high,param,function(value)
               change("Set "..label,function()
                 local i=addEffect(definition)
                 fx("SetParam",i,n-1,value)
                 fx("EndParamEdit",i,n-1)
               end)
-            end,definition,nil,unitSuffix(param,false))
+            end,definition,nil,unitSuffix(param,false),nil,paramHeight)
+            if unified and row(prevX+keyWidth,valueY,keyWidth,"",false,"key",paramHeight,"key","Add first keyframe") then
+              edit("Add first key",function()
+                assertLocalTime()
+                local entry=addEffect(definition)
+                prepareNative(entry,param,entry.params[param.key],{{pos,initial}},initial)
+              end)
+              scrub("")
+              gfx.update() r.defer(loop) return
+            end
           end
-          y=y+25
+          y=y+(compact and unified and 2*paramHeight or 25)
         end
       end
     end
@@ -1709,29 +1925,38 @@ local function loop()
         local d=e.point and e.point.values[p+1]
         local curve=e.private and i.params[d.key]
         local bound=curve and curve.bridge~="-"
-        local layout=compact or bound
+        local unified=curve and not curve.target and scalarNative(i.def,d)
+        local liveLink=bound and link(curve)
+        local arrangeEnvelope=bound and bridgeEnvelope(liveLink,false)
+        local nativeActive=unified and bound and activeBridge(liveLink,arrangeEnvelope)
+        local nativeValue=nativeActive and evaluateBridge(arrangeEnvelope,d)
+        local workingNative=nativeValue~=nil and nativeValue~=false
+        local nativeItems=workingNative and r.CountAutomationItems(arrangeEnvelope)>0
+        local readOnly=bound and (not workingNative or nativeItems)
+        local layout=compact or readOnly
         local valueY=y+(layout and paramHeight or 0)
         if valueY>=76 and y<h then
           local value,lo,hi=fx("GetParam",i,p)
-          local liveLink=bound and link(curve)
+          if workingNative then value=nativeValue end
           local env,idx,here
           local function envelope(create)
             if take then
               if r.TakeFX_GetEnvelope then return fx("GetEnvelope",i,p,create) end
             elseif r.GetFXEnvelope then return r.GetFXEnvelope(track,i,p,create) end
           end
-          local arrangeEnvelope
-          if bound and liveLink then
-            if take and r.TakeFX_GetEnvelope then arrangeEnvelope=fx("GetEnvelope",liveLink,0,false)
-            elseif not take and r.GetFXEnvelope then arrangeEnvelope=r.GetFXEnvelope(track,liveLink,0,false) end
-          end
+          if workingNative then env=arrangeEnvelope end
           local function time(n)
+            if env then return getNativePoint(env,n) end
             if curve then return curve.keys[n] and curve.keys[n][1] end
-            if not env or n<0 then return end
-            local ok,t=r.GetEnvelopePoint(env,n)
-            if ok then return t end
           end
-          if curve then
+          if unified then
+            if y>=76 and bound then
+              local status=workingNative and (nativeItems and "Items" or "Curve") or (arrangeEnvelope and "Off" or "Lost")
+              row(0,y,46,status,false,nil,paramHeight,nil,workingNative and "REAPER envelope is the only curve"
+                or "REAPER envelope missing or inactive; no fallback edits")
+            end
+            if workingNative then idx,here=nativeAt(env) else idx,here=video.find(curve,pos) end
+          elseif curve then
             local linkText=bound and (liveLink and "Unlink" or "Lost") or "Link"
             local linkTip
             if liveLink then linkTip="Unlink: restore stored internal keys"
@@ -1757,15 +1982,17 @@ local function loop()
             local t=time(idx)
             here=t and math.abs(t-pos)<1e-7
           end
-          if bound then
-            -- Keep the routing visible even if the parameter name is too long.
-            -- The source value is edited only in Arrange; this is the stored internal fallback.
+          if readOnly then
+            -- A missing or disabled bridge is never edited as a parallel internal curve.
             if y>=76 then
               row(46,y,w-90,label,false,"context",paramHeight)
               graphButton(w-44,y,arrangeEnvelope,false)
             end
-            row(12,valueY,122,liveLink and "Edit in Arrange" or "Envelope missing",false,"context",paramHeight)
-            row(138,valueY,w-138,"Internal fallback: "..("%.5g"):format(value),false,"context",paramHeight)
+            local route=nativeItems and "Edit items in Arrange" or
+              (not unified and liveLink and "Edit in Arrange" or arrangeEnvelope and "Envelope inactive" or "Envelope missing")
+            row(12,valueY,132,route,false,"context",paramHeight)
+            local title=nativeItems and "Native value: " or "Internal fallback: "
+            row(148,valueY,w-148,title..("%.5g"):format(value),false,"context",paramHeight)
           else
           local param=e.point and e.point.values[p+1]
           local colorGroup=param and widget~="matrix" and rgb(e.point.values,p+1)
@@ -1780,8 +2007,8 @@ local function loop()
             wheels.dial(gfx,resetX-16,y+11,value,click,function(v)
               if v>hi and v-360>=lo then v=v-360 elseif v<lo and v+360<=hi then v=v+360 end
               edit("Set angle",function()
-                fx("SetParam",i,p,clamp(v,lo,hi))
-                fx("EndParamEdit",i,p)
+                if unified then setScalar(i,param,curve,value,liveLink,env,idx,here,false,clamp(v,lo,hi))
+                else fx("SetParam",i,p,clamp(v,lo,hi)) fx("EndParamEdit",i,p) end
               end)
             end)
           end
@@ -1875,7 +2102,9 @@ local function loop()
                   apply({red/255,green/255,blue/255})
                 end
               end
-            elseif key:match("_x$") and values[p+2] and values[p+2].key==key:gsub("_x$","_y") then
+            elseif key:match("_x$") and values[p+2] and values[p+2].key==key:gsub("_x$","_y")
+                and (not curve or (not bound and #curve.keys==0
+                  and i.params[values[p+2].key].bridge=="-" and #i.params[values[p+2].key].keys==0)) then
               local ok,result=r.GetUserInputs("Point",2,"X,Y",value..","..fx("GetParam",i,p+1))
               if ok then
                 local x,y=result:match("^([^,]+),([^,]+)$")
@@ -1903,7 +2132,10 @@ local function loop()
           local scalar=#choices==0 and (not param or (param.kind~="toggle" and param.kind~="track"))
           if scalar and not reset then
             numericField(valueX,valueY,prevX-valueX-6,e.key..":"..(param and param.key or p),value,lo,hi,param,function(v)
-              edit("Set "..label,function() fx("SetParam",i,p,v) fx("EndParamEdit",i,p) end)
+              edit("Set "..label,function()
+                if unified then setScalar(i,param,curve,value,liveLink,env,idx,here,false,v)
+                else fx("SetParam",i,p,v) fx("EndParamEdit",i,p) end
+              end)
             end,e.private and i.def,e.private and i.id,unitSuffix(param,e.title=="Time Remap"),nil,paramHeight)
           elseif reset or row(valueX,valueY,prevX-valueX-6,choice,false,"field",paramHeight) then
             local selectedId
@@ -1928,10 +2160,16 @@ local function loop()
                 ok,v=pick>0,pick-1
               end
             end
-            if ok and tonumber(v) then edit("Set "..label,function()
-              fx("SetParam",i,p,clamp(enumValue(param,tonumber(v)),lo,hi)) fx("EndParamEdit",i,p)
-              if curve then curve.target=selectedId end
-            end) end
+            if ok and tonumber(v) then
+              local candidate=clamp(enumValue(param,tonumber(v)),lo,hi)
+              if not unified or candidate~=value then edit("Set "..label,function()
+                if unified then setScalar(i,param,curve,value,liveLink,env,idx,here,false,candidate)
+                else
+                  fx("SetParam",i,p,candidate) fx("EndParamEdit",i,p)
+                  if curve then curve.target=selectedId end
+                end
+              end) end
+            end
           end
           local prev=row(prevX,valueY,keyWidth,"",false,nil,paramHeight,"left","Previous keyframe",5)
           local nextKey=row(nextX,valueY,keyWidth,"",false,nil,paramHeight,"right","Next keyframe",-5)
@@ -1943,6 +2181,7 @@ local function loop()
               here and "Remove keyframe" or "Add keyframe") then
             edit("Toggle key",function()
               assert(not item or (pos>=0 and pos<=r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate),"Cursor outside item")
+              if unified then return setScalar(i,param,curve,value,liveLink,env,idx,here,true) end
               if curve then
                 assert(not curve.target,"Select a numeric index before animating")
                 if here then
