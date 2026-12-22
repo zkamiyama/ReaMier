@@ -2108,13 +2108,13 @@ void on_custom_menu(const char* name,void* native,int phase) {
     const bool tcp=std::strcmp(name,"Track control panel context")==0;
     if(!own && !tcp && (reamier_top_menu || std::strcmp(name,"Main extensions"))) return;
     const auto menu=static_cast<HMENU>(native);
-    constexpr Command workspaces[]={Command::audio,Command::video,Command::compositing};
+    constexpr Command workspace_commands[]={Command::audio,Command::video,Command::compositing};
     const char* current=GetExtState("ReaMier.UI","mode");
     if(phase==1) {
         if(tcp) return;
         const int mode=rm_workspace::menu_workspace(current ? current : "");
         for(int n=0;n<3;++n) {
-            if(const int id=action_id(workspaces[n]))
+            if(const int id=action_id(workspace_commands[n]))
                 CheckMenuItem(menu,id,MF_BYCOMMAND | (mode==n+1 ? MF_CHECKED : MF_UNCHECKED));
         }
         const auto check=[&](Command cmd,bool on) {
