@@ -17,6 +17,21 @@
 #include <stdexcept>
 using namespace reamier;
 using host::CompositionGraph;
+static_assert(point_effect("reamier.posterize")->parameters[0].native_curve); // Independent integer.
+static_assert(!point_effect("reamier.rgb_gain")->parameters[0].native_curve);
+static_assert(!point_effect("reamier.corner_pin")->parameters[0].native_curve);
+static_assert(!point_effect("reamier.levels")->parameters[0].native_curve);
+static_assert(!point_effect("reamier.levels")->parameters[1].native_curve);
+static_assert(point_effect("reamier.levels")->parameters[4].native_curve);
+static_assert(!point_effect("reamier.shape_fill")->parameters[0].native_curve);
+constexpr bool native_field(std::string_view effect,std::string_view key) {
+    auto def=point_effect(effect);
+    for(int i=0;i<def->count;++i)
+        if(def->parameters[i].key==key) return def->parameters[i].native_curve;
+    throw "Unknown point field";
+}
+static_assert(!native_field("reamier.gradient_wipe","map_track"));
+static_assert(!native_field("reamier.invert","channel"));
 static std::string id(int n) { return n ? std::to_string(n) : ""; }
 static bool accepted(Scene& s) {
     try { validate_scene(s); return true; }
@@ -479,6 +494,10 @@ int main() {
         } else if (op=="videoSource") {
             std::cin>>a>>b>>c>>v;
             ok=video::source(a,b,c)==v;
+        } else if (op=="nativeCurveSource") {
+            int active,keyed;
+            std::cin>>a>>b>>c>>active>>keyed>>v;
+            ok=video::source(video::native_curve_binding(a,b,c),active,keyed)==v;
         } else if (op=="videoTime") {
             int expected;
             std::cin>>a>>expected;
@@ -508,5 +527,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21563;
+    return errors || cases!=21595;
 }

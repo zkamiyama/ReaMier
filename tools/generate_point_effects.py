@@ -129,6 +129,33 @@ def packages(root):
         yield directory, entry
 
 
+def canonical_controls(directory, parameters):
+    """Exclude controls belonging to stock coupled editors, never a user profile."""
+    fields = [p[0] for p in parameters]
+    paired = set()
+    for file, calls in {"ui.lua": {"pad", "wheel"}, "viewer.lua": {"point"}}.items():
+        path = directory / file
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf8").splitlines():
+            match = re.fullmatch(r"\s*([a-z]+)\('\s*([^'\r\n]+)'\s*,\s*'([a-z0-9_]+)'\)\s*", line)
+            if not match or match[1] not in calls:
+                continue
+            op, first, second = match.groups()
+            if op == "wheel":
+                at = fields.index(second)
+                paired.update(fields[at:at+3])
+            else:
+                paired.update((first, second))
+    return paired
+
+
+def supports_native_curve(entry, pkey, kind):
+    rgb = pkey in ("red", "green", "blue") or pkey.endswith(("_r", "_g", "_b", "_red", "_green", "_blue"))
+    return (kind not in ("enum", "toggle", "track") and "editor" not in entry
+            and not rgb and pkey not in entry.get("canonical_coupled", ()))
+
+
 def catalog_records(root):
     records = []
     for directory, entry in packages(root):
@@ -136,6 +163,9 @@ def catalog_records(root):
             entry.setdefault("group", "Stylize" if entry.get("spatial") else "Color")
         if "temporal" in entry:
             entry["spatial"] = True
+        entry["canonical_coupled"] = canonical_controls(directory, entry["parameters"])
+        if entry.get("ordered_pair"):
+            entry["canonical_coupled"].update(p[0] for p in entry["parameters"][:2])
         records.append(entry)
     records.sort(key=lambda e:e["id"])
     return validate(records)
@@ -201,7 +231,7 @@ def outputs(records):
            "enum class PointId : int {"]
     cpp += [f"    {e['key']} = {e['id']}," for e in records]
     cpp += ["};",
-            "struct PointParameter { const char* key; double initial, low, high; bool discrete; bool hold; };",
+            "struct PointParameter { const char* key; double initial, low, high; bool discrete; bool hold; bool native_curve; };",
             "struct PointEffect {",
             "    PointId id;",
             "    const char* service;",
@@ -238,8 +268,9 @@ def outputs(records):
                     else "track" if pkey.endswith("_track") else "integer" if step == 1
                     else "angle" if pkey.endswith("_deg") else "float")
             hold = str(kind in ("enum","toggle","track")).lower()
-            cpp += [f"        {{\"{pkey}\", {initial}, {low}, {high}, {discrete}, {hold}}},"]
-            lua += ["    { key=" + quote(pkey) + ", label=" + quote(label) + ", low=" + str(low) + ", high=" + str(high) + ", initial=" + str(initial) + ", discrete=" + discrete + ", kind=" + quote(kind) + ", hold=" + hold + ", choices={" +
+            native = str(supports_native_curve(e, pkey, kind)).lower()
+            cpp += [f"        {{\"{pkey}\", {initial}, {low}, {high}, {discrete}, {hold}, {native}}},"]
+            lua += ["    { key=" + quote(pkey) + ", label=" + quote(label) + ", low=" + str(low) + ", high=" + str(high) + ", initial=" + str(initial) + ", discrete=" + discrete + ", kind=" + quote(kind) + ", hold=" + hold + ", native_curve=" + native + ", choices={" +
                     ",".join(quote(c) for c in (choices[0] if choices else [])) + "} },"]
         lua += ["  } },"]
     cpp += ["};", "inline constexpr PointEffect point_effects[] = {", *entries, "};",

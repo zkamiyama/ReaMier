@@ -2,7 +2,7 @@
 
 [183項目の初期値と範囲](effect-parameters.md) · [入力と制約](effect-references.md) · [開発手順](effect-development.md)
 
-Video トラックまたはテイクを選び、Effect Controls の **More FX...** から追加します。Time はテイク、トラック、フォルダー、調整レイヤーで使用できます。**Pub** で指定した項目だけを REAPER の Envelope に公開できます。既存の JSFX は内部スタックより先に評価します。
+Video トラックまたはテイクを選び、Effect Controls の **More FX...** から追加します。Time はテイク、トラック、フォルダー、調整レイヤーで使用できます。独立して編集できる数値欄は、最初のキーを打つと REAPER エンベロープを自動作成します。色や専用コントロールなどはEffect Controlsの内部キーを使います。既存の JSFX は内部スタックより先に評価します。
 
 以下は最初の19項目の計算方法です。
 
