@@ -148,6 +148,21 @@ function Panel:remove(id)
   for _,v in pairs(self.entries) do if v.parent==id then return false end end
   return self:save(e,true)
 end
+local kinds={}
+for kind,exts in pairs({
+  image="png jpg jpeg jpe bmp gif tif tiff tga exr dpx hdr webp heif heic avif",
+  video="mp4 mov mkv avi mxf webm mpeg mpg mts m2ts wmv m4v vob flv ogv",
+  audio="wav bwf aif aiff aifc flac mp3 mp2 ogg opus aac m4a wma caf wv mka ac3"
+}) do
+  for ext in exts:gmatch("%S+") do kinds[ext]=kind end
+end
+local function assetType(e)
+  if e.folder then return "Folder" end
+  if not e.path then return "Composition" end
+  local ext=e.path:match("%.([^.\\/]+)$")
+  return kinds[(ext or ""):lower()] or "Media"
+end
+Panel.assetType=assetType
 function Panel:rows(parent,key,desc,query)
   local result={}
   for _,e in pairs(self.entries) do
@@ -157,6 +172,7 @@ function Panel:rows(parent,key,desc,query)
   table.sort(result,function(a,b)
     if a.folder~=b.folder then return a.folder==true end
     local x,y=a[key],b[key]
+    if key=="type" then x,y=assetType(a):lower(),assetType(b):lower() end
     if key=="name" then x,y=x:lower(),y:lower() end
     if x==y then return a.id<b.id end
     if desc then return x>y end
@@ -305,7 +321,31 @@ local function text(x,y,s,c,w)
 end
 local style={panel=0x202327,raised=0x262a2f,divider=0x363c45,primary=0xe7ebf0,
   secondary=0xb2bac6,accent=0x82b8ff,hover=0x2d333c,selected=0x304966,focus=0x9cc8ff,error=0xff9d9a}
-local topBar,folderBar,rowsTop,rowH,statusH=27,54,78,24,24
+local topBar,folderBar,rowsTop,rowH,statusH=27,54,78,18,24
+local sortFields={{"name","Name"},{"type","Type"},{"label","Label"},{"duration","Duration"},{"uses","Uses"}}
+local function buttonRect(x,y,w,h)
+  return {x=x,y=y,w=math.max(0,w),h=math.max(0,h)}
+end
+local function inside(b,x,y)
+  return b and x>=b.x and x<b.x+b.w and y>=b.y and y<b.y+b.h
+end
+local function sortLayout(w,h)
+  if h<rowsTop or w<40 then return nil,nil end
+  local field=buttonRect(4,folderBar+1,math.min(112,w-8),rowsTop-folderBar-2)
+  local direction
+  if w>=170 then direction=buttonRect(119,field.y,47,field.h) end
+  return field,direction
+end
+local function folderFooter(w,h)
+  if h<rowsTop+statusH or w<64 then return nil end
+  return buttonRect(w-31,h-statusH+1,27,statusH-3)
+end
+local function sortAction(n)
+  if sortFields[n] then return sortFields[n][1] end
+  if n==#sortFields+1 then return "ascending" end
+  if n==#sortFields+2 then return "descending" end
+end
+Panel.sortLayout,Panel.folderFooter,Panel.sortAction=sortLayout,folderFooter,sortAction
 local function toolbar(w)
   local out,x={},4
   local function button(id,label,width)
@@ -344,28 +384,33 @@ local function folderPath(data,id)
   return table.concat(path," / ")
 end
 local function typeIcon(e,x,y)
+  local kind=assetType(e)
   color(style.secondary)
-  if e.folder then
+  if kind=="Folder" then
     gfx.rect(x,y+5,13,8,0)
     gfx.line(x,y+4,x+5,y+4)
   elseif e.path then
     gfx.rect(x,y+3,13,10,0)
-    if Panel.previewType(e.path)=="audio" then
+    if kind=="audio" then
       gfx.line(x+3,y+7,x+3,y+10)
       gfx.line(x+6,y+5,x+6,y+11)
       gfx.line(x+9,y+7,x+9,y+10)
-    else
-      gfx.line(x+4,y+4,x+4,y+12)
-      gfx.line(x+8,y+4,x+8,y+12)
-      gfx.line(x+1,y+8,x+4,y+8)
-      gfx.line(x+8,y+8,x+11,y+8)
-    end
+    elseif kind=="image" then
+      gfx.rect(x+9,y+5,2,2,1)
+      gfx.line(x+2,y+11,x+6,y+7)
+      gfx.line(x+6,y+7,x+10,y+11)
+    elseif kind=="video" then
+      gfx.line(x+3,y+4,x+3,y+12)
+      gfx.line(x+9,y+4,x+9,y+12)
+      gfx.line(x+1,y+8,x+3,y+8)
+      gfx.line(x+9,y+8,x+11,y+8)
+    else gfx.line(x+3,y+8,x+9,y+8) end
   else
     gfx.rect(x,y+3,13,10,0)
     gfx.rect(x+3,y+5,7,6,0)
   end
 end
-Panel.toolbar,Panel.buttonAt=toolbar,buttonAt
+Panel.toolbar,Panel.buttonAt,Panel.typeIcon=toolbar,buttonAt,typeIcon
 local function input(title,initial)
   local ok,value=r.GetUserInputs("ReaMier Project",1,title..",extrawidth=18",initial or "")
   if ok then return value end
@@ -377,7 +422,7 @@ end
 function UI:go(id)
   self.multi={}
   self.path,self.scroll,self.query,self.selected=id,0,"",nil
-  self.searchContext,self.click=nil,nil
+  self.searchContext,self.click,self.reveal=nil,nil,nil
 end
 function UI:setQuery(query)
   if query==nil or query==self.query then return end
@@ -462,10 +507,26 @@ function UI:label(e,x,y)
     for id in pairs(self.multi[e.id] and self.multi or {[e.id]=true}) do self.data:label(id,choice-1) end
   end
 end
+local function folderTarget(current,row)
+  return row and row.folder and row.id or current
+end
+Panel.folderTarget=folderTarget
+function UI:createFolder(parent)
+  local name=input("Folder name","New folder")
+  if not name then return end
+  local id=self.data:folder(name,parent)
+  if not id then self.status="Could not create folder" return end
+  self.status="Created in "..folderPath(self.data,parent)
+  if self.query=="" and self.path==parent then
+    self.selected,self.multi,self.click=id,{[id]=true},nil
+    self.reveal=id
+  end
+end
 function UI:context(e,x,y)
   local pick=menu(x,y,"Open|"..(e.folder and "#" or "").."Insert at cursor|Rename|Label|Move to Root|"..
-    (e.path and "Remove footage" or e.folder and "Delete empty folder" or "#Delete empty folder|Show composition uses")..(e.path and "|Show Root uses|Replace panel source for future insertions|Apply label to matching items|Insert linked Video + Sound|Insert native Sound" or ""))
-  if pick==1 then self:open(e)
+    (e.path and "Remove footage" or e.folder and "Delete empty folder|New folder inside" or "#Delete empty folder|Show composition uses")..(e.path and "|Show Root uses|Replace panel source for future insertions|Apply label to matching items|Insert linked Video + Sound|Insert native Sound" or ""))
+  if e.folder and pick==7 then self:createFolder(folderTarget(self.path,e))
+  elseif pick==1 then self:open(e)
   elseif pick==2 then self:insert(e)
   elseif pick==3 then self.data:rename(e.id,input("Name",e.name))
   elseif pick==4 then self:label(e,x,y)
@@ -514,7 +575,22 @@ local function dock()
   local state=gfx.dock(-1)
   if state&1~=0 then gfx.dock(0) else gfx.dock(state|1) end
 end
-local sortKeys={"name","label","duration","uses"}
+function UI:setSort(key,desc)
+  if self.key==key and self.desc==desc then return end
+  self.key,self.desc,self.scroll=key,desc,0
+end
+function UI:sortMenu(x,y)
+  local options={}
+  for _,field in ipairs(sortFields) do
+    options[#options+1]=(self.key==field[1] and "!" or "")..field[2]
+  end
+  options[#options+1]=(not self.desc and "!" or "").."Ascending"
+  options[#options+1]=(self.desc and "!" or "").."Descending"
+  local action=sortAction(menu(x,y,table.concat(options,"|")))
+  if action=="ascending" then self:setSort(self.key,false)
+  elseif action=="descending" then self:setSort(self.key,true)
+  elseif action then self:setSort(action,self.desc) end
+end
 function UI:av(x,y)
   local n=menu(x,y,"Link selected pair|Unlink selected pair|Show sync offset|Sync Sound to Video||Attach preview proxy to selected Video|Detach preview proxy|Toggle automatic dissolves|Show status")
   if n>=1 and n<=4 then self:show(pairCommand(n))
@@ -540,7 +616,7 @@ function UI:av(x,y)
 end
 function UI:action(id,x,y)
   if id=="root" then self:go("")
-  elseif id=="folder" then self.data:folder(input("Folder name","New folder"),self.path)
+  elseif id=="folder" then self:createFolder(folderTarget(self.path,nil))
   elseif id=="find" then self:setQuery(input("Search all",self.query))
   elseif id=="import" then
     local ok,file=r.GetUserFileNameForRead("","Import footage","")
@@ -555,17 +631,17 @@ end
 function UI:press(e,x,y,now,buttons)
   self.status=nil
   local button=buttonAt(buttons,x,y)
+  local field,direction=sortLayout(gfx.w,gfx.h)
   if button then self:action(button.id,x,y)
+  elseif inside(folderFooter(gfx.w,gfx.h),x,y) then self:createFolder(folderTarget(self.path,nil))
+  elseif inside(field,x,y) then self:sortMenu(x,y)
+  elseif inside(direction,x,y) then self:setSort(self.key,not self.desc)
   elseif gfx.h>=folderBar and y>=topBar and y<folderBar then
     if self.query~="" then self:setQuery("")
     else
       local folder=self.data.entries[self.path]
       if folder then self:go(folder.parent) end
     end
-  elseif gfx.h>=rowsTop and y>=folderBar and y<rowsTop then
-    local n=menu(x,y,"Name|Label|Duration|Uses||Reverse order")
-    if n==5 then self.desc=not self.desc elseif n>0 then self.key=sortKeys[n] end
-    self.scroll=0
   elseif e then
     if x>=4 and x<22 then self:label(e,x,y)
     elseif gfx.mouse_cap&4~=0 then
@@ -607,6 +683,12 @@ function UI:draw()
   local preview=self.data.entries[self.selected]
   local footer=preview and preview.path and h>=280 and 76 or 0
   local limit=math.max(0,(h-rowsTop-statusH-footer)//rowH)
+  if self.reveal and limit>0 then
+    for index,e in ipairs(rows) do
+      if e.id==self.reveal and (index<=self.scroll or index>self.scroll+limit) then self.scroll=index-1 break end
+    end
+    self.reveal=nil
+  end
   self.scroll=math.max(0,math.min(math.max(0,#rows-limit),self.scroll-gfx.mouse_wheel//120*3))
   gfx.mouse_wheel=0
   local x,y,cap=gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap
@@ -632,7 +714,21 @@ function UI:draw()
   if h>=rowsTop then
     rect(0,folderBar,w,rowsTop-folderBar,style.raised)
     rect(0,rowsTop-1,w,1,style.divider)
-    text(8,folderBar+3,"Sort: "..self.key..(self.desc and "  v" or "  ^"),style.secondary,w-16)
+    local field,direction=sortLayout(w,h)
+    if field then
+      if inside(field,x,y) then rect(field.x,field.y,field.w,field.h,style.hover) end
+      local caption=self.key
+      for _,item in ipairs(sortFields) do if self.key==item[1] then caption=item[2] break end end
+      text(field.x+4,folderBar+3,"Sort: "..caption,style.primary,field.w-19)
+      color(style.secondary)
+      local cx=field.x+field.w-9
+      gfx.line(cx-3,folderBar+10,cx,folderBar+13)
+      gfx.line(cx,folderBar+13,cx+3,folderBar+10)
+    end
+    if direction then
+      if inside(direction,x,y) then rect(direction.x,direction.y,direction.w,direction.h,style.hover) end
+      text(direction.x+5,folderBar+3,self.desc and "Desc" or "Asc",style.secondary,direction.w-9)
+    end
     if wide then text(w-122,folderBar+3,"Seconds     Uses",style.secondary,118) end
   end
   for i=1,limit do
@@ -640,18 +736,19 @@ function UI:draw()
     if not e then break end
     local top=rowsTop+(i-1)*rowH
     if self.selected==e.id or self.multi[e.id] then
-      rect(0,top,w,rowH-1,style.selected)
-      rect(0,top,2,rowH-1,style.accent)
-    elseif hover==e then rect(0,top,w,rowH-1,style.hover) end
-    rect(8,top+8,8,8,colors[1+e.label])
-    typeIcon(e,24,top+4)
+      rect(0,top,w,rowH,style.selected)
+      rect(0,top,2,rowH,style.accent)
+    elseif hover==e then rect(0,top,w,rowH,style.hover) end
+    if i%2==0 and not (self.selected==e.id or self.multi[e.id] or hover==e) then rect(0,top,w,rowH,style.raised) end
+    rect(8,top+5,8,8,colors[1+e.label])
+    typeIcon(e,24,top+1)
     local available=w-(wide and 176 or 47)
     local unavailable=e.offline and available>=116
-    if unavailable then text(w-(wide and 186 or 60),top+4,"Offline",style.error,56) end
-    text(42,top+4,(e.offline and not unavailable and "! " or "")..e.name,style.primary,available-(unavailable and 58 or 0))
+    if unavailable then text(w-(wide and 186 or 60),top+1,"Offline",style.error,56) end
+    text(42,top+1,(e.offline and not unavailable and "! " or "")..e.name,style.primary,available-(unavailable and 58 or 0))
     if wide and not e.folder then
-      text(w-122,top+4,("%.2f"):format(e.duration),style.secondary,73)
-      text(w-42,top+4,tostring(e.uses),style.secondary,38)
+      text(w-122,top+1,("%.2f"):format(e.duration),style.secondary,73)
+      text(w-42,top+1,tostring(e.uses),style.secondary,38)
     end
   end
   if #rows==0 and limit>0 then
@@ -693,13 +790,23 @@ function UI:draw()
   local info=target and (target.allowed and ("Move to "..folderPath(self.data,target.folder)) or "Cannot move to this folder")
   if not info and self.query~="" and hover then info=folderPath(self.data,hover.parent) end
   if not info and hover then
-    local kind=hover.folder and "Folder" or hover.path and Panel.previewType(hover.path) or "Composition"
+    local kind=assetType(hover)
     info=kind.." / "..hover.name..(hover.offline and " / Offline" or "")
   end
   if h>=rowsTop+statusH then
     rect(0,h-statusH,w,statusH,style.raised)
+    local create=folderFooter(w,h)
+    local overCreate=inside(create,x,y)
+    if not info and overCreate then info="New folder in "..folderPath(self.data,self.path) end
     text(8,h-statusH+3,self.status or info or (#rows.." items"..(editor and " / Editor: save Root" or "")),
-      (self.status or target and not target.allowed) and style.error or style.secondary,w-16)
+      (self.status or target and not target.allowed) and style.error or style.secondary,w-(create and 44 or 16))
+    if create then
+      rect(create.x,create.y,create.w,create.h,overCreate and style.selected or style.panel)
+      typeIcon({folder=true},create.x+3,create.y+1)
+      color(style.accent)
+      gfx.line(create.x+16,create.y+12,create.x+22,create.y+12)
+      gfx.line(create.x+19,create.y+9,create.x+19,create.y+15)
+    end
   end
   if cap&1==1 and self.cap&1==0 then self:press(hover,x,y,now,buttons) end
   if cap&2==2 and self.cap&2==0 and hover then self:context(hover,x,y) end
@@ -721,7 +828,7 @@ function Panel.start(run)
   local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
   local openPanel=assert(loadfile(directory.."workspace.lua"))("layout")
   local panelVisible,savePanel=openPanel("project","ReaMier Project",408,480)
-  gfx.setfont(1,"Arial",15)
+  gfx.setfont(1,"Arial",13)
   if run then
     r.SetExtState("ReaMier.UI","project","1",false)
   r.atexit(function() r.SetExtState("ReaMier.UI","project","",false) savePanel() gfx.quit() end)
