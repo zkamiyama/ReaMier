@@ -7,6 +7,7 @@
 #include "../../src/host/viewer.cpp"
 #include <iostream>
 #include "../../src/host/preview_archive.hpp"
+#include "reamier/vulkan_heap_quota.hpp"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 namespace rv {
@@ -577,6 +578,78 @@ void viewerHistory(bool ram=false,bool shared=false){
         std::cout<<"Resident X11: decoded cold red/blue, exact canvas replay with zero extra decode/dispatch, stale gate, LRU, roots, owners, revision, ROI, replacement and CPU/device passed\n";
 }
 
+void viewerHeapQuota() {
+    namespace pr=preview_ram;
+    rv::Window window;window.open();window.poll();
+    auto owned=std::make_shared<gpu_memory::Pool>();
+    auto ram=std::make_shared<pr::Quota>();
+    ram->configure(8*pr::MiB,false);
+    ram->claim_sample(UINT64_MAX); // deterministic synthetic OS budget
+    RendererOptions opts;opts.backend=RenderBackend::gpu;opts.software_only=opts.allow_software_vulkan=true;
+    opts.heap_quota=owned;opts.preview_quota=ram;
+    const auto project=std::make_shared<host::PreparedProject>();
+    project->revision=1;project->scene.width=96;project->scene.height=64;
+    Clip clip;clip.kind=LayerKind::solid;clip.id=clip.participant_id=clip.take_id="heap-red";
+    clip.range={0,1};clip.rgb=0xff0000;
+    VideoTrack track;track.id="heap-track";track.clips={clip};project->scene.tracks={track};
+    auto bridge=std::make_unique<Renderer>(opts);
+    const auto pixels=bridge->render(project->scene,reamier::Time(0));
+    const auto bridge_bytes=owned->stats().working;
+    if(pixels.rgba.empty() || pixels.rgba[0]!=255 || !bridge_bytes ||
+       bridge->diagnostics().active_backend!="vulkan-software" || owned->stats().adapters!=1 ||
+       ram->used(pr::Tier::gpu_working)!=bridge_bytes)
+        throw std::runtime_error("First separate Vulkan device did not prove host-backed working charge");
+    {
+        Engine viewer{true,true};
+        Target target{window.platform,window.canvas,window.w,window.h};
+        requests::Admission admission;requests::Count seq=0;
+        int owner=0;
+        const auto draw=[&](int frame,const Snapshot& snapshot) {
+            Work request{snapshot,reamier::Time(frame,25),opts,target,Settings{},{},{admission.epoch(),++seq,0,false},{}};
+            request.root=&owner;request.project=&owner;
+            return viewer.draw(request,admission);
+        };
+        const auto show=[&](Result& r) {
+            if(!r.completed || r.diagnostic.active_backend!="vulkan-software" ||
+               !std::move(r.completed).consume([&](VulkanPreview v,int w,int h){return present(target,v,w,h);}))
+                throw std::runtime_error("Second independently created context did not present native Vulkan");
+            auto* display=static_cast<::Display*>(window.platform);XSync(display,False);
+            auto* pixel=XGetImage(display,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
+            const auto color=pixel?XGetPixel(pixel,0,0)&0xffffff:0;
+            if(pixel)XDestroyImage(pixel);
+            if(color!=0xff0000)throw std::runtime_error("Shared-quota native color changed");
+        };
+        auto first=draw(0,project);show(first);
+        const auto both=owned->stats().working;
+        if(owned->stats().adapters!=1 || both<=bridge_bytes || ram->used(pr::Tier::gpu_working)!=both ||
+           owned->stats().optional<96*64*16)
+            throw std::runtime_error("Separate VkDevices did not share identity/meters or history charge");
+        bridge.reset();
+        if(owned->stats().working!=both-bridge_bytes ||
+           ram->used(pr::Tier::gpu_working)!=both-bridge_bytes)
+            throw std::runtime_error("Destroying first context released the wrong working memory");
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        std::uint64_t charged=0;
+        do {
+            auto check=draw(0,project);show(check);
+            charged=owned->stats().optional;
+            if(check.diagnostic.viewer_ram_ready_bytes)break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }while(std::chrono::steady_clock::now()<deadline);
+        if(charged!=2*96*64*16 || ram->used(pr::Tier::history)!=charged)
+            throw std::runtime_error("GPU history plus host capture was untracked or double charged");
+        ram->configure(0,false);
+        const auto changed=std::make_shared<host::PreparedProject>(*project);++changed->revision;
+        auto fresh=draw(1,changed);show(fresh);
+        if(owned->stats().optional || ram->used(pr::Tier::history) || !ram->used(pr::Tier::gpu_working))
+            throw std::runtime_error("Manual zero should drain optional history without disabling working buffers");
+        std::cout<<"Two software Vulkan contexts: one identity, "<<bridge_bytes<<" + "<<both-bridge_bytes
+                 <<" B working, "<<charged<<" B optional with no double host charge, retirement and zero-cap native pixels passed\n";
+    }
+    if(owned->stats().working || owned->stats().optional || ram->used(pr::Tier::gpu_working) || ram->used(pr::Tier::history))
+        throw std::runtime_error("A Vulkan context destruction leaked shared charges");
+}
+
 void viewerRails(bool ram=false){
     auto fixture=std::make_shared<host::PreparedProject>();
     fixture->scene.width=96;fixture->scene.height=64;fixture->scene.frame_rate=25;
@@ -647,7 +720,8 @@ void viewerRails(bool ram=false){
 
 }
 int main(int argc,char** argv){try{
-    if(argc==2 && std::string_view(argv[1])=="--shared-preview-ram") {XInitThreads();rv::viewerHistory(true,true);}
+    if(argc==2 && std::string_view(argv[1])=="--shared-vulkan-budget") {XInitThreads();rv::viewerHeapQuota();}
+    else if(argc==2 && std::string_view(argv[1])=="--shared-preview-ram") {XInitThreads();rv::viewerHistory(true,true);}
     else if(argc==2 && std::string_view(argv[1])=="--ram-history") {rv::viewerHistory(true);rv::viewerRails(true);}
     else {rv::smoke();rv::viewerHistory();rv::viewerRails();}
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

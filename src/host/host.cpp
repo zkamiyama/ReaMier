@@ -1,5 +1,6 @@
 #define REAPERAPI_IMPLEMENT
 #include "preview_ram_settings.hpp"
+#include "reamier/vulkan_heap_quota.hpp"
 #include "host_api.hpp"
 #include "reamier/point_registry.hpp"
 #include "runtime.hpp"
@@ -1971,8 +1972,11 @@ bool ram_env(const char* key){
 void configure_preview_quota(RendererOptions& options) {
     // A host keeps the same owner after changing Auto to Manual. No owner
     // replacement or forgetting charges from a previously published frame.
-    if(!options.preview_quota && (options.auto_preview_ram || ram_env("REAMIER_VIEWER_RAM_HISTORY") ||
-                                  ram_env("REAMIER_PREVIEW_SHARED_RAM")))
+    if(!options.heap_quota && ram_env("REAMIER_SHARED_VULKAN_BUDGET"))
+        options.heap_quota=std::make_shared<gpu_memory::Pool>();
+    if(options.heap_quota)options.heap_quota->configure(options.buffer_limit);
+    if(!options.preview_quota && (options.auto_preview_ram || options.heap_quota ||
+                                  ram_env("REAMIER_VIEWER_RAM_HISTORY") || ram_env("REAMIER_PREVIEW_SHARED_RAM")))
         options.preview_quota=std::make_shared<preview_ram::Quota>();
     if(options.preview_quota)options.preview_quota->configure(options.preview_bytes,options.auto_preview_ram);
 }
@@ -2010,6 +2014,7 @@ const char* get_render_diagnostics() {
     const auto diagnostic = worker ? worker->diagnostics() : RendererDiagnostics{};
     const auto configured = worker ? worker->configuration() : RendererOptions{};
     const auto quota=configured.preview_quota;
+    const auto heaps=configured.heap_quota?configured.heap_quota->stats():gpu_memory::Pool::Stats{};
     const auto host=quota?quota->last_observation():preview_ram::HostRam{};
     const auto* why=!quota?"legacy":quota->pressured()?"pressure":!configured.auto_preview_ram?"manual":
         host.available==preview_ram::unknown?"auto-fallback":"auto-measured";
@@ -2034,6 +2039,11 @@ const char* get_render_diagnostics() {
                   {"preview_history_charged",configured.preview_quota ? configured.preview_quota->used(preview_ram::Tier::history):0},
                   {"preview_scratch_charged",configured.preview_quota ? configured.preview_quota->used(preview_ram::Tier::scratch):0},
                   {"preview_delivery_charged",configured.preview_quota ? configured.preview_quota->used(preview_ram::Tier::delivery):0},
+                  {"shared_vulkan_heap_budget",bool(configured.heap_quota)},
+                  {"tracked_vulkan_adapters",heaps.adapters},
+                  {"tracked_vulkan_working_bytes",heaps.working},
+                  {"tracked_vulkan_optional_bytes",heaps.optional},
+                  {"host_backed_vulkan_working_bytes",quota?quota->used(preview_ram::Tier::gpu_working):0},
                   {"disk_budget",configured.disk_bytes},
                   {"gpu_budget",configured.buffer_limit},{"compress_preview",configured.compress_preview},
                   {"parallel_jobs",diagnostic.scheduled},{"joined_requests",diagnostic.joined},

@@ -332,7 +332,7 @@ void RenderWorker::configure(RendererOptions options) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (options_.backend == options.backend && options_.allow_software_vulkan == options.allow_software_vulkan &&
         options_.software_only==options.software_only && options_.tile_rows==options.tile_rows && options_.buffer_limit==options.buffer_limit && options_.preview_bytes==options.preview_bytes &&
-        options_.preview_quota==options.preview_quota && options_.auto_preview_ram==options.auto_preview_ram &&
+        options_.preview_quota==options.preview_quota && options_.heap_quota==options.heap_quota && options_.auto_preview_ram==options.auto_preview_ram &&
         options_.disk_bytes==options.disk_bytes && options_.compress_preview==options.compress_preview &&
         options_.preview_divisor==options.preview_divisor && options_.workers==options.workers &&
         options_.parallel_bytes==options.parallel_bytes && options_.checkpoint_directory==options.checkpoint_directory) return;

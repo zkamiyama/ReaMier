@@ -109,3 +109,7 @@ lean -DwarningAsError=true --run ViewerRamOracle.lean > "$tmp/viewer-ram"
 lean -DwarningAsError=true --run PreviewQuotaOracle.lean > "$tmp/preview-quota"
 "${CXX:-c++}" -std=c++17 -pthread -I../include ../tests/render/preview_ram_quota_policy.cpp -o "$tmp/preview-quota-test"
 "$tmp/preview-quota-test" < "$tmp/preview-quota"
+
+lean -DwarningAsError=true --run HeapQuotaOracle.lean > "$tmp/heap-quota"
+"${CXX:-c++}" -std=c++17 -pthread -I../include ../tests/render/vulkan_heap_quota_policy.cpp -o "$tmp/heap-quota-test"
+"$tmp/heap-quota-test" < "$tmp/heap-quota"

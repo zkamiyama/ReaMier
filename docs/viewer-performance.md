@@ -100,3 +100,53 @@ enabled for session-wide accounting. Quota and allocator overhead, driver
 and decode/compositor working buffers, GPU-resident history, and compression
 workspace internal to the codecs are not all counted against this RAM
 history limit. This is not a process-wide memory cap or a GPU adapter budget.
+
+## Shared Vulkan heap accounting (experimental)
+
+`REAMIER_SHARED_VULKAN_BUDGET=1` starts one opt-in budget owner per loaded
+ReaMier instance. It does not turn on GPU or RAM history, change adapter
+selection, change the numeric GPU buffer setting, or affect CPU-only work.
+Bridge and the native Viewer can open different Vulkan devices on the same
+adapter. Their ReaMier-owned `VkDeviceMemory` reservations share a heap only
+when Vulkan device and driver UUID, adapter identity (including Windows LUID
+and node when valid), and the complete heap layout agree. Unknown identities,
+heap-layout conflicts and device-group multi-instance heaps do not participate
+in optional admission. Foreground on an unidentifiable local heap retains its
+existing local limits. No UUIDs or volatile heap identities are saved.
+
+Allocation charges come from `VkMemoryRequirements::size`, including working
+and upload pages, queued resident copies, coherent readback buffers, and a GPU
+source retained by an in-flight RAM copy. A new request reserves before
+allocation; allocation failure returns its reservation. A stale or evicted
+copy keeps its charge during last use. Destruction frees memory before
+returning its reservation. Optional replacement does not evict an old entry
+just because the new reservation was denied. The accounting adds no
+audio/main-thread lock or GPU wait. Context binding uses a short registry
+lock on its worker; retirement uses existing owner/queue/fence boundaries.
+
+The heap cap is at most twice the numeric per-context working cap and at
+most three quarters of a verified dedicated heap, or one quarter of a
+system heap (at most 1 GiB for software or 2 GiB for other system heaps).
+Optional entries may use only an eighth of that cap, and must additionally
+fit conservatively reported remaining headroom after a guard (up to 256 MiB).
+The [Vulkan memory-budget extension](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_memory_budget.html)
+reports estimates, not ownership; no local byte count is added back to the
+driver's reported headroom. Without a valid measurement, a verified software
+adapter can use its small static quota; hardware optional admission is denied
+rather than guessing. A smaller configured cap blocks new claims without
+taking memory away from pending or active work.
+
+Software, integrated and non-local memory can also use system RAM. Optional
+buffers there compete with Bridge/archive/Viewer in the **same** host history
+quota, once per buffer. Vulkan foreground working uses a separate bounded
+2 GiB host-backed allowance; Phase 8b1's CPU current-picture handoff remains
+independent. Setting Preview RAM to zero therefore disables host-backed
+optional history but not ordinary rendering or delivery. Under restrictive
+budgets some render work can still take the existing fallback route. The
+diagnostic JSON reports the number of bound identities and live tracked
+Vulkan working/optional bytes, as well as the host-backed working subset.
+
+This is not a whole-process VRAM or RAM cap. MLT and Vulkan driver-private
+allocations, device objects, unobservable WSI swapchain storage, and other
+applications are not ledger entries. Dedicated and UMA values are not
+interchangeable, and a driver estimate is not a guarantee of performance.

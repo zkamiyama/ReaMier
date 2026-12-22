@@ -1378,6 +1378,7 @@ public:
                     config.working_limit=options.buffer_limit;
                     config.surface=options.viewer_surface;
                     config.preview_quota=options.preview_quota;
+                    config.heap_quota=options.heap_quota;
                     if(options.viewer_surface && options.viewer_ram_history)
                         config.ram_limit=options.preview_quota ? detail::viewer_ram::max_pool :
                             detail::viewer_ram::pool_limit(options.preview_bytes);
