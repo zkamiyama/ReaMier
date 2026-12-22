@@ -59,15 +59,16 @@ static Clip layer(int n, int parent=0) {
 }
 int main() {
     int sides[16]={0,1,2,3,4,4,4,4,4,4,4,4,4,4,4,4};
-    auto videoLayout=rm_workspace::plan(sides,false);
-    auto compLayout=rm_workspace::plan(sides,true);
-    if(videoLayout.project!=1 || videoLayout.controls!=3 || videoLayout.viewer!=2 ||
-       videoLayout.timeline!=0 || compLayout.project!=3 || compLayout.controls!=1 ||
-       compLayout.viewer!=2 || compLayout.timeline!=0) return 3;
+    const auto layout=rm_workspace::plan(sides);
+    // A single left utility docker is a tab group, not right-side clutter.
+    if(layout.project!=1 || layout.controls!=1 || layout.viewer!=2 ||
+       layout.timeline!=0 || layout.log!=0) return 3;
     for(auto& side:sides) side=-1;
     sides[9]=0;
-    auto shared=rm_workspace::plan(sides,false);
-    if(shared.project!=9 || shared.controls!=9 || shared.timeline!=9 || shared.viewer!=9) return 4;
+    const auto shared=rm_workspace::plan(sides);
+    // All explicit panels remain selectable; no automatic Log over Viewer.
+    if(shared.project!=9 || shared.controls!=9 || shared.timeline!=9 ||
+       shared.viewer!=9 || shared.log!=-1) return 4;
     std::string op;
     int cases=0, errors=0;
     while (std::cin>>op) {

@@ -85,3 +85,8 @@ lean -DwarningAsError=true --run CommandLogOracle.lean > "$tmp/command-log"
 
 "${CXX:-c++}" -std=c++17 ../tests/host/media_log_policy.cpp -o "$tmp/media-log-policy"
 "$tmp/media-log-policy"
+
+
+lean -DwarningAsError=true --run WorkspaceLayoutOracle.lean > "$tmp/workspace-layout"
+"${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/workspace_layout.cpp -o "$tmp/workspace-layout-test"
+"$tmp/workspace-layout-test" < "$tmp/workspace-layout"

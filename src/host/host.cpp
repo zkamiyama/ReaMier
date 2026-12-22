@@ -2442,7 +2442,7 @@ void prepare_workspace(const std::string& mode,bool reset) {
     if(mode=="Audio") return;
     int sides[16];
     for(int i=0;i<16;++i) sides[i]=DockGetPosition(i);
-    const auto slots=rm_workspace::plan(sides,mode=="Compositing");
+    const auto slots=rm_workspace::plan(sides);
     const std::string prefix="layout2."+mode+".";
     auto put=[&](const std::string& key,const std::string& value,bool persist=false) {
         SetExtState("ReaMier.UI",key.c_str(),value.c_str(),persist);
