@@ -1520,6 +1520,21 @@ theorem numeric_preview (s v c : Bool) : numericCommit s false v c = false := by
 theorem numeric_invalid (s f c : Bool) : numericCommit s f false c = false := by simp [numericCommit]
 theorem numeric_noop (s f v : Bool) : numericCommit s f v false = false := by simp [numericCommit]
 theorem numeric_ready : numericCommit true true true true = true := by rfl
+
+-- Coordinates shared by the value input and the three key controls.
+def effectControlColumns (w : Nat) : Nat × Nat × Nat :=
+  (if w < 360 then 12 else w - 198, w - 112, w - 32)
+
+theorem effect_controls_value_visible (w : Nat) (h : 220 ≤ w) :
+    (effectControlColumns w).1 < (effectControlColumns w).2.1 := by
+  simp only [effectControlColumns]
+  split <;> omega
+
+theorem effect_controls_keys_partition (w : Nat) (h : 220 ≤ w) :
+    (effectControlColumns w).2.1 + 32 + 48 = (effectControlColumns w).2.2 ∧
+    (effectControlColumns w).2.2 + 32 = w := by
+  simp only [effectControlColumns]
+  omega
 def showScrub (same current moving : Bool) := same && current && moving
 theorem scrub_stale (s m : Bool) : showScrub s false m = false := by simp [showScrub]
 theorem scrub_other (c m : Bool) : showScrub false c m = false := by rfl
