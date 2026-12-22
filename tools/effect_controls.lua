@@ -1099,7 +1099,7 @@ local function loop()
     local label
     if state=="visible" then label="Hide envelope in Arrange"
     elseif state=="hidden" then label="Show envelope in Arrange"
-    elseif private and not envelope then label="No native envelope. Use Pub to edit internal keys in Arrange."
+    elseif private and not envelope then label="No native envelope. Use Link to edit internal keys in Arrange."
     else label="No editable native envelope in Arrange" end
     if not row(x,y,44,"",state=="visible",not state and "disabled" or nil,paramHeight,"graph",label) then return end
     -- Read current state rather than applying the cached display value.
@@ -1624,11 +1624,16 @@ local function loop()
             if ok then return t end
           end
           if curve then
-            if y>=76 and row(0,y,46,bound and (liveLink and "EXT" or "Lost") or "Pub",false,nil,paramHeight) then
+            local linkText=bound and (liveLink and "Unlink" or "Lost") or "Link"
+            local linkTip
+            if liveLink then linkTip="Unlink: restore stored internal keys"
+            elseif bound then linkTip="Envelope missing. Unlink to restore stored internal keys."
+            else linkTip="Link to REAPER envelope" end
+            if y>=76 and row(0,y,46,linkText,false,nil,paramHeight,nil,linkTip) then
               if curve.target then r.ShowMessageBox("Select a numeric index before publishing","Map Track",0)
-              elseif not bound then edit("Publish envelope",function() publish(i,d,curve) end)
+              elseif not bound then edit("Link REAPER envelope",function() publish(i,d,curve) end)
               elseif r.ShowMessageBox("Remove external envelope and restore internal keys?","ReaMier",4)==6 then
-                edit("Unpublish envelope",function()
+                edit("Unlink REAPER envelope",function()
                   local old={bridge=curve.bridge}
                   curve.bridge="-"
                   save()

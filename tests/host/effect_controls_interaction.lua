@@ -221,6 +221,10 @@ print("Effect Controls narrow/wide pointer paths: preview, commit, cancel, stale
 -- Each cue has independent geometry and remains visible across the 359/360 threshold.
 for _,width in ipairs({280,359,360}) do
   local external=fixture(width,"linked")
+  assert(external.drawn.Unlink and not external.drawn.EXT and not external.drawn.Pub)
+  external.frame(10,105,false)
+  external.frame(10,105,false)
+  assert(external.tip()=="Unlink: restore stored internal keys")
   local label=assert(external.boxes[japanese],"long label has its own clipped row")
   local route=assert(external.boxes["Edit in Arrange"],"missing independent Arrange route")
   local fallback=assert(external.boxes["Internal fallback: 0.35"],"missing read-only fallback")
@@ -245,6 +249,9 @@ for _,width in ipairs({280,359,360}) do
   assert(external.deletes()==1 and restored.bridge=="-" and restored.base==.35)
 end
 local lost=fixture(280,"missing")
+lost.frame(10,105,false)
+lost.frame(10,105,false)
+assert(lost.drawn.Lost and lost.tip()=="Envelope missing. Unlink to restore stored internal keys.")
 assert(lost.drawn["Envelope missing"] and not lost.drawn["Edit in Arrange"] and lost.drawn["Internal fallback: 0.35"])
 lost.check(0,0,0)
 print("Published-envelope route remains readable at 280, 359 and 360 px; read-only and unpublish checks passed")
@@ -327,6 +334,10 @@ print("Solid swatch reads typed selected-take color, preserves dark outline and 
 do
   local narrow=fixture(280)
   assert(narrow.drawn.Fx and not narrow.drawn.On and not narrow.drawn.Off)
+  assert(narrow.drawn.Link and not narrow.drawn.Pub)
+  narrow.frame(10,105,false)
+  narrow.frame(10,105,false)
+  assert(narrow.tip()=="Link to REAPER envelope")
   assert(narrow.state(1).enabled)
   narrow.frame(45,87,true)
   assert(not narrow.state(1).enabled)
