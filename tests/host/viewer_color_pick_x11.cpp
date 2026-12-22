@@ -243,10 +243,10 @@ int main() try {
     };
     for(auto symbol:{XK_e,XK_g,XK_o}) key(symbol);
     const auto response=rv::hdr_color_chips(&owner,chips);
-    std::string mode,space,a,b;
+    std::string mode,space,originalChip,currentChip;
     float ev=0,gamma=0;
     std::istringstream answer(response);
-    if(!(answer>>mode>>space>>a>>b>>ev>>gamma)) throw std::runtime_error("Malformed HDR response: "+response);
+    if(!(answer>>mode>>space>>originalChip>>currentChip>>ev>>gamma)) throw std::runtime_error("Malformed HDR response: "+response);
     check(mode=="ocio" && space=="ACEScg" && ev==1 && gamma==2 &&
         response.find("Fixture / Soft / Warm")!=std::string::npos,"View metadata differs after a change");
     auto expectedBest=[&](int i) {
@@ -257,8 +257,8 @@ int main() try {
         }
         return packed;
     };
-    const auto aHex=std::stoul(a,nullptr,16);
-    check(aHex==expectedBest(0) && std::stoul(b,nullptr,16)==expectedBest(3),
+    const auto aHex=std::stoul(originalChip,nullptr,16);
+    check(aHex==expectedBest(0) && std::stoul(currentChip,nullptr,16)==expectedBest(3),
           "HDR/negative view, EV, Look, gamma and final display-code oracle differ");
     auto* pixel=XGetImage(display,canvas,330,180,1,1,AllPlanes,ZPixmap);
     if(!pixel) throw std::runtime_error("X11 could not read Viewer color");
