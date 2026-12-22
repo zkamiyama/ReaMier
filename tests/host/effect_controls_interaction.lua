@@ -65,6 +65,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       guidSerial=guidSerial+1
       return guidSerial==1 and "materialized-fixture" or "materialized-fixture-"..guidSerial
     end,
+    GetUserInputs=function() error("Parameter search must not open a dialog") end,
     GetSelectedMediaItem=function() if takeMetadata then return "item" end end,
     GetMediaItemTrack=function(item) assert(item=="item") return selected end,
     GetActiveTake=function(item) assert(item=="item") return "take" end,
@@ -357,6 +358,53 @@ for _,failure in ipairs({"automation","insert","storage"}) do
   assert(original.env.points[2][2]==1.5)
 end
 print("Native effect duplication clones independent envelope points, shape and tension; Copy values evaluates the cursor; failures roll back")
+
+for _,virtual in ipairs({false,true}) do
+  local panel=fixture(255,nil,false,nil,virtual)
+  local header=virtual and "Transform   /   Default" or "Transform"
+  assert(panel.drawn[header] and panel.drawn["Scale X"])
+  if not virtual then
+    panel.frame(12,131,true) -- the Transform effect is collapsed before filtering
+    panel.frame(12,131,false)
+    assert(not panel.drawn["Position X"])
+  end
+  panel.frame(60,12,true)
+  panel.frame(60,12,false,string.byte("P"))
+  panel.frame(60,12,false,string.byte("o"))
+  panel.frame(60,12,false,string.byte("s"))
+  assert(panel.drawn[header] and panel.drawn["Position X"] and panel.drawn["Position Y"])
+  assert(not panel.drawn["Scale X"] and not panel.drawn["Rotation"] and not panel.drawn["Opacity"])
+  panel.check(0,0,0)
+  panel.frame(60,12,false,13)
+  assert(panel.drawn["Position X"]) -- Enter releases focus without changing the result.
+  panel.frame(60,12,false,string.byte("z"))
+  assert(panel.drawn["Position Y"])
+  panel.frame(60,12,true)
+  panel.frame(60,12,false,string.byte("z"))
+  assert(panel.drawn["No matching parameters"] and not panel.drawn[header])
+  panel.frame(60,12,false,8)
+  assert(panel.drawn["Position Y"])
+  panel.frame(60,12,false,27)
+  assert(not panel.drawn["No matching parameters"] and panel.drawn["Opacity"])
+  assert(virtual or not panel.drawn["Position X"],"clearing restores original collapsed state")
+  panel.frame(60,12,true)
+  panel.frame(60,12,false,string.byte("%"))
+  assert(panel.drawn["No matching parameters"],"literal search, never a Lua pattern")
+  panel.frame(203,12,true)
+  panel.frame(203,12,false)
+  assert(not panel.drawn["No matching parameters"])
+  panel.check(0,0,0)
+end
+print("Inline search displays only matching parameter rows and their parent, restores folded state and creates no edits")
+
+do
+  local panel=fixture(280,"linked")
+  panel.frame(65,12,true)
+  panel.frame(65,12,false,(string.byte("u")<<24)|utf8.codepoint("外"))
+  assert(panel.drawn["External Value Fixture"] and panel.drawn[japanese] and not panel.drawn["Opacity"])
+  panel.frame(65,12,false,8)
+  assert(panel.drawn["Opacity"],"Backspace removes one full UTF-8 character")
+end
 
 local narrow=fixture(280)
 assert(narrow.drawn["Track   素材 1"] and narrow.drawn["+ Add effect..."])

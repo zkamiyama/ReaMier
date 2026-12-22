@@ -1610,6 +1610,25 @@ theorem native_duplicate_no_inactive_source (items points : Nat) :
 theorem native_duplicate_no_empty_source (active : Bool) (items : Nat) :
     nativeDuplicateAllowed active items 0 = false := by simp [nativeDuplicateAllowed]
 
+-- Matched descendants alone decide whether a parent appears during search.
+def searchRowVisible (active searching matched : Bool) : Bool :=
+  active && (!searching || matched)
+
+def searchParentVisible (rows : List Bool) : Bool := rows.any id
+
+theorem effect_search_inactive (searching matched : Bool) :
+    searchRowVisible false searching matched = false := by rfl
+
+theorem effect_search_excludes_unmatched (active : Bool) :
+    searchRowVisible active true false = false := by simp [searchRowVisible]
+
+theorem effect_search_empty_parent :
+    searchParentVisible [] = false := by rfl
+
+theorem effect_search_retains_parent (a b : List Bool) :
+    searchParentVisible (a ++ true :: b) = true := by
+  simp [searchParentVisible, List.any_append]
+
 def showScrub (same current moving : Bool) := same && current && moving
 theorem scrub_stale (s m : Bool) : showScrub s false m = false := by simp [showScrub]
 theorem scrub_other (c m : Bool) : showScrub false c m = false := by rfl

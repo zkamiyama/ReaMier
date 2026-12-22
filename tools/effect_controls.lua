@@ -185,6 +185,24 @@ local function scalarNative(def,param)
   return not (key=="red" or key=="green" or key=="blue" or key:match("_[rgb]$")
     or key:match("_red$") or key:match("_green$") or key:match("_blue$"))
 end
+local function searchRowVisible(active,searching,matched)
+  return active and (not searching or matched)
+end
+local function searchTextKey(text,selected,key,unicode,cap)
+  local control=cap&(4|32)~=0
+  if key==1 or (control and (key==65 or key==97)) then return text,true end
+  if key==8 or key==127 then
+    return selected and "" or text:sub(1,(utf8.offset(text,-1) or 1)-1),false
+  end
+  if control or cap&16~=0 then return text,selected end
+  local char=unicode and unicode>0 and unicode or key
+  if char>>24==string.byte("u") then char=char&0xffffff end
+  if char<32 or (char>=127 and char<160) or char>0x10ffff
+    or (char>=0xd800 and char<=0xdfff) then return text,selected end
+  local nextText=(selected and "" or text)..utf8.char(char)
+  if #nextText<=192 then return nextText,false end
+  return text,selected
+end
 local function unitSuffix(param,timeRemap)
   if timeRemap then return " s" end
   if param and (param.kind=="angle" or param.key=="rotation_degrees") then return " deg" end
@@ -585,7 +603,7 @@ end
 if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
-  numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,scalarNative=scalarNative,parameterOffset=parameterOffset} end
+  numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,parameterOffset=parameterOffset} end
 local clipboard,drag,numeric
 local tipLabel,tipTime,tipShown
 local function hoverTip(label)
@@ -600,7 +618,8 @@ local function hoverTip(label)
     tipShown=true
   end
 end
-local folded,scroll,filter,wasDown,last={},0,"",false
+local folded,scroll,query,wasDown,last={},0,"",false
+local searchFocus,searchSelected=false,false
 local wasRightDown,wasMiddle=false,false
 local envTarget,envProject,envRevision
 local envVisibility={}
@@ -641,8 +660,8 @@ local function edit(name,f)
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
 end
 local function loop()
-  if not panelVisible() then hoverTip(nil) scrub("") return end
-  local key=gfx.getchar()
+  if not panelVisible() then searchFocus=false hoverTip(nil) scrub("") return end
+  local key,unicode=gfx.getchar()
   if key<0 then
     if numeric and numeric.phase=="ladder" then numeric=nil scrub("") end
     hoverTip(nil) return
@@ -676,8 +695,9 @@ local function loop()
     local hit=gfx.mouse_x>=x and gfx.mouse_x<right and gfx.mouse_y>=y and gfx.mouse_y<math.min(y+height,h)
     local hover=style~="context" and hit
     if hit and not down and (hover or tip) then tooltip=tip end
-    if style=="field" then
-      gfx.set(hover and .185 or .105,hover and .216 or .121,hover and .261 or .143,1)
+    if style=="field" or style=="search" then
+      if style=="search" and highlight then gfx.set(.19,.285,.41,1)
+      else gfx.set(hover and .185 or .105,hover and .216 or .121,hover and .261 or .143,1) end
       gfx.rect(x+1,y+2,math.max(0,right-x-2),height-4)
     elseif style=="key" and highlight then
       gfx.set(.19,.225,.27,1)
@@ -726,6 +746,9 @@ local function loop()
         gfx.line(cx-4,cy+2,cx,cy-2,1)
         gfx.line(cx,cy-2,cx+2,cy,1)
         gfx.line(cx+2,cy,cx+6,cy-4,1)
+      elseif icon=="clear" then
+        gfx.line(cx-4,cy-4,cx+4,cy+4,1)
+        gfx.line(cx+4,cy-4,cx-4,cy+4,1)
       elseif icon=="more" then
         for j=-1,1 do gfx.circle(cx+j*4,cy,1,1,1) end
       elseif icon=="grip" then
@@ -745,6 +768,7 @@ local function loop()
   end
   gfx.set(.125,.137,.153,1) gfx.rect(0,0,w,h)
   if w<220 then
+    searchFocus=false
     numeric,drag=nil,nil
     scrub("")
     row(0,0,w,"Widen Effect Controls",false,"context")
@@ -764,10 +788,47 @@ local function loop()
       if #errors>0 then r.ShowMessageBox(table.concat(errors,"\n"),"Invalid layouts",0) end
     end
   end
-  if row(4,0,w-42,filter=="" and "Find parameter..." or filter,true) then
-    local ok,s=r.GetUserInputs("Filter",1,"Search",filter)
-    if ok then filter=s:lower() scroll=0 end
+  local clearX=w-64
+  if searchFocus then
+    local flags=gfx.getchar(65537)
+    if flags>0 and flags&1~=0 and flags&6~=6 then searchFocus=false end
   end
+  if click then
+    searchFocus=gfx.mouse_x>=4 and gfx.mouse_x<clearX and gfx.mouse_y>=0 and gfx.mouse_y<24
+    searchSelected=false
+    if searchFocus then numeric=nil end
+  end
+  if searchFocus then
+    if key==27 then query,scroll,searchFocus="",0,false
+    elseif key==13 or key==9 then searchFocus=false
+    else
+      local nextText,selected=searchTextKey(query,searchSelected,key,unicode,cap)
+      if nextText~=query then query,scroll=nextText,0 end
+      searchSelected=selected
+    end
+    key=0 -- Search owns its keystrokes; numeric entry must not edit.
+  end
+  local right=query~="" and clearX or w-38
+  if click and query=="" and gfx.mouse_x>=clearX and gfx.mouse_x<right and gfx.mouse_y>=0 and gfx.mouse_y<24 then
+    searchFocus,searchSelected,numeric=true,false,nil
+  end
+  local searchLabel=query=="" and "Find parameter..." or query
+  if searchFocus and not searchSelected then searchLabel=query.."|" end
+  if searchFocus and gfx.measurestr then
+    while #searchLabel>1 and gfx.measurestr(searchLabel)>right-14 do
+      local nextChar=utf8.offset(searchLabel,2)
+      if not nextChar then break end
+      searchLabel=searchLabel:sub(nextChar)
+    end
+  end
+  row(4,0,right-4,searchLabel,searchFocus and searchSelected,"search",24,nil,"Type to filter parameters")
+  if searchFocus then
+    gfx.set(.56,.75,1,1) gfx.rect(5,2,right-6,20,0)
+  end
+  if query~="" and row(clearX,0,w-38-clearX,"",false,nil,24,"clear","Clear parameter filter") then
+    query,scroll,searchFocus,searchSelected="",0,true,false
+  end
+  local filter=query:lower()
   local item=r.GetSelectedMediaItem(0,0)
   local track=item and r.GetMediaItemTrack(item) or r.GetSelectedTrack(0,0)
   local take=item and r.GetActiveTake(item)
@@ -1490,12 +1551,18 @@ local function loop()
   -- Unchanged defaults are virtual. Merely selecting a clip must not dirty the RPP.
   local fields={Transform={"Position X","Position Y","Scale X","Scale Y","Rotation"},Opacity={"Opacity"}}
   local compact,valueX,prevX,nextX,keyWidth=controlColumns(w)
+  local matches=0
+  local function labelMatches(label) return label:lower():find(filter,1,true)~=nil end
   for _,kind in ipairs({"Transform","Opacity"}) do
-    if not found[kind] then
+    local labels=fields[kind]
+    local present=filter==""
+    for _,label in ipairs(labels) do if labelMatches(label) then present=true break end end
+    if not found[kind] and present then
       if y>=76 then row(0,y,w,kind.."   /   Default",false,"heading") divider(y+23) end
       y=y+25
-      for n,label in ipairs(fields[kind]) do
-        if (kind.." "..label):lower():find(filter,1,true) then
+      for n,label in ipairs(labels) do
+        if labelMatches(label) then
+          matches=matches+1
           local definition=definitions["reamier."..kind:lower()]
           local param=definition.values[n]
           local unified=scalarNative(definition,param)
@@ -1536,14 +1603,15 @@ local function loop()
       .112*(1-tint)+(color and color.g*tint or 0),.128*(1-tint)+(color and color.b*tint or 0),1)
     gfx.rect(0,y,w,paramHeight)
     local grip=hasGrip and row(0,y,24,"",false,nil,paramHeight,"grip","Drag effect to reorder")
-    local fold=row(arrow,y,24,"",false,nil,paramHeight,folded[e.key] and "right" or "down",
-      folded[e.key] and "Expand effect" or "Collapse effect")
+    local collapsed=filter=="" and folded[e.key]
+    local fold=row(arrow,y,24,"",false,filter~="" and "disabled" or nil,paramHeight,collapsed and "right" or "down",
+      filter~="" and "Expanded while filtering" or (collapsed and "Expand effect" or "Collapse effect"))
     local bypass=row(arrow+24,y,26,"",enabled,nil,paramHeight,"fx",enabled and "Bypass effect" or "Enable effect")
     local titleX=arrow+(color and 66 or 51)
     local name=row(titleX,y,w-titleX-34,e.title,false,nil,paramHeight,nil,e.title)
     if color then gfx.set(color.r,color.g,color.b,1) gfx.rect(arrow+54,y+7,8,8) end
     local more=row(w-34,y,34,"",false,nil,paramHeight,"more","Effect options")
-    if fold or name then folded[e.key]=not folded[e.key] end
+    if filter=="" and (fold or name) then folded[e.key]=not folded[e.key] end
     gfx.set(.21,.227,.254,1) gfx.rect(0,y+paramHeight,w,1)
     return bypass,more,grip
   end
@@ -1583,9 +1651,31 @@ local function loop()
       if item then r.UpdateItemInProject(item) end
     end)
   end
+  local function parameterActive(e,p,widget)
+    if not e.private then return true end
+    local i=e.index
+    if i.stops and ((widget=="curve" and p<3) or (widget=="map" and p<10) or
+        (widget=="ramp" and p>=4 and p<=9) or
+        (widget=="profile" and e.point.values[p+1].key:match("^color_"))) then return false end
+    return not ((i.caption and p<2) or (i.path and p==4) or (i.weights and p>=2) or (i.grid and p<9*i.grid.channels))
+  end
   local editorUndo=edit
   local function draw(e)
     local i=e.index
+    local ui=e.point and e.point.ui
+    local widget=ui and ui.editor
+    local parameters=math.min(fx("GetNumParams",i),e.params)
+    local filteredLabels
+    if filter~="" then
+      filteredLabels={}
+      for p=0,parameters-1 do
+        local _,label=fx("GetParamName",i,p,"")
+        if searchRowVisible(parameterActive(e,p,widget),true,label and labelMatches(label)) then
+          filteredLabels[p]=label
+        end
+      end
+      if not next(filteredLabels) then return end
+    end
     local color=labelColor(e)
     local edit=e.private and change or edit
     local enabled=fx("GetEnabled",i)
@@ -1726,7 +1816,6 @@ local function loop()
         y=y+25
       end
     end
-    local ui=e.point and e.point.ui
     if ui and ui.pads and filter=="" and w>=170 then
       for _,pad in ipairs(ui.pads) do
         local a,b=e.point.values[pad.x],e.point.values[pad.y]
@@ -1783,7 +1872,6 @@ local function loop()
       end
       y=y+2*radius+38
     end
-    local widget=ui and ui.editor
     if e.private and widget=="caption" and filter=="" then
       local m=i.caption
       if y>=76 and row(12,y,w-24,m and ("Text / "..m.font.." / "..m.text) or "Use custom text") then
@@ -2051,21 +2139,21 @@ local function loop()
       end
     end
     local compact,valueX,prevX,nextX,keyWidth=controlColumns(w)
-    for p=0,math.min(fx("GetNumParams",i),e.params)-1 do
-      local _,label=fx("GetParamName",i,p,"")
-      local inactive=e.private and i.stops and ((widget=="curve" and p<3) or
-        (map and p<10) or (widget=="ramp" and p>=4 and p<=9))
-      if e.private and i.stops and widget=="profile" and e.point.values[p+1].key:match("^color_") then inactive=true end
-      if e.private and i.caption and p<2 then inactive=true end
-      if e.private and i.path and p==4 then inactive=true end
-      if e.private and i.weights and p>=2 then inactive=true end
-      if e.private and i.grid and p<9*i.grid.channels then inactive=true end
+    for p=0,parameters-1 do
+      local label,active
+      if filteredLabels then
+        label=filteredLabels[p]
+      else
+        label=select(2,fx("GetParamName",i,p,"")) or ""
+        active=parameterActive(e,p,widget)
+      end
       local group=ui and ui.groups[e.point.values[p+1].key]
-      if group and not inactive and filter=="" then
+      if active and group then
         if y>=76 then row(12,y,w-24,group,true) end
         y=y+25
       end
-      if not inactive and (e.title.." "..label):lower():find(filter,1,true) then
+      if (filteredLabels and label) or (not filteredLabels and active) then
+        matches=matches+1
         -- A later row can stay visible while the label row scrolls under the header.
         local d=e.point and e.point.values[p+1]
         local curve=e.private and i.params[d.key]
@@ -2383,6 +2471,7 @@ local function loop()
     end
   end
   for _,e in ipairs(entries) do if draw(e) then break end end
+  if filter~="" and matches==0 then row(12,80,w-24,"No matching parameters",false,"context") end
   if not numericSeen then numeric=nil end
   scrub(request)
   if not down then drag=nil end

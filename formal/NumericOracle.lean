@@ -46,3 +46,8 @@ def main : IO Unit := do
     for items in List.range 3 do
       for points in List.range 4 do
         IO.println s!"nativeDuplicate {bit active} {items} {points} {bit (nativeDuplicateAllowed active items points)}"
+
+  for active in [false,true] do
+    for searching in [false,true] do
+      for matched in [false,true] do
+        IO.println s!"searchRow {bit active} {bit searching} {bit matched} {bit (searchRowVisible active searching matched)}"
