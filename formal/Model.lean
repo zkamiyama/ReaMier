@@ -1523,18 +1523,41 @@ theorem numeric_ready : numericCommit true true true true = true := by rfl
 
 -- Coordinates shared by the value input and the three key controls.
 def effectControlColumns (w : Nat) : Nat × Nat × Nat :=
-  (if w < 360 then 12 else (w - 80) - 92, w - 80, w - 32)
+  if w < 360 then (w - 138, w - 66, w - 26) else (w - 172, w - 80, w - 32)
+
+def effectControlKeyWidth (w : Nat) : Nat := if w < 360 then 20 else 24
+def effectControlGraphWidth (w : Nat) : Nat := if w < 360 then 24 else 44
+def effectControlInset (w : Nat) : Nat := if w < 360 then 6 else 8
+def effectControlValueOffset (readOnly : Bool) : Nat := if readOnly then 22 else 0
 
 theorem effect_controls_value_visible (w : Nat) (h : 220 ≤ w) :
     (effectControlColumns w).1 + 6 < (effectControlColumns w).2.1 := by
-  simp only [effectControlColumns]
-  split <;> omega
+  by_cases compact : w < 360
+  · simp [effectControlColumns, compact]
+    omega
+  · simp [effectControlColumns, compact]
+    omega
 
 theorem effect_controls_keys_partition (w : Nat) (h : 220 ≤ w) :
-    (effectControlColumns w).2.1 + 24 + 24 = (effectControlColumns w).2.2 ∧
-    (effectControlColumns w).2.2 + 24 + 8 = w := by
-  simp only [effectControlColumns]
-  omega
+    (effectControlColumns w).2.1 + effectControlKeyWidth w + effectControlKeyWidth w = (effectControlColumns w).2.2 ∧
+    (effectControlColumns w).2.2 + effectControlKeyWidth w + effectControlInset w = w := by
+  by_cases compact : w < 360
+  · simp [effectControlColumns, effectControlKeyWidth, effectControlInset, compact]
+    omega
+  · simp [effectControlColumns, effectControlKeyWidth, effectControlInset, compact]
+    omega
+
+theorem effect_controls_label_room (w : Nat) (h : 220 ≤ w) :
+    16 + 40 + effectControlGraphWidth w ≤ (effectControlColumns w).1 := by
+  by_cases compact : w < 360
+  · simp [effectControlColumns, effectControlGraphWidth, compact]
+    omega
+  · simp [effectControlColumns, effectControlGraphWidth, compact]
+    omega
+
+theorem effect_controls_editable_single_row : effectControlValueOffset false = 0 := by rfl
+theorem effect_controls_warning_separate_row : effectControlValueOffset true = 22 := by rfl
+
 -- A visibility switch targets only an existing, recognized FX envelope.
 def toggleFxEnvelopeVisibility (present visible : Bool) : Bool :=
   if present then !visible else visible

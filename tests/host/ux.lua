@@ -85,7 +85,7 @@ local function frame()
   local before,after,draw,proxy
   reaper.GetSetMediaItemTakeInfo_String=function(_,k,v,write)
     if k=="GUID" then return true,"take" end
-    if k=="P_EXT:ReaMier.timeRemap" or k=="P_EXT:ReaMier.layer" then return true,"" end
+    if k=="P_EXT:ReaMier.timeRemap" or k=="P_EXT:ReaMier.layer" or k=="P_EXT:ReaMier.effectLabels" then return true,"" end
     assert(k=="P_EXT:ReaMier.videoStack")
     if write then data=v end
     return true,data
@@ -482,7 +482,7 @@ local function numericPanel()
     GetMediaItemTrack=function() return track end,GetActiveTake=function() return take end,
     GetSetMediaTrackInfo_String=function(_,k) return true,k:find("kind") and "video" or "" end,
     GetSetMediaItemTakeInfo_String=function(_,k,s,write)
-      if k=="P_EXT:ReaMier.timeRemap" or k=="P_EXT:ReaMier.layer" then return true,"" end
+      if k=="P_EXT:ReaMier.timeRemap" or k=="P_EXT:ReaMier.layer" or k=="P_EXT:ReaMier.effectLabels" then return true,"" end
       if k=="GUID" then return true,"take1" end
       assert(k=="P_EXT:ReaMier.videoStack")
       if write then data=s writeCount=writeCount+1 revision=revision+1 end

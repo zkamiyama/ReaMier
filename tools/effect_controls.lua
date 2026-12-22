@@ -5,6 +5,7 @@ local wheels=assert(loadfile(directory.."color_wheel.lua"))()
 local gridEditor=assert(loadfile(directory.."grid_editor.lua"))()
 local pointCatalog=assert(loadfile(directory.."point_effects.lua"))()
 local layouts=assert(loadfile(directory.."effect_ui.lua"))()
+local effectLabels=assert(loadfile(directory.."effect_labels.lua"))()
 local pointByPlugin={}
 local function loadPanels()
   local profile=r.GetResourcePath and (r.GetResourcePath().."/ReaMier/") or nil
@@ -102,12 +103,14 @@ local function drawLadder(ladder,value,suffix)
   gfx.drawstr(value..(suffix or ""),5,x+w-3,y+h-1)
 end
 -- Shared between paint and hit testing. Positions are in gfx logical coordinates.
-local keyWidth, keyInset, paramHeight=24,8,22
+local paramHeight=22
 local function controlColumns(w)
   local compact=w<360
-  local previous=w-keyInset-3*keyWidth
-  return compact,compact and 12 or previous-92,previous,previous+2*keyWidth
+  local keyWidth=compact and 20 or 24
+  local previous=w-(compact and 6 or 8)-3*keyWidth
+  return compact,previous-(compact and 72 or 92),previous,previous+2*keyWidth,keyWidth
 end
+local function parameterOffset(readOnly) return readOnly and paramHeight or 0 end
 local function solidRGB(raw)
   -- Match the complete compact JSON record written by host.cpp::create_layer
   -- and Set Solid Color. Other/generated/unknown metadata is not a Solid badge.
@@ -579,7 +582,7 @@ end
 if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
-  numericCurveRoute=numericCurveRoute,scalarNative=scalarNative} end
+  numericCurveRoute=numericCurveRoute,scalarNative=scalarNative,parameterOffset=parameterOffset} end
 local clipboard,drag,numeric
 local tipLabel,tipTime,tipShown
 local function hoverTip(label)
@@ -669,14 +672,14 @@ local function loop()
     x=math.max(0,x)
     local hit=gfx.mouse_x>=x and gfx.mouse_x<right and gfx.mouse_y>=y and gfx.mouse_y<math.min(y+height,h)
     local hover=style~="context" and hit
-    if hover and not down then tooltip=tip end
+    if hit and not down and (hover or tip) then tooltip=tip end
     if style=="field" then
       gfx.set(hover and .185 or .105,hover and .216 or .121,hover and .261 or .143,1)
       gfx.rect(x+1,y+2,math.max(0,right-x-2),height-4)
     elseif style=="key" and highlight then
       gfx.set(.19,.225,.27,1)
       gfx.rect(x+2,y+1,math.max(0,right-x-4),height-2)
-    elseif hover or highlight or style=="heading" or style=="context" then
+    elseif hover or (highlight and icon~="fx") or style=="heading" or style=="context" then
       local v=hover and .19 or highlight and .15 or .13
       gfx.set(v,v+.013,v+.029,1)
       gfx.rect(x,y,right-x,height-1)
@@ -701,16 +704,16 @@ local function loop()
         gfx.line(cx,cy+4,cx-4,cy,1)
       elseif icon=="fx" then
         -- Keep the checkbox state distinguishable without relying on color.
-        local bx=cx-11
-        gfx.set(.60,.65,.72,1) gfx.rect(bx-5,cy-5,11,11,0)
+        local bx=cx
+        if highlight then
+          gfx.set(.23,.31,.41,1) gfx.rect(bx-6,cy-6,13,13)
+        end
+        gfx.set(.64,.69,.76,1) gfx.rect(bx-6,cy-6,13,13,0)
         if highlight then
           gfx.set(.56,.75,1,1)
           gfx.line(bx-3,cy,bx-1,cy+2,1)
           gfx.line(bx-1,cy+2,bx+3,cy-3,1)
         end
-        gfx.set(.89,.91,.94,1)
-        gfx.x,gfx.y=cx, y+3
-        gfx.drawstr("Fx",0,right-2,y+height-1)
       elseif icon=="graph" then
         if style=="disabled" then gfx.set(.52,.56,.62,1)
         elseif highlight then gfx.set(.56,.75,1,1)
@@ -798,6 +801,56 @@ local function loop()
   local field="P_EXT:ReaMier.videoStack"
   local function read() return select(2,ext(target,field,"",false)) or "" end
   local original=read()
+  local function readLabels()
+    local ok,raw=ext(target,effectLabels.field,"",false)
+    -- REAPER reports false for an absent P_EXT key on an otherwise valid owner.
+    if not ok then return (raw==nil or raw=="") and "" or nil end
+    return raw
+  end
+  local labelRaw=readLabels()
+  local labelMap=effectLabels.decode(labelRaw)
+  local function labelKey(entry)
+    return entry.private and ("private:"..entry.index.id) or ("native:"..entry.key)
+  end
+  local function labelColor(entry)
+    return effectLabels.palette[effectLabels.get(labelMap,labelKey(entry))]
+  end
+  local function chooseLabel(entry)
+    if not labelMap then
+      r.ShowMessageBox("Effect label metadata could not be read. No labels were changed.","Effect Controls",0)
+      return
+    end
+    local key=labelKey(entry)
+    local current=effectLabels.get(labelMap,key)
+    local menu={current==0 and "!None" or "None"}
+    for i,color in ipairs(effectLabels.palette) do menu[i+1]=(current==i and "!" or "")..color.name end
+    gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+    local selected=gfx.showmenu(table.concat(menu,"|"))
+    if selected<1 or selected>#menu then return end
+    local updated,err=effectLabels.updated(labelRaw,key,selected-1)
+    if not updated then
+      r.ShowMessageBox(err or "Effect label could not be saved.","Effect Controls",0)
+      return
+    end
+    if updated==labelRaw then return end
+    local now=r.GetSelectedMediaItem(0,0)
+    if (item and (now~=item or r.GetActiveTake(now)~=target))
+        or (not item and (now or r.GetSelectedTrack(0,0)~=target))
+        or read()~=original
+        or (not entry.private and fx("GetFXGUID",entry.index)~=entry.key) then return end
+    if readLabels()~=labelRaw then return end
+    edit("Set effect label",function()
+      local wrote=ext(target,effectLabels.field,updated,true)
+      if not wrote or readLabels()~=updated then
+        assert(ext(target,effectLabels.field,labelRaw,true),"Could not restore effect labels")
+        assert(readLabels()==labelRaw,"Could not verify restored effect labels")
+        error("Effect label was not saved")
+      end
+      labelRaw,labelMap=updated,effectLabels.decode(updated)
+      if item then r.UpdateItemInProject(item) end
+      if r.MarkProjectDirty then r.MarkProjectDirty(r.EnumProjects(-1,"")) end
+    end)
+  end
   local numericSeen=false
   local request=""
   local function editScope()
@@ -891,8 +944,13 @@ local function loop()
     end
     local mouseX,mouseY=gfx.mouse_x,gfx.mouse_y
     local hit=mouseX>=left and mouseX<left+width and mouseY>=y and mouseY<y+height
-    local leftClick=row(left,y,width,(prefix or "")..title..((not active or active.phase~="text") and (suffix or "") or ""),false,
-      "field",height,nil,"Click to type; drag sideways; middle-drag for Value Ladder")
+    local units=(not active or active.phase~="text") and (suffix or "") or ""
+    local visible=(prefix or "")..title..units
+    if units~="" and gfx.measurestr and gfx.measurestr(visible)>width-9 then
+      visible=(prefix or "")..title
+    end
+    local leftClick=row(left,y,width,visible,false,
+      "field",height,nil,"Click to type; drag sideways; middle-drag for Value Ladder"..(suffix and suffix~="" and (" / Unit:"..suffix) or ""))
     local ladder
     if not numeric and middleClick and hit and y>=0 and y+height<=h and left>=0 and left+width<=w
         and math.abs(value)<math.huge and lo<hi and hi-lo<math.huge then
@@ -1358,7 +1416,7 @@ local function loop()
   local y=76-scroll
   -- Unchanged defaults are virtual. Merely selecting a clip must not dirty the RPP.
   local fields={Transform={"Position X","Position Y","Scale X","Scale Y","Rotation"},Opacity={"Opacity"}}
-  local compact,valueX,prevX,nextX=controlColumns(w)
+  local compact,valueX,prevX,nextX,keyWidth=controlColumns(w)
   for _,kind in ipairs({"Transform","Opacity"}) do
     if not found[kind] then
       if y>=76 then row(0,y,w,kind.."   /   Default",false,"heading") divider(y+23) end
@@ -1368,11 +1426,11 @@ local function loop()
           local definition=definitions["reamier."..kind:lower()]
           local param=definition.values[n]
           local unified=scalarNative(definition,param)
-          local valueY=y+(compact and unified and paramHeight or 0)
+          local valueY=y
           if y>=76 and y<h then
             local left=unified and valueX or w-108
             local width=unified and (prevX-valueX-6) or 108
-            row(16,y,(compact and unified and w or left)-32,label,false,nil,paramHeight)
+            row(16,y,left-20,label,false,nil,paramHeight,nil,label)
             local initial=defaults(kind,n-1)
             numericField(left,valueY,width,"default:"..kind..":"..n,initial,param.low,param.high,param,function(value)
               change("Set "..label,function()
@@ -1391,7 +1449,7 @@ local function loop()
               gfx.update() r.defer(loop) return
             end
           end
-          y=y+(compact and unified and 2*paramHeight or 25)
+          y=y+(compact and paramHeight or 25)
         end
       end
     end
@@ -1399,18 +1457,24 @@ local function loop()
   local function header(e,enabled)
     local hasGrip=not e.private
     local arrow=hasGrip and 24 or 0
-    row(0,y,w,"",false,"context",paramHeight)
+    local color=labelColor(e)
+    local tint=color and .13 or 0
+    gfx.set(.101*(1-tint)+(color and color.r*tint or 0),
+      .112*(1-tint)+(color and color.g*tint or 0),.128*(1-tint)+(color and color.b*tint or 0),1)
+    gfx.rect(0,y,w,paramHeight)
     local grip=hasGrip and row(0,y,24,"",false,nil,paramHeight,"grip","Drag effect to reorder")
     local fold=row(arrow,y,24,"",false,nil,paramHeight,folded[e.key] and "right" or "down",
       folded[e.key] and "Expand effect" or "Collapse effect")
-    local bypass=row(arrow+24,y,42,"",enabled,nil,paramHeight,"fx",enabled and "Bypass effect" or "Enable effect")
-    local name=row(arrow+66,y,w-(arrow+100),e.title,false,nil,paramHeight)
+    local bypass=row(arrow+24,y,26,"",enabled,nil,paramHeight,"fx",enabled and "Bypass effect" or "Enable effect")
+    local titleX=arrow+(color and 66 or 51)
+    local name=row(titleX,y,w-titleX-34,e.title,false,nil,paramHeight,nil,e.title)
+    if color then gfx.set(color.r,color.g,color.b,1) gfx.rect(arrow+54,y+7,8,8) end
     local more=row(w-34,y,34,"",false,nil,paramHeight,"more","Effect options")
     if fold or name then folded[e.key]=not folded[e.key] end
-    divider(y+paramHeight)
+    gfx.set(.21,.227,.254,1) gfx.rect(0,y+paramHeight,w,1)
     return bypass,more,grip
   end
-  local function graphButton(x,y,envelope,private)
+  local function graphButton(x,y,envelope,private,width)
     if y>=h then return end
     local supported=envelope and r.GetEnvelopeStateChunk and r.SetEnvelopeStateChunk
     local revision
@@ -1433,7 +1497,7 @@ local function loop()
     elseif state=="hidden" then label="Show envelope in Arrange"
     elseif private and not envelope then label="No native envelope. Use Link to edit internal keys in Arrange."
     else label="No editable native envelope in Arrange" end
-    if not row(x,y,44,"",state=="visible",not state and "disabled" or nil,paramHeight,"graph",label) then return end
+    if not row(x,y,width or 44,"",state=="visible",not state and "disabled" or nil,paramHeight,"graph",label) then return end
     -- Read current state rather than applying the cached display value.
     local ok,chunk=r.GetEnvelopeStateChunk(envelope,"",false)
     if not ok then envVisibility[envelope]=nil return end
@@ -1448,6 +1512,7 @@ local function loop()
   end
   local function draw(e)
     local i=e.index
+    local color=labelColor(e)
     local edit=e.private and change or edit
     local enabled=fx("GetEnabled",i)
     if e.private then
@@ -1457,9 +1522,11 @@ local function loop()
         if bypass then edit("Toggle FX",function() i.enabled=not enabled end) end
         if more then
           gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+          local audio=e.point and e.point.editor=="audio"
           local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
-            (e.point and e.point.editor=="audio" and "|Bake audio" or ""))
-          if pick==5 then
+            (audio and "|Bake audio" or "").."|Label color...")
+          if pick==(audio and 8 or 7) then chooseLabel(e)
+          elseif pick==5 then
             local snapshot=video.decode(video.encode(stack),definitions,pos)[n]
             clipboard={kind=e.title,targets={},caption=snapshot.caption,path=snapshot.path,stops=snapshot.stops,grid=snapshot.grid,weights=snapshot.weights,ghosts=snapshot.ghosts}
             for j=1,e.params do
@@ -1512,7 +1579,8 @@ local function loop()
         gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
         local audio=e.point and e.point.editor=="audio"
         local pick=gfx.showmenu("Open|Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
-          (audio and "|Bake audio (replace bands in time selection)" or ""))
+          (audio and "|Bake audio (replace bands in time selection)" or "").."|Label color...")
+        if pick==(audio and 9 or 8) then chooseLabel(e) pick=0 end
         if audio and pick==8 then edit("Bake audio bands",function() bakeAudio(i) end) end
         if pick==6 then
           clipboard={kind=e.title}
@@ -1913,7 +1981,7 @@ local function loop()
         if not extra or i.stops then y=y+height+5 end
       end
     end
-    local compact,valueX,prevX,nextX=controlColumns(w)
+    local compact,valueX,prevX,nextX,keyWidth=controlColumns(w)
     for p=0,math.min(fx("GetNumParams",i),e.params)-1 do
       local _,label=fx("GetParamName",i,p,"")
       local inactive=e.private and i.stops and ((widget=="curve" and p<3) or
@@ -1941,9 +2009,15 @@ local function loop()
         local workingNative=nativeValue~=nil and nativeValue~=false
         local nativeItems=workingNative and r.CountAutomationItems(arrangeEnvelope)>0
         local readOnly=bound and (not workingNative or nativeItems)
-        local layout=compact or readOnly
-        local valueY=y+(layout and paramHeight or 0)
+        local layout=readOnly
+        local valueY=y+parameterOffset(readOnly)
         if valueY>=76 and y<h then
+          if color then
+            local top=math.max(y,76)
+            local tint=.045
+            gfx.set(.125*(1-tint)+color.r*tint,.137*(1-tint)+color.g*tint,.153*(1-tint)+color.b*tint,1)
+            gfx.rect(0,top,w,valueY+paramHeight-top)
+          end
           local value,lo,hi=fx("GetParam",i,p)
           if workingNative then value=nativeValue end
           local env,idx,here
@@ -1957,8 +2031,9 @@ local function loop()
             if env then return getNativePoint(env,n) end
             if curve then return curve.keys[n] and curve.keys[n][1] end
           end
+          local legacyLink
           if unified then
-            if y>=76 and bound then
+            if y>=76 and readOnly then
               local status=workingNative and (nativeItems and "Items" or "Curve") or (arrangeEnvelope and "Off" or "Lost")
               row(0,y,46,status,false,nil,paramHeight,nil,workingNative and "REAPER envelope is the only curve"
                 or "REAPER envelope missing or inactive; no fallback edits")
@@ -1970,7 +2045,7 @@ local function loop()
             if liveLink then linkTip="Unlink: restore stored internal keys"
             elseif bound then linkTip="Envelope missing. Unlink to restore stored internal keys."
             else linkTip="Link to REAPER envelope" end
-            if y>=76 and row(0,y,46,linkText,false,nil,paramHeight,nil,linkTip) then
+            legacyLink=function()
               if curve.target then r.ShowMessageBox("Select a numeric index before publishing","Map Track",0)
               elseif not bound then edit("Link REAPER envelope",function() publish(i,d,curve) end)
               elseif r.ShowMessageBox("Remove external envelope and restore internal keys?","ReaMier",4)==6 then
@@ -1981,6 +2056,9 @@ local function loop()
                   unlink(old)
                 end)
               end
+            end
+            if y>=76 and (not compact or bound) and row(0,y,46,linkText,false,nil,paramHeight,nil,linkTip) then
+              legacyLink()
               return true
             end
             idx,here=video.find(curve,pos)
@@ -1998,21 +2076,29 @@ local function loop()
             end
             local route=nativeItems and "Edit items in Arrange" or
               (not unified and liveLink and "Edit in Arrange" or arrangeEnvelope and "Envelope inactive" or "Envelope missing")
-            row(12,valueY,132,route,false,"context",paramHeight)
+            local tight=w<280
+            local shortRoute=nativeItems and "Arrange items" or
+              (not unified and liveLink and "Edit in Arrange" or arrangeEnvelope and "Inactive env." or "Missing env.")
+            row(12,valueY,tight and 110 or 132,tight and shortRoute or route,false,"context",paramHeight,nil,route)
             local title=nativeItems and "Native value: " or "Internal fallback: "
-            row(148,valueY,w-148,title..("%.5g"):format(value),false,"context",paramHeight)
+            local shortTitle=nativeItems and "Value: " or "Fallback: "
+            local offset=tight and 126 or 148
+            row(offset,valueY,w-offset,(tight and shortTitle or title)..("%.5g"):format(value),false,"context",paramHeight,
+              nil,title..("%.9g"):format(value))
           else
           local param=e.point and e.point.values[p+1]
           local colorGroup=param and widget~="matrix" and rgb(e.point.values,p+1)
-          local x=curve and 46 or 16
-          local handle=curve and e.point.values[p+2] and e.point.viewer and e.point.viewer[param.key]==e.point.values[p+2].key and
-            i.params[e.point.values[p+2].key].bridge=="-" and (layout or w-x>330)
-          local dial=not layout and not handle and param and (param.kind=="angle" or param.key=="angle" or param.key=="rotation_degrees") and w-x>310
-          local resetX=layout and w-44 or valueX-44
-          local guideX=resetX-56
-          local pressed=y>=76 and row(x,y,resetX-x-(handle and 56 or dial and 30 or 0),label,false,nil,paramHeight)
+          local x=(not compact and curve and not unified) and 46 or 16
+          local handleAvailable=curve and e.point.values[p+2] and e.point.viewer and e.point.viewer[param.key]==e.point.values[p+2].key and
+            i.params[e.point.values[p+2].key].bridge=="-"
+          local handle=not compact and handleAvailable and w-x>330
+          local dial=not compact and not handle and param and (param.kind=="angle" or param.key=="angle" or param.key=="rotation_degrees") and w-x>310
+          local graphWidth=compact and 24 or 44
+          local graphX=valueX-graphWidth
+          local guideX=graphX-56
+          local pressed=y>=76 and row(x,y,graphX-x-(handle and 56 or dial and 30 or 0),label,false,nil,paramHeight,nil,label)
           if dial and y>=76 then
-            wheels.dial(gfx,resetX-16,y+11,value,click,function(v)
+            wheels.dial(gfx,graphX-16,y+11,value,click,function(v)
               if v>hi and v-360>=lo then v=v-360 elseif v<lo and v+360<=hi then v=v+360 end
               edit("Set angle",function()
                 if unified then setScalar(i,param,curve,value,liveLink,env,idx,here,false,clamp(v,lo,hi))
@@ -2020,9 +2106,8 @@ local function loop()
               end)
             end)
           end
-          if handle then
-            local showing=guide and guide.id==i.id and guide.index==p
-            if y>=76 and row(guideX,y,56,showing and "Hide" or "View",showing,nil,paramHeight) then
+          local showing=handleAvailable and guide and guide.id==i.id and guide.index==p
+          local function toggleGuide()
               clearGuide()
               if not showing then
                 guide={target=target,project=r.EnumProjects(-1,""),id=i.id,index=p,token=r.genGuid(""),original=original,pos=pos}
@@ -2036,11 +2121,13 @@ local function loop()
                 end
                 sendGuide(i)
               end
-            end
           end
-          if colorGroup and not layout and not handle and not dial and y>=76 and w-x>=286 then
+          if handle and y>=76 and row(guideX,y,56,showing and "Hide" or "View",showing,nil,paramHeight) then
+            toggleGuide()
+          end
+          if colorGroup and not compact and not layout and not handle and not dial and y>=76 and w-x>=286 then
             gfx.set(clamp(value,0,1),clamp(fx("GetParam",i,p+1),0,1),clamp(fx("GetParam",i,p+2),0,1),1)
-            gfx.rect(resetX-36,y+4,30,14)
+            gfx.rect(graphX-36,y+4,30,14)
           end
           if pressed and param then
             local function put(n,v)
@@ -2127,15 +2214,24 @@ local function loop()
           local choice=choices[enumValue(param,value)+1] or ("%.5g"):format(value)
           if param and param.kind=="toggle" then choice=enumValue(param,value)==1 and "[x] On" or "[ ] Off" end
           if curve and curve.target then choice=resolve(curve) and ("ID "..value) or "Missing" end
-          if y>=76 then graphButton(resetX,y,env,e.private) end
+          if y>=76 then graphButton(graphX,y,env,e.private and not unified,graphWidth) end
           local function inRow(left,top,right)
             return top>=76 and gfx.mouse_x>=left and gfx.mouse_x<right and
               gfx.mouse_y>=top and gfx.mouse_y<math.min(top+paramHeight,h)
           end
           local reset=false
-          if rightClick and not down and gfx.mouse_cap&64==0 and (inRow(x,y,resetX+44) or inRow(valueX,valueY,prevX-6)) then
+          if rightClick and not down and gfx.mouse_cap&64==0 and inRow(x,y,prevX-6) then
             gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-            reset=gfx.showmenu("Reset parameter to default")==1
+            local options,fn={"Reset parameter to default"},{false}
+            if compact and legacyLink then
+              options[#options+1],fn[#options+1]="Link to REAPER envelope",legacyLink
+            end
+            if handleAvailable and not handle then
+              options[#options+1],fn[#options+1]=showing and "Hide Viewer controls" or "Show Viewer controls",toggleGuide
+            end
+            local choice=gfx.showmenu(table.concat(options,"|"))
+            if fn[choice] then fn[choice]() return true end
+            reset=choice==1
           end
           local scalar=#choices==0 and (not param or (param.kind~="toggle" and param.kind~="track"))
           if scalar and not reset then
@@ -2213,7 +2309,7 @@ local function loop()
           end
           end
         end
-        y=y+(layout and 2*paramHeight or paramHeight)
+        y=y+paramHeight+parameterOffset(readOnly)
       end
     end
   end

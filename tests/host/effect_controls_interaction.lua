@@ -29,6 +29,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
   local text=virtual and "" or binding and withEnvelope or keyFixture and withKeys or initial
   local cursor,clock,tip=keyFixture and 1 or (clipStart or 0),0,""
   local states,scratch={[1]=text,[2]=text},{}
+  local labels, labelChoice, labelWrites={[1]="",[2]=""},0,0
   local queued,drawn,boxes,lines,fills,rects={},{},{},{},{},{}
   local color
   local key,menu,deletes=0,0,0
@@ -74,7 +75,9 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       assert(take=="take")
       if k=="P_EXT:ReaMier.layer" then return true,takeMetadata end
       if k=="GUID" then return true,"take-guid" end
-      if k==field then return reaper.GetSetMediaTrackInfo_String(selected,k,data,write) end
+      if k==field or k=="P_EXT:ReaMier.effectLabels" then
+        return reaper.GetSetMediaTrackInfo_String(selected,k,data,write)
+      end
       return true,""
     end,
     GetSetMediaItemInfo_String=function() return true,"item-guid" end,
@@ -166,6 +169,10 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
 
     GetSetMediaTrackInfo_String=function(track,k,data,write)
       if k=="P_EXT:ReaMier.kind" then return true,"video" end
+      if k=="P_EXT:ReaMier.effectLabels" then
+        if write then labels[track],labelWrites=data,labelWrites+1 end
+        return write or labels[track]~="",labels[track]
+      end
       if k==field then
         if write then
           if refuseStorage and data~=states[track] then refuseStorage=false return false end
@@ -225,7 +232,9 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom} end,
     getchar=function() local k=key key=0 return k end,
     showmenu=function(text)
-      if text=="Reset parameter to default" then return confirmReset and 1 or 0 end
+      if text:match("^Reset parameter to default") then return confirmReset and 1 or 0 end
+      if text:find("Label color...",1,true) then return 7 end
+      if text:find("Sea Foam",1,true) then return labelChoice end
       assert(text:find("Transform",1,true)) menu=menu+1 return 0
     end,
   }
@@ -270,6 +279,8 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     error=function() return lastError end,
     revision=function() revision=revision+1 end,
     raw=function(value) if value then states[selected]=value revision=revision+1 end return states[selected] end,
+    labels=function(i) return labels[i],labelWrites end,
+    labelChoice=function(i) labelChoice=i end,
     loadChunk=function(value) chunk=value end,
     approve=function() confirmed=true end,deletes=function() return deletes end,
   }
@@ -280,42 +291,42 @@ assert(narrow.drawn["Track   素材 1"] and narrow.drawn["+ Add effect..."])
 narrow.frame(40,55,true)
 assert(narrow.menus()==1,"the narrow add menu is reachable")
 narrow.frame(0,0,false)
--- First effect header y=76; first label y=99; value y=121 in a narrow dock.
-narrow.frame(87,131,true)
-narrow.frame(105,131,true)
+-- First effect header y=76; label and value both begin y=99 in a narrow dock.
+narrow.frame(167,110,true)
+narrow.frame(185,110,true)
 assert(narrow.scrub():match("200 track track%-1 track%-1 opacity%-1 reamier%.opacity value "))
 narrow.check(0,0,0)
-narrow.frame(107,131,false)
+narrow.frame(187,110,false)
 assert(narrow.scrub()=="" and narrow.state(1).params.value.base>.5)
 narrow.check(1,1,1)
 -- Cancel a second preview while pressed and then release. No persistent mutation.
-narrow.frame(89,131,true)
-narrow.frame(73,131,true)
+narrow.frame(169,110,true)
+narrow.frame(153,110,true)
 assert(narrow.scrub()~="")
-narrow.frame(73,131,true,27)
-narrow.frame(73,131,false)
+narrow.frame(153,110,true,27)
+narrow.frame(153,110,false)
 assert(narrow.scrub()=="")
 narrow.check(1,1,1)
 -- A collapse below the minimum cancels; growing again cannot release stale input.
-narrow.frame(90,131,true)
-narrow.frame(71,131,true)
+narrow.frame(170,110,true)
+narrow.frame(151,110,true)
 assert(narrow.scrub()~="")
 narrow.width(180)
-narrow.frame(71,131,true)
+narrow.frame(151,110,true)
 assert(narrow.scrub()=="" and narrow.drawn["Widen Effect Controls"])
 narrow.width(280)
-narrow.frame(71,131,false)
+narrow.frame(151,110,false)
 narrow.check(1,1,1)
 -- Changing the selected track during a drag cannot commit to either target.
-narrow.frame(90,131,true)
-narrow.frame(71,131,true)
+narrow.frame(170,110,true)
+narrow.frame(151,110,true)
 assert(narrow.scrub()~="")
 narrow.select(2)
-narrow.frame(71,131,false)
+narrow.frame(151,110,false)
 assert(narrow.scrub()=="" and narrow.state(2).params.value.base==.5)
 narrow.check(1,1,1)
 -- Diamond belongs to its own hit region and records a key without editing the value.
-narrow.frame(236,131,true)
+narrow.frame(244,110,true)
 assert(#narrow.state(2).params.value.keys==0 and narrow.state(2).params.value.bridge~="-")
 assert(narrow.fxCount()==1 and #narrow.proxy().env.points==1 and narrow.proxy().env.points[1][2]==1)
 narrow.check(2,2,2)
@@ -334,7 +345,7 @@ wide.check(1,1,1)
 print("Effect Controls narrow/wide pointer paths: preview, commit, cancel, stale target, key, menu and inline typing passed")
 
 -- Each cue has independent geometry and remains visible across the 359/360 threshold.
-for _,width in ipairs({280,359,360}) do
+for _,width in ipairs({240,255,280,359,360}) do
   local external=fixture(width,"linked")
   assert(external.drawn.Unlink and not external.drawn.EXT and not external.drawn.Pub)
   external.frame(10,105,false)
@@ -342,7 +353,7 @@ for _,width in ipairs({280,359,360}) do
   assert(external.tip()=="Unlink: restore stored internal keys")
   local label=assert(external.boxes[japanese],"long label has its own clipped row")
   local route=assert(external.boxes["Edit in Arrange"],"missing independent Arrange route")
-  local fallback=assert(external.boxes["Internal fallback: 0.35"],"missing read-only fallback")
+  local fallback=assert(external.boxes[width<280 and "Fallback: 0.35" or "Internal fallback: 0.35"],"missing read-only fallback")
   assert(label[3]<=width and utf8.len(japanese)*10>label[3]-label[1])
   assert(route[2]>label[2] and route[3]<fallback[1] and route[2]==fallback[2] and fallback[3]<=width)
   external.frame(route[1]+1,route[2]+1,true)
@@ -373,37 +384,38 @@ print("Published-envelope route remains readable at 280, 359 and 360 px; read-on
 
 -- Check all three separate key targets including exact shared x boundaries.
 -- The same assertions catch a reintroduction of font glyphs via the draw call log.
-for _,width in ipairs({220,280,359,360,490}) do
+for _,width in ipairs({220,240,255,280,300,359,360,490}) do
   local keys=fixture(width,nil,true)
-  local x=width-80
-  local y=(width<360 and 121 or 99)+11
+  local k=width<360 and 20 or 24
+  local x=width-(width<360 and 66 or 80)
+  local y=110
   local function lineFrom(xx,yy)
     for _,line in ipairs(keys.lines) do
       if line[1]==xx and line[2]==yy and line[5]==1 then return true end
     end
   end
-  assert(lineFrom(x+19,y-4) and lineFrom(x+32,y) and lineFrom(x+53,y-4),"missing key graphics")
+  assert(lineFrom(x+k//2+7,y-4) and lineFrom(x+k+k//2-4,y) and lineFrom(x+2*k+k//2-7,y-4),"missing key graphics")
   assert(not keys.drawn["◆"] and not keys.drawn["◇"] and not keys.drawn["›"] and not keys.drawn["⌄"])
-  keys.frame(x+23,y,true)
+  keys.frame(x+k-1,y,true)
   assert(keys.cursor()==0)
   keys.check(0,0,0)
-  keys.frame(x+23,y,false)
+  keys.frame(x+k-1,y,false)
   local filled=assert(keys.fills[1],"present key has a filled diamond")
-  assert(filled.color[3]==1 and filled.color[1]<.65 and filled.coords[1]==x+32)
-  keys.frame(x+23,y,false)
+  assert(filled.color[3]==1 and filled.color[1]<.65 and filled.coords[1]==x+k+k//2-4)
+  keys.frame(x+k-1,y,false)
   assert(keys.tip()=="Previous keyframe")
   keys.cursor(1)
-  keys.frame(x+48,y,true)
+  keys.frame(x+2*k,y,true)
   assert(keys.cursor()==2)
   keys.check(0,0,0)
-  keys.frame(x+48,y,false)
+  keys.frame(x+2*k,y,false)
   keys.cursor(1)
-  keys.frame(x+24,y,true)
+  keys.frame(x+k,y,true)
   assert(keys.cursor()==1 and #keys.proxy().env.points==3 and #keys.state(1).params.value.keys==0)
   keys.check(1,1,1)
-  keys.frame(x+24,y,false)
+  keys.frame(x+k,y,false)
   assert(keys.tip()=="")
-  keys.frame(x+47,y,true)
+  keys.frame(x+2*k-1,y,true)
   assert(keys.cursor()==1 and #keys.proxy().env.points==2 and #keys.state(1).params.value.keys==0)
   keys.check(1,2,2)
   keys.frame(0,0,false)
@@ -413,7 +425,7 @@ for _,width in ipairs({220,280,359,360,490}) do
   assert(keys.scrub()=="")
   keys.frame(x-12,y,false)
   keys.check(1,2,2)
-  assert(keys.boxes["Transform"][2]==(width<360 and 146 or 124),"unexpected parameter row pitch")
+  assert(keys.boxes["Transform"][2]==124,"unexpected parameter row pitch")
 end
 print("Vector disclosure and key graphics, tooltip, independent hit boundaries and compact pitch passed")
 
@@ -448,7 +460,7 @@ print("Solid swatch reads typed selected-take color, preserves dark outline and 
 
 do
   local narrow=fixture(280)
-  assert(narrow.drawn.Fx and not narrow.drawn.On and not narrow.drawn.Off)
+  assert(not narrow.drawn.Fx and not narrow.drawn.On and not narrow.drawn.Off)
   assert(not narrow.drawn.Link and not narrow.drawn.Pub)
   assert(narrow.state(1).enabled)
   narrow.frame(45,87,true)
@@ -458,27 +470,27 @@ do
   narrow.frame(28,87,true)
   assert(narrow.state(1).enabled)
   narrow.check(2,2,2)
-  narrow.frame(260,106,false)
-  narrow.frame(260,106,true) -- No native envelope: left click does not publish.
+  narrow.frame(125,106,false)
+  narrow.frame(125,106,true) -- No native envelope: left click does not publish.
   narrow.check(2,2,2)
   assert(select(2,narrow.native())==0)
-  narrow.frame(260,106,false)
-  narrow.frame(80,131,true)
-  narrow.frame(93,131,true)
+  narrow.frame(125,106,false)
+  narrow.frame(160,110,true)
+  narrow.frame(173,110,true)
   assert(narrow.scrub()~="")
-  narrow.frame(93,131,false)
+  narrow.frame(173,110,false)
   narrow.check(3,3,3)
   assert(narrow.state(1).params.value.base>.5)
-  narrow.frame(92,131,2)
-  narrow.frame(92,131,0)
+  narrow.frame(172,110,2)
+  narrow.frame(172,110,0)
   narrow.check(3,3,3)
   narrow.confirmReset()
-  narrow.frame(92,131,66) -- Right+MMB cannot open the reset menu.
-  narrow.frame(92,131,0)
+  narrow.frame(172,110,66) -- Right+MMB cannot open the reset menu.
+  narrow.frame(172,110,0)
   narrow.check(3,3,3)
-  narrow.frame(92,131,2)
-  narrow.frame(92,131,2)
-  narrow.frame(92,131,0)
+  narrow.frame(172,110,2)
+  narrow.frame(172,110,2)
+  narrow.frame(172,110,0)
   narrow.check(4,4,4)
   assert(narrow.state(1).params.value.base==1) -- widget's catalog default (not fixture baseline).
 end
@@ -649,3 +661,56 @@ tap(virtual,446,106)
 assert(virtual.fxCount()==1 and #virtual.proxy().env.points==1 and virtual.proxy().env.points[1][1]==2)
 virtual.check(1,1,1)
 print("Unified native scalar curves: track/take, first key, Arrange edits, typed/Reset/MMB, migration and rollback passed")
+
+-- Effect checkbox uses a drawn square/check and a separate width; label colors
+-- alter presentation only and stay with the effect ID on its owning target.
+do
+  local panel=fixture(255)
+  local raw=panel.raw()
+  local header=assert(swatch(panel,0,76,255,22),"missing darker effect header")
+  assert(header[1]<.125 and header[2]<.137 and header[3]<.153)
+  local checkbox=assert(swatch(panel,31,81,13,13),"missing drawn checkbox")
+  assert(checkbox[3]>checkbox[1] and not panel.drawn.Fx)
+  panel.frame(37,86,false) panel.frame(37,86,false)
+  assert(panel.tip()=="Bypass effect")
+  tap(panel,37,86)
+  assert(not panel.state(1).enabled and not panel.drawn.Fx)
+  panel.frame(37,86,false)
+  assert(panel.tip()=="Enable effect")
+  panel.labelChoice(9) -- None + eight colors = Blue.
+  tap(panel,240,86)
+  assert(panel.labels(1)=="EL1|private:opacity-1=8" and panel.labels(2)=="")
+  local sw=assert(swatch(panel,54,83,8,8),"missing swatch from persisted color")
+  local tint=assert(swatch(panel,0,99,255,22),"missing low-saturation group tint")
+  assert(sw[1]==0x66/255 and sw[2]==0x8b/255 and sw[3]==0xcc/255 and tint[3]>.153 and tint[3]<.192)
+  local changed=panel.raw()
+  assert(changed==raw:gsub("reamier.opacity 1","reamier.opacity 0"))
+  tap(panel,240,86)
+  assert(select(2,panel.labels(1))==1 and panel.raw()==changed) -- No-op leaves Undo alone.
+  panel.check(1,2,2)
+  panel.select(2)
+  panel.frame(0,0,false)
+  assert(not swatch(panel,54,83,8,8))
+  panel.select(1)
+  panel.frame(0,0,false)
+  assert(swatch(panel,54,83,8,8))
+  panel.labelChoice(1)
+  tap(panel,240,86)
+  assert(panel.labels(1)=="" and not swatch(panel,54,83,8,8) and panel.raw()==changed)
+  panel.check(1,3,3)
+end
+
+-- A long normal Japanese parameter label still shares a row with the value and
+-- key cluster, clipped independently with full text available on hover.
+for _,width in ipairs({240,255,300}) do
+  local panel=fixture(width,"missing")
+  -- Release the explicit bridge on the old fixture to exercise its unlinked label.
+  panel.approve()
+  tap(panel,10,108)
+  local label=assert(panel.boxes[japanese],"normal long label missing")
+  local value=assert(panel.boxes["0.35"],"normal value missing")
+  assert(label[2]==value[2] and label[3]<value[1] and utf8.len(japanese)*10>label[3]-label[1])
+  panel.frame(label[1]+1,label[2],false) panel.frame(label[1]+1,label[2],false)
+  assert(panel.tip()==japanese)
+end
+print("Single-row compact values, independent controls, checkbox/chrome and owner-local label UI passed")

@@ -19,7 +19,10 @@ def main : IO Unit := do
   for w in List.range 805 do
     let width := w + 220
     let (value, previous, next) := effectControlColumns width
-    IO.println s!"width {width} {value} {previous} {next}"
+    IO.println s!"width {width} {value} {previous} {next} {effectControlKeyWidth width}"
+
+  for readOnly in [false,true] do
+    IO.println s!"propertyOffset {bit readOnly} {effectControlValueOffset readOnly}"
 
   for present in [false,true] do
     for visible in [false,true] do
