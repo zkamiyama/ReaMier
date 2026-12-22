@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <fstream>
 #include <cstdio>
+#include <cstdlib>
 // Keep the session and frame internals private in production.
 #include "../../src/host/viewer.cpp"
 #include <iostream>
@@ -50,6 +51,22 @@ void smoke(){
     // Exercise the visible chrome on the same native window and prove that
     // hovering and repainting it cannot enqueue a rendering input, nor overwrite
     // the existing direct Vulkan surface.
+    auto captureChrome=[&](const char* suffix){
+        const auto prefix=std::getenv("REAMIER_VIEWER_CAPTURE");
+        if(!prefix || !*prefix)return;
+        XSync(d,False);
+        auto image=XGetImage(d,window.handle,0,0,window.w,window.bar(),AllPlanes,ZPixmap);
+        if(!image)throw std::runtime_error("Couldn't capture native synthetic toolbar");
+        std::ofstream file(std::string(prefix)+suffix+".ppm",std::ios::binary);
+        file<<"P6\n"<<window.w<<" "<<window.bar()<<"\n255\n";
+        for(int y=0;y<window.bar();++y)for(int x=0;x<window.w;++x){
+            const auto px=XGetPixel(image,x,y);
+            const char channels[]={char((px>>16)&255),char((px>>8)&255),char(px&255)};
+            file.write(channels,3);
+        }
+        XDestroyImage(image);
+        if(!file)throw std::runtime_error("Couldn't write native synthetic toolbar");
+    };
     const auto chromeLayout=chrome::layout(window.w,window.bar(),window.dpi,0);
     const auto firstButton=chromeLayout.buttons[0];
     const auto secondButton=chromeLayout.buttons[1];
@@ -65,6 +82,7 @@ void smoke(){
         XDestroyImage(frame);
         return rgb;
     };
+    captureChrome("-wide");
     const auto selected=toolbarPixel(firstButton.x+1,firstButton.y+1);
     const auto idle=toolbarPixel(secondButton.x+1,secondButton.y+1);
     window.pointer(secondButton.x+1,secondButton.y+1,0);
@@ -111,6 +129,8 @@ void smoke(){
     window.pointer(pager.x,pager.y,0);
     if(window.page!=1 || !window.keys.empty() || window.h!=target.h)
         throw std::runtime_error("Pager action changed canvas height or queued render input");
+    window.paint({},"Viewer smoke",state);
+    captureChrome("-narrow");
     window.page=0;window.resize(originalWidth,originalHeight);
     target.guide.points={{window.w/2,window.h/2},{window.w/4,window.h/4}};
     auto guide=engine.draw(project,reamier::Time(0),opts,target,s,{});

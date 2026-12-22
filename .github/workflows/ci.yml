@@ -60,7 +60,17 @@ jobs:
           cmake --build cpu --target reamier_render_tests --parallel 4
           ctest --test-dir cpu -R '^render$' --no-tests=error --output-on-failure
       - name: Test core, decoder, normalization and bridge
-        run: ctest --test-dir build --output-on-failure --output-junit test-results.xml
+        run: |
+          REAMIER_VIEWER_CAPTURE="$PWD/build/viewer-toolbar" ctest --test-dir build --output-on-failure --output-junit test-results.xml
+          for variant in wide narrow; do
+            ffmpeg -hide_banner -loglevel error -i "build/viewer-toolbar-$variant.ppm" -frames:v 1 "build/viewer-toolbar-$variant.png"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ReaMier-native-viewer-toolbar
+          path: build/viewer-toolbar-*.png
+          if-no-files-found: error
+          retention-days: 14
       - name: Compare Vulkan shaders against CPU with software Mesa
         env:
           GALLIUM_DRIVER: llvmpipe
