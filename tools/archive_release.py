@@ -25,7 +25,7 @@ def main() -> None:
                     'licenses/JSON/LICENSE.MIT', 'licenses/WDL/swell.h',
                     'docs/architecture.md', 'docs/testing.md', 'docs/ci-cd.md']
         required += ['UserPlugins/ReaMier/video_stack.lua','Effects/ReaMier/video_control_v1.jsfx','UserPlugins/ReaMier/point_effects.lua']
-        required += ["UserPlugins/ReaMier/effect_ui.lua", "UserPlugins/ReaMier/color_wheel.lua", "UserPlugins/ReaMier/effect_labels.lua", "UserPlugins/ReaMier/tone_curve.lua"]
+        required += ["UserPlugins/ReaMier/effect_ui.lua", "UserPlugins/ReaMier/color_wheel.lua", "UserPlugins/ReaMier/effect_labels.lua", "UserPlugins/ReaMier/tone_curve.lua", "UserPlugins/ReaMier/effect_panel_scale.lua"]
         required += ["UserPlugins/ReaMier/"+f.relative_to(Path(__file__).parent).as_posix()
                      for f in Path(__file__).with_name("effects").glob("*/*.lua")]
         if {p.name for p in (package/"Effects/ReaMier").glob("*.jsfx")} != {

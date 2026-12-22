@@ -1,5 +1,7 @@
 -- @description ReaMier Effect Controls
 local r=reaper
+local nativeGfx=gfx
+local gfx=nativeGfx
 local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
 local wheels=assert(loadfile(directory.."color_wheel.lua"))()
 local gridEditor=assert(loadfile(directory.."grid_editor.lua"))()
@@ -648,7 +650,12 @@ local function rgb(values,index)
   return prefix and values[index+2] and values[index+1].key==prefix.."g"
     and values[index+2].key==prefix.."b"
 end
-if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,customGraph=customGraph,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,toneValue=toneValue,graph=graph,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+if ...=="test" then
+  -- Standalone graph test facades supply their own gfx after loading this file.
+  local function live(fn)
+    return function(...) gfx=_G.gfx return fn(...) end
+  end
+  return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,customGraph=live(customGraph),mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,toneValue=toneValue,graph=live(graph),rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
@@ -704,8 +711,10 @@ local function clearGuide()
   end
 end
 local openPanel=assert(loadfile(directory.."workspace.lua"))("layout")
-  local panelVisible,savePanel=openPanel("controls","ReaMier Effect Controls",490,520)
-  gfx.setfont(1,"Arial",14)
+local panelVisible,savePanel=openPanel("controls","ReaMier Effect Controls",490,520)
+local refreshScale
+gfx,refreshScale=assert(loadfile(directory.."effect_panel_scale.lua"))().new(nativeGfx)
+gfx.setfont(1,"Arial",14)
 r.SetExtState("ReaMier.UI","controls","1",false)
   r.atexit(function() cancelColorPick() hoverTip(nil) scrub("") clearOverlay() clearGuide() r.SetExtState("ReaMier.UI","controls","",false) savePanel() gfx.quit() end)
 local function action(name)
@@ -730,6 +739,12 @@ local function loop()
     hoverTip(nil) return
   end
   if key==27 then cancelColorPick() colorEditor=nil toneDrag=nil end
+  if refreshScale() then
+    -- Do not commit a gesture that began in a different physical viewport.
+    if numeric and numeric.phase~="text" then numeric=nil end
+    drag,toneDrag=nil,nil
+    if colorEditor then colorEditor.drag=nil end
+  end
   local toneSeen=false
   local cap=gfx.mouse_cap
   local leftDown,middle=cap&1~=0,cap&64~=0
@@ -2185,7 +2200,7 @@ local function loop()
           else font=choices[n] end
         elseif pick==3 then edit("Restore Readout",function() i.caption=nil end) end
         if pick==1 or pick==2 then
-          local ok,mask=pcall(captionMask,gfx,text,font)
+          local ok,mask=pcall(captionMask,nativeGfx,text,font)
           if ok then edit("Set text and font",function() i.caption=mask end)
           else r.ShowMessageBox(tostring(mask),"Readout",0) end
         end
