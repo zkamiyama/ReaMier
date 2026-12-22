@@ -98,13 +98,14 @@ function M.press(knots,box,top,bottom,x,y,id)
     table.insert(preview,i,{id=id(""),x=at,y=output(box,y)})
     return {knots=preview,index=i,changed=true,added=true,x=x,y=y}
   end
-  return {knots=preview,index=i,changed=false,x=x,y=y,baseX=knots[i].x,baseY=knots[i].y}
+  local px,py=pixel(box,knots[i])
+  return {knots=preview,index=i,changed=false,x=x,y=y,baseX=knots[i].x,baseY=knots[i].y,grabX=x-px,grabY=y-py}
 end
 function M.move(drag,box,x,y)
   if not drag.added and not drag.moved and (x-drag.x)^2+(y-drag.y)^2<9 then return end
   drag.moved=true
   local n=drag.index
-  place(drag.knots,n,box,x,y)
+  place(drag.knots,n,box,x-(drag.grabX or 0),y-(drag.grabY or 0))
   drag.changed=drag.added or drag.knots[n].x~=drag.baseX or drag.knots[n].y~=drag.baseY
 end
 local palette={{.73,.87,1},{1,.46,.47},{.53,.84,.57},{.49,.68,1}}

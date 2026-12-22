@@ -2161,7 +2161,7 @@ local function loop()
         if y>=76 then
           for c,label in ipairs({"RGB","Red","Green","Blue"}) do
             if channelWidth<52 and c>1 then label=label:sub(1,1) end
-            if row(box.x+(c-1)*channelWidth,y,channelWidth,label,c==state.channel,"field",22,nil,
+            if row(box.x+(c-1)*channelWidth,y,channelWidth,label,c==state.channel,c==state.channel and "search" or "field",22,nil,
                    c==1 and "RGB master (applied before R/G/B)" or label.." channel") then
               state.channel,state.selected,toneDrag=c,nil,nil
             end
@@ -2179,8 +2179,8 @@ local function loop()
             toneDrag=nil
           else
             toneSeen=true
-            if down then toneEditor.move(f,box,gfx.mouse_x,gfx.mouse_y)
-            else
+            toneEditor.move(f,box,gfx.mouse_x,gfx.mouse_y)
+            if not down then
               toneDrag=nil
               if f.changed then
                 edit(f.added and "Add curve point" or "Move curve point",function() i.tones[channel]=f.knots end)

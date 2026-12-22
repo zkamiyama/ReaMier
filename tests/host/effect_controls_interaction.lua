@@ -879,6 +879,11 @@ do
   local red=assert(p.boxes.Red)
   p.frame(red[1]+1,red[2]+1,true)
   p.frame(red[1]+1,red[2]+1,false)
+  local activeTab
+  for _,r in ipairs(p.rects) do
+    if r.color[1]==.19 and r.color[2]==.285 and r[1]<red[1] and r[1]+r[3]>red[1] and r[2]<red[2] then activeTab=true end
+  end
+  assert(activeTab,"Selected Red channel must be visually distinct")
   p.check(1,1,1)
   b=box()
   local ax,ay=b.x+90,b.y+90
@@ -890,19 +895,19 @@ do
   local knot=curve.tones[2][2]
   assert(knot.x==250000 and knot.y==.75)
   for _,ch in ipairs({1,3,4}) do assert(#curve.tones[ch]==2) end
-  p.frame(ax,ay,true)
-  p.frame(ax+90,ay+36,true)
+  p.frame(ax+3,ay+2,true) -- near-handle grab must not snap its center to the pointer
+  p.frame(ax+93,ay+38,true)
   p.check(2,2,2)
-  p.frame(ax+90,ay+36,false)
+  p.frame(ax+102,ay+38,false) -- release may carry a final coordinate not seen in the held frame
   p.check(3,3,3)
   local moved=p.state(1,3).tones[2][2]
-  assert(moved.id==knot.id and moved.x==500000 and math.abs(moved.y-.65)<1e-9)
-  p.frame(ax+90,ay+36,true)
+  assert(moved.id==knot.id and moved.x==525000 and math.abs(moved.y-.65)<1e-9)
+  p.frame(ax+99,ay+36,true)
   p.frame(ax+100,ay+54,true)
   p.revision()
   p.frame(ax+100,ay+54,false)
   p.check(3,3,3)
-  p.frame(ax+90,ay+36,true)
+  p.frame(ax+99,ay+36,true)
   p.frame(ax+100,ay+54,true)
   p.frame(ax+100,ay+54,false,27)
   p.check(3,3,3)
