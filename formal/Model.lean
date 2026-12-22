@@ -2240,3 +2240,36 @@ theorem viewer_trace_no_cross_capture (running : Bool) (c e i : Nat) (h : c ≠ 
 theorem viewer_trace_not_accepted_stale : viewerTraceCompletion false true = 1 := by rfl
 theorem viewer_trace_error (current : Bool) : viewerTraceCompletion current false = 2 := by rfl
 end ReaMier
+
+namespace ReaMier
+-- UI and native submissions use separately instrumented gates; this models
+-- the complete latest/still versus deadline/playing acceptance predicate.
+def viewerRequestAccept (requestEpoch wantedEpoch requestId wantedId last clock deadline : Nat)
+    (wasPlaying nowPlaying : Bool) : Bool :=
+  decide (wantedId ≠ 0) && decide (requestEpoch = wantedEpoch) &&
+    decide (wasPlaying = nowPlaying) && decide (requestId > last) &&
+    decide (requestId ≤ wantedId) &&
+    (if wasPlaying then decide (clock ≤ deadline) else decide (requestId = wantedId))
+
+theorem viewer_scheduler_stale_epoch (a b r w l c d : Nat) (p q : Bool) (h : a ≠ b) :
+    viewerRequestAccept a b r w l c d p q = false := by
+  simp [viewerRequestAccept, h]
+
+theorem viewer_scheduler_stopped_is_latest (a b r w l c d : Nat) (h : r ≠ w) :
+    viewerRequestAccept a b r w l c d false false = false := by
+  simp [viewerRequestAccept, h]
+
+theorem viewer_scheduler_expired_playback (a b r w l c d : Nat) (h : d < c) :
+    viewerRequestAccept a b r w l c d true true = false := by
+  have miss : ¬ c ≤ d := by omega
+  simp [viewerRequestAccept, miss]
+
+theorem viewer_scheduler_no_replay (a b r w l c d : Nat) (p q : Bool) (h : r ≤ l) :
+    viewerRequestAccept a b r w l c d p q = false := by
+  have old : ¬ r > l := by omega
+  simp [viewerRequestAccept, old]
+
+theorem viewer_scheduler_mode_boundary (a b r w l c d : Nat) :
+    viewerRequestAccept a b r w l c d true false = false := by
+  simp [viewerRequestAccept]
+end ReaMier

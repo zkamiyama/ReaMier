@@ -67,7 +67,7 @@ std::optional<double> SampledParameter::sample(double) const {return {};}
 }
 }
 namespace rv {
-bool present(const Target&,reamier::VulkanPreview,int,int){return false;}
+bool present(const Target&,reamier::VulkanPreview,int,int,const PresentAdmission&){return false;}
 bool edit(Settings& s,char field) {
     if(field=='e') s.exposure=1;
     else if(field=='g') s.gamma=2;

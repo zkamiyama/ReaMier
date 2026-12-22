@@ -89,3 +89,7 @@ lean -DwarningAsError=true --run CommandLogOracle.lean > "$tmp/command-log"
 lean -DwarningAsError=true --run ViewerPerfOracle.lean > "$tmp/viewer-perf"
 "${CXX:-c++}" -std=c++17 -pthread -I../include -I../src/host ../tests/host/viewer_perf.cpp -o "$tmp/viewer-perf-test"
 "$tmp/viewer-perf-test" < "$tmp/viewer-perf"
+
+lean -DwarningAsError=true --run ViewerRequestOracle.lean > "$tmp/viewer-request"
+"${CXX:-c++}" -std=c++17 -pthread -I../src/host ../tests/host/viewer_requests.cpp -o "$tmp/viewer-request-test"
+"$tmp/viewer-request-test" --oracle < "$tmp/viewer-request"
