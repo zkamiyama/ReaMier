@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../src/render/spatial_footprint.hpp"
+#include "../src/render/ramp_options.hpp"
 #include <cassert>
 using namespace reamier;
 int main(){
+    static_assert(detail::gradient_ramp_options(0,0)==0 && detail::gradient_ramp_options(1,0)==1);
+    static_assert(detail::gradient_ramp_options(0,1)==2 && detail::gradient_ramp_options(1,1)==3);
+    static_assert(detail::gradient_ramp_options(0,2)==4 && detail::gradient_ramp_options(1,2)==5);
     static_assert(!detail::package_input_slot(true,1,1));
     static_assert(detail::package_input_slot(true,0,1).value()==0);
     assert(detail::replay_layer(1,2,true) && !detail::replay_layer(1,2,false));

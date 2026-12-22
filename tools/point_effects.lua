@@ -221,6 +221,7 @@ return {
     { key="end_g", label="End G", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, native_curve=false, choices={} },
     { key="end_b", label="End B", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, native_curve=false, choices={} },
     { key="coverage", label="Coverage", low=0, high=1, initial=0, discrete=true, kind="enum", hold=true, native_curve=false, choices={"Input","Canvas"} },
+    { key="edge_mode", label="Edges", low=0, high=2, initial=0, discrete=true, kind="enum", hold=true, native_curve=false, choices={"Extend","Repeat","Mirror"} },
   } },
   { editor="ramp", group="Generate", name="Radial Ramp", plugin="reamier.radial_ramp", values={
     { key="center_x", label="Center X", low=-1, high=2, initial=0.5, discrete=false, kind="float", hold=false, native_curve=false, choices={} },
