@@ -56,6 +56,7 @@ std::unique_ptr<WindowsRuntime> windows_runtime;
 std::unique_ptr<NativeMediaProbe> native_media_probe;
 FfmpegTools ffmpeg_tools;
 storage::Locations cache_locations;
+std::string loaded_cache_setting;
 constexpr const char* rendered_cache_key="rendered_cache_location";
 std::atomic<std::uint64_t> revision{0};
 std::map<ReaProject*, int> observed_changes;
@@ -2341,12 +2342,8 @@ studio_status::Readback studio_status_readback(ReaProject* project) {
     r.cache_error=cache_locations.render_error;
     r.media_folder=cache_locations.media;
     const auto pending=GetExtState("ReaMier",rendered_cache_key);
-    const std::string pending_folder=pending && *pending ? pending : "Default";
-    const auto current=cache_locations.feedback.empty()?std::string{}:
-        std::filesystem::u8path(cache_locations.feedback).parent_path().u8string();
-    const auto prior_default=(std::filesystem::u8path(GetResourcePath())/"ReaMier"/"Feedback").u8string();
-    if(pending_folder=="Default" ? cache_locations.feedback!=prior_default : pending_folder!=current)
-        r.next_cache=pending_folder;
+    const std::string pending_folder=pending ? pending : "";
+    if(pending_folder!=loaded_cache_setting) r.next_cache=pending_folder.empty() ? "Default" : pending_folder;
     r.preview_divisor=options.preview_divisor;
     r.compress=options.compress_preview;
     r.tools_available=ffmpeg_tools.available;
@@ -3457,7 +3454,8 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         const auto resource = std::filesystem::u8path(GetResourcePath());
         const auto script = resource / "UserPlugins" / "ReaMier" / "normalize_media.py";
         const auto configured_cache=GetExtState("ReaMier",rendered_cache_key);
-        cache_locations=storage::locations(resource,configured_cache ? configured_cache : "");
+        loaded_cache_setting=configured_cache ? configured_cache : "";
+        cache_locations=storage::locations(resource,loaded_cache_setting);
         const auto cache = resource / "ReaMier" / "media";
         FfmpegToolSearch tool_search;
         if (const auto* value = std::getenv("REAMIER_FFMPEG")) tool_search.ffmpeg_override = value;

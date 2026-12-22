@@ -33,10 +33,27 @@ void smoke(){
     RendererOptions opts;opts.backend=RenderBackend::gpu;opts.allow_software_vulkan=opts.software_only=true;
     Settings s;
     Engine engine;
+    RenderAdmission admission;
+    auto draw=[&](Time at,std::shared_ptr<Image> previous={}){
+        return engine.draw(project,at,opts,target,s,std::move(previous),admission,admission.ticket());
+    };
     for(int i=0;i<2;++i){
-        auto first=engine.draw(project,reamier::Time(i,25),opts,target,s,{});
+        auto first=draw(reamier::Time(i,25));
         if(!first.gpu || !first.pixels.empty()) throw std::runtime_error("Presentation failed: "+engine.renderer->diagnostics().active_backend);
     }
+    // Apply the same renderer backend with a different memory limit. A
+    // cancelled request cannot replace the valid frame; the next request
+    // uses the new limit without requiring the Viewer window to close.
+    const auto old=admission.ticket();
+    admission.invalidate();
+    bool rejected=false;
+    try { rejected=!engine.draw(project,Time(0),opts,target,s,{},admission,old).gpu; }
+    catch(const RenderError& e){ rejected=e.code()==RenderErrorCode::cancelled; }
+    if(!rejected) throw std::runtime_error("Stale native Viewer render was presented");
+    opts.buffer_limit=128*memory::MiB;
+    const auto resized=draw(Time(0));
+    if(!resized.gpu || !resized.diagnostic.gpu_budget_known || resized.diagnostic.gpu_budget_bytes!=opts.buffer_limit)
+        throw std::runtime_error("Existing Viewer did not apply the new GPU budget");
     auto d=static_cast<::Display*>(window.platform);
     XSync(d,False);
     auto screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
@@ -133,7 +150,7 @@ void smoke(){
     captureChrome("-narrow");
     window.page=0;window.resize(originalWidth,originalHeight);
     target.guide.points={{window.w/2,window.h/2},{window.w/4,window.h/4}};
-    auto guide=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto guide=draw(reamier::Time(0));
     if(!guide.gpu || guide.image || !guide.pixels.empty()) throw std::runtime_error("Guide forced readback");
     XSync(d,False);
     screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
@@ -145,21 +162,21 @@ void smoke(){
     target.guide={};
     scene.tracks[0].effects={Effect{"probe","reamier.invert",true,{}, {}}};
     s.overlayId="probe";s.overlayMode=1;
-    auto diagnostic=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto diagnostic=draw(reamier::Time(0));
     if(!diagnostic.gpu || diagnostic.image || !diagnostic.pixels.empty()) throw std::runtime_error("Overlay forced readback");
     XSync(d,False);
     screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xffffff) throw std::runtime_error("Missing alpha overlay");
     XDestroyImage(screen);
     s.overlayMode=6;
-    auto custom=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto custom=draw(reamier::Time(0));
     if(!custom.gpu || custom.image || !custom.pixels.empty()) throw std::runtime_error("Package guide forced readback");
     XSync(d,False);
     screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
     if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xffffff) throw std::runtime_error("Missing Invert guide");
     XDestroyImage(screen);
     s.overlayMode=4;
-    auto hist=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto hist=draw(reamier::Time(0));
     if(!hist.gpu || hist.image || !hist.pixels.empty()) throw std::runtime_error("Histogram forced readback");
     XSync(d,False);
     // Inverted solid red is cyan. Peak RGB is one, so only the last bin is lit.
@@ -175,7 +192,7 @@ void smoke(){
                              Effect{"motion","reamier.stabilization",true,{{"similarity",1}}, {}}};
     project->automation.push_back({"ramp","offset",0,std::make_shared<const std::vector<double>>(std::vector<double>{0,.125})});
     s.overlayId="motion";s.overlayMode=5;
-    auto motion=engine.draw(project,reamier::Time(1,25),opts,target,s,{});
+    auto motion=draw(reamier::Time(1,25));
     if(!motion.gpu || motion.image || !motion.pixels.empty()) throw std::runtime_error("Motion guide forced readback");
     XSync(d,False);
     screen=XGetImage(d,window.canvas,(window.w-span)/2+7*span/32,(window.h-span)/2+7*span/32,1,1,AllPlanes,ZPixmap);
@@ -184,13 +201,13 @@ void smoke(){
     project->automation.clear();
     scene.tracks[0].effects.clear();s.overlayId.clear();s.overlayMode=0;
     s.inspect=true;
-    auto a=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto a=draw(reamier::Time(0));
     if(!a.image || a.image->at(1,1)[0]!=1.f) throw std::runtime_error("Working pixel missing");
     s.mode=3;
-    auto diff=engine.draw(project,reamier::Time(0),opts,target,s,a.image);
+    auto diff=draw(reamier::Time(0),a.image);
     if(diff.pixels[size_t(window.h/2)*window.w+window.w/2]) throw std::runtime_error("A-A is not black");
     s.mode=0;s.roi=true;s.x1=s.y1=2;
-    auto cropped=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto cropped=draw(reamier::Time(0));
     if(cropped.pixels[size_t(window.h/2)*window.w+window.w/2]!=0x121417) throw std::runtime_error("ROI leak");
 #ifdef REAMIER_VIEWER_OCIO
     const char* path="reamier-viewer-test.ocio";
