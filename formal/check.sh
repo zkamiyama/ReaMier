@@ -67,3 +67,6 @@ lean -DwarningAsError=true --run AppearanceOracle.lean > "$tmp/appearance"
 
 lean -DwarningAsError=true --run InspectorTintOracle.lean > "$tmp/inspector-tint"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/effect_controls_theme.lua "$tmp/inspector-tint"
+
+lean -DwarningAsError=true --run ProjectDensityOracle.lean > "$tmp/project-density"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/project_density.lua "$tmp/project-density")

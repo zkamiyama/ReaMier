@@ -1,7 +1,10 @@
 local now,key,write,pick,seed=0,0,0,0,0
 local folderName,lastWrite
 local recorded,notices,rects,ink={},{},{},{}
+local positions={}
 local rgb=0
+local profile,profileWrites,flags="",0,7
+local opens,nativeActions={},{}
 local ext={
  {"f","F\t\t0\t編集素材"},
  {"g","F\tf\t0\t子フォルダー"},
@@ -12,7 +15,18 @@ local ext={
 local function noop() end
 reaper={
  ReaMier_ProjectRoot=function() return 1 end,
- ReaMier_ProjectCommand=function() return "" end,
+ ReaMier_ProjectCommand=function(op,id)
+   if op=="open" then opens[#opens+1]=id end
+   return ""
+ end,
+ GetExtState=function(section,key)
+   return section=="ReaMier.Appearance" and key=="projectDensity" and profile or ""
+ end,
+ SetExtState=function(section,key,value,persist)
+   assert(section=="ReaMier.Appearance" and key=="projectDensity" and persist==true)
+   profile,profileWrites=value,profileWrites+1
+ end,
+ Main_OnCommand=function(id) nativeActions[#nativeActions+1]=id end,
  EnumProjExtState=function(_,_,i)
    local e=ext[i+1]; if e then return true,e[1],e[2] end return false
  end,
@@ -39,8 +53,8 @@ gfx={w=280,h=345,mouse_x=1,mouse_y=1,mouse_cap=0,mouse_wheel=0,
   rect=function(x,y,w,h,fill)
     if fill==0 and w>20 then rects[#rects+1]={x,y,w,h} end
   end,
-  drawstr=function(s) recorded[#recorded+1]=s ink[s]=rgb end,
-  getchar=function() return key end,
+  drawstr=function(s) recorded[#recorded+1]=s ink[s]=rgb positions[s]={gfx.x,gfx.y} end,
+  getchar=function(q) return q==65537 and flags or key end,
   showmenu=function(s) notices[#notices+1]=s local response=pick pick=0 return response end,
   getdropfile=function() return 0 end,
   loadimg=function() return -1 end,
@@ -50,7 +64,7 @@ local ui=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0},panel.UI)
 local function draw(x,y,cap,press)
   gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=x or 1,y or 1,cap or 0
   key=press or 0
-  recorded,rects,ink={},{},{}
+  recorded,rects,ink,positions={},{},{},{}
   assert(ui:draw())
 end
 local function visible(s)
@@ -287,6 +301,112 @@ for _,w in ipairs({0,32,80,128,280,480}) do
     assert(row.icon.x+row.icon.w<=row.textX and row.textX<=w)
   end
 end
+-- Real Project frame loop: no project mutation, no modal Enter, no focus leak.
+local up,down,home,last,left,right=30064,1685026670,1752132965,6647396,1818584692,1919379572
+ui:go("")
+ui.expanded,ui.rowsOwned={},true
+ui.data.entries.f.name="A 素材"
+ui.data.entries.g.name="子フォルダー"
+ui.data.entries.b.name="日本語の素材"
+for i=1,35 do
+  local id=("tail%02d"):format(i)
+  ui.data.entries[id]=node(id,"","ZZ "..id)
+end
+gfx.h=315
+for _,width in ipairs({220,530}) do
+  gfx.w=width
+  local paths=ui.data.entries
+  ui:go("")
+  ui.rowsOwned=true
+  ui.expanded={}
+  draw(nil,nil,nil,home)
+  assert(ui.selected=="f" and ui.scroll==0)
+  for _,token in ipairs({right,right,right,right}) do draw(nil,nil,nil,token) end
+  assert(ui.expanded.f and ui.expanded.g and not ui.expanded.x and ui.selected=="b")
+  assert(visible("日本語の素材"))
+  draw(nil,nil,nil,left)
+  assert(ui.selected=="g" and ui.expanded.g)
+  draw(nil,nil,nil,left)
+  assert(ui.selected=="g" and not ui.expanded.g)
+  draw(nil,nil,nil,left)
+  assert(ui.selected=="f" and ui.expanded.f)
+  draw(nil,nil,nil,left)
+  assert(not ui.expanded.f and not ui.expanded.x)
+  draw(nil,nil,nil,last)
+  assert(ui.selected=="tail35" and ui.scroll>0 and visible("ZZ tail35"))
+  draw(nil,nil,nil,up)
+  assert(ui.selected=="tail34" and visible("ZZ tail34"))
+  draw(nil,nil,4,home)
+  assert(ui.selected=="tail34","Ctrl/Cmd-Home must not navigate rows")
+  flags=5
+  draw(nil,nil,nil,home)
+  assert(ui.selected=="tail34","unfocused Project must not consume row keys")
+  flags=7
+  draw(nil,nil,nil,home)
+  assert(ui.selected=="tail34","focus return alone does not rearm a former row")
+  draw(nil,nil,nil,9)
+  draw(nil,nil,nil,home)
+  assert(ui.selected=="f" and ui.scroll==0)
+  local priorOpens=#opens
+  draw(nil,nil,nil,6)
+  assert(ui.query=="素材" and ui.rowsOwned==false)
+  draw(nil,nil,nil,13)
+  assert(ui.path=="" and #opens==priorOpens,"modal Enter did not drill into previous selection")
+  draw(nil,nil,nil,9)
+  assert(ui.selected=="f")
+  draw(nil,nil,nil,right)
+  assert(not ui.expanded.f,"search rows are flat")
+  draw(nil,nil,nil,27)
+  assert(ui.query=="" and ui.selected=="f")
+  draw(nil,nil,nil,13)
+  assert(ui.path=="f","Enter drills into an existing folder")
+  ui:go("")
+  ui.rowsOwned=true
+  paths.c.path=nil -- existing Composition activation branch
+  draw(nil,nil,nil,home)
+  draw(nil,nil,nil,down)
+  draw(nil,nil,nil,down)
+  assert(ui.selected=="c")
+  draw(nil,nil,nil,13)
+  assert(opens[#opens]=="c")
+  ui.nextRead=math.huge -- keep this synthetic display snapshot in the fixture
+  for _,token in ipairs({6579564,127}) do draw(nil,nil,nil,token) end
+  assert(paths.c and write==prior,"Delete is never a Project edit shortcut")
+  paths.c.path="c.mp4"
+end
+-- Change density from the actual toolbar overflow; only profile state is written.
+gfx.w=280
+ui:go("")
+ui.expanded={}
+draw()
+local toolbar=panel.toolbar(gfx.w)
+local more=toolbar[#toolbar]
+local before=positions["A 素材"][2]
+pick=8
+click(more.x+4,8)
+assert(profile=="1:comfortable" and profileWrites==1 and ui.pitch==26)
+assert(positions["A 素材"][2]==before+4)
+local compact=panel.treeRow(gfx.w,78,0,true,18)
+local comfortable=panel.treeRow(gfx.w,78,0,true,26)
+assert(compact.disclosure.h==18 and comfortable.disclosure.h==26 and compact.textX==comfortable.textX)
+pick=8 click(more.x+4,8)
+assert(profileWrites==1 and notices[#notices]:find("!Comfortable rows",1,true))
+draw(nil,nil,nil,13)
+assert(ui.path=="" and not ui.rowsOwned,"closing overflow must not activate a row")
+draw(nil,nil,nil,9)
+draw(nil,nil,nil,right) draw(nil,nil,nil,right) draw(nil,nil,nil,right) draw(nil,nil,nil,right)
+assert(ui.selected=="b" and visible("日本語の素材"))
+ui:setQuery("日本語")
+ui:setQuery("")
+assert(ui.selected=="b","clear Find preserves a visible expanded descendant")
+draw(nil,nil,nil,last)
+assert(visible("ZZ tail35"))
+pick=7 click(more.x+4,8)
+assert(profile=="1:compact" and profileWrites==2 and ui.pitch==18)
+assert(ui.selected=="tail35" and visible("ZZ tail35"),"density switch keeps a visible keyboard anchor")
+assert(write==prior and #nativeActions==0)
+print("Project keyboard/Comfortable: 220/530 narrow/wide, sort/tree/Find/scroll, only profile density writes, safe scope and no Delete")
+
 -- Iterative parent chains far deeper than a realistic UI must not lose rows.
 local deep=setmetatable({entries={}},panel)
 local all,parent={}, ""
