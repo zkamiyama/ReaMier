@@ -25,22 +25,22 @@ local bridge="{fixture-bridge}"
 linkedValue.params.value.bridge=bridge
 local withEnvelope=video.encode({linkedValue,video.new(opacity,"opacity-1"),video.new(transform,"transform-1")})
 local toneModule=assert(realLoad("../tools/tone_curve.lua"))()
-local curveDef
+local curveDef,checkerDef
 for _,d in ipairs(assert(realLoad("../tools/point_effects.lua"))()) do
-  if d.plugin=="reamier.curves" then curveDef=d break end
+  if d.plugin=="reamier.curves" then curveDef=d elseif d.plugin=="reamier.checkerboard" then checkerDef=d end
 end
-assert(curveDef)
+assert(curveDef and checkerDef)
 local choiceDef={name="Choice FX",group="Color",plugin="reamier.choice_fixture",values={
   {key="mode",label="Choice mode",initial=0,low=0,high=2,discrete=true,kind="enum",choices={"Film","Video","Linear"}},
   {key="map_track",label="Choose track",initial=0,low=0,high=512,discrete=true,kind="track",choices={}},
   {key="toggle",label="Enabled",initial=0,low=0,high=1,discrete=true,kind="toggle",choices={}},
 }}
 local defs={[curveDef.plugin]=curveDef,[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published,
-  [choiceDef.plugin]=choiceDef}
+  [choiceDef.plugin]=choiceDef,[checkerDef.plugin]=checkerDef}
 
 local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate)
   local selected,revision,writes,begins,ends=1,200,0,0,0
-  local text=virtual and "" or binding=="choices" and video.encode({video.new(choiceDef,"choices")})
+  local text=virtual and "" or binding=="fixed" and video.encode({video.new(checkerDef,"checkerboard-1")}) or binding=="choices" and video.encode({video.new(choiceDef,"choices")})
     or binding and withEnvelope or keyFixture and withKeys or initial
   local cursor,clock,tip=keyFixture and 1 or (clipStart or 0),0,""
   local states,scratch={[1]=text,[2]=text},{}
@@ -54,6 +54,36 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
   local legacyBridge=binding=="linked" or binding=="obsolete"
   local proxies,serial,fail,lastError,refuseStorage={},0,nil,nil,nil
   local snapshots={}
+  local ownerSnapshots,restores={},0
+  local currentUndo,previousUndo,input,failCall
+  local function clone(data)
+    if type(data)~="table" then return data end
+    local result={}
+    for k,v in pairs(data) do result[k]=clone(v) end
+    return result
+  end
+  local function ownerChunk(_,_,undo)
+    assert(not undo)
+    local group=takeMetadata and "ITEM" or "TRACK"
+    local fields={states[selected]}
+    for _,p in ipairs(proxies) do
+      fields[#fields+1]=p.guid
+      fields[#fields+1]=tostring(p.value)
+      for _,k in ipairs(p.env and p.env.points or {}) do
+        for _,x in ipairs(k) do fields[#fields+1]=tostring(x) end
+      end
+    end
+    local token="<"..group.." fixture\n"..table.concat(fields,"|").."\n>\n"
+    ownerSnapshots[token]={raw=states[selected],proxies=clone(proxies)}
+    return true,token
+  end
+  local function setOwnerChunk(_,token,undo)
+    assert(not undo)
+    local saved=assert(ownerSnapshots[token])
+    states[selected],proxies=saved.raw,clone(saved.proxies)
+    restores=restores+1
+    return true
+  end
   if legacyBridge then
     local env=takeMetadata and takeEnvelope or trackEnvelope
     env.points,env.items,env.active={{0,.62,0,0,false}},0,true
@@ -67,6 +97,10 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
   end
   local function mutate(which)
     if fail==which then fail=nil return false end
+    if failCall and failCall.kind==which then
+      failCall.left=failCall.left-1
+      if failCall.left==0 then failCall=nil return false end
+    end
     return true
   end
   local function nativeEnvelope(index,param,create)
@@ -86,7 +120,12 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       guidSerial=guidSerial+1
       return guidSerial==1 and "materialized-fixture" or "materialized-fixture-"..guidSerial
     end,
-    GetUserInputs=function() error("Parameter search must not open a dialog") end,
+    GetUserInputs=function(...)
+      if input then return input(...) end
+      error("Parameter search must not open a dialog")
+    end,
+    GetTrackStateChunk=ownerChunk, SetTrackStateChunk=setOwnerChunk,
+    GetItemStateChunk=ownerChunk, SetItemStateChunk=setOwnerChunk,
     CountSelectedMediaItems=function() return takeMetadata and 1 or 0 end,
     CountSelectedTracks=function() return secondary and 2 or 1 end,
     GetSelectedMediaItem=function(_,n) if takeMetadata and (n or 0)==0 then return "item" end end,
@@ -217,11 +256,15 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     GetExtState=function(_,k) return scratch[k] or "" end,
     SetExtState=function(_,k,v) scratch[k]=v end,
     Undo_BeginBlock2=function(p) assert(p==project) begins=begins+1 end,
-    Undo_EndBlock2=function(p) assert(p==project) ends=ends+1 end,
+    Undo_EndBlock2=function(p,label,flags)
+      assert(p==project) ends=ends+1
+      previousUndo=currentUndo
+      if flags~=0 then currentUndo=label end
+    end,
     UpdateArrange=function() end, MarkProjectDirty=function() end,
     ShowMessageBox=function(msg,_,kind)
       if kind==4 and msg:find("Remove external envelope",1,true) then return confirmed and 6 or 7 end
-      if fail=="reported" or tostring(msg):match("Could not") or tostring(msg):match("cannot create") or tostring(msg):match("Duplicate is unavailable") then lastError=msg return end
+      if fail=="reported" or tostring(msg):match("Append a new") or tostring(msg):match("Cannot guarantee") or tostring(msg):match("Could not") or tostring(msg):match("cannot create") or tostring(msg):match("Duplicate is unavailable") then lastError=msg return end
       error(msg)
     end,
     atexit=function() end,
@@ -233,6 +276,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     set("AddByName",function(_,plugin,first,second)
       assert(plugin=="ReaMier/video_control_v1.jsfx")
       assert(prefix=="TakeFX_" and first==-1 or prefix=="TrackFX_" and first==false and second==-1)
+      if not mutate("create") then return -1 end
       serial=serial+1
       proxies[#proxies+1]={guid="proxy-"..serial,value=0,active=true}
       return #proxies-1
@@ -281,7 +325,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       return function() return function() return true end,function() end end
     end end
     if binding and path:match("point_effects%.lua$") then
-      return function() return {binding=="obsolete" and obsoleteDef or binding=="choices" and choiceDef or published} end
+      return function() return {binding=="obsolete" and obsoleteDef or binding=="choices" and choiceDef or binding=="fixed" and checkerDef or published} end
     end
     return realLoad(path,...)
   end
@@ -328,6 +372,11 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     proxy=function(i) return proxies[i or 1] end,
     fxCount=function() return #proxies end,
     fails=function(which) fail=which end,
+    failsNth=function(kind,n) failCall={kind=kind,left=n} end,
+    ownerChunk=function() return select(2,ownerChunk(nil,nil,false)) end,
+    restores=function() return restores end,
+    input=function(callback) input=callback end,
+    undo=function() return currentUndo,previousUndo end,
     storageFails=function() refuseStorage=true end,
     error=function() return lastError end,
     revision=function() revision=revision+1 end,
@@ -957,7 +1006,7 @@ print("Single-row compact values, independent controls, checkbox/chrome and owne
 do
   local editor=assert(realLoad("../tools/effect_controls.lua"))("test")
   local cases={
-    {"rgb_gain","red",false}, {"corner_pin","top_left_x",false},
+    {"rgb_gain","red",false}, {"corner_pin","top_left_x",false}, {"checkerboard","dark_r",false},
     {"shape_fill","width",false}, {"gradient_wipe","map_track",false},
     {"levels","input_black",false}, {"levels","gamma",true},
     {"posterize","levels",true}, {"invert","channel",false},
@@ -1128,3 +1177,100 @@ do
   p.check(1,1,1)
 end
 print("Physical resize cancels a scaled drag; typed edit commits once; 219px guard remains")
+
+
+-- Native-facing vector transactions drive the actual panel. Mock state chunks
+-- contain the whole track/item so failure assertions compare all receivers.
+local function clickFixed(panel,x,label)
+  local y=assert(panel.boxes[label] or panel.boxes[label.."  [Keys]"],label)[2]+5
+  panel.frame(x,y,true) panel.frame(x,y,false)
+end
+for _,take in ipairs({false,true}) do
+  local base=take and 4 or 0
+  local p=fixture(255,"fixed",false,take and "" or nil,false,base,take and 2 or 1)
+  local start=base+(take and .625 or 1.25)
+  p.cursor(start) p.frame(12,12,false)
+  local raw=p.raw()
+  clickFixed(p,163,"Dark Color")
+  assert(p.fxCount()==3 and p.undo()=="ReaMier: Key Dark Color")
+  local state=p.state(1)
+  for i,key in ipairs({"dark_r","dark_g","dark_b"}) do
+    local proxy=assert(p.proxy(i))
+    assert(state.params[key].bridge==proxy.guid and #proxy.env.points==1 and state.params[key].vector_range[1]==0 and state.params[key].vector_range[2]==1)
+    assert(proxy.env.points[1][1]==1.25,"Must replace the implicit t0, not add another point")
+  end
+  assert(state.params.light_r.bridge=="-" and state.params.mix.bridge=="-")
+  p.check(1,1,1)
+  p.cursor(start+(take and .5 or 1)) p.frame(12,12,false)
+  clickFixed(p,163,"Dark Color")
+  assert(p.fxCount()==3)
+  local originals={}
+  for i=1,3 do
+    originals[i]=p.proxy(i).env.points
+    originals[i][2][3], originals[i][2][4], originals[i][2][5]=5,.17,true
+  end
+  clickFixed(p,195,"Dark Color")
+  p.input(function(title,n,_,seed) assert(title=="Dark Color RGB" and n==3 and seed~="") return true,"0.2,0.4,0.6" end)
+  clickFixed(p,33,"RGB...")
+  clickFixed(p,120,"Apply")
+  for i=1,3 do
+    local point=originals[i][2]
+    assert(math.abs(point[2]-i*.4)<1e-9 and point[3]==5 and point[4]==.17 and point[5]==true)
+  end
+  assert(p.undo()=="ReaMier: Set Dark Color")
+  clickFixed(p,163,"Dark Color")
+  for i=1,3 do assert(#p.proxy(i).env.points==1 and p.proxy(i).env.points[1][1]==1.25) end
+  p.cursor(start) p.frame(12,12,false)
+  p.failsNth("delete",2)
+  local old=p.ownerChunk()
+  clickFixed(p,163,"Dark Color")
+  assert(p.restores()==1 and p.ownerChunk()==old and p.fxCount()==3 and p.undo()=="ReaMier: Remove Dark Color key")
+  clickFixed(p,163,"Dark Color")
+  assert(p.fxCount()==0 and p.state(1).params.dark_g.bridge=="-" and p.raw()~=nil)
+end
+for _,failure in ipairs({1,2,3}) do
+  local p=fixture(255,"fixed")
+  p.cursor(1.25) p.frame(15,15,false)
+  local before=p.ownerChunk()
+  p.failsNth("create",failure)
+  clickFixed(p,163,"Dark Color")
+  assert(p.fxCount()==0 and p.ownerChunk()==before and p.restores()==0 and not p.undo())
+  p.check(0,1,1)
+end
+do
+  -- A group clock may insert a key into an existing lane before creating
+  -- two missing lanes. An interrupted allocation must reverse both kinds.
+  local p=fixture(530,"fixed")
+  p.cursor(1.25) p.frame(15,15,false)
+  clickFixed(p,12,"Dark Color")
+  clickFixed(p,486,"Dark R")
+  assert(p.fxCount()==1 and p.proxy().env.points[1][1]==1.25)
+  p.cursor(2.25) p.frame(15,15,false)
+  local before=p.ownerChunk()
+  p.failsNth("create",2)
+  clickFixed(p,438,"Dark Color")
+  assert(p.fxCount()==1 and p.ownerChunk()==before and p.restores()==0 and p.undo()=="ReaMier: Toggle key")
+  clickFixed(p,438,"Dark Color")
+  assert(p.fxCount()==3 and #p.proxy().env.points==2 and p.proxy().env.points[2][1]==2.25)
+end
+do
+  -- Existing Transform scalar X key is a real partial group. Color/XY Apply
+  -- does not allocate missing receivers; the explicit clock alone can.
+  local p=fixture(530)
+  p.cursor(2) p.frame(12,12,false)
+  clickFixed(p,486,"Position X")
+  assert(p.fxCount()==1)
+  p.proxy().env.points[1][3],p.proxy().env.points[1][4]=5,.25
+  clickFixed(p,483,"Position") -- partial group remains read-only to bulk edit
+  assert(p.fxCount()==1)
+  clickFixed(p,442,"Position")
+  assert(p.fxCount()==2 and p.proxy(1).env.points[1][3]==5 and p.proxy(1).env.points[1][4]==.25)
+  p.input(function() p.revision(); return true,"12,34" end)
+  local old=p.ownerChunk()
+  clickFixed(p,482,"Position")
+  assert(p.ownerChunk()==old and p.fxCount()==2 and p.undo()=="ReaMier: Key Position")
+  p.input(function() return true,"12,34" end)
+  clickFixed(p,482,"Position")
+  assert(p.fxCount()==2 and p.undo()=="ReaMier: Set Position" and p.proxy(1).env.points[1][3]==5)
+end
+print("Fixed Vec RGB/XY actual UI: track/take timeline, partial completion, native shape/tension, stale modal, shared apply, scoped rollback and final deletion passed")

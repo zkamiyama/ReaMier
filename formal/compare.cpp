@@ -20,7 +20,7 @@ using namespace reamier;
 using host::CompositionGraph;
 static_assert(point_effect("reamier.posterize")->parameters[0].native_curve); // Independent integer.
 static_assert(!point_effect("reamier.rgb_gain")->parameters[0].native_curve);
-static_assert(!point_effect("reamier.corner_pin")->parameters[0].native_curve);
+static_assert(point_effect("reamier.corner_pin")->parameters[0].native_curve && point_effect("reamier.corner_pin")->parameters[0].vector_curve);
 static_assert(!point_effect("reamier.levels")->parameters[0].native_curve);
 static_assert(!point_effect("reamier.levels")->parameters[1].native_curve);
 static_assert(point_effect("reamier.levels")->parameters[4].native_curve);
@@ -374,6 +374,10 @@ int main() {
             int e;
             std::cin>>a>>b>>c>>d>>e>>v;
             ok=rv::allow_color_pick(a,b,c,d,e)==bool(v);
+        } else if (op=="fixedVec") {
+            int changed,safe;
+            std::cin>>a>>b>>c>>d>>changed>>safe>>v;
+            ok=video::fixed_vec_route(a,b,c,d,changed,safe)==v;
         } else if (op=="guideEdit") {
             std::cin>>a>>b>>c>>d>>v;
             ok=rv::guide_edit(a,b,c,d)==bool(v);
@@ -538,5 +542,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21928;
+    return errors || cases!=23368;
 }

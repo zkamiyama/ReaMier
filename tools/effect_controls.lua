@@ -24,6 +24,7 @@ local function loadPanels()
 end
 loadPanels()
 local video=assert(loadfile(directory.."video_stack.lua"))()
+local fixedVector=assert(loadfile(directory.."fixed_vector.lua"))()
 local definitions={}
 for id,e in pairs(pointByPlugin) do definitions[id]=e end
 local function field(key,label,initial,low,high)
@@ -35,6 +36,8 @@ local function basic(name,values)
 end
 basic("Transform",{field("translate_x","Position X",0,-16384,16384),field("translate_y","Position Y",0,-16384,16384),
   field("scale_x","Scale X",1,.01,16),field("scale_y","Scale Y",1,.01,16),field("rotation_degrees","Rotation",0,-3600,3600)})
+definitions["reamier.transform"].fixed_vectors={[1]={kind="xy",label="Position",arity=2}}
+for p=1,2 do definitions["reamier.transform"].values[p].vector_curve=true end
 basic("Opacity",{field("value","Opacity",1,0,1)})
 basic("Brightness",{field("gain","Gain",1,0,4)})
 local function enumValue(param,v)
@@ -174,6 +177,7 @@ local function nativeCurveBinding(eligible,target,linked)
 end
 local function scalarNative(def,param)
   if not param or not param.native_curve then return false end
+  if param.vector_curve then return true end
   local ui=def.ui
   if ui and ui.editor then return false end
   if ui then
@@ -195,8 +199,13 @@ local function ownedScalarCurves(stack)
   for _,entry in ipairs(stack) do
     for _,param in ipairs(entry.def.values) do
       local curve=entry.params[param.key]
-      if curve and not nativeCurveBinding(param.native_curve,curve.target,curve.bridge~="-") then
-        curve.bridge="-"
+      if curve then
+        if not nativeCurveBinding(param.native_curve,curve.target,curve.bridge~="-") or
+            (param.vector_range_required and not curve.vector_range) then
+          curve.bridge,curve.vector_range="-",nil
+        elseif param.vector_range_required and (curve.vector_range[1]~=param.low or curve.vector_range[2]~=param.high) then
+          curve.vector_blocked=true -- preserve the authored marker/receiver for a deliberate migration
+        end
       end
     end
   end
@@ -840,6 +849,14 @@ local function loop()
       elseif icon=="down" then
         gfx.line(cx-4,cy-2,cx,cy+2,1)
         gfx.line(cx,cy+2,cx+4,cy-2,1)
+      elseif icon=="stopwatch" then
+        if style=="disabled" then gfx.set(.48,.52,.58,1)
+        elseif highlight then gfx.set(.56,.75,1,1)
+        else gfx.set(.72,.77,.83,1) end
+        gfx.circle(cx,cy+1,5,false)
+        gfx.line(cx,cy+1,cx+2,cy-1,1)
+        gfx.line(cx,cy-4,cx,cy-7,1)
+        gfx.line(cx-2,cy-7,cx+2,cy-7,1)
       elseif icon=="key" then
         if highlight then gfx.triangle(cx-4,cy,cx,cy-4,cx+4,cy,cx,cy+4) end
         gfx.line(cx-4,cy,cx,cy-4,1)
@@ -1255,7 +1272,7 @@ local function loop()
   local remap=take and select(2,ext(target,"P_EXT:ReaMier.timeRemap","",false))
   local bridgeIndex
   local function link(c)
-    if c.bridge=="-" or c.bridge==remap then return end
+    if c.bridge=="-" or c.bridge==remap or c.vector_blocked then return end
     if not bridgeIndex then
       bridgeIndex={}
       for j=0,fx("GetCount")-1 do
@@ -1307,7 +1324,7 @@ local function loop()
   local function assertLocalTime()
     assert(not item or (rate>0 and pos>=0 and pos<=r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate),"Cursor outside item")
   end
-  local function prepareNative(entry,param,curve,keys,fallback,stage)
+  local function prepareNative(entry,param,curve,keys,fallback,stage,onAppend)
     assert(read()==original,"Video effects changed. Retry the edit.")
     assert(curve.bridge=="-" and not curve.target and #keys>0,"Invalid native curve transition")
     normalize(param,fallback)
@@ -1320,16 +1337,29 @@ local function loop()
       normalize(param,key[2])
     end
     local count=nativeFX("GetCount")
-    local j
+    local j,at=count,count
     if take then j=nativeFX("AddByName",bridgePlugin,-1)
-    else j=nativeFX("AddByName",bridgePlugin,false,-1) end
-    assert(j==count and nativeFX("GetCount")==count+1,"Append a new ReaMier Video Control")
+    else
+      -- The host's Audio Gate must remain last. Inserting a Vec receiver after
+      -- it would let the periodic host reconciler add a separate Reorder FX Undo.
+      if param.vector_curve then
+        for i=0,count-1 do
+          if select(2,nativeFX("GetNamedConfigParm",i,"fx_ident"))=="org.reamier.audio-gate.v1" then
+            assert(i==count-1,"Wait for the Video track's Audio Gate to settle at the end of the FX chain")
+            at=i
+          end
+        end
+      end
+      j=nativeFX("AddByName",bridgePlugin,false,at==count and -1 or -1000-at)
+    end
+    assert(j==at and nativeFX("GetCount")==count+1,"Could not create a ReaMier Video Control")
     bridgeIndex=nil
-    local priorKeys,priorBase=curve.keys,curve.base
+    local priorKeys,priorBase,priorRange=curve.keys,curve.base,curve.vector_range
     local ok,msg=pcall(function()
       assert(select(2,nativeFX("GetNamedConfigParm",j,"fx_ident"))==bridgePlugin,"Unexpected native control")
       local guid=nativeFX("GetFXGUID",j)
       assert(guid and guid~="","Native control has no identifier")
+      if onAppend then onAppend(guid) end
       nativeFX("SetNamedConfigParm",j,"renamed_name",entry.def.name.." / "..param.label)
       assert(nativeFX("SetParam",j,0,normalize(param,fallback)),"Cannot set native control")
       nativeFX("EndParamEdit",j,0)
@@ -1358,10 +1388,11 @@ local function loop()
           and math.abs(r.ScaleFromEnvelopeMode(mode,v)-normalize(param,key[2]))<=1e-9,"Native key did not round-trip")
       end
       curve.bridge,curve.keys,curve.base=guid,{},fallback
+      if param.vector_range_required then curve.vector_range={param.low,param.high} end
       if not stage then save() end
     end)
     if not ok then
-      curve.bridge,curve.keys,curve.base="-",priorKeys,priorBase
+      curve.bridge,curve.keys,curve.base,curve.vector_range="-",priorKeys,priorBase,priorRange
       assert(nativeFX("Delete",j),"Could not remove incomplete native control: "..tostring(msg))
       bridgeIndex=nil
       error(msg)
@@ -1378,12 +1409,12 @@ local function loop()
     if nextValue==nil and here and count==1 then
       -- Discard only our verified single-point bridge, preserving that value
       -- as the ordinary slider value and giving Undo one operation to restore.
-      local old,oldKeys,oldBase=curve.bridge,curve.keys,curve.base
+      local old,oldKeys,oldBase,oldRange=curve.bridge,curve.keys,curve.base,curve.vector_range
       local before=original
-      curve.bridge,curve.keys,curve.base="-",{},value
+      curve.bridge,curve.keys,curve.base,curve.vector_range="-",{},value,nil
       save()
       if not nativeFX("Delete",j) then
-        curve.bridge,curve.keys,curve.base=old,oldKeys,oldBase
+        curve.bridge,curve.keys,curve.base,curve.vector_range=old,oldKeys,oldBase,oldRange
         assert(ext(target,field,before,true) and read()==before,"Could not restore original curve binding")
         original=before
         error("Could not remove native envelope. The original binding was restored.")
@@ -1429,7 +1460,7 @@ local function loop()
   local function deleteOwnedCurve(c)
     local j=link(c)
     if j then assert(fx("Delete",j)) bridgeIndex=nil end
-    c.bridge="-"
+    c.bridge,c.vector_range="-",nil
   end
   local timeIndex
   local secondsOps={GetParam=true,GetParamName=true,SetParam=true,EndParamEdit=true,GetEnvelope=true}
@@ -1478,9 +1509,17 @@ local function loop()
           keys[#keys+1]={t,param.low+normalized*(param.high-param.low),shape,tension}
         end
         local fallback=assert(evaluateBridge(env,param),"Could not evaluate the source envelope")
+        local visible
+        if param.vector_curve then
+          local ok,chunk=r.GetEnvelopeStateChunk(env,"",false)
+          local replacement,after
+          if ok then replacement,after=flipEnvelopeVisibility(chunk) end
+          assert(replacement,"Could not read vector envelope visibility")
+          visible=not after
+        end
         local dest=copy.params[param.key]
-        dest.bridge="-"
-        plans[#plans+1]={param=param,curve=dest,keys=keys,fallback=fallback}
+        dest.bridge,dest.vector_range="-",nil
+        plans[#plans+1]={param=param,curve=dest,keys=keys,fallback=fallback,visible=visible}
       end
     end
     -- Keep the project stack unchanged until every independent receiver is ready.
@@ -1488,7 +1527,22 @@ local function loop()
     local inserted=false
     local ok,msg=pcall(function()
       for _,plan in ipairs(plans) do
-        created[#created+1]=prepareNative(copy,plan.param,plan.curve,plan.keys,plan.fallback,true)
+        local index=prepareNative(copy,plan.param,plan.curve,plan.keys,plan.fallback,true)
+        created[#created+1]=index
+        if plan.visible~=nil then
+          local env=assert(bridgeEnvelope(index,false),"Could not read duplicated vector envelope")
+          local ok,chunk=r.GetEnvelopeStateChunk(env,"",false)
+          local replacement,after
+          if ok then replacement,after=flipEnvelopeVisibility(chunk) end
+          assert(replacement,"Could not read duplicated vector visibility")
+          if after==plan.visible then
+            assert(r.SetEnvelopeStateChunk(env,replacement,true),"Could not preserve vector envelope visibility")
+            local exists,stored=r.GetEnvelopeStateChunk(env,"",false)
+            local check,flipped
+            if exists then check,flipped=flipEnvelopeVisibility(stored) end
+            assert(check and flipped~=plan.visible,"Vector envelope visibility did not round-trip")
+          end
+        end
       end
       table.insert(stack,n+1,copy)
       inserted=true
@@ -1975,7 +2029,287 @@ local function loop()
       if editor.draft then apply(editor.draft,editor) end
     end
   end
-  local function drawColor(e,p,title,key,expanded,color)
+  local Vec={}
+  function Vec.owner()
+    local chosenItem=r.GetSelectedMediaItem(0,0)
+    local chosen=chosenItem and r.GetActiveTake(chosenItem) or (not chosenItem and r.GetSelectedTrack(0,0))
+    local ok,id
+    if chosen and chosenItem then ok,id=ext(chosen,"GUID","",false)
+    elseif chosen and r.GetTrackGUID then id=r.GetTrackGUID(chosen) end
+    return chosen,id
+  end
+  function Vec.context()
+    local scope=colorContext()
+    scope.owner,scope.ownerGUID=Vec.owner()
+    return scope
+  end
+  function Vec.current(scope)
+    local owner,id=Vec.owner()
+    return scope.owner==target and owner==target and type(id)=="string" and id~="" and
+      scope.ownerGUID==id and scope.revision~=nil and currentNumeric(scope) and
+      read()==scope.original and scope.cursor==r.GetCursorPosition() and
+      (not r.GetPlayStateEx or (r.GetPlayStateEx(scope.project)&5)==0)
+  end
+  function Vec.inspect(entry,start,spec)
+    local list,seen={},{}
+    local bound,keyed,legacy=0,0,0
+    local safe=true
+    for j=1,spec.arity do
+      local d=entry.def.values[start+j]
+      local c=d and entry.params[d.key]
+      if not c or not d.vector_curve then return {},0,0,0,false end
+      local value=video.eval(c,pos,d.hold)
+      local idx,env,at,count,point
+      local linked=c.bridge~="-"
+      if c.target or not (math.abs(value)<math.huge) then safe=false end
+      if linked then
+        bound=bound+1
+        idx=link(c)
+        env=bridgeEnvelope(idx,false)
+        if seen[c.bridge] or not activeBridge(idx,env) or not r.CountAutomationItems or
+            r.CountAutomationItems(env)~=0 then safe=false
+        else
+          seen[c.bridge]=true
+          count=r.CountEnvelopePoints(env)
+          if count<1 then safe=false end
+          local atIndex
+          atIndex,at=nativeAt(env)
+          if at then
+            keyed=keyed+1
+            point={getNativePoint(env,atIndex)}
+            point.index=atIndex
+            if not point[1] or point[2]==nil or point[3]==nil or point[4]==nil then safe=false end
+          end
+          local evaluated=evaluateBridge(env,d)
+          if evaluated~=nil then value=evaluated else safe=false end
+        end
+      elseif #c.keys>0 then legacy=legacy+1 end
+      if not (math.abs(value)<math.huge) or value<d.low or value>d.high then safe=false end
+      list[j]={param=d,curve=c,value=value,bound=linked,env=env,here=not not at,count=count,point=point}
+    end
+    return list,bound,keyed,legacy,safe
+  end
+  function Vec.journal(scope,label)
+    local project=scope.project
+    local object,kind,getChunk,setChunk
+    if item then object,kind,getChunk,setChunk=item,"ITEM",r.GetItemStateChunk,r.SetItemStateChunk
+    else object,kind,getChunk,setChunk=track,"TRACK",r.GetTrackStateChunk,r.SetTrackStateChunk end
+    local before=original
+    local compensations={}
+    return {
+      compensate=function(fn) compensations[#compensations+1]=fn end,
+      snapshot=function()
+        if not getChunk or not setChunk or not Vec.current(scope) then return end
+        local valid,chunk=getChunk(object,"",false)
+        if not valid or type(chunk)~="string" or #chunk>2*1024*1024 or
+            not chunk:match("^<"..kind.."[%s{]") or not chunk:match("[\r\n]>[\r\n]*$") then return end
+        return chunk
+      end,
+      begin=function() r.Undo_BeginBlock2(project) end,
+      restore=function(chunk)
+        local function matches()
+          local valid,restored=getChunk(object,"",false)
+          return valid and fixedVector.sameOwnerChunk(chunk,restored,kind)
+        end
+        -- REAPER can rewrite unrelated owner details during Set*StateChunk
+        -- (even on no-op errors). Roll back narrow operations first and audit
+        -- the entire owner before falling back to the full snapshot.
+        if not matches() then
+          for i=#compensations,1,-1 do pcall(compensations[i]) end
+          if not matches() then
+            assert(setChunk(object,chunk,false),"Could not restore native vector owner")
+            assert(matches(),"Restored vector owner does not match the snapshot")
+          end
+        end
+        original=before
+        bridgeIndex=nil
+      end,
+      finish=function(success)
+        r.Undo_EndBlock2(project,success and ("ReaMier: "..label) or "",success and -1 or 0)
+        if item then r.UpdateItemInProject(item) end
+        r.UpdateArrange()
+      end,
+    }
+  end
+  function Vec.owned(entry)
+    for _,param in ipairs(entry.def.values) do
+      if param.vector_curve and entry.params[param.key].bridge~="-" then return true end
+    end
+    return false
+  end
+  function Vec.removeEffect(entry,index,scope)
+    if not Vec.current(scope) then return end
+    local curves={}
+    for _,c in pairs(entry.params) do
+      if c.bridge~="-" then
+        local n=link(c)
+        if not n then r.ShowMessageBox("Resolve the missing component receiver before removing this effect.","Fixed vector",0) return end
+        curves[#curves+1]=c
+      end
+    end
+    local ok,msg=fixedVector.atomic(Vec.journal(scope,"Remove "..entry.def.name),function()
+      for _,c in ipairs(curves) do
+        local n=assert(link(c),"Component receiver changed")
+        assert(nativeFX("Delete",n),"Could not delete component receiver")
+        bridgeIndex=nil
+      end
+      table.remove(stack,index)
+      save()
+    end)
+    if not ok then r.ShowMessageBox(msg,"Fixed vector",0) end
+  end
+  function Vec.act(entry,start,spec,scope,clock,values)
+    if not Vec.current(scope) then return false end
+    local list,bound,keyed,legacy,safe=Vec.inspect(entry,start,spec)
+    if values and #values~=spec.arity then return false end
+    local changed=false
+    for j,c in ipairs(list) do
+      local v=values and values[j] or c.value
+      if type(v)~="number" or not (math.abs(v)<math.huge) or v<c.param.low or v>c.param.high then return false end
+      c.next=v
+      changed=changed or c.next~=c.value
+    end
+    if not clock and legacy>0 then safe=false end
+    local route=fixedVector.route(spec.arity,bound,keyed,clock,changed,safe)
+    if route==0 or route==1 then return false end
+    if route==2 then
+      change("Set "..spec.label,function()
+        for _,c in ipairs(list) do c.curve.base=c.next end
+      end)
+      return true
+    end
+    if item and (rate<=0 or pos<0 or pos>r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate) then return false end
+    -- Validate every legacy point before allocating the first receiver.
+    if route==3 then
+      for _,c in ipairs(list) do
+        if not c.bound then
+          local prior
+          for _,k in ipairs(c.curve.keys) do
+            if not (math.abs(k[1])<math.huge) or (prior and k[1]<=prior) or
+                not (k[2]>=c.param.low and k[2]<=c.param.high) then return false end
+            prior=k[1]
+          end
+        end
+      end
+    end
+    local label=(route==4 and "Remove "..spec.label.." key" or route==3 and "Key "..spec.label or "Set "..spec.label)
+    local function stable(c)
+      local idx=link(c.curve)
+      local env=bridgeEnvelope(idx,false)
+      assert(env==c.env and activeBridge(idx,env) and r.CountAutomationItems(env)==0 and
+        r.CountEnvelopePoints(env)==c.count,"Native vector envelope changed")
+      return idx,env
+    end
+    local function verifyPoint(env,point,expectCount,value,shape,tension,selected)
+      r.Envelope_SortPoints(env)
+      local n,found=nativeAt(env)
+      local t,v,sh,tn,sel=getNativePoint(env,n)
+      assert(found and t and math.abs(t-point)<=1e-9 and v and math.abs(v-value)<=1e-9 and
+        sh==shape and tn==tension and sel==selected and r.CountEnvelopePoints(env)==expectCount,
+        "Vector key did not round-trip")
+    end
+    local transaction=Vec.journal(scope,label)
+    local operations={
+      remove=function(c)
+        local idx,env=stable(c)
+        local point=assert(c.point)
+        if c.count==1 then
+          assert(nativeFX("Delete",idx),"Could not remove final vector receiver")
+          bridgeIndex=nil
+          c.curve.bridge,c.curve.keys,c.curve.base,c.curve.vector_range="-",{},c.value,nil
+        else
+          assert(r.DeleteEnvelopePointEx(env,-1,point.index),"Could not remove vector key")
+          r.Envelope_SortPoints(env)
+          local _,found=nativeAt(env)
+          assert(not found and r.CountEnvelopePoints(env)==c.count-1,"Vector key deletion did not round-trip")
+        end
+      end,
+      upsert=function(c,value)
+        local _,env=stable(c)
+        local mode=r.GetEnvelopeScalingMode(env)
+        local native=r.ScaleToEnvelopeMode(mode,normalize(c.param,value))
+        local point=c.point
+        transaction.compensate(function()
+          bridgeIndex=nil
+          local current=assert(bridgeEnvelope(link(c.curve),false),"Could not find staged vector envelope")
+          local n,found=nativeAt(current)
+          if point then
+            assert(found and r.SetEnvelopePoint(current,n,point[1],point[2],point[3],point[4],point[5],true),"Could not restore vector key")
+          elseif found then
+            assert(r.DeleteEnvelopePointEx(current,-1,n),"Could not remove inserted vector key")
+          end
+          r.Envelope_SortPoints(current)
+        end)
+        if point then
+          assert(r.SetEnvelopePoint(env,point.index,nil,native,nil,nil,nil,true),"Could not update vector key")
+          verifyPoint(env,point[1],c.count,native,point[3],point[4],point[5])
+        else
+          local shape=c.param.hold and 1 or 0
+          assert(r.InsertEnvelopePoint(env,pos,native,shape,0,false,true),"Could not insert vector key")
+          verifyPoint(env,pos,c.count+1,native,shape,0,false)
+        end
+      end,
+      create=function(c)
+        local staged={keys={}}
+        for n,k in ipairs(c.curve.keys) do staged.keys[n]={k[1],k[2]} end
+        video.put(staged,pos,c.value)
+        prepareNative(entry,c.param,c.curve,staged.keys,c.value,true,function(guid)
+          transaction.compensate(function()
+            bridgeIndex=nil
+            local index=link({bridge=guid})
+            if index then
+              assert(nativeFX("Delete",index),"Could not remove staged vector receiver")
+              bridgeIndex=nil
+            end
+          end)
+        end)
+      end,
+      publish=save,
+    }
+    for name,operation in pairs(operations) do transaction[name]=operation end
+    local ok,msg=fixedVector.transact(route,list,transaction)
+    if not ok then r.ShowMessageBox(msg,"Fixed vector",0) end
+    return ok
+  end
+  function Vec.key(entry,start,spec,x,y,list,bound,keyed,safe)
+    local title=spec.label
+    local hint=not safe and ("Unavailable: check "..title.." components in Arrange") or
+      (keyed==spec.arity and ("Remove "..title.." key at cursor") or ("Key "..title.." at cursor"))..
+      (" (%d/%d here, %d native)"):format(keyed,spec.arity,bound)
+    local pressed=row(x,y,24,"",keyed==spec.arity,not safe and "disabled" or nil,paramHeight,"stopwatch",hint)
+    if pressed and safe then
+      colorEditor=nil
+      cancelColorPick()
+      Vec.act(entry,start,spec,Vec.context(),true)
+      return true
+    end
+    return false
+  end
+  function Vec.xy(e,p,spec,y,key)
+    local list,bound,keyed,legacy,safe=Vec.inspect(e.index,p,spec)
+    local expanded=colorExpanded[key]~=false
+    local editable=safe and legacy==0 and (bound==0 or bound==spec.arity)
+    local open=row(0,y,22,"",false,nil,paramHeight,expanded and "down" or "right","Show separate X and Y controls")
+    local label=row(22,y,w-116,spec.label,false,nil,paramHeight,nil,"Show separate X and Y controls")
+    if open or label then expanded=not expanded colorExpanded[key]=expanded end
+    if Vec.key(e.index,p,spec,w-96,y,list,bound,keyed,safe) then return expanded,true end
+    local text=list[1] and list[2] and ("%.3g, %.3g"):format(list[1].value,list[2].value) or "XY"
+    if row(w-68,y,65,text,false,editable and "field" or "disabled",paramHeight,nil,
+        editable and "Edit both coordinates together" or "Complete the vector's component receivers with its clock") and
+        editable and r.GetUserInputs then
+      local scope=Vec.context()
+      local accepted,raw=r.GetUserInputs(spec.label.." XY",2,"X,Y,extrawidth=80",
+        ("%.17g,%.17g"):format(list[1].value,list[2].value))
+      if accepted then
+        local x,y=raw:match("^([^,]+),([^,]+)$")
+        x,y=tonumber(x),tonumber(y)
+        if x and y then Vec.act(e.index,p,spec,scope,false,{x,y}) end
+      end
+      return expanded,true
+    end
+    return expanded,false
+  end
+  local function drawColor(e,p,title,key,expanded,color,spec)
     local i=e.index
     local values,minimum,maximum={},{},{}
     local animated=false
@@ -1991,7 +2325,11 @@ local function loop()
       end
       animated=animated or curve.bridge~="-" or #curve.keys>0 or curve.target~=nil
     end
+    local group,bound,keyed,legacy,safe
+    if spec then group,bound,keyed,legacy,safe=Vec.inspect(i,p,spec) end
+    local editable=(spec and safe and legacy==0 and (bound==0 or bound==spec.arity)) or (not spec and not animated)
     local function apply(channels,context)
+      if spec then return Vec.act(i,p,spec,context,false,channels) end
       -- Modal dialog and Viewer input can change the active tab or owner before
       -- we receive RGB. Never commit against the formerly selected effect.
       local chosenItem=r.GetSelectedMediaItem(0,0)
@@ -2036,33 +2374,34 @@ local function loop()
     end
     local expandTip=animated and "Expand RGB components and their existing keyframes" or "Expand RGB components"
     local fold=row(0,y,22,"",false,nil,paramHeight,expanded and "down" or "right",expandTip)
-    local name=row(22,y,swatch-22,title..(animated and "  [Keys]" or ""),false,nil,paramHeight,nil,expandTip)
+    local name=row(22,y,swatch-22-(spec and 24 or 0),title..(animated and "  [Keys]" or ""),false,nil,paramHeight,nil,expandTip)
+    if spec and Vec.key(i,p,spec,swatch-24,y,group,bound,keyed,safe) then return expanded,0,true end
     if fold or name then colorEditor=nil colorExpanded[key]=not expanded return not expanded,0 end
     local editing=colorEditor and colorEditor.key==key
     local swatchPress=row(swatch,y,39,"",editing,"field",paramHeight,nil,
-      animated and expandTip or "Open the seeded color editor")
+      not editable and expandTip or "Open the seeded color editor")
     gfx.set(.46,.52,.58,1) gfx.rect(swatch+3,y+2,33,paramHeight-4)
     gfx.set(clamp(values[1],0,1),clamp(values[2],0,1),clamp(values[3],0,1),1)
     gfx.rect(swatch+4,y+3,31,paramHeight-6)
     if swatchPress then
-      if animated then colorEditor=nil colorExpanded[key]=not expanded return not expanded,0 end
+      if not editable then colorEditor=nil colorExpanded[key]=not expanded return not expanded,0 end
       cancelColorPick()
       if editing then colorEditor=nil
       else
-        local context=colorContext()
+        local context=spec and Vec.context() or colorContext()
         context.key,context.h=key,0
         seedEditor(context,values)
         colorEditor=context
       end
     end
-    local canPick=not animated and r.ReaMier_BeginViewerPick and r.genGuid
-    local tip=animated and "Use each animated RGB channel separately" or
+    local canPick=editable and r.ReaMier_BeginViewerPick and r.genGuid
+    local tip=not editable and "Use each animated RGB channel separately" or
       (picking and "Click a pixel in the ReaMier Viewer, or click again to cancel" or "Sample from the active ReaMier Viewer")
-    if row(eye,y,32,"",picking,not canPick and "disabled" or nil,paramHeight,"pipette",tip) then
+    if row(eye,y,32,"",picking,not canPick and "disabled" or nil,paramHeight,"pipette",tip) and canPick then
       colorEditor=nil
       cancelColorPick()
       if not picking then
-        local context=colorContext()
+        local context=spec and Vec.context() or colorContext()
         local token=r.genGuid("")
         if context.revision~=nil and r.ReaMier_BeginViewerPick(context.project,token) then
           context.token,context.key=token,key
@@ -2073,8 +2412,9 @@ local function loop()
       end
     end
     if colorEditor and colorEditor.key==key then
+      local active=colorEditor
       drawColorEditor(y+paramHeight,title,colorEditor,values,apply)
-      return expanded,colorEditorHeight
+      return expanded,colorEditorHeight,spec and active~=colorEditor
     end
     return expanded,0
   end
@@ -2363,6 +2703,7 @@ local function loop()
         if more then
           gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
           local audio=e.point and e.point.editor=="audio"
+          local vectorMenu=Vec.owned(i) and Vec.context() or nil
           local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
             (audio and "|Bake audio" or "").."|Label color...")
           if pick==(audio and 8 or 7) then chooseLabel(e)
@@ -2371,7 +2712,12 @@ local function loop()
             if ok then clipboard=result else r.ShowMessageBox(tostring(result),"Effect Controls",0) end
           elseif pick==1 then
             -- This operation owns its transaction and final stack write.
-            editorUndo("Duplicate "..e.title,function() duplicateEffect(i,n) end)
+            if not vectorMenu or Vec.current(vectorMenu) then
+              editorUndo("Duplicate "..e.title,function() duplicateEffect(i,n) end)
+            end
+            return true
+          elseif pick==2 and vectorMenu then
+            Vec.removeEffect(i,n,vectorMenu)
             return true
           elseif pick>0 then
             edit("Edit "..e.title,function()
@@ -2904,12 +3250,24 @@ local function loop()
     local compact,valueX,prevX,nextX,keyWidth=controlColumns(w)
     local suppressedUntil=-1
     for p=0,parameters-1 do
-      local colorTitle=e.private and ui and ui.colors and ui.colors[p+1]
+      local vector=e.private and i.def.fixed_vectors and i.def.fixed_vectors[p+1]
+      if vector and vector.kind=="xy" and (filter=="" or labelMatches(vector.label)) then
+        local key=e.key..":"..i.def.values[p+1].key
+        local expanded,edited=colorExpanded[key]~=false,false
+        if y>=76 and y<h then expanded,edited=Vec.xy(e,p,vector,y,key) end
+        if edited then return true end
+        y=y+paramHeight
+        matches=matches+1
+        if not expanded then suppressedUntil=p+1 end
+      end
+      local colorTitle=e.private and ((vector and vector.kind=="rgb" and vector.label) or (ui and ui.colors and ui.colors[p+1]))
       if colorTitle and p+2<parameters and visibleColor(e,p,widget) and (filter=="" or labelMatches(colorTitle)) then
         local key=e.key..":"..e.point.values[p+1].key
         local expanded=colorExpanded[key]
-        local extra=0
-        if y>=76 and y<h then expanded,extra=drawColor(e,p,colorTitle,key,expanded,color) end
+        local extra,edited=0,false
+        if y>=76 and y<h then expanded,extra,edited=drawColor(e,p,colorTitle,key,expanded,color,
+          vector and vector.kind=="rgb" and vector or nil) end
+        if edited then return true end
         y=y+paramHeight+extra
         matches=matches+1
         if not expanded then suppressedUntil=p+2 end

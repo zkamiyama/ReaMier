@@ -22,6 +22,7 @@ python3 audit.py "$tmp"
 lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tmp/cases" >&2; exit 1; }
 "${CXX:-c++}" -std=c++17 -I../include -I../src/host compare.cpp ../src/core/model.cpp ../src/host/edit_state.cpp -o "$tmp/compare"
 "$tmp/compare" < "$tmp/cases"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/fixed_vector.lua "$tmp/cases"
 lean -DwarningAsError=true --run NumericOracle.lean > "$tmp/numeric"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/numeric_contract.lua "$tmp/numeric"
 

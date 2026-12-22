@@ -7,6 +7,7 @@
 #include <locale>
 #include <iomanip>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -30,6 +31,16 @@ inline bool external_stage(const std::string& name) {
 constexpr bool native_curve_binding(bool eligible,bool target,bool linked) {
     return eligible && !target && linked;
 }
+inline bool vector_binding(bool needs_range,const std::optional<std::pair<double,double>>& range,double low,double high) {
+    return !needs_range || (range && range->first==low && range->second==high);
+}
+constexpr int fixed_vec_route(int arity,int bound,int keyed,bool clock,bool changed,bool safe) {
+    if(!safe || arity<2 || arity>4 || bound<0 || bound>arity || keyed<0 || keyed>bound) return 0;
+    if(clock) return keyed==arity ? 4 : 3;
+    if(!changed) return 1;
+    if(bound==0) return 2;
+    return bound==arity ? 5 : 0;
+}
 inline int source(bool bound,bool active,bool keyed) {
     return bound && active ? 2 : keyed ? 1 : 0;
 }
@@ -48,6 +59,7 @@ struct Curve {
     double base{};
     std::string bridge;
     std::map<double,double> keys;
+    std::optional<std::pair<double,double>> vector_range;
     double eval(double t,bool hold=false) const {
         if(keys.empty()) return base;
         auto right=keys.lower_bound(t);
@@ -230,11 +242,19 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             require(!entries.empty() && !entries.back().stops.empty());
             auto& k=entries.back().stops.back();
             require(!k.automatic && k.outgoing<0 && bool(in>>k.outgoing>>k.incoming) && valid_handles(k.outgoing,k.incoming));
+        } else if(token=="V") {
+            std::string field;
+            double low,high;
+            require(!entries.empty() && bool(in>>field>>low>>high) && std::isfinite(low) &&
+                    std::isfinite(high) && low<high && entries.back().params.count(field));
+            auto& c=entries.back().params.at(field);
+            require(c.bridge!="-" && c.target.empty() && c.keys.empty() && !c.vector_range);
+            c.vector_range=std::make_pair(low,high);
         } else if(token=="R" || token=="G") {
             const auto* field=token=="R"?"map_track":"gradient_track";
             require(!entries.empty() && entries.back().params.count(field));
             auto& c=entries.back().params.at(field);
-            require(c.keys.empty() && c.bridge=="-" && c.target.empty() && bool(in>>c.target));
+            require(c.keys.empty() && !c.vector_range && c.bridge=="-" && c.target.empty() && bool(in>>c.target));
         } else {
             std::string name;
             Curve c;
@@ -326,6 +346,7 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
             out<<" P "<<pair.first<<" "<<c.base<<" "<<c.bridge<<" "<<c.keys.size();
             if(!c.target.empty()) out<<(pair.first=="map_track"?" R ":" G ")<<c.target;
             for(auto k:c.keys) out<<" "<<k.first-delta<<" "<<k.second;
+            if(c.vector_range) out<<" V "<<pair.first<<" "<<c.vector_range->first<<" "<<c.vector_range->second;
         }
     }
     return out.str();

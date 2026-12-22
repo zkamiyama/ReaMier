@@ -1758,6 +1758,39 @@ def allowColorPick (armed current single onCanvas covered : Bool) : Bool :=
 def swatchColor (confirmed current : Bool) (original : α) (draft : Option α) : α :=
   if confirmed && current then draft.getD original else original
 
+-- A fixed vector is switched only at one cursor. Ordinary editing can update a
+-- complete native group or a static group, never implicitly finish a partial one.
+def vecRoute (arity bound keyed : Nat) (clock changed safe : Bool) : Nat :=
+  if !(safe && decide (2 ≤ arity ∧ arity ≤ 4 ∧ bound ≤ arity ∧ keyed ≤ bound)) then 0
+  else if clock then (if keyed == arity then 4 else 3)
+  else if !changed then 1
+  else if bound == 0 then 2
+  else if bound == arity then 5 else 0
+
+theorem vec_route_stale (a b k : Nat) (clock changed : Bool) :
+    vecRoute a b k clock changed false = 0 := by simp [vecRoute]
+
+theorem vec_four_member_group_completes :
+    vecRoute 4 2 1 true false true = 3 := by decide
+
+theorem vec_static_does_not_allocate :
+    vecRoute 3 0 0 false true true = 2 := by decide
+
+theorem vec_partial_apply_is_blocked :
+    vecRoute 3 2 2 false true true = 0 := by decide
+
+theorem vec_full_clock_removes_cursor_key :
+    vecRoute 3 3 3 true false true = 4 := by decide
+
+def vecPublish (before after : List α) (success sameOwner : Bool) : List α :=
+  if success && sameOwner then after else before
+
+theorem vec_rollback_preserves_every_component (old candidate : List α) (same : Bool) :
+    vecPublish old candidate false same = old := by simp [vecPublish]
+
+theorem vec_wrong_owner_preserves_every_component (old candidate : List α) (success : Bool) :
+    vecPublish old candidate success false = old := by simp [vecPublish]
+
 theorem swatch_cancel_preserves (current : Bool) (old : α) (draft : Option α) :
     swatchColor false current old draft = old := by simp [swatchColor]
 
