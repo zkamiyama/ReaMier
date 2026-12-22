@@ -366,7 +366,34 @@ local function text(x,y,s,c,w)
   gfx.x,gfx.y=x,y
   gfx.drawstr(s,0,x+math.max(0,w or gfx.w-x),y+22)
 end
-local topBar,folderBar,rowsTop,rowH,statusH=27,54,78,18,24
+local topBar,folderBar,rowsTop,compactPitch,statusH=27,54,78,18,24
+local densityField="projectDensity"
+local function densityPitch(raw) return raw=="1:comfortable" and 26 or compactPitch end
+local function densityPreference()
+  return r.GetExtState and r.GetExtState(appearance.section,densityField) or ""
+end
+local function keyReady(focused,rowOwned,cap)
+  return focused and rowOwned and cap&(1|2|4|8|16|32|64)==0
+end
+local function keyMove(count,current,top,direction)
+  if count==0 then return 0 end
+  local next=(direction==1 and (current==0 and top or current-1))
+    or (direction==2 and (current==0 and top or current+1)) or (direction==3 and 1 or count)
+  return math.min(count,math.max(1,next))
+end
+local function keepVisible(count,index,scroll,page)
+  local next=index<=scroll and math.max(0,index-1) or index>scroll+page and index-page or scroll
+  return math.min(math.max(0,count-page),next)
+end
+Panel.densityPitch,Panel.keyReady,Panel.keyMove,Panel.keepVisible=densityPitch,keyReady,keyMove,keepVisible
+local rowKeys={
+  [30064]=1,        -- up
+  [1685026670]=2,   -- down
+  [1752132965]=3,   -- home
+  [6647396]=4,      -- end
+}
+local leftKey,rightKey=1818584692,1919379572 -- left / rght
+
 local sortFields={{"name","Name"},{"type","Type"},{"label","Label"},{"duration","Duration"},{"uses","Uses"}}
 local function buttonRect(x,y,w,h)
   return {x=x,y=y,w=math.max(0,w),h=math.max(0,h)}
@@ -390,11 +417,12 @@ local function sortAction(n)
   if n==#sortFields+1 then return "ascending" end
   if n==#sortFields+2 then return "descending" end
 end
-local function treeRow(w,top,depth,folder)
+local function treeRow(w,top,depth,folder,pitch)
+  pitch=pitch or compactPitch
   local inset=math.min(math.max(0,depth)*10,math.max(0,math.min(64,w-144)))
   local function slot(offset,width)
     local x=math.min(w,offset+inset)
-    return buttonRect(x,top,math.min(width,w-x),rowH)
+    return buttonRect(x,top,math.min(width,w-x),pitch)
   end
   return {
     disclosure=folder and slot(3,15) or nil,
@@ -478,7 +506,7 @@ end
 function UI:go(id)
   self.multi={}
   self.path,self.scroll,self.query,self.selected=id,0,"",nil
-  self.searchContext,self.click,self.reveal=nil,nil,nil
+  self.searchContext,self.click,self.reveal,self.keyReveal=nil,nil,nil,nil
 end
 function UI:setQuery(query)
   if query==nil or query==self.query then return end
@@ -490,12 +518,12 @@ function UI:setQuery(query)
     self.path=folder and folder.folder and old.path or ""
     self.scroll=old.path==self.path and old.scroll or 0
     self.selected,self.multi=nil,{}
-    for id in pairs(old.multi) do
-      local e=self.data.entries[id]
-      if e and e.parent==self.path then self.multi[id]=true end
+    -- Expanded descendants and their order are part of the view being restored.
+    local visible=self.data:visibleRows(self.path,self.key,self.desc,"",self.expanded)
+    for _,entry in ipairs(visible) do
+      if old.multi[entry.id] then self.multi[entry.id]=true end
+      if entry.id==old.selected then self.selected=entry.id end
     end
-    local selected=self.data.entries[old.selected]
-    if selected and selected.parent==self.path then self.selected=selected.id end
   else
     if self.query=="" then self.searchContext={path=self.path,scroll=self.scroll,selected=self.selected,multi=self.multi} end
     self.query,self.scroll,self.selected,self.multi=query,0,nil,{}
@@ -554,6 +582,56 @@ function UI:open(e)
     self:show("Use Insert at cursor or drag onto Arrange")
   else self:show(command("open",e.id)) end
 end
+function UI:chooseRow(e)
+  if not e then return end
+  self.selected,self.multi=e.id,{[e.id]=true}
+  self.reveal,self.keyReveal=e.id,true
+  self.click,self.drag,self.status=nil,nil,nil
+end
+function UI:rowsKey(key,rows)
+  if #rows==0 or not rowKeys[key] and key~=9 and key~=13 and key~=leftKey and key~=rightKey then return false end
+  local index=0
+  for i,e in ipairs(rows) do if e.id==self.selected then index=i break end end
+  local direction=rowKeys[key]
+  if direction then
+    self:chooseRow(rows[keyMove(#rows,index,self.scroll+1,direction)])
+    return false
+  end
+  local e=rows[index]
+  if key==9 and not e then
+    self:chooseRow(rows[math.min(#rows,self.scroll+1)])
+  elseif key==13 and e then
+    self:open(e)
+    return e.folder==true
+  elseif e and self.query=="" then
+    if key==rightKey and e.folder then
+      if not self.expanded[e.id] then
+        self:toggleFolder(e,false,rows)
+        self:chooseRow(e)
+        return true
+      end
+      local child=rows[index+1]
+      if child and child.parent==e.id then self:chooseRow(child) end
+    elseif key==leftKey then
+      if e.folder and self.expanded[e.id] then
+        self:toggleFolder(e,false,rows)
+        self:chooseRow(e)
+        return true
+      end
+      for _,parent in ipairs(rows) do
+        if parent.id==e.parent then self:chooseRow(parent) break end
+      end
+    end
+  end
+  return false
+end
+function UI:setDensity(choice)
+  if choice~="compact" and choice~="comfortable" then return end
+  local raw="1:"..choice
+  if densityPitch(densityPreference())~=densityPitch(raw) then
+    r.SetExtState(appearance.section,densityField,raw,true)
+  end
+end
 function UI:dropTarget(e,hover,index,buttons,x,y)
   if x<0 or y<0 or x>=gfx.w or y>=gfx.h then return nil end
   local b=buttonAt(buttons,x,y)
@@ -563,7 +641,8 @@ function UI:dropTarget(e,hover,index,buttons,x,y)
     local current=self.data.entries[self.path]
     if current then folder,box=current.parent,{4,topBar+1,gfx.w-8,folderBar-topBar-2} end
   elseif hover and hover.folder then
-    folder,box=hover.id,{4,rowsTop+(index-1)*rowH+1,gfx.w-8,rowH-2}
+    local pitch=self.pitch or compactPitch
+    folder,box=hover.id,{4,rowsTop+(index-1)*pitch+1,gfx.w-8,pitch-2}
   end
   if folder==nil then return nil end
   local ids=self.multi[e.id] and self.multi or {[e.id]=true}
@@ -587,6 +666,7 @@ function UI:drop(e,target,x,y)
   end
 end
 function UI:label(e,x,y)
+  self.rowsOwned=false
   local choice=menu(x,y,labels)
   if choice>0 then
     for id in pairs(self.multi[e.id] and self.multi or {[e.id]=true}) do self.data:label(id,choice-1) end
@@ -597,6 +677,7 @@ local function folderTarget(current,row)
 end
 Panel.folderTarget=folderTarget
 function UI:createFolder(parent)
+  self.rowsOwned=false
   local name=input("Folder name","New folder")
   if not name then return end
   local id=self.data:folder(name,parent)
@@ -615,6 +696,7 @@ function UI:createFolder(parent)
   end
 end
 function UI:context(e,x,y)
+  self.rowsOwned=false
   local pick=menu(x,y,"Open|"..(e.folder and "#" or "").."Insert at cursor|Rename|Label|Move to Root|"..
     (e.path and "Remove footage" or e.folder and "Delete empty folder|New folder inside" or "#Delete empty folder|Show composition uses")..(e.path and "|Show Root uses|Replace panel source for future insertions|Apply label to matching items|Insert linked Video + Sound|Insert native Sound" or ""))
   if e.folder and pick==7 then self:createFolder(folderTarget(self.path,e))
@@ -672,6 +754,7 @@ function UI:setSort(key,desc)
   self.key,self.desc,self.scroll=key,desc,0
 end
 function UI:sortMenu(x,y)
+  self.rowsOwned=false
   local options={}
   for _,field in ipairs(sortFields) do
     options[#options+1]=(self.key==field[1] and "!" or "")..field[2]
@@ -684,6 +767,7 @@ function UI:sortMenu(x,y)
   elseif action then self:setSort(action,self.desc) end
 end
 function UI:av(x,y)
+  self.rowsOwned=false
   local n=menu(x,y,"Link selected pair|Unlink selected pair|Show sync offset|Sync Sound to Video||Attach preview proxy to selected Video|Detach preview proxy|Toggle automatic dissolves|Show status")
   if n>=1 and n<=4 then self:show(pairCommand(n))
   elseif n==5 or n==6 then
@@ -707,6 +791,7 @@ function UI:av(x,y)
   end
 end
 function UI:action(id,x,y)
+  self.rowsOwned=false
   if id=="root" then self:go("")
   elseif id=="folder" then self:createFolder(folderTarget(self.path,nil))
   elseif id=="find" then self:setQuery(input("Search all",self.query))
@@ -714,13 +799,18 @@ function UI:action(id,x,y)
     local ok,file=r.GetUserFileNameForRead("","Import footage","")
     if ok and not self.data:import(file,self.path) then self:show("Unsupported footage") end
   elseif id=="more" then
+    local roomy=densityPitch(densityPreference())~=compactPitch
     local pick=menu(x,y,"Root|New folder|Find|Import footage|"..
-      (gfx.dock(-1)&1==1 and "Float" or "Dock").."|A/V and proxy")
+      (gfx.dock(-1)&1==1 and "Float" or "Dock").."|A/V and proxy|"..
+      (roomy and "" or "!").."Compact rows|"..(roomy and "!" or "").."Comfortable rows")
     if pick>=1 and pick<=4 then self:action(({"root","folder","find","import"})[pick],x,y)
-    elseif pick==5 then dock() elseif pick==6 then self:av(x,y) end
+    elseif pick==5 then dock() elseif pick==6 then self:av(x,y)
+    elseif pick==7 then self:setDensity("compact")
+    elseif pick==8 then self:setDensity("comfortable") end
   end
 end
 function UI:press(e,x,y,now,buttons,rowGeometry,rows)
+  self.rowsOwned=false
   self.status=nil
   local button=buttonAt(buttons,x,y)
   local field,direction=sortLayout(gfx.w,gfx.h)
@@ -735,6 +825,7 @@ function UI:press(e,x,y,now,buttons,rowGeometry,rows)
       if folder then self:go(folder.parent) end
     end
   elseif e then
+    self.rowsOwned=true
     if inside(rowGeometry.disclosure,x,y) then self:toggleFolder(e,gfx.mouse_cap&4~=0,rows)
     elseif inside(rowGeometry.swatch,x,y) then self:label(e,x,y)
     elseif gfx.mouse_cap&4~=0 then
@@ -777,21 +868,44 @@ function UI:draw()
   if n>0 then gfx.getdropfile(-1) end
   local rows,depths=self.data:visibleRows(self.path,self.key,self.desc,self.query,self.expanded)
   local w,h=gfx.w,gfx.h
+  local x,y,cap=gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap
+  if not focused then self.rowsOwned=false end
+  local function previewFooter(e)
+    return e and e.path and h>=280 and 76 or 0
+  end
+  local rowH=densityPitch(densityPreference())
+  local oldPitch=self.pitch or compactPitch
+  if oldPitch~=rowH and self.selected then
+    local oldLimit=math.max(0,(h-rowsTop-statusH-previewFooter(self.data.entries[self.selected]))//oldPitch)
+    for i=self.scroll+1,math.min(#rows,self.scroll+oldLimit) do
+      if rows[i].id==self.selected then self.reveal,self.keyReveal=self.selected,true break end
+    end
+  end
+  self.pitch=rowH
+  local hasRows=h>=rowsTop+statusH+rowH and #rows>0
+  if key==9 and keyReady(focused,hasRows,cap) and not self.drag then self.rowsOwned=true end
+  if not self.drag and keyReady(focused,hasRows and self.rowsOwned~=false,cap) then
+    if self:rowsKey(key,rows) then
+      rows,depths=self.data:visibleRows(self.path,self.key,self.desc,self.query,self.expanded)
+    end
+  end
   local preview=self.data.entries[self.selected]
-  local footer=preview and preview.path and h>=280 and 76 or 0
+  local footer=previewFooter(preview)
   local limit=math.max(0,(h-rowsTop-statusH-footer)//rowH)
   if self.reveal and limit>0 then
     for index,e in ipairs(rows) do
-      if e.id==self.reveal and (index<=self.scroll or index>self.scroll+limit) then self.scroll=index-1 break end
+      if e.id==self.reveal and (index<=self.scroll or index>self.scroll+limit) then
+        self.scroll=self.keyReveal and keepVisible(#rows,index,self.scroll,limit) or index-1
+        break
+      end
     end
-    self.reveal=nil
+    self.reveal,self.keyReveal=nil,nil
   end
   self.scroll=math.max(0,math.min(math.max(0,#rows-limit),self.scroll-gfx.mouse_wheel//120*3))
   gfx.mouse_wheel=0
-  local x,y,cap=gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap
   local index=(y-rowsTop)//rowH+1
   local hover=x>=0 and x<w and index>0 and index<=limit and rows[index+self.scroll] or nil
-  local hoverGeometry=hover and treeRow(w,rowsTop+(index-1)*rowH,depths[hover.id] or 0,hover.folder and self.query=="")
+  local hoverGeometry=hover and treeRow(w,rowsTop+(index-1)*rowH,depths[hover.id] or 0,hover.folder and self.query=="",rowH)
   local buttons=h>=topBar and toolbar(w) or {}
   local hot=buttonAt(buttons,x,y)
   local wide=w>=480
@@ -836,7 +950,8 @@ function UI:draw()
     local e=rows[i+self.scroll]
     if not e then break end
     local top=rowsTop+(i-1)*rowH
-    local geometry=treeRow(w,top,depths[e.id] or 0,e.folder and self.query=="")
+    local center=top+(rowH-compactPitch)//2
+    local geometry=treeRow(w,top,depths[e.id] or 0,e.folder and self.query=="",rowH)
     if self.selected==e.id or self.multi[e.id] then
       rect(0,top,w,rowH,style.state_selected)
       rect(0,top,2,rowH,style.accent_action)
@@ -846,19 +961,22 @@ function UI:draw()
     if disclosure and disclosure.w>=10 then
       if inside(disclosure,x,y) then rect(disclosure.x,top+1,disclosure.w,rowH-2,style.state_selected) end
       color(style.text_secondary)
-      local x0,y0=disclosure.x+2,top+6
+      local x0,y0=disclosure.x+2,center+6
       if self.expanded[e.id] then gfx.triangle(x0,y0,x0+9,y0,x0+4.5,y0+6)
       else gfx.triangle(x0+1,y0-1,x0+1,y0+8,x0+7,y0+3.5) end
     end
-    if geometry.swatch.w>=8 then rect(geometry.swatch.x+2,top+5,8,8,colors[1+e.label]) end
-    if geometry.icon.w>=14 then typeIcon(e,geometry.icon.x,top+1) end
+    if geometry.swatch.w>=8 then rect(geometry.swatch.x+2,center+5,8,8,colors[1+e.label]) end
+    if geometry.icon.w>=14 then typeIcon(e,geometry.icon.x,center+1) end
     local available=w-geometry.textX-(wide and 126 or 4)
     local unavailable=e.offline and available>=116
-    if unavailable then text(w-(wide and 186 or 60),top+1,"Offline",style.status_error,56) end
-    text(geometry.textX,top+1,(e.offline and not unavailable and "! " or "")..e.name,style.text_primary,available-(unavailable and 58 or 0))
+    if unavailable then text(w-(wide and 186 or 60),center+1,"Offline",style.status_error,56) end
+    text(geometry.textX,center+1,(e.offline and not unavailable and "! " or "")..e.name,style.text_primary,available-(unavailable and 58 or 0))
     if wide and not e.folder then
-      text(w-122,top+1,("%.2f"):format(e.duration),style.text_secondary,73)
-      text(w-42,top+1,tostring(e.uses),style.text_secondary,38)
+      text(w-122,center+1,("%.2f"):format(e.duration),style.text_secondary,73)
+      text(w-42,center+1,tostring(e.uses),style.text_secondary,38)
+    end
+    if focused and self.rowsOwned~=false and self.selected==e.id and not self.drag and w>5 then
+      color(style.state_focus) gfx.rect(2,top+1,w-3,rowH-2,0)
     end
   end
   if #rows==0 and limit>0 then
@@ -926,13 +1044,13 @@ function UI:draw()
   if cap&2==2 and self.cap&2==0 and hover then self:context(hover,x,y) end
   local cancelled=key==27 and drag~=nil
   if cap&1==0 or cancelled then self.drag=nil end
-  local selected=self.data.entries[self.selected]
-  if key==13 and selected then self:open(selected)
-  elseif cancelled then self.click=nil
-  elseif (key==27 or key==8) and self.query~="" then self:setQuery("")
-  elseif key==6 then self:action("find",x,y)
-  elseif key==19 then r.Main_OnCommand(40026,0)
-  elseif key==8 and folder then self:go(folder.parent) end
+  if cancelled then self.click=nil
+  elseif focused and cap&67==0 then
+    if (key==27 or key==8) and self.query~="" then self:setQuery("")
+    elseif key==6 then self:action("find",x,y)
+    elseif key==19 then r.Main_OnCommand(40026,0)
+    elseif key==8 and folder then self:go(folder.parent) end
+  end
   self.cap=cap
   gfx.update()
   return true

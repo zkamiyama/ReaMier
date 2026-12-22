@@ -2073,3 +2073,44 @@ theorem inspector_tint_identity (header : Bool) (base : Nat) : inspectorTint hea
   cases header <;> simp [inspectorTint] <;> omega
 
 end ReaMier
+
+namespace ReaMier
+
+def projectDensityPitch (raw : String) : Nat :=
+  if raw = "1:comfortable" then 26 else 18
+
+def projectKeyReady (focused rowsOwned modified pointing : Bool) : Bool :=
+  focused && rowsOwned && !modified && !pointing
+
+def projectKeyMove (count current top direction : Nat) : Nat :=
+  if count = 0 then 0
+  else min count (max 1 (
+    if direction = 1 then (if current = 0 then top else current-1)
+    else if direction = 2 then (if current = 0 then top else current+1)
+    else if direction = 3 then 1 else count))
+
+def projectKeepVisible (count index scroll page : Nat) : Nat :=
+  min (count-page) (if index ≤ scroll then index-1
+                    else if scroll+page < index then index-page else scroll)
+
+theorem project_density_default : projectDensityPitch "" = 18 := by decide
+theorem project_density_comfortable : projectDensityPitch "1:comfortable" = 26 := by decide
+theorem project_key_hidden_rows (focus mod press : Bool) :
+    projectKeyReady focus false mod press = false := by cases focus <;> rfl
+theorem project_key_focus_required (rows mod press : Bool) :
+    projectKeyReady false rows mod press = false := rfl
+theorem project_key_no_pointer_capture (focus rows mod : Bool) :
+    projectKeyReady focus rows mod true = false := by
+  cases focus <;> cases rows <;> cases mod <;> rfl
+theorem project_key_target_bounded (count current top direction : Nat) :
+    projectKeyMove count current top direction ≤ count := by
+  unfold projectKeyMove
+  split
+  · omega
+  · exact Nat.min_le_left _ _
+theorem project_key_scroll_bounded (count index scroll page : Nat) :
+    projectKeepVisible count index scroll page ≤ count-page := by
+  unfold projectKeepVisible
+  omega
+
+end ReaMier
