@@ -2295,3 +2295,36 @@ theorem preview_lease_return_reclaims_last_owner (id : Nat) :
     previewLeaseKeepsStorage false (previewLeaseReturn (some id) id) = false := by
   simp [previewLeaseReturn, previewLeaseKeepsStorage]
 end ReaMier
+
+namespace ReaMier
+def viewportPostDisplay (enabled geometry compatible interaction : Bool) : Bool :=
+  enabled && geometry && compatible && !interaction
+
+def viewportCenterTexel (destination factor : Nat) : Nat :=
+  (2*destination+1)/(2*factor)
+
+theorem viewport_input_disables_post_display (a b c : Bool) :
+    viewportPostDisplay a b c true = false := by
+  cases a <;> cases b <;> cases c <;> decide
+
+theorem viewport_incompatible_does_not_route (a b c : Bool) :
+    viewportPostDisplay a b false c = false := by
+  cases a <;> cases b <;> cases c <;> decide
+
+theorem viewport_integer_copy_one (p : Nat) : viewportCenterTexel p 1 = p := by
+  simp [viewportCenterTexel]
+  omega
+
+theorem viewport_integer_copy_two (p : Nat) : viewportCenterTexel p 2 = p/2 := by
+  simp [viewportCenterTexel]
+  omega
+
+theorem viewport_integer_copy_four (p : Nat) : viewportCenterTexel p 4 = p/4 := by
+  simp [viewportCenterTexel]
+  omega
+
+theorem viewport_partial_stays_in_one_texel (p n : Nat) (h : p < n) :
+    viewportCenterTexel p n = 0 := by
+  unfold viewportCenterTexel
+  exact Nat.div_eq_of_lt (by omega)
+end ReaMier

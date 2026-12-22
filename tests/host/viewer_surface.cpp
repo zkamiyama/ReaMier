@@ -8,6 +8,7 @@
 #include <iostream>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/keysym.h>
 namespace rv {
 bool edit(Settings&,char){return false;}
 void lock(){}
@@ -303,12 +304,22 @@ void viewerRails(){
     struct Close {~Close(){rv::shutdown();}} close;
     RendererOptions opt;opt.backend=RenderBackend::gpu;opt.allow_software_vulkan=opt.software_only=true;
     int owner=0;
+    const auto* previousFlag=std::getenv("REAMIER_EXPERIMENTAL_GPU_VIEWPORT");
+    struct RestoreFlag {
+        std::optional<std::string> value;
+        ~RestoreFlag(){
+            if(value)setenv("REAMIER_EXPERIMENTAL_GPU_VIEWPORT",value->c_str(),1);
+            else unsetenv("REAMIER_EXPERIMENTAL_GPU_VIEWPORT");
+        }
+    } restore{previousFlag?std::optional<std::string>(previousFlag):std::nullopt};
+    setenv("REAMIER_EXPERIMENTAL_GPU_VIEWPORT","1",1);
     show();
     const auto visible=[&](const Snapshot& snap,unsigned long rgb){
         const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(12);
         do {
             tick(&owner,&owner,snap,0,opt,false,false);
-            if(session && session->gpu && session->shown==snap){
+            if(session && session->gpu && session->shown==snap &&
+               session->lastAccepted!=0 && session->lastAccepted==session->wanted.id){
                 const auto& window=session->window;
                 auto* display=static_cast<::Display*>(window.platform);
                 XSync(display,False);
@@ -322,7 +333,60 @@ void viewerRails(){
         }while(std::chrono::steady_clock::now()<limit);
         throw std::runtime_error("Production Viewer did not accept the detached native presentation");
     };
-    visible(fixture,0xff0000);visible(changed,0x00ff00);
+    visible(fixture,0xff0000);
+    auto& window=session->window;
+    auto* display=static_cast<::Display*>(window.platform);
+    const auto root=DefaultRootWindow(display);
+    XSetInputFocus(display,window.handle,RevertToParent,CurrentTime);
+    XEvent key{};key.xkey.type=KeyPress;key.xkey.display=display;key.xkey.window=window.handle;
+    key.xkey.root=root;key.xkey.same_screen=True;key.xkey.keycode=XKeysymToKeycode(display,XK_1);
+    XSendEvent(display,window.handle,False,KeyPressMask,&key);XSync(display,False);
+    visible(fixture,0xff0000);
+    if(!window.focused || session->settings.zoom==1 || session->image)
+        throw std::runtime_error("Focused native 1:1 key did not stay on Vulkan");
+    // Wait for the new matte off the center: the old Fit image was red here,
+    // so merely observing red at the center would not establish the zoom.
+    const auto matteLimit=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    for(;;){
+        auto* pixel=XGetImage(display,window.canvas,window.w/2-100,window.h/2,1,1,AllPlanes,ZPixmap);
+        if(!pixel)throw std::runtime_error("Native zoom matte witness unavailable");
+        const auto color=XGetPixel(pixel,0,0)&0xffffff;XDestroyImage(pixel);
+        if(color==0x121417)break;
+        if(std::chrono::steady_clock::now()>=matteLimit)throw std::runtime_error("The 1:1 frame never reached the native window");
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    const auto pickTick=[&](const Snapshot& snap){
+        std::string reply;tick(&owner,&owner,snap,0,opt,false,false,{},&reply,false,{},"navigation-pick");
+        return reply;
+    };
+    const auto waitWorking=[&](const Snapshot& snap){
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        do {
+            if(!pickTick(snap).empty())throw std::runtime_error("Delayed native pick");
+            if(!session->gpu && session->shown==snap && session->image &&
+               session->lastAccepted==session->wanted.id) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }while(std::chrono::steady_clock::now()<limit);
+        throw std::runtime_error("Armed picker did not obtain working pixels");
+    };
+    const auto click=[&]{
+        for(int type:{ButtonPress,ButtonRelease}){
+            XEvent click{};click.xbutton.type=type;click.xbutton.display=display;
+            click.xbutton.window=window.handle;click.xbutton.root=root;click.xbutton.same_screen=True;
+            click.xbutton.button=1;click.xbutton.x=window.w/2;click.xbutton.y=window.bar()+window.h/2;
+            XSendEvent(display,window.handle,False,type==ButtonPress?ButtonPressMask:ButtonReleaseMask,&click);
+        }
+        XSync(display,False);
+    };
+    waitWorking(fixture);
+    click();
+    if(!pickTick(changed).empty())throw std::runtime_error("Navigation pick sampled an obsolete frame");
+    waitWorking(changed);
+    click();
+    const auto picked=pickTick(changed);
+    if(picked.rfind("@pick ",0)!=0 || picked.size()<6 || picked.substr(picked.size()-6)!=" 0 1 0")
+        throw std::runtime_error("Navigation pick did not return the current green: "+picked);
+    visible(changed,0x00ff00);
     toggle();
     const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(4);
     while(active() && std::chrono::steady_clock::now()<limit){
@@ -330,8 +394,108 @@ void viewerRails(){
         std::this_thread::sleep_for(std::chrono::milliseconds(4));
     }
     if(active())throw std::runtime_error("Detached Viewer failed to finish asynchronous close");
-    std::cout<<"Production Viewer tick: detached native red/green handoff and asynchronous close passed\n";
+    std::cout<<"Production Viewer tick: focused native 1:1, working-space pick/stale protection, red/green handoff and asynchronous close passed\n";
+}
+
+void viewportGeometry(){
+    Window w;w.open();w.poll();
+    Target target{w.platform,w.canvas,w.w,w.h,{}};
+    auto fixture=std::make_shared<host::PreparedProject>();
+    fixture->scene.width=17;fixture->scene.height=11;fixture->scene.frame_rate=25;
+    Clip comp;comp.kind=LayerKind::composition;comp.id=comp.take_id=comp.participant_id="pattern";
+    comp.source_id="pattern-source";comp.range={0,1};
+    Clip child=comp;child.id=child.take_id=child.participant_id="pattern-child";
+    child.owner=comp.source_id;child.kind=LayerKind::solid;child.source_id.clear();
+    VideoTrack t;t.id="pattern-track";t.clips={comp,child};fixture->scene.tracks={t};
+    fixture->preview_bake=[](const Clip&,reamier::Time,int& width,int& height) {
+        width=17;height=11;std::vector<std::uint8_t> data;
+        for(int y=0;y<height;++y)for(int x=0;x<width;++x){
+            data.insert(data.end(),{std::uint8_t(19*(x+5*y)%256),std::uint8_t(37*(y+3*x)%256),
+                std::uint8_t(73*(x+7*y)%256),std::uint8_t((x+3*y)%5==0?0:(x+y)%3==0?143:255)});
+        }
+        return data;
+    };
+    RendererOptions options;options.backend=RenderBackend::gpu;
+    options.allow_software_vulkan=options.software_only=true;
+    requests::Admission gate;
+    requests::Count id=0;
+    Engine engine;engine.experimentalViewport=true;
+    auto input=[&](Settings s,bool force=false,bool pinned=false,std::shared_ptr<Image> b={}){
+        return Work{fixture,reamier::Time(0),options,target,std::move(s),std::move(b),
+                    {gate.epoch(),++id,0,false},{},force,{},pinned};
+    };
+    const double fit=std::min(double(w.w)/fixture->scene.width,double(w.h)/fixture->scene.height);
+    unsigned comparisons=0,worst=0,totalReadbacks=0;
+    for(const auto [factor,px,py]:std::array<std::array<double,3>,4>{{
+        {1,3,-2},{2,w.w*.5-1,-5},{4,1-w.w*.5,1-w.h*.5},{1,double(w.w),0}
+    }}){
+        Settings shift;shift.zoom=factor/fit;shift.panX=px;shift.panY=py;
+        // A physical CPU display of the same Vulkan working frame is the
+        // reference, not another expression of the GPU blit coordinates.
+        perf::Sample cpu;Result reference;
+        {
+            perf::Binding bind(&cpu);
+            reference=engine.draw(input(shift,true),gate);
+        }
+        const auto transfers=cpu.read()[unsigned(perf::Stage::gpu_readback_copy)].count;
+        if(!reference.image || reference.pixels.size()!=std::size_t(w.w)*w.h || !transfers)
+            throw std::runtime_error("Reference did not use Vulkan working pixels and CPU display");
+        totalReadbacks+=unsigned(transfers);
+        perf::Sample gpu;Result transformed;
+        {
+            perf::Binding bind(&gpu);
+            transformed=engine.draw(input(shift),gate);
+            if(!transformed.completed || !transformed.transformed || transformed.image)
+                throw std::runtime_error("Representable viewport did not obtain a display lease");
+            auto view=target;view.transformed=transformed.transformed;
+            if(!std::move(transformed.completed).consume([&](VulkanPreview out,int width,int height){
+                return present(view,out,width,height);
+            }))throw std::runtime_error("Viewport native transfer/present failed");
+        }
+        const auto phases=gpu.read();
+        if(phases[unsigned(perf::Stage::viewport_plan)].count!=1 ||
+           phases[unsigned(perf::Stage::viewport_gpu)].count!=1 ||
+           phases[unsigned(perf::Stage::gpu_readback_copy)].count ||
+           phases[unsigned(perf::Stage::display_cpu)].count)
+            throw std::runtime_error("Viewport trace did not distinguish GPU-only geometry from CPU fallback");
+        unsigned peak=255;
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        do {
+            auto* d=static_cast<::Display*>(w.platform);
+            XSync(d,False);
+            auto* frame=XGetImage(d,w.canvas,0,0,w.w,w.h,AllPlanes,ZPixmap);
+            if(!frame)throw std::runtime_error("Could not inspect the physically displayed viewport");
+            peak=0;
+            for(int y=0;y<w.h;++y)for(int x=0;x<w.w;++x){
+                const auto a=XGetPixel(frame,x,y), b=(unsigned long)reference.pixels[std::size_t(y)*w.w+x];
+                for(int c:{0,8,16})peak=std::max(peak,unsigned(std::abs(int((a>>c)&255)-int((b>>c)&255))));
+            }
+            XDestroyImage(frame);
+            if(peak>1)std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }while(peak>1 && std::chrono::steady_clock::now()<limit);
+        if(peak>1)throw std::runtime_error("Physical GPU viewport deviated from CPU display: "+std::to_string(peak));
+        worst=std::max(worst,peak);++comparisons;
+    }
+    Settings shift;shift.zoom=1/fit;shift.panX=3;
+    auto requiredCPU=[&](Settings controls,bool pinned=false,std::shared_ptr<Image> b={}){
+        const auto r=engine.draw(input(controls,false,pinned,std::move(b)),gate);
+        if(r.completed || r.transformed || !r.image)
+            throw std::runtime_error("Unsupported viewport mode bypassed required working pixels");
+    };
+    auto control=shift;control.inspect=true;requiredCPU(control);
+    control=shift;control.roi=true;control.x1=4;control.y1=5;requiredCPU(control);
+    control=shift;control.channel=4;requiredCPU(control);
+    control=shift;control.exposure=.25;requiredCPU(control);
+    control=shift;control.gamma=2;requiredCPU(control);
+    control=shift;control.zoom=1.25/fit;requiredCPU(control);
+    requiredCPU(shift,true);
+    auto previous=engine.draw(input(shift,true),gate);
+    control=shift;control.mode=3;requiredCPU(control,false,previous.image);
+    auto prior=engine.experimentalViewport;engine.experimentalViewport=false;requiredCPU(shift);engine.experimentalViewport=prior;
+    std::cout<<comparisons<<" physical GPU/CPU viewport cases max byte delta "<<worst
+             <<"; GPU readbacks 0, CPU comparison readbacks "<<totalReadbacks
+             <<"; pinned/pick/ROI/channel/grade/fraction/A-B/default-off gates passed\n";
 }
 
 }
-int main(){try{rv::smoke();rv::viewerRails();}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+int main(){try{rv::smoke();rv::viewerRails();rv::viewportGeometry();}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

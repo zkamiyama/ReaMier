@@ -74,3 +74,35 @@ buffer alone does not provide equivalent working-space pixels, A/B samples or
 the existing color processor. Stale or expired WSI work does not request a
 fallback. Media preparation, offline output, transfer/working color and cache
 format are not changed.
+
+## Optional GPU pixel navigation
+
+Set `REAMIER_EXPERIMENTAL_GPU_VIEWPORT=1` in the environment **before
+starting REAPER** to test this path. Unset it to return to the previous
+default. Neutral Fit stays on its existing route and appearance either way.
+This option does not turn on a new persistent cache or change the project.
+
+For compatible 8-bit sRGB RGB display, the presenter may use the already
+completed display buffer for true 1:1, 2× and 4× physical-pixel views plus
+pan. It checks every destination axis pixel against the existing CPU
+pixel-center rule. Cropped edge runs include only one source texel; interior
+runs are exact integer replication. At most nine nonoverlapping transfer
+rectangles and the CPU Viewer's dark matte are needed. Fractional scaling or
+a selection that differs from the reference stays on the existing CPU-display
+path. The plan is consumed within the already owned WSI stage, never stored
+as a retained Viewer-history frame.
+
+This is not a new color pipeline. OCIO, HDR/high-precision profile, EXR,
+exposure, gamma, channel views, RAW, ROI, diagnostic overlays, guide handles,
+pinned views, picker/inspection, and A/B still request their previous working
+pixels when navigation is active. The experiment never tries to recover
+pre-display RGB/alpha from the premultiplied display buffer, nor changes when
+a stale lease may be used. A current WSI failure can still use the same
+working-space fallback described above.
+
+Viewer performance captures separate `viewport_plan_cpu` and
+`viewport_blit_record_cpu` from `display_transform_cpu` and
+`gpu_readback_copy`. The two new counters measure CPU planning/recording,
+not GPU execution or display scan-out. The eligible viewport operation does
+not read the frame back just to zoom or pan; individual compositions can
+still perform readback for other rendering features.
