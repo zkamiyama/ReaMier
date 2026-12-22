@@ -10,6 +10,7 @@ struct Settings {
     std::string path,display,view,look;
     float exposure=0,gamma=1;
     int channel=0,mode=0;
+    unsigned colorRevision=0;
     double wipe=.5,zoom=1,overscan=0,panX=0,panY=0;
     bool roi=false,inspect=false,raw=false;
     int x0=0,y0=0,x1=0,y1=0;
@@ -45,6 +46,7 @@ void toggle();
 void show(bool flip=false);
 void disposePanel(Window&);
 bool active();
+std::string hdr_color_chips(void* project,const std::array<double,6>& working);
 void shutdown();
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,

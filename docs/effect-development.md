@@ -186,3 +186,21 @@ a rebuild. The SDK does not execute arbitrary Lua callbacks.
 ### 色のスウォッチ宣言
 
 `color('Low','low_r')` は連続する RGB 3成分を、ひとつの色行に表示する任意の UI 宣言です。`*_r/g/b`、`*_red/green/blue`、`red/green/blue` の順序に対応します。パラメーターID、保存形式、描画や各チャンネルのキーは変わりません。色を表す項目にだけ使い、行列・ゲイン・しきい値などには使いません。
+### Scene-linear color editor contract
+
+Named RGB groups alone do not imply scene-linear color. Use the optional literal
+`color('Label','first_r','scene_linear')` only where the effect’s shader evaluates
+the triplet in scene-linear composition primaries. The current HDR ranges are
+explicitly declared on the Fill and fixed Gradient Map schema, including the
+negative domain that was verified in the kernels. Other color groups keep their
+original interpretation and schema. No OCIO inverse is used for an edit or pick.
+
+Design references: [Houdini Color Editor](https://www.sidefx.com/docs/houdini/ref/windows/coloreditor)
+uses an expanded color UI with original/current and a separate image sampler;
+[Blender Color Picker](https://docs.blender.org/manual/en/latest/interface/controls/templates/color_picker.html)
+separates scene-linear values from perceptual display; [Krita LUT Management](https://docs.krita.org/en/reference_manual/dockers/lut_management.html)
+separates input state from Display/View and exposure.
+[OpenColorIO's developer guide](https://opencolorio.readthedocs.io/en/latest/guides/developing/developing.html)
+documents applying a cached forward CPU processor for display. ReaMier shares
+the completed Viewer's native processor for Original/Current swatches; only
+the output chips become SDR display bytes, not the input floats.

@@ -220,7 +220,15 @@ def emitViewerColorCases : IO Unit := do
           for covered in [false,true] do
             IO.println s!"colorPick {bit armed} {bit current} {bit single} {bit onCanvas} {bit covered} {bit (allowColorPick armed current single onCanvas covered)}"
 
+def emitHDRChipCases : IO Unit := do
+  for same in [false,true] do
+    for settled in [false,true] do
+      for rgb in [false,true] do
+        for profile in [false,true] do
+          IO.println s!"hdrChip {bit same} {bit settled} {bit rgb} {bit profile} {bit (hdrChipReady same settled rgb profile)}"
+
 def emitViewerCoverageCases : IO Unit := do
+  emitHDRChipCases
   for i in [0, 1, 15, 51, 127, 255] do
     for b in [0, 1, 15, 51, 127, 255] do
       for a in [0, 1, 63, 127, 128, 254, 255] do
