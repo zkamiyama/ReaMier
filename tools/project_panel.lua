@@ -448,6 +448,7 @@ function UI:setQuery(query)
 end
 function UI:show(error)
   self.status=error~="" and error or nil
+  self.statusIsError=self.status~=nil
   self.nextRead=0
 end
 function UI:insert(e,index,time,mode)
@@ -515,8 +516,8 @@ function UI:createFolder(parent)
   local name=input("Folder name","New folder")
   if not name then return end
   local id=self.data:folder(name,parent)
-  if not id then self.status="Could not create folder" return end
-  self.status="Created in "..folderPath(self.data,parent)
+  if not id then self.status,self.statusIsError="Could not create folder",true return end
+  self.status,self.statusIsError="Created in "..folderPath(self.data,parent),false
   if self.query=="" and self.path==parent then
     self.selected,self.multi,self.click=id,{[id]=true},nil
     self.reveal=id
@@ -799,7 +800,7 @@ function UI:draw()
     local overCreate=inside(create,x,y)
     if not info and overCreate then info="New folder in "..folderPath(self.data,self.path) end
     text(8,h-statusH+3,self.status or info or (#rows.." items"..(editor and " / Editor: save Root" or "")),
-      (self.status or target and not target.allowed) and style.error or style.secondary,w-(create and 44 or 16))
+      (self.status and self.statusIsError or target and not target.allowed) and style.error or style.secondary,w-(create and 44 or 16))
     if create then
       rect(create.x,create.y,create.w,create.h,overCreate and style.selected or style.panel)
       typeIcon({folder=true},create.x+3,create.y+1)
