@@ -3,6 +3,8 @@
 // tiny deterministic premultiplied image. This isolates picking from codecs/MLT.
 #include "viewer.hpp"
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <atomic>
 #include <X11/keysym.h>
 #include <chrono>
 #include <iostream>
@@ -10,11 +12,13 @@
 #include <thread>
 
 namespace reamier {
+std::atomic<unsigned> renders{};
 class Renderer::Impl {};
 Renderer::Renderer(RendererOptions,std::string) {}
 Renderer::~Renderer()=default;
 bool Renderer::present(const Scene&,Time,const PreviewSink&){return false;}
 Frame Renderer::render(const Scene& scene,Time) {
+    ++renders;
     std::vector<float> pixels(std::size_t(scene.width)*scene.height*4,0.f);
     for(int y=0;y<scene.height;++y) for(int x=0;x<scene.width/2;++x) {
         auto* p=pixels.data()+4*(std::size_t(y)*scene.width+x);
@@ -91,6 +95,41 @@ int main() try {
     wait("pick-1");
     XWindowAttributes sizes{};
     check(XGetWindowAttributes(display,viewer,&sizes)!=0,"Could not read native Viewer bounds");
+    auto capture = [&](::Window id) {
+        XWindowAttributes dims{};
+        check(XGetWindowAttributes(display,id,&dims)!=0,"Could not read window bounds");
+        auto* image=XGetImage(display,id,0,0,dims.width,dims.height,AllPlanes,ZPixmap);
+        check(image!=nullptr,"Could not read the native test window pixels");
+        std::vector<unsigned long> out;
+        out.reserve(std::size_t(dims.width)*dims.height);
+        for(int y=0;y<dims.height;++y)for(int x=0;x<dims.width;++x)
+            out.push_back(XGetPixel(image,x,y));
+        XDestroyImage(image);
+        return out;
+    };
+    check(XQueryTree(display,viewer,&returnedRoot,&parent,&children,&count)!=0 && count==1,
+          "Could not isolate the Viewer canvas from the chrome");
+    const auto canvas=children[0];XFree(children);
+    const int bar=rv::chrome::toolbar_height;
+    const auto dark=capture(viewer);
+    const auto dark_image=capture(canvas);
+    check(dark.at(std::size_t(2)*sizes.width+2)==reamier::appearance::dark.surface_panel,
+          "Default native toolbar is not Studio Dark");
+    const auto generation=reamier::renders.load();
+    rv::set_theme(reamier::appearance::Theme::light);
+    wait("pick-1");
+    const auto light=capture(viewer);
+    check(light.at(std::size_t(2)*sizes.width+2)==reamier::appearance::light.surface_panel,
+          "Theme did not update the real toolbar wallpaper");
+    check(light.at(std::size_t(sizes.height-bar+1)*sizes.width+2)==reamier::appearance::light.surface_app,
+          "Theme did not update the status rail");
+    check(dark_image==capture(canvas),"Chrome theme changed native canvas/matte pixels");
+    check(generation==reamier::renders.load(),"Chrome theme scheduled a new render");
+    XSetInputFocus(display,viewer,RevertToNone,CurrentTime);
+    XSync(display,False);
+    wait("pick-1");
+    check(capture(viewer).at(0)==reamier::appearance::light.state_focus,"Missing focused-window line");
+    check(generation==reamier::renders.load(),"Window focus scheduled a new render");
     click(sizes.width/2,2);
     check(tick("pick-1").empty(),"Toolbar click escaped into the armed image sampler");
     click(sizes.width/2,sizes.height-2);
@@ -118,9 +157,23 @@ int main() try {
     XSync(display,False);
     check(tick("pick-2")=="@pick cancel" && rv::active(),"Esc did not cancel without closing the Viewer");
     wait();
+    // A/B selection must retain its actual state through light -> dark.
+    const auto buttons=rv::chrome::layout(sizes.width,bar,100,0);
+    check(buttons.count>=2 && buttons.buttons[1].id==1,"Expected wide native A/B toolbar");
+    const auto b=buttons.buttons[1];
+    click(b.x+b.w/2,b.y+b.h/2);
+    wait();
+    const auto afterPickCount=reamier::renders.load();
+    const auto frozen=capture(canvas);
+    const auto underline=std::size_t(b.y+b.h-1)*sizes.width+b.x+1;
+    check(capture(viewer).at(underline)==reamier::appearance::light.accent_action,"B was not selected in Light");
+    rv::set_theme(reamier::appearance::Theme::dark);
+    wait();
+    check(capture(viewer).at(underline)==reamier::appearance::dark.accent_action,"Switched palette lost selected B");
+    check(frozen==capture(canvas) && afterPickCount==reamier::renders.load(),"Theme modified stored B/Viewer canvas");
     rv::shutdown();
     XCloseDisplay(display);
-    std::cout<<"Native X11 Viewer press/release, stale, transparent, outside, straight RGB and Escape passed\n";
+    std::cout<<"Native X11 Viewer Dark/Light chrome, unchanged canvas/render count, focus, A/B, press/release, picker and Escape passed\n";
     return 0;
 } catch(const std::exception& error) {
     std::cerr<<error.what()<<'\n';

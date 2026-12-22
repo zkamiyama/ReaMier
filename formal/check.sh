@@ -58,3 +58,9 @@ lean -DwarningAsError=true --run EffectCatalogOracle.lean > "$tmp/effect-catalog
 
 lean -DwarningAsError=true --run EffectSelectionOracle.lean > "$tmp/effect-selection"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/effect_selection.lua "$tmp/effect-selection"
+
+python3 ../tools/generate_ui_theme.py --check
+lean -DwarningAsError=true --run AppearanceOracle.lean > "$tmp/appearance"
+"${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/ui_theme.cpp -o "$tmp/theme"
+"$tmp/theme" < "$tmp/appearance"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/ui_theme.lua "$tmp/appearance"

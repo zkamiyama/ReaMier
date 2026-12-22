@@ -1,6 +1,8 @@
 -- @description ReaMier Project
 -- @noindex
 local r=reaper
+local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
+local appearance=assert(loadfile(directory.."ui_theme_tokens.lua"))()
 local Panel={}
 Panel.__index=Panel
 local section="ReaMier.Project"
@@ -358,13 +360,12 @@ local function color(rgb)
   gfx.set((rgb>>16)/255,((rgb>>8)&255)/255,(rgb&255)/255,1)
 end
 local function rect(x,y,w,h,c) color(c) gfx.rect(x,y,w,h,1) end
+local style=appearance.palette.dark
 local function text(x,y,s,c,w)
-  color(c or 0xe1e5ed)
+  color(c or style.text_primary)
   gfx.x,gfx.y=x,y
   gfx.drawstr(s,0,x+math.max(0,w or gfx.w-x),y+22)
 end
-local style={panel=0x202327,raised=0x262a2f,divider=0x363c45,primary=0xe7ebf0,
-  secondary=0xb2bac6,accent=0x82b8ff,hover=0x2d333c,selected=0x304966,focus=0x9cc8ff,error=0xff9d9a}
 local topBar,folderBar,rowsTop,rowH,statusH=27,54,78,18,24
 local sortFields={{"name","Name"},{"type","Type"},{"label","Label"},{"duration","Duration"},{"uses","Uses"}}
 local function buttonRect(x,y,w,h)
@@ -440,7 +441,7 @@ local function folderPath(data,id)
 end
 local function typeIcon(e,x,y)
   local kind=assetType(e)
-  color(style.secondary)
+  color(style.text_secondary)
   if kind=="Folder" then
     gfx.rect(x,y+5,13,8,0)
     gfx.line(x,y+4,x+5,y+4)
@@ -749,6 +750,10 @@ end
 function UI:draw()
   local key=gfx.getchar()
   if key<0 then return false end
+  style=appearance.read(r)
+  -- REAPER owns native activation; do not focus the panel just to repaint it.
+  local windowFlags=gfx.getchar(65537)
+  local focused=windowFlags>=0 and (windowFlags&7)==7
   local root=r.ReaMier_ProjectRoot(0)
   if not root then gfx.quit() return false end
   local now=r.time_precise()
@@ -790,39 +795,42 @@ function UI:draw()
   local buttons=h>=topBar and toolbar(w) or {}
   local hot=buttonAt(buttons,x,y)
   local wide=w>=480
-  rect(0,0,w,h,style.panel)
-  if h>=topBar then rect(0,0,w,topBar,style.raised) end
+  rect(0,0,w,h,style.surface_panel)
+  if h>=topBar then
+    rect(0,0,w,topBar,style.surface_raised)
+    if focused then rect(0,0,w,2,style.state_focus) end
+  end
   for _,b in ipairs(buttons) do
-    if hot==b then rect(b.x,2,b.w,topBar-4,style.hover) end
-    text(b.x+4,5,b.label,b.id=="find" and style.accent or style.primary,b.w-6)
+    if hot==b then rect(b.x,2,b.w,topBar-4,style.state_hover) end
+    text(b.x+4,5,b.label,b.id=="find" and style.accent_action or style.text_primary,b.w-6)
   end
   local folder=self.data.entries[self.path]
   if h>=folderBar and self.query~="" then
-    text(8,topBar+5,"Search: "..self.query,style.primary,w-74)
-    text(math.max(w-63,6),topBar+5,"Clear",style.accent,60)
+    text(8,topBar+5,"Search: "..self.query,style.text_primary,w-74)
+    text(math.max(w-63,6),topBar+5,"Clear",style.accent_action,60)
   elseif h>=folderBar then
-    text(8,topBar+5,(folder and "<  " or "")..folderPath(self.data,self.path),style.secondary,w-16)
+    text(8,topBar+5,(folder and "<  " or "")..folderPath(self.data,self.path),style.text_secondary,w-16)
   end
   local editor=r.EnumProjects(-1,"")~=root
   if h>=rowsTop then
-    rect(0,folderBar,w,rowsTop-folderBar,style.raised)
-    rect(0,rowsTop-1,w,1,style.divider)
+    rect(0,folderBar,w,rowsTop-folderBar,style.surface_raised)
+    rect(0,rowsTop-1,w,1,style.line_divider)
     local field,direction=sortLayout(w,h)
     if field then
-      if inside(field,x,y) then rect(field.x,field.y,field.w,field.h,style.hover) end
+      if inside(field,x,y) then rect(field.x,field.y,field.w,field.h,style.state_hover) end
       local caption=self.key
       for _,item in ipairs(sortFields) do if self.key==item[1] then caption=item[2] break end end
-      text(field.x+4,folderBar+3,"Sort: "..caption,style.primary,field.w-19)
-      color(style.secondary)
+      text(field.x+4,folderBar+3,"Sort: "..caption,style.text_primary,field.w-19)
+      color(style.text_secondary)
       local cx=field.x+field.w-9
       gfx.line(cx-3,folderBar+10,cx,folderBar+13)
       gfx.line(cx,folderBar+13,cx+3,folderBar+10)
     end
     if direction then
-      if inside(direction,x,y) then rect(direction.x,direction.y,direction.w,direction.h,style.hover) end
-      text(direction.x+5,folderBar+3,self.desc and "Desc" or "Asc",style.secondary,direction.w-9)
+      if inside(direction,x,y) then rect(direction.x,direction.y,direction.w,direction.h,style.state_hover) end
+      text(direction.x+5,folderBar+3,self.desc and "Desc" or "Asc",style.text_secondary,direction.w-9)
     end
-    if wide then text(w-122,folderBar+3,"Seconds     Uses",style.secondary,118) end
+    if wide then text(w-122,folderBar+3,"Seconds     Uses",style.text_secondary,118) end
   end
   for i=1,limit do
     local e=rows[i+self.scroll]
@@ -830,14 +838,14 @@ function UI:draw()
     local top=rowsTop+(i-1)*rowH
     local geometry=treeRow(w,top,depths[e.id] or 0,e.folder and self.query=="")
     if self.selected==e.id or self.multi[e.id] then
-      rect(0,top,w,rowH,style.selected)
-      rect(0,top,2,rowH,style.accent)
-    elseif hover==e then rect(0,top,w,rowH,style.hover) end
-    if i%2==0 and not (self.selected==e.id or self.multi[e.id] or hover==e) then rect(0,top,w,rowH,style.raised) end
+      rect(0,top,w,rowH,style.state_selected)
+      rect(0,top,2,rowH,style.accent_action)
+    elseif hover==e then rect(0,top,w,rowH,style.state_hover) end
+    if i%2==0 and not (self.selected==e.id or self.multi[e.id] or hover==e) then rect(0,top,w,rowH,style.surface_raised) end
     local disclosure=geometry.disclosure
     if disclosure and disclosure.w>=10 then
-      if inside(disclosure,x,y) then rect(disclosure.x,top+1,disclosure.w,rowH-2,style.selected) end
-      color(style.secondary)
+      if inside(disclosure,x,y) then rect(disclosure.x,top+1,disclosure.w,rowH-2,style.state_selected) end
+      color(style.text_secondary)
       local x0,y0=disclosure.x+2,top+6
       if self.expanded[e.id] then gfx.triangle(x0,y0,x0+9,y0,x0+4.5,y0+6)
       else gfx.triangle(x0+1,y0-1,x0+1,y0+8,x0+7,y0+3.5) end
@@ -846,15 +854,15 @@ function UI:draw()
     if geometry.icon.w>=14 then typeIcon(e,geometry.icon.x,top+1) end
     local available=w-geometry.textX-(wide and 126 or 4)
     local unavailable=e.offline and available>=116
-    if unavailable then text(w-(wide and 186 or 60),top+1,"Offline",style.error,56) end
-    text(geometry.textX,top+1,(e.offline and not unavailable and "! " or "")..e.name,style.primary,available-(unavailable and 58 or 0))
+    if unavailable then text(w-(wide and 186 or 60),top+1,"Offline",style.status_error,56) end
+    text(geometry.textX,top+1,(e.offline and not unavailable and "! " or "")..e.name,style.text_primary,available-(unavailable and 58 or 0))
     if wide and not e.folder then
-      text(w-122,top+1,("%.2f"):format(e.duration),style.secondary,73)
-      text(w-42,top+1,tostring(e.uses),style.secondary,38)
+      text(w-122,top+1,("%.2f"):format(e.duration),style.text_secondary,73)
+      text(w-42,top+1,tostring(e.uses),style.text_secondary,38)
     end
   end
   if #rows==0 and limit>0 then
-    text(8,rowsTop+7,self.query~="" and "No matching assets." or "Import footage or create a folder.",style.secondary,w-16)
+    text(8,rowsTop+7,self.query~="" and "No matching assets." or "Import footage or create a folder.",style.text_secondary,w-16)
   end
   if footer>0 then
     local kind=assetType(preview)
@@ -864,7 +872,7 @@ function UI:draw()
       self.image=Panel.previewType(preview.path)=="image" and gfx.loadimg(0,preview.path)==0
     end
     local top=h-statusH-footer
-    rect(0,top,w,72,0x272c32)
+    rect(0,top,w,72,style.surface_raised)
     if self.image then
       local iw,ih=gfx.getimgdim(0)
       if iw>0 and ih>0 then
@@ -873,7 +881,7 @@ function UI:draw()
       end
     else text(8,top+22,kind:upper()) end
     text(104,top+4,preview.name)
-    text(104,top+26,preview.path,0xbac7d5)
+    text(104,top+26,preview.path,style.text_secondary)
     text(104,top+48,"Root items: "..preview.uses.."   /   "..(preview.offline and "Offline" or "Online"))
   end
   local drag=self.drag
@@ -885,7 +893,7 @@ function UI:draw()
       if cap&1==0 then self:drop(e,target,x,y)
       elseif target and target.box[3]>2 then
         local b=target.box
-        color(target.allowed and style.focus or style.error)
+        color(target.allowed and style.state_focus or style.status_error)
         gfx.rect(b[1],b[2],b[3],b[4],0)
       end
     end
@@ -900,16 +908,16 @@ function UI:draw()
     info=kind.." / "..hover.name..(hover.offline and " / Offline" or "")
   end
   if h>=rowsTop+statusH then
-    rect(0,h-statusH,w,statusH,style.raised)
+    rect(0,h-statusH,w,statusH,style.surface_raised)
     local create=folderFooter(w,h)
     local overCreate=inside(create,x,y)
     if not info and overCreate then info="New folder in "..folderPath(self.data,self.path) end
     text(8,h-statusH+3,self.status or info or (#rows.." items"..(editor and " / Editor: save Root" or "")),
-      (self.status and self.statusIsError or target and not target.allowed) and style.error or style.secondary,w-(create and 44 or 16))
+      (self.status and self.statusIsError or target and not target.allowed) and style.status_error or style.text_secondary,w-(create and 44 or 16))
     if create then
-      rect(create.x,create.y,create.w,create.h,overCreate and style.selected or style.panel)
+      rect(create.x,create.y,create.w,create.h,overCreate and style.state_selected or style.surface_panel)
       typeIcon({folder=true},create.x+3,create.y+1)
-      color(style.accent)
+      color(style.accent_action)
       gfx.line(create.x+16,create.y+12,create.x+22,create.y+12)
       gfx.line(create.x+19,create.y+9,create.x+19,create.y+15)
     end
@@ -931,7 +939,6 @@ function UI:draw()
 end
 function Panel.start(run)
   local self=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0,expanded={}},UI)
-  local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
   local openPanel=assert(loadfile(directory.."workspace.lua"))("layout")
   local panelVisible,savePanel=openPanel("project","ReaMier Project",408,480)
   gfx.setfont(1,"Arial",13)

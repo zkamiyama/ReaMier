@@ -2128,10 +2128,12 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { ui_dark, ui_light, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
+    {"REAMIER_APPEARANCE_DARK","ReaMier: Appearance: Studio Dark",Command::ui_dark},
+    {"REAMIER_APPEARANCE_LIGHT","ReaMier: Appearance: Studio Light",Command::ui_light},
     {"REAMIER_SHOW_VIEWER","ReaMier: Show workspace Viewer",Command::show_viewer},
     {"REAMIER_DOCK_VIEWER","ReaMier: Dock or float Viewer",Command::dock_viewer},
     {"REAMIER_VIEWER","ReaMier: Toggle native Viewer",Command::viewer},
@@ -2207,6 +2209,10 @@ int action_id(Command command) {
     for(const auto& action:actions) if(action.command==command) return action.numeric;
     return 0;
 }
+const char* appearance_state() {
+    const auto* raw=GetExtState(appearance::section,appearance::key);
+    return raw ? raw : "";
+}
 constexpr char reamier_menu_id[]="ReaMier main menu";
 bool reamier_top_menu=false;
 void on_custom_menu(const char* name,void* native,int phase) {
@@ -2234,6 +2240,9 @@ void on_custom_menu(const char* name,void* native,int phase) {
         check(Command::effects,visible("controls"));
         check(Command::project_panel,visible("project"));
         check(Command::show_viewer,rv::active());
+        const auto theme=appearance::parse(appearance_state());
+        check(Command::ui_dark,theme==appearance::Theme::dark);
+        check(Command::ui_light,theme==appearance::Theme::light);
         const auto it=workspaces.find(project_root(EnumProjects(-1,nullptr,0)));
         check(Command::lock_viewer,it!=workspaces.end() && it->second.viewer);
         return;
@@ -2264,6 +2273,14 @@ void on_custom_menu(const char* name,void* native,int phase) {
             add(sub,Command::project_panel,"Show Project panel");
             add(sub,Command::dock_viewer,"Dock / Float Viewer");
             add(sub,Command::lock_viewer,"Toggle Viewer Lock");
+        });
+        submenu("Settings",[&](HMENU settings) {
+            if(const auto themes=CreatePopupMenu()) {
+                add(themes,Command::ui_dark,"Studio Dark");
+                add(themes,Command::ui_light,"Studio Light");
+                InsertMenu(settings,GetMenuItemCount(settings),MF_BYPOSITION|MF_POPUP,
+                           reinterpret_cast<UINT_PTR>(themes),"Appearance");
+            }
         });
     }
     submenu("Create",[&](HMENU sub) {
@@ -2307,6 +2324,13 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
     auto cmd=action->command;
+    if(cmd==Command::ui_dark || cmd==Command::ui_light) {
+        const auto theme=cmd==Command::ui_light ? appearance::Theme::light : appearance::Theme::dark;
+        if(appearance::should_write(appearance_state(),theme))
+            SetExtState(appearance::section,appearance::key,appearance::wire(theme),true);
+        rv::set_theme(theme);
+        return true; // Profile chrome only: no project Undo, capture or renderer reset.
+    }
     if(cmd==Command::check_updates) {
 #ifdef _WIN32
         release_updater().check(REAMIER_VERSION,GetResourcePath(),update_notice);
@@ -3057,6 +3081,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
     if (info->caller_version != REAPER_PLUGIN_VERSION || !info->GetFunc || REAPERAPI_LoadAPI(info->GetFunc)) return 0;
     reaper_host = info;
     try {
+        rv::set_theme(appearance::parse(appearance_state()));
         const auto resource = std::filesystem::u8path(GetResourcePath());
         const auto script = resource / "UserPlugins" / "ReaMier" / "normalize_media.py";
         const auto cache = resource / "ReaMier" / "media";

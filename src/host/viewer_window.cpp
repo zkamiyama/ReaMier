@@ -16,10 +16,6 @@
 #endif
 namespace rv {
 namespace {
-// Studio Dark UI tokens; no color transform on the Viewer image.
-constexpr unsigned panel=0x202327, rail=0x181a1d, divider=0x363c45;
-constexpr unsigned plain=0xe7ebf0, dim=0xb2bac6, accent=0x82b8ff, caution=0xf0c36d;
-constexpr unsigned selected=0x304966, hovered=0x2d333c, button=0x262a2f;
 icons::Cache& iconMasks(){
     static icons::Cache cache;
     return cache;
@@ -27,11 +23,12 @@ icons::Cache& iconMasks(){
 template<class Paint> void chromePaint(Window& window,const chrome::State& state,Paint& draw){
     const int w=window.w,h=window.h,bar=window.bar(),dpi=window.dpi;
     if(w<=0 || h<=0)return;
+    const auto& style=reamier::appearance::palette(window.theme);
     auto px=[&](int n){return chrome::scaled(n,dpi);};
-    draw.rect(0,0,w,bar,panel);
-    draw.rect(0,bar-1,w,1,divider);
-    draw.rect(0,bar+h,w,bar,rail);
-    draw.rect(0,bar+h,w,1,divider);
+    draw.rect(0,0,w,bar,style.surface_panel);
+    draw.rect(0,bar-1,w,1,style.line_divider);
+    draw.rect(0,bar+h,w,bar,style.surface_app);
+    draw.rect(0,bar+h,w,1,style.line_divider);
     auto fitText=[&](std::string s,int capacity){
         if(capacity<=0)return std::string{};
         if(draw.width(s)<=capacity)return s;
@@ -51,11 +48,11 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
         const auto& c=chrome::controls[b.id];
         const bool on=chrome::active(c.key,state),over=b.id==window.hover;
         if(previous>=0 && c.group!=previous && b.id!=chrome::more)
-            draw.rect(b.x-px(5),b.y+px(3),1,b.h-px(6),divider);
+            draw.rect(b.x-px(5),b.y+px(3),1,b.h-px(6),style.line_divider);
         previous=c.group;
-        const auto background=on?selected:over?hovered:button;
+        const auto background=on?style.state_selected:over?style.state_hover:style.surface_raised;
         draw.rect(b.x,b.y,b.w,b.h,background);
-        const auto ink=on?accent:plain;
+        const auto ink=on?style.accent_action:style.text_primary;
         const int icon=c.icon!=chrome::Icon::none?px(chrome::icon_logical_size):0;
         auto label=fitText(chrome::label(c,state),b.w-px(7)-icon-(icon?px(4):0));
         const int textSize=draw.width(label);
@@ -67,7 +64,7 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
         }
         // Draw the selected/hover rule after blitting the small tile so the
         // tile cannot overwrite it at any integral DPI rounding boundary.
-        if(on || over)draw.rect(b.x,b.y+b.h-px(2),b.w,px(2),on?accent:dim);
+        if(on || over)draw.rect(b.x,b.y+b.h-px(2),b.w,px(2),on?style.accent_action:style.text_secondary);
         if(!label.empty())draw.text(start+icon+spacing,b.y+b.h/2,label,ink);
     }
     std::string hoverHelp;
@@ -83,9 +80,11 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
         hoverHelp.empty()?state.meta:state.issue?hoverHelp:"",
         w/2-margin*2);
     int location=w-margin-draw.width(meta);
-    if(!meta.empty())draw.text(location,bar+h+bar/2,meta,dim);
+    if(!meta.empty())draw.text(location,bar+h+bar/2,meta,style.text_secondary);
     message=fitText(std::move(message),location-margin-(meta.empty()?0:margin));
-    if(!message.empty())draw.text(margin,bar+h+bar/2,message,state.issue?caution:plain);
+    if(!message.empty())draw.text(margin,bar+h+bar/2,message,state.issue?style.status_warning:style.text_primary);
+    // This stripe reflects native window focus, not the A/B selection.
+    if(window.focused)draw.rect(0,0,w,px(2),style.state_focus);
 }
 }
 void Window::pointer(int x,int y,int mask){
@@ -159,6 +158,8 @@ LRESULT CALLBACK handleMessage(HWND hwnd,UINT msg,WPARAM k,LPARAM a){
     case WM_CLOSE:s->close=true;return 0;
     case WM_PAINT:{PAINTSTRUCT p;BeginPaint(hwnd,&p);EndPaint(hwnd,&p);s->dirty=true;return 0;}
     case WM_ERASEBKGND:return 1;
+    case WM_SETFOCUS:s->setFocus(true);return 0;
+    case WM_KILLFOCUS:s->setFocus(false);return 0;
     case WM_DPICHANGED:{
         setDpi(*s,LOWORD(k));
         if(s->placement!=2 && a){
@@ -316,9 +317,9 @@ void Window::open(){
     const std::string name="-*-helvetica-medium-r-normal--"+std::to_string(chrome::scaled(13,dpi))+"-*-*-*-*-*-iso8859-1";
     font=XLoadQueryFont(d,name.c_str());
     if(!font)font=XLoadQueryFont(d,dpi>=150?"9x15":"fixed");
-    handle=XCreateSimpleWindow(d,DefaultRootWindow(d),0,0,w,h+2*bar(),0,0,panel);
+    handle=XCreateSimpleWindow(d,DefaultRootWindow(d),0,0,w,h+2*bar(),0,0,reamier::appearance::palette(theme).surface_panel);
     canvas=XCreateSimpleWindow(d,handle,0,bar(),w,h,0,0,0x111318);
-    XSelectInput(d,handle,ExposureMask|StructureNotifyMask|KeyPressMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask|LeaveWindowMask);
+    XSelectInput(d,handle,ExposureMask|StructureNotifyMask|FocusChangeMask|KeyPressMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask|LeaveWindowMask);
     auto del=XInternAtom(d,"WM_DELETE_WINDOW",False);XSetWMProtocols(d,handle,&del,1);
     XMapWindow(d,canvas);
 #ifndef REAMIER_DOCK
@@ -346,6 +347,7 @@ void Window::poll(){
         XEvent e;XNextEvent(d,&e);
         if(e.type==ClientMessage && Atom(e.xclient.data.l[0])==XInternAtom(d,"WM_DELETE_WINDOW",False)) close=true;
         if(e.type==Expose) dirty=true;
+        if(e.type==FocusIn || e.type==FocusOut)setFocus(e.type==FocusIn);
         if(e.type==ConfigureNotify)resize(e.xconfigure.width,e.xconfigure.height);
         if(e.type==KeyPress){
             char key[16];int n=XLookupString(&e.xkey,key,sizeof(key),nullptr,nullptr);
