@@ -1999,3 +1999,40 @@ theorem ramp_collision_rejected (x : Int) : rampGap x x = false := by
 theorem ramp_edge_gap : rampGap 999998 1000000 = true := rfl
 
 end ReaMier
+
+namespace ReaMier
+
+-- The host supplies a unique ordered selection snapshot, not click events.
+-- Previously selected IDs still present keep their relative order.
+def observedSelection (old fresh : List Nat) : List Nat :=
+  old.filter fresh.contains ++ fresh.filter (fun id => !(old.contains id))
+
+theorem selection_start_host_order (fresh : List Nat) :
+    observedSelection [] fresh = fresh := by simp [observedSelection]
+
+theorem selection_oldest_survives (first : Nat) (old fresh : List Nat)
+    (present : fresh.contains first = true) :
+    (observedSelection (first::old) fresh).head? = some first := by
+  have h : first ∈ fresh := by simpa using present
+  simp [observedSelection, h]
+
+theorem selection_empty_clears (old : List Nat) :
+    observedSelection old [] = [] := by simp [observedSelection]
+
+def effectsOwner (items tracks : List Nat) : Option Nat := items.head?.orElse (fun _ => tracks.head?)
+
+theorem selection_item_first (first : Nat) (items tracks : List Nat) :
+    effectsOwner (first::items) tracks = some first := rfl
+
+theorem selection_track_only (tracks : List Nat) : effectsOwner [] tracks = tracks.head? := rfl
+
+def selectionCommit (ownerReady sameProject sameEpoch sameRevision : Bool) : Bool :=
+  ownerReady && sameProject && sameEpoch && sameRevision
+
+theorem selection_stale_epoch (owner project rev : Bool) :
+    selectionCommit owner project false rev = false := by cases owner <;> cases project <;> rfl
+
+theorem selection_stale_project (owner epoch rev : Bool) :
+    selectionCommit owner false epoch rev = false := by cases owner <;> rfl
+
+end ReaMier

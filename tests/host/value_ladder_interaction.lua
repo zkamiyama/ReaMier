@@ -19,6 +19,8 @@ local function fixture(width,height,disc,min,max,base,published)
   local state,paint,rect={},{},{}
   local queued,key,flags=nil,0,7
   reaper={
+    CountSelectedMediaItems=function() return 0 end,
+    CountSelectedTracks=function() return 1 end,
     GetSelectedMediaItem=function() return nil end,
     GetSelectedTrack=function() return picked end,
     GetTrackName=function() return true,"Ladder fixture" end,

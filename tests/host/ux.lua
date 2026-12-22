@@ -52,8 +52,14 @@ local function frame()
   reaper.GetExtState=function() return "" end
   reaper.atexit=noop
   reaper.defer=noop
+  local frameTrack={}
+  reaper.EnumProjects=function() return 0 end
+  reaper.CountSelectedMediaItems=function() return 1 end
+  reaper.CountSelectedTracks=function() return 0 end
   reaper.GetSelectedMediaItem=function() return item end
-  reaper.GetMediaItemTrack=function() return {} end
+  reaper.GetMediaItemTrack=function() return frameTrack end
+  reaper.GetTrackGUID=function() return "retime-track" end
+  reaper.GetSetMediaItemInfo_String=function() return true,"retime-item" end
   reaper.GetSetMediaTrackInfo_String=function(_,k) return true,k:find("kind") and "video" or "" end
   reaper.GetSetMediaItemTakeInfo_String=function() return true,"" end
   reaper.GetTakeName=function() return "素材" end
@@ -62,7 +68,7 @@ local function frame()
   reaper.TakeFX_GetCount=function() return 1 end
   local remapId,reads="guid",0
   reaper.GetSetMediaItemTakeInfo_String=function(_,k)
-    return true,k=="P_EXT:ReaMier.timeRemap" and remapId or ""
+    return true,k=="GUID" and "retime-take" or k=="P_EXT:ReaMier.timeRemap" and remapId or ""
   end
   reaper.TakeFX_GetFXName=function() return true,"User renamed this control" end
   reaper.TakeFX_GetNamedConfigParm=function() return true,"ReaMier/video_control_v1.jsfx" end
@@ -547,7 +553,8 @@ local function numericPanel()
     w=500,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0}
   reaper={GetExtState=function() return "" end,SetExtState=function(_,k,v) if k=="scrub" then preview=v end end,atexit=nop,
     defer=function(f) draw=f end,GetSelectedMediaItem=function() return item end,
-    GetMediaItemTrack=function() return track end,GetActiveTake=function() return take end,
+    CountSelectedMediaItems=function() return 1 end,CountSelectedTracks=function() return 0 end,
+    GetTrackGUID=function() return "number-track" end,GetMediaItemTrack=function() return track end,GetActiveTake=function() return take end,
     GetSetMediaTrackInfo_String=function(_,k) return true,k:find("kind") and "video" or "" end,
     GetSetMediaItemTakeInfo_String=function(_,k,s,write)
       if k=="P_EXT:ReaMier.timeRemap" or k=="P_EXT:ReaMier.layer" or k=="P_EXT:ReaMier.effectLabels" then return true,"" end

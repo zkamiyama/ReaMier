@@ -5,6 +5,7 @@ local gfx=nativeGfx
 local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
 local wheels=assert(loadfile(directory.."color_wheel.lua"))()
 local gridEditor=assert(loadfile(directory.."grid_editor.lua"))()
+local selection=assert(loadfile(directory.."effect_selection.lua"))()
 local toneEditor=assert(loadfile(directory.."tone_curve.lua"))()
 local rampModel=assert(loadfile(directory.."ramp_v2.lua"))()
 local rampEditor=assert(loadfile(directory.."ramp_editor.lua"))()
@@ -706,6 +707,7 @@ if ...=="test" then
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
   ownedScalarCurves=ownedScalarCurves,parameterOffset=parameterOffset} end
 local rampUI={states={}}
+local selectionState=selection.new()
 local clipboard,drag,numeric,colorPick,colorEditor,toneDrag
 local colorExpanded={}
 local toneSelection={}
@@ -768,18 +770,19 @@ local function action(name)
   local cmd=r.NamedCommandLookup("_REAMIER_"..name)
   if cmd>0 then r.Main_OnCommand(cmd,0) end
 end
-local function edit(name,f)
-  local proj=r.EnumProjects(-1,"")
+local function editTransaction(proj,name,f)
   r.Undo_BeginBlock2(proj)
   local ok,msg=pcall(f)
   r.Undo_EndBlock2(proj,"ReaMier: "..name,-1)
   r.UpdateArrange()
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
+  return ok
 end
 local function loop()
-  if not panelVisible() then addCatalog=nil cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil searchFocus=false hoverTip(nil) scrub("") return end
+  if not panelVisible() then selection.reset(selectionState) addCatalog=nil cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil searchFocus=false hoverTip(nil) scrub("") return end
   local key,unicode=gfx.getchar()
   if key<0 then
+    selection.reset(selectionState)
     addCatalog=nil
     cancelColorPick()
     toneDrag=nil
@@ -927,6 +930,7 @@ local function loop()
   end
   gfx.set(.125,.137,.153,1) gfx.rect(0,0,w,h)
   if w<220 then
+    selection.reset(selectionState)
     cancelColorPick()
     searchFocus=false
     addCatalog=nil
@@ -936,17 +940,35 @@ local function loop()
     hoverTip(nil)
     gfx.update() r.defer(loop) return
   end
+  -- Observe before any blocking popup. REAPER enumeration is a batch
+  -- snapshot, not a click-order event stream.
+  local frame=selection.poll(r,selectionState)
+  if last~=frame.ownerEpoch then
+    scroll,colorExpanded,last=0,{},frame.ownerEpoch
+    folded,toneSelection={},{}
+    numeric,drag,toneDrag,rampUI.drag=nil,nil,nil,nil
+    addCatalog,colorEditor=nil,nil
+    cancelColorPick() clearGuide() clearOverlay() scrub("")
+  end
+  if drag and drag.epoch~=frame.epoch then drag=nil end
   -- Keep search wide instead of competing with three text buttons.
   if row(w-34,0,34,"",true,nil,nil,"more","Panel options") then
     gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
     local pick=gfx.showmenu("Dock / Float|FX Chain|Reload UI")
+    local live=selection.poll(r,selectionState)
     if pick==1 then local d=gfx.dock(-1) gfx.dock(d~1)
-    elseif pick==2 then action("FX_CHAIN")
+    elseif pick==2 and selection.current(frame,live) then
+      local show=r[(frame.take and "TakeFX_" or "TrackFX_").."Show"]
+      if show then show(frame.target,0,1) end
     elseif pick==3 then
       clearGuide()
       clearOverlay()
       local errors=loadPanels()
       if #errors>0 then r.ShowMessageBox(table.concat(errors,"\n"),"Invalid layouts",0) end
+    end
+    if live.epoch~=frame.epoch or live.project~=frame.project or live.revision~=frame.revision then
+      hoverTip(nil)
+      gfx.update() r.defer(loop) return
     end
   end
   local clearX=w-64
@@ -990,18 +1012,15 @@ local function loop()
     query,scroll,searchFocus,searchSelected="",0,true,false
   end
   local filter=query:lower()
-  local item=r.GetSelectedMediaItem(0,0)
-  local track=item and r.GetMediaItemTrack(item) or r.GetSelectedTrack(0,0)
-  local take=item and r.GetActiveTake(item)
-  local target=take or track
-  if not track or (item and not take) or select(2,r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.kind","",false))~="video" then
+  local item,track,take,target=frame.item,frame.track,frame.take,frame.target
+  if not target then
     addCatalog=nil
     cancelColorPick()
     clearOverlay()
     clearGuide()
     numeric=nil
     scrub("")
-    row(0,25,w,"Select a Video item or track",false,"context")
+    row(0,25,w,frame.reason or "Select a Video item or track",false,"context",24,nil,frame.reason)
     hoverTip(tooltip)
     gfx.update() r.defer(loop) return
   end
@@ -1020,7 +1039,6 @@ local function loop()
   else
     row(0,25,w,marker..(take and "Take   " or "Track   ")..name,false,"context")
   end
-  if last~=target then scroll=0 colorExpanded={} last=target end
   local start=item and r.GetMediaItemInfo_Value(item,"D_POSITION") or 0
   local rate=take and r.GetMediaItemTakeInfo_Value(take,"D_PLAYRATE") or 1
   local pos=localTime(r.GetCursorPosition(),start,rate)
@@ -1028,6 +1046,15 @@ local function loop()
   local field="P_EXT:ReaMier.videoStack"
   local function read() return select(2,ext(target,field,"",false)) or "" end
   local original=read()
+  local function mayEdit()
+    -- Revalidate before the first possible mutation, not at save() after
+    -- native receiver/envelope changes. Intra-transaction revisions are expected.
+    return selection.current(frame,selection.poll(r,selectionState)) and read()==original
+  end
+  local function edit(name,f)
+    if not mayEdit() then return false end
+    return editTransaction(frame.project,name,f)
+  end
   local function readLabels()
     local ok,raw=ext(target,effectLabels.field,"",false)
     -- REAPER reports false for an absent P_EXT key on an otherwise valid owner.
@@ -1060,11 +1087,7 @@ local function loop()
       return
     end
     if updated==labelRaw then return end
-    local now=r.GetSelectedMediaItem(0,0)
-    if (item and (now~=item or r.GetActiveTake(now)~=target))
-        or (not item and (now or r.GetSelectedTrack(0,0)~=target))
-        or read()~=original
-        or (not entry.private and fx("GetFXGUID",entry.index)~=entry.key) then return end
+    if not mayEdit() or (not entry.private and fx("GetFXGUID",entry.index)~=entry.key) then return end
     if readLabels()~=labelRaw then return end
     edit("Set effect label",function()
       local wrote=ext(target,effectLabels.field,updated,true)
@@ -1077,11 +1100,6 @@ local function loop()
       if item then r.UpdateItemInProject(item) end
       if r.MarkProjectDirty then r.MarkProjectDirty(r.EnumProjects(-1,"")) end
     end)
-  end
-  local function selectedOwner()
-    local now=r.GetSelectedMediaItem(0,0)
-    if now then return r.GetActiveTake(now) end
-    return r.GetSelectedTrack(0,0)
   end
   local function selectedVideoOwners(project)
     -- Keep the command's actual selection precedence: eligible takes, otherwise
@@ -1113,7 +1131,7 @@ local function loop()
   local function currentNumeric(n)
     local project,revision=editScope()
     return n.target==target and n.project==project and n.revision==revision
-      and n.original==original and n.pos==pos
+      and n.epoch==frame.epoch and n.original==original and n.pos==pos
   end
   if numeric and not currentNumeric(numeric) then numeric=nil end
   if colorPick and not currentNumeric(colorPick) then cancelColorPick() end
@@ -1127,8 +1145,8 @@ local function loop()
     local title=("%.5g"):format(value)
     local function preview(candidate)
       if definition and param and active.revision then
-        local owner=take and select(2,ext(target,"GUID","",false)) or r.GetTrackGUID(track)
-        local id=item and select(2,r.GetSetMediaItemInfo_String(item,"GUID","",false)) or owner
+        local owner=frame.takeID or frame.trackID
+        local id=frame.itemID or owner
         request=table.concat({active.revision,item and "clip" or "track",id,owner,
           instance or "-",definition.plugin,param.key,("%.17g"):format(candidate)}," ")
       end
@@ -1215,7 +1233,7 @@ local function loop()
     end
     if (leftClick and not active) or ladder then
       local project,revision=editScope()
-      numeric={id=id,target=target,project=project,revision=revision,original=original,pos=pos,
+      numeric={id=id,target=target,project=project,revision=revision,epoch=frame.epoch,original=original,pos=pos,
         left=left,right=left+width,y=y,height=height,press=mouseX,last=mouseX,phase=ladder and "ladder" or "press",
         value=value,text=tostring(value),replace=true,ladder=ladder,initial=value,
         panelWidth=w,panelHeight=h,suffix=suffix}
@@ -1260,7 +1278,7 @@ local function loop()
     r.MarkProjectDirty(r.EnumProjects(-1,""))
   end
   local function change(name,f)
-    edit(name,function() f() save() end)
+    return edit(name,function() f() save() end)
   end
   local function addEffect(def)
     local e=video.new(def,r.genGuid(""))
@@ -1609,7 +1627,7 @@ local function loop()
     r.SetExtState(section,"guide",table.concat(fields," "),false)
   end
   if guide then
-    if target~=guide.target or original~=guide.original or pos~=guide.pos or
+    if target~=guide.target or guide.epoch~=frame.epoch or original~=guide.original or pos~=guide.pos or
        r.EnumProjects(-1,"")~=guide.project then
       clearGuide()
     else
@@ -1665,6 +1683,7 @@ local function loop()
       end
       if bands<(i.bands or 8) and r.ShowMessageBox("Remove higher bands and their keys for the entire effect?","Audio Display",4)~=6 then return end
     end
+    if not mayEdit() or (r.ValidatePtr2 and not r.ValidatePtr2(frame.project,source,"MediaTrack*")) then return end
     local left,right=r.GetSet_LoopTimeRange(false,false,0,0,false)
     if item then left=math.max(left,start) right=math.min(right,start+r.GetMediaItemInfo_Value(item,"D_LENGTH")) end
     assert(right>left and rate>0,"Select a time range within the target")
@@ -1684,30 +1703,37 @@ local function loop()
     end)
     r.DestroyAudioAccessor(accessor)
     assert(success,msg)
-    if internal then video.audio(i,r.GetTrackGUID(source),bands) end
-    for band=1,bands do
-      if type(i)=="table" then
-        local c=i.params["band_"..(band-1)]
-        assert(c.bridge=="-","Audio bands cannot carry native numeric curves")
-        local keys={}
-        local a,b=localTime(left,start,rate),localTime(right,start,rate)
-        for _,k in ipairs(c.keys) do if k[1]<a or k[1]>=b then keys[#keys+1]=k end end
-        for _,f in ipairs(frames) do keys[#keys+1]={f[1],f[2][band]} end
-        table.sort(keys,function(x,y) return x[1]<y[1] end)
-        c.keys=keys
-      else
-      local param=band+5
-      local env
-      if take then env=fx("GetEnvelope",i,param,true)
-      else env=r.GetFXEnvelope(track,i,param,true) end
-      assert(env,"Cannot create audio envelope")
-      r.DeleteEnvelopePointRange(env,localTime(left,start,rate),localTime(right,start,rate))
-      for _,frame in ipairs(frames) do
-        assert(r.InsertEnvelopePoint(env,frame[1],(frame[2][band]+1)*.5,0,0,false,true))
+    local commit=internal and change or edit
+    commit("Bake audio bands",function()
+      if internal then video.audio(i,r.GetTrackGUID(source),bands) end
+      for band=1,bands do
+        if type(i)=="table" then
+          local c=i.params["band_"..(band-1)]
+          assert(c.bridge=="-","Audio bands cannot carry native numeric curves")
+          local keys={}
+          local a,b=localTime(left,start,rate),localTime(right,start,rate)
+          for _,k in ipairs(c.keys) do if k[1]<a or k[1]>=b then keys[#keys+1]=k end end
+          for _,f in ipairs(frames) do keys[#keys+1]={f[1],f[2][band]} end
+          table.sort(keys,function(x,y) return x[1]<y[1] end)
+          c.keys=keys
+        else
+        local param=band+5
+        local env
+        if take then env=fx("GetEnvelope",i,param,true)
+        else env=r.GetFXEnvelope(track,i,param,true) end
+        assert(env,"Cannot create audio envelope")
+        r.DeleteEnvelopePointRange(env,localTime(left,start,rate),localTime(right,start,rate))
+        for _,frame in ipairs(frames) do
+          assert(r.InsertEnvelopePoint(env,frame[1],(frame[2][band]+1)*.5,0,0,false,true))
+        end
+        r.Envelope_SortPoints(env)
+        end
       end
-      r.Envelope_SortPoints(env)
-      end
-    end
+    end)
+  end
+  local function bakeAudioSafe(i)
+    local ok,message=pcall(bakeAudio,i)
+    if not ok then r.ShowMessageBox(tostring(message),"Audio Display",0) end
   end
   local count=fx("GetCount")
   local entries,found={},{}
@@ -1722,13 +1748,13 @@ local function loop()
     found[e.def.name]=true
     entries[#entries+1]={private=true,order=n,index=e,key=e.id,title=e.def.name,point=e.def,params=#e.def.values}
   end
-  if addCatalog and (addCatalog.target~=target or addCatalog.project~=r.EnumProjects(-1,"")) then addCatalog=nil end
+  if addCatalog and (addCatalog.target~=target or addCatalog.project~=frame.project or addCatalog.epoch~=frame.epoch) then addCatalog=nil end
   if row(4,50,w-8,addCatalog and "Close effect search" or "+ Add effect...",true,nil,nil,nil,
       addCatalog and "Close effect search (Esc)" or "Search and add an effect") then
     if addCatalog then addCatalog=nil
     else
       local project,revision=editScope()
-      addCatalog={target=target,project=project,revision=revision,original=original,owners=selectedVideoOwners(project),
+      addCatalog={target=target,project=project,revision=revision,epoch=frame.epoch,original=original,owners=selectedVideoOwners(project),
         query="",offset=0,active=1}
       searchFocus=false
       numeric,drag,toneDrag,colorEditor=nil,nil,nil,nil
@@ -1786,7 +1812,8 @@ local function loop()
     if pick then
       addCatalog=nil
       local project,revision=editScope()
-      local same=project==state.project and selectedOwner()==target and revision==state.revision and read()==state.original
+      local same=project==state.project and state.epoch==frame.epoch and revision==state.revision
+        and state.original==original and mayEdit()
       if same and pick.command then same=sameSelection(state.owners,selectedVideoOwners(project)) end
       if effectCatalogActivation(same,true,key~=27) then
         if pick.command then action(pick.command)
@@ -1916,7 +1943,7 @@ local function loop()
   end
   local function colorContext()
     local project,revision=editScope()
-    return {target=target,project=project,revision=revision,original=original,pos=pos,cursor=r.GetCursorPosition()}
+    return {target=target,project=project,revision=revision,epoch=frame.epoch,original=original,pos=pos,cursor=r.GetCursorPosition()}
   end
   -- Portable, explicitly seeded swatch editor. The display-space gamut is
   -- only the editing surface, never a substitute for the exact stored RGB.
@@ -2030,23 +2057,11 @@ local function loop()
     end
   end
   local Vec={}
-  function Vec.owner()
-    local chosenItem=r.GetSelectedMediaItem(0,0)
-    local chosen=chosenItem and r.GetActiveTake(chosenItem) or (not chosenItem and r.GetSelectedTrack(0,0))
-    local ok,id
-    if chosen and chosenItem then ok,id=ext(chosen,"GUID","",false)
-    elseif chosen and r.GetTrackGUID then id=r.GetTrackGUID(chosen) end
-    return chosen,id
-  end
   function Vec.context()
-    local scope=colorContext()
-    scope.owner,scope.ownerGUID=Vec.owner()
-    return scope
+    return colorContext()
   end
   function Vec.current(scope)
-    local owner,id=Vec.owner()
-    return scope.owner==target and owner==target and type(id)=="string" and id~="" and
-      scope.ownerGUID==id and scope.revision~=nil and currentNumeric(scope) and
+    return scope.revision~=nil and currentNumeric(scope) and mayEdit() and
       read()==scope.original and scope.cursor==r.GetCursorPosition() and
       (not r.GetPlayStateEx or (r.GetPlayStateEx(scope.project)&5)==0)
   end
@@ -2332,10 +2347,8 @@ local function loop()
       if spec then return Vec.act(i,p,spec,context,false,channels) end
       -- Modal dialog and Viewer input can change the active tab or owner before
       -- we receive RGB. Never commit against the formerly selected effect.
-      local chosenItem=r.GetSelectedMediaItem(0,0)
-      local chosen=chosenItem and r.GetActiveTake(chosenItem) or (not chosenItem and r.GetSelectedTrack(0,0))
-      if animated or chosen~=target or not currentNumeric(context) or context.cursor~=r.GetCursorPosition()
-          or read()~=context.original then return end
+      if animated or not currentNumeric(context) or context.cursor~=r.GetCursorPosition()
+          or not mayEdit() or read()~=context.original then return end
       local changed=false
       for j=1,3 do
         local v=channels[j]
@@ -2479,8 +2492,10 @@ local function loop()
       end
       local ok,message=rampModel.validate(candidate)
       if not ok then warn(message) return false end
-      if read()~=original then warn("Effects changed. Retry the edit.") return false end
-      change(name,function() i.ramp=candidate end)
+      if not change(name,function() i.ramp=candidate end) then
+        warn("Selection or effects changed. Retry the edit.")
+        return false
+      end
       data=candidate
       state.warning=nil
       return true
@@ -2706,6 +2721,7 @@ local function loop()
           local vectorMenu=Vec.owned(i) and Vec.context() or nil
           local pick=gfx.showmenu("Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
             (audio and "|Bake audio" or "").."|Label color...")
+          if pick>0 and not mayEdit() then return true end
           if pick==(audio and 8 or 7) then chooseLabel(e)
           elseif pick==5 then
             local ok,result=pcall(snapshotValues,i,n,e.title)
@@ -2718,6 +2734,9 @@ local function loop()
             return true
           elseif pick==2 and vectorMenu then
             Vec.removeEffect(i,n,vectorMenu)
+            return true
+          elseif pick==7 and audio then
+            bakeAudioSafe(i)
             return true
           elseif pick>0 then
             edit("Edit "..e.title,function()
@@ -2745,7 +2764,7 @@ local function loop()
                   local c=i.params[i.def.values[j].key]
                   if #c.keys==0 and clipboard.targets then c.target=clipboard.targets[j] end
                 end
-              elseif pick==7 then bakeAudio(i) end
+              end
             end)
             return true
           end
@@ -2753,8 +2772,8 @@ local function loop()
       end
     elseif y>=76 then
       local bypass,more,grip=header(e,enabled)
-      if grip then drag={target=target,key=e.key,y=gfx.mouse_y} end
-      if drag and not down and gfx.mouse_y>=y and gfx.mouse_y<y+paramHeight and drag.target==target then
+      if grip then drag={target=target,epoch=frame.epoch,revision=frame.revision,key=e.key,y=gfx.mouse_y} end
+      if drag and not down and gfx.mouse_y>=y and gfx.mouse_y<y+paramHeight and drag.target==target and drag.revision==frame.revision then
         for _,other in ipairs(entries) do
           if other.key==drag.key and other.index~=i then
             edit("Move FX",function() fx(take and "CopyToTake" or "CopyToTrack",other.index,target,i,true) end)
@@ -2769,8 +2788,9 @@ local function loop()
         local audio=e.point and e.point.editor=="audio"
         local pick=gfx.showmenu("Open|Duplicate|Remove|Move up|Move down|Copy values|Paste values"..
           (audio and "|Bake audio (replace bands in time selection)" or "").."|Label color...")
+        if pick>0 and not mayEdit() then return true end
         if pick==(audio and 9 or 8) then chooseLabel(e) pick=0 end
-        if audio and pick==8 then edit("Bake audio bands",function() bakeAudio(i) end) end
+        if audio and pick==8 then bakeAudioSafe(i) return true end
         if pick==6 then
           clipboard={kind=e.title}
           for n=1,e.params do clipboard[n]=fx("GetParam",i,n-1) end
@@ -2956,7 +2976,7 @@ local function loop()
                   return true
                 end
               end
-              guide={target=target,project=r.EnumProjects(-1,""),id=i.id,path=true,indices={},token=r.genGuid(""),original=original,pos=pos}
+              guide={target=target,epoch=frame.epoch,project=frame.project,id=i.id,path=true,indices={},token=r.genGuid(""),original=original,pos=pos}
               for j in ipairs(i.path) do guide.indices[j]=j end
               sendGuide(i)
             end
@@ -3168,7 +3188,7 @@ local function loop()
           local f=toneDrag
           local flags=gfx.getchar(65537)
           local lostFocus=flags>0 and flags&1~=0 and flags&6~=6
-          if f.target~=target or f.project~=project or f.revision~=revision or f.original~=original or f.pos~=pos or
+          if f.target~=target or f.epoch~=frame.epoch or f.project~=project or f.revision~=revision or f.original~=original or f.pos~=pos or
               f.channel~=channel or f.box.size~=box.size or f.box.y~=box.y or middle or rightClick or lostFocus then
             toneDrag=nil
           else
@@ -3186,7 +3206,7 @@ local function loop()
         if click and not toneDrag and not numeric and not searchFocus then
           local f=toneEditor.press(knots,box,76,h,gfx.mouse_x,gfx.mouse_y,r.genGuid)
           if f then
-            f.id,f.target,f.project,f.revision,f.original,f.pos,f.channel,f.box=i.id,target,project,revision,original,pos,channel,box
+            f.id,f.target,f.project,f.revision,f.original,f.pos,f.channel,f.box,f.epoch=i.id,target,project,revision,original,pos,channel,box,frame.epoch
             state.selected=f.knots[f.index].id
             toneDrag,toneSeen=f,true
           end
@@ -3378,7 +3398,7 @@ local function loop()
           local function toggleGuide()
               clearGuide()
               if not showing then
-                guide={target=target,project=r.EnumProjects(-1,""),id=i.id,index=p,token=r.genGuid(""),original=original,pos=pos}
+                guide={target=target,epoch=frame.epoch,project=frame.project,id=i.id,index=p,token=r.genGuid(""),original=original,pos=pos}
                 guide.indices={p}
                 for j,d in ipairs(e.point.values) do
                   local other=e.point.values[j+1]
@@ -3404,7 +3424,7 @@ local function loop()
                 and (not curve or (not bound and #curve.keys==0
                   and i.params[values[p+2].key].bridge=="-" and #i.params[values[p+2].key].keys==0)) then
               local ok,result=r.GetUserInputs("Point",2,"X,Y",value..","..fx("GetParam",i,p+1))
-              if ok then
+              if ok and mayEdit() then
                 local x,y=result:match("^([^,]+),([^,]+)$")
                 if tonumber(x) and tonumber(y) then
                   local _,low,high=fx("GetParam",i,p+1)
@@ -3479,7 +3499,7 @@ local function loop()
               end
             end
             local now,version=editScope()
-            if ok and tonumber(v) and now==project and version==revision and selectedOwner()==target and read()==original then
+            if ok and tonumber(v) and now==project and version==revision and mayEdit() then
               local candidate=clamp(enumValue(param,tonumber(v)),lo,hi)
               local sameChoice=isChoice and (not isTrack and candidate==value
                 or isTrack and (selectedId and curve and selectedId==curve.target

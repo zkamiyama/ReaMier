@@ -21,6 +21,8 @@ local function fixture(width,legacy)
   local states,boxes,queued,menu,key,input={}, {},nil,nil,0,nil
   local rawPreview,uid=0,0
   reaper={
+    CountSelectedMediaItems=function() return 0 end,
+    CountSelectedTracks=function() return 1 end,
     GetSelectedMediaItem=function() return nil end,
     GetSelectedTrack=function() return 1 end,
     GetTrackName=function() return true,"Ramp fixture" end,
