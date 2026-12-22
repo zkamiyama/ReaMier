@@ -33,9 +33,8 @@ function M.choice(preset,current,w,h)
     isForward and preset.opposite or preset.name,
     isForward and preset.name or preset.opposite
 end
-function M.draw(gfx,x,y,dx,dy,enabled,selected)
-  local v=not enabled and .36 or selected and 1 or .82
-  gfx.set(selected and .58 or v,selected and .77 or v,v,1)
+-- Colors belong to the caller's Studio theme; this module owns geometry only.
+function M.draw(gfx,x,y,dx,dy)
   local m=dx~=0 and dy~=0 and .70710678118655 or 1
   local dx,dy=dx*m,dy*m
   local ax,ay=x+dx*6,y+dy*6

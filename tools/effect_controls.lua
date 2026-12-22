@@ -2792,7 +2792,8 @@ local function loop()
         or button.name..": Composition render size unavailable."
       if not editable then tip=tip.." Angle is not editable at this time." end
       local pick=row(left,y,pitch,"",selected,not available and "disabled" or selected and "tone-tab" or "field",24,nil,tip)
-      rampDirections.draw(gfx,left+pitch*.5,y+12,button.dx,button.dy,available,selected)
+      uiInk(not available and "text_disabled" or selected and "accent_action" or "text_primary")
+      rampDirections.draw(gfx,left+pitch*.5,y+12,button.dx,button.dy)
       if pick and available then
         if not button.angle then
           local freshW,freshH=canvasSize()

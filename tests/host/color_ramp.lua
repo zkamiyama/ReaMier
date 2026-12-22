@@ -5,6 +5,7 @@ local source=assert(load(tools.."point_effects.lua"))()
 local video=assert(load(tools.."video_stack.lua"))()
 local model=assert(load(tools.."ramp_v2.lua"))()
 local editor=assert(load(tools.."ramp_editor.lua"))()
+local theme=assert(load(tools.."ui_theme_tokens.lua"))()
 local defs={}
 for _,d in ipairs(source) do defs[d.plugin]=d end
 local map=assert(defs["reamier.gradient_map"])
@@ -29,6 +30,7 @@ local function fixture(width,legacy,definition)
   local project,cursor,rev,nonce,writes,begins,ends=101,1,100,0,0,0,0
   local states,boxes,queued,menu,key,input,lastMenu={}, {},nil,nil,0,nil,nil
   local rawPreview,uid,renderSize=0,0,"1920 1080"
+  local ink,lines
   reaper={
     CountSelectedMediaItems=function() return 0 end,
     CountSelectedTracks=function() return 1 end,
@@ -66,7 +68,14 @@ local function fixture(width,legacy,definition)
     ShowMessageBox=function(msg) error(msg) end,
   }
   gfx={w=width,h=665,texth=14,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,setfont=noop,
-    set=noop,rect=noop,gradrect=noop,line=noop,triangle=noop,circle=noop,update=noop,
+    set=function(r,g,b)
+      if r and g and b then
+        ink=math.floor(r*255+.5)*65536+math.floor(g*255+.5)*256+math.floor(b*255+.5)
+      end
+    end,rect=noop,gradrect=noop,
+    line=function(x,y,right,bottom)
+      if lines then lines[#lines+1]={x,y,right,bottom,ink} end
+    end,triangle=noop,circle=noop,update=noop,
     drawstr=function(s,_,right,bottom) boxes[s]={gfx.x,gfx.y,right,bottom} end,
     measurestr=function(s) return #s*7,14 end,
     getchar=function(q) if q then return 7 end return key end,
@@ -82,7 +91,7 @@ local function fixture(width,legacy,definition)
   assert(ok,err)
   local f={}
   function f.frame(x,y,cap,k)
-    boxes={}
+    boxes,lines={},{}
     gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap,key=x or 0,y or 0,cap or 0,k or 0
     local fn=assert(queued) queued=nil fn()
   end
@@ -114,6 +123,21 @@ local function fixture(width,legacy,definition)
     end
     assert(match,label.." has no value")
     f.click(match[1]+4,y+4)
+  end
+  function f.theme(profile)
+    states[theme.key]=theme.wire(profile)
+    f.frame()
+  end
+  function f.directionInk(n,expected)
+    local scale=math.min(1,width/270)
+    local cx=(72+(n-.5)*math.min(43,(math.max(width,270)-84)//4))*scale
+    local cy=f.row("Direction")[2]+5*scale
+    local matched=0
+    for _,l in ipairs(lines) do
+      if math.abs(l[1]-cx)<7 and math.abs(l[3]-cx)<7 and math.abs(l[2]-cy)<12 and
+         math.abs(l[4]-cy)<12 and l[5]==expected then matched=matched+1 end
+    end
+    assert(matched>=3,("Direction %d has only %d strokes in Studio role #%06x"):format(n,matched,expected))
   end
   function f.direction(n)
     local scale=math.min(1,width/270)
@@ -299,3 +323,20 @@ do
   f.check(2)
 end
 print("Direction updates only the playhead Angle key; surrounding and base values unchanged")
+
+for _,width in ipairs({220,255,530}) do
+  local f,old=fixture(width,nil,assert(defs["reamier.gradient_ramp"]))
+  for _,mode in ipairs({"light","dark"}) do
+    local p=theme.palette[mode]
+    f.theme(mode)
+    f.size(320,180)
+    f.directionInk(1,p.text_primary)
+    f.directionInk(3,p.accent_action)
+    f.size(nil)
+    f.directionInk(2,p.text_disabled)
+    f.directionInk(4,p.text_disabled)
+    assert(f.raw()==old)
+    f.check(0)
+  end
+end
+print("Direction strokes use normal, selected, and disabled Studio tokens in Light and Dark without an edit")
