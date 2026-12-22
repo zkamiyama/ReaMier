@@ -46,6 +46,15 @@ local function controlColumns(w)
   local previous=w-keyInset-3*keyWidth
   return compact,compact and 12 or previous-92,previous,previous+2*keyWidth
 end
+local function solidRGB(raw)
+  -- Match the complete compact JSON record written by host.cpp::create_layer
+  -- and Set Solid Color. Other/generated/unknown metadata is not a Solid badge.
+  local decimal=raw and raw:match('^{"kind":"solid","rgb":([0-9]+)}$')
+  if not decimal or #decimal>8 then return end
+  local rgb=tonumber(decimal)
+  if rgb>0xffffff or tostring(rgb)~=decimal then return end
+  return (rgb>>16)/255,((rgb>>8)&0xff)/255,(rgb&0xff)/255
+end
 local function unitSuffix(param,timeRemap)
   if timeRemap then return " s" end
   if param and (param.kind=="angle" or param.key=="rotation_degrees") then return " deg" end
@@ -603,7 +612,17 @@ local function loop()
   local function fx(op,...) return r[prefix..op](target,...) end
   local _,solo=r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.solo","",false)
   local name=take and r.GetTakeName(take) or select(2,r.GetTrackName(track))
-  row(0,25,w,(solo=="1" and "[VIDEO SOLO] " or "")..(take and "Take   " or "Track   ")..name,false,"context")
+  local marker=solo=="1" and "[VIDEO SOLO] " or ""
+  local metadata=take and select(2,r.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.layer","",false))
+  local red,green,blue=solidRGB(metadata)
+  if red then
+    row(0,25,w,"",false,"context")
+    gfx.set(.65,.68,.73,1) gfx.rect(8,31,16,12)
+    gfx.set(red,green,blue,1) gfx.rect(9,32,14,10)
+    row(24,25,w-24,marker.."Solid   "..name,false,"context")
+  else
+    row(0,25,w,marker..(take and "Take   " or "Track   ")..name,false,"context")
+  end
   if last~=target then scroll=0 last=target end
   local start=item and r.GetMediaItemInfo_Value(item,"D_POSITION") or 0
   local rate=take and r.GetMediaItemTakeInfo_Value(take,"D_PLAYRATE") or 1

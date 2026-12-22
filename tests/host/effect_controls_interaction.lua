@@ -22,19 +22,31 @@ linkedValue.params.value.bridge=bridge
 local withEnvelope=video.encode({linkedValue,video.new(opacity,"opacity-1"),video.new(transform,"transform-1")})
 local defs={[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published}
 
-local function fixture(width,binding,keyFixture)
+local function fixture(width,binding,keyFixture,takeMetadata)
   local selected,revision,writes,begins,ends=1,200,0,0,0
   local text=binding and withEnvelope or keyFixture and withKeys or initial
   local cursor,clock,tip=keyFixture and 1 or 0,0,""
   local states,scratch={[1]=text,[2]=text},{}
-  local queued,drawn,boxes,lines,fills={},{},{},{},{}
+  local queued,drawn,boxes,lines,fills,rects={},{},{},{},{},{}
   local color
   local key,menu,deletes=0,0,0
   local hostBridge=binding=="linked"
   local confirmed=false
   local project={}
   reaper={
-    GetSelectedMediaItem=function() return nil end,
+    GetSelectedMediaItem=function() if takeMetadata then return "item" end end,
+    GetMediaItemTrack=function(item) assert(item=="item") return selected end,
+    GetActiveTake=function(item) assert(item=="item") return "take" end,
+    GetTakeName=function(take) assert(take=="take") return "Layer fixture" end,
+    GetMediaItemInfo_Value=function(_,key) assert(key=="D_POSITION") return 0 end,
+    GetMediaItemTakeInfo_Value=function(_,key) assert(key=="D_PLAYRATE") return 1 end,
+    GetSetMediaItemTakeInfo_String=function(take,k,_,write)
+      assert(take=="take" and not write)
+      if k=="P_EXT:ReaMier.layer" then return true,takeMetadata end
+      if k==field then return true,initial end
+      return true,""
+    end,
+    TakeFX_GetCount=function() return 0 end,
     GetSelectedTrack=function() return selected end,
     GetTrackName=function(track) return true,("素材 %d"):format(track) end,
     GetTrackGUID=function(track) return "track-"..track end,
@@ -72,7 +84,8 @@ local function fixture(width,binding,keyFixture)
     defer=function(fn) queued[#queued+1]=fn end,
   }
   gfx={w=width,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,
-    setfont=function() end,rect=function() end,set=function(...) color={...} end,update=function() end,
+    setfont=function() end,rect=function(x,y,w,h) rects[#rects+1]={x,y,w,h,color=color} end,
+    set=function(...) color={...} end,update=function() end,
     clienttoscreen=function(x,y) return x,y end,
     circle=function() end,
     line=function(x1,y1,x2,y2,aa) lines[#lines+1]={x1,y1,x2,y2,aa} end,
@@ -98,6 +111,7 @@ local function fixture(width,binding,keyFixture)
       for k in pairs(drawn) do drawn[k],boxes[k]=nil,nil end
       for i=#lines,1,-1 do lines[i]=nil end
       for i=#fills,1,-1 do fills[i]=nil end
+      for i=#rects,1,-1 do rects[i]=nil end
       clock=clock+.5
       local nextFrame=assert(table.remove(queued,1))
       nextFrame()
@@ -109,7 +123,7 @@ local function fixture(width,binding,keyFixture)
     end,
     scrub=function() return scratch.scrub or "" end,
     state=function(t) return video.decode(states[t],defs,0)[1] end,
-    drawn=drawn,boxes=boxes,lines=lines,fills=fills,menus=function() return menu end,
+    drawn=drawn,boxes=boxes,lines=lines,fills=fills,rects=rects,menus=function() return menu end,
     cursor=function(t) if t then cursor=t end return cursor end,
     tip=function() return tip end,
     approve=function() confirmed=true end,deletes=function() return deletes end,
@@ -249,3 +263,32 @@ for _,width in ipairs({220,280,359,360,490}) do
   assert(keys.boxes["Transform"][2]==(width<360 and 146 or 124),"unexpected parameter row pitch")
 end
 print("Vector disclosure and key graphics, tooltip, independent hit boundaries and compact pitch passed")
+
+-- Badge is taken from the selected Solid's typed host record, not its name.
+local function swatch(panel,x,y,w,h)
+  for _,rect in ipairs(panel.rects) do
+    if rect[1]==x and rect[2]==y and rect[3]==w and rect[4]==h then return rect.color end
+  end
+end
+local black=fixture(280,nil,false,'{"kind":"solid","rgb":0}')
+assert(black.drawn["Solid   Layer fixture"])
+local color=assert(swatch(black,9,32,14,10))
+assert(color[1]==0 and color[2]==0 and color[3]==0 and color[4]==1)
+local outline=assert(swatch(black,8,31,16,12))
+assert(outline[1]>.6 and outline[2]>.6 and outline[3]>.6)
+black.check(0,0,0)
+local orange=fixture(490,nil,false,'{"kind":"solid","rgb":16744448}')
+assert(orange.drawn["Solid   Layer fixture"])
+color=assert(swatch(orange,9,32,14,10))
+assert(color[1]==1 and color[2]==128/255 and color[3]==0)
+orange.check(0,0,0)
+for _,metadata in ipairs({
+  "",'{"kind":"adjustment","rgb":0}','{"kind":"solid","rgb":16777216}',
+  '{"kind":"solid","rgb":-1}','{"kind":"solid","rgb":00000000}',
+  '{"kind":"solid","rgb":"0"}','{"other":{"kind":"solid","rgb":0}}',
+}) do
+  local invalid=fixture(220,nil,false,metadata)
+  assert(invalid.drawn["Take   Layer fixture"] and not swatch(invalid,8,31,16,12))
+  invalid.check(0,0,0)
+end
+print("Solid swatch reads typed selected-take color, preserves dark outline and ignores malformed metadata")
