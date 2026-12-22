@@ -2114,3 +2114,22 @@ theorem project_key_scroll_bounded (count index scroll page : Nat) :
   omega
 
 end ReaMier
+
+namespace ReaMier
+
+-- A ready report is about the recorded sources only, never about output frames.
+def mediaStatus (snapshot tracked problems preparing : Bool) : Nat :=
+  if !snapshot then 0 else if !tracked then 1 else if problems then 2 else if preparing then 3 else 4
+
+def recordedWorkerFrame (cpu gpu direct : Bool) : Bool := cpu || gpu || direct
+def backendMenuChange (same : Bool) : Bool := !same
+
+theorem media_status_unknown (t p w : Bool) : mediaStatus false t p w = 0 := rfl
+theorem media_status_empty (p w : Bool) : mediaStatus true false p w = 1 := rfl
+theorem media_status_problem_precedes_wait (w : Bool) : mediaStatus true true true w = 2 := rfl
+theorem media_status_wait_is_not_ready : mediaStatus true true false true = 3 := rfl
+theorem media_status_ready : mediaStatus true true false false = 4 := rfl
+theorem media_status_no_frame_without_counter : recordedWorkerFrame false false false = false := rfl
+theorem backend_menu_noop : backendMenuChange true = false := rfl
+
+end ReaMier

@@ -5,6 +5,7 @@
 #include "video_stack.hpp"
 #include "workspace.hpp"
 #include "viewer.hpp"
+#include "studio_status.hpp"
 #include "comp_bake.hpp"
 #include "../render/checkpoints.hpp"
 #include <chrono>
@@ -2128,7 +2129,7 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { ui_dark, ui_light, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
@@ -2198,11 +2199,95 @@ Action actions[] = {
     {"REAMIER_CLEAR_VIDEO_REFERENCE", "ReaMier: Clear original video association for selected items", Command::detach},
     {"REAMIER_ASSOCIATE_VIDEO", "ReaMier: Associate original video with selected items", Command::associate_video},
     {"REAMIER_STATUS", "ReaMier: Show video preparation status", Command::status},
+    {"REAMIER_STATUS_OVERVIEW", "ReaMier: Status: Overview", Command::status_overview},
+    {"REAMIER_STATUS_SOURCES", "ReaMier: Status: Media sources", Command::status_sources},
+    {"REAMIER_STATUS_RENDERING", "ReaMier: Status: Rendering", Command::status_rendering},
+    {"REAMIER_STATUS_ENVIRONMENT", "ReaMier: Status: Environment", Command::status_environment},
+    {"REAMIER_BACKEND_AUTO", "ReaMier: Settings: Automatic rendering backend", Command::backend_auto},
+    {"REAMIER_BACKEND_CPU", "ReaMier: Settings: CPU rendering backend (Experimental)", Command::backend_cpu},
+    {"REAMIER_BACKEND_GPU", "ReaMier: Settings: GPU rendering backend (Vulkan)", Command::backend_gpu},
     {"REAMIER_CANCEL_RENDER_PREPARATION", "ReaMier: Cancel opening Render after preparation", Command::cancel_render},
     {"REAMIER_VIDEO_SIZE", "ReaMier: Set project video dimensions", Command::video_size},
     {"REAMIER_PERFORMANCE", "ReaMier: Preview and memory settings", Command::performance},
     {"REAMIER_RENDER_BACKEND", "ReaMier: Set rendering backend (auto, cpu [Experimental], gpu)", Command::render_backend},
 };
+std::optional<studio_status::View> studio_status_view(Command command) {
+    using studio_status::View;
+    switch(command) {
+    case Command::status_overview: return View::overview;
+    case Command::status_sources: return View::sources;
+    case Command::status_rendering: return View::rendering;
+    case Command::status_environment: return View::environment;
+    default: return {};
+    }
+}
+std::optional<RenderBackend> studio_backend_choice(Command command) {
+    switch(command) {
+    case Command::backend_auto: return RenderBackend::automatic;
+    case Command::backend_cpu: return RenderBackend::cpu;
+    case Command::backend_gpu: return RenderBackend::gpu;
+    default: return {};
+    }
+}
+studio_status::Readback studio_status_readback(ReaProject* project) {
+    using studio_status::RenderWait;
+    studio_status::Readback r;
+    if (!worker) return r;
+    if(pending_render) r.render_wait=pending_render->project==project ? RenderWait::this_project : RenderWait::other_project;
+    const auto snapshot=worker->snapshot(project);
+    r.has_snapshot=bool(snapshot);
+    if (snapshot) {
+        for(const auto& asset:snapshot->scene.media) {
+            switch(asset.state) {
+            case MediaState::ready: ++r.sources.ready;break;
+            case MediaState::preparing: ++r.sources.preparing;break;
+            case MediaState::missing: ++r.sources.missing;break;
+            case MediaState::failed: ++r.sources.failed;break;
+            case MediaState::unsupported: ++r.sources.unsupported;break;
+            }
+        }
+        r.ensure_native_background=snapshot->native_background;
+        r.proxy_count=snapshot->proxies.size();
+        r.non_visual=snapshot->non_visual_items;
+        r.export_error=snapshot->export_error;
+        r.solo=std::any_of(snapshot->scene.tracks.begin(),snapshot->scene.tracks.end(),[](const auto& track){return track.solo;});
+        for(const auto& entry:snapshot->media_errors) {
+            if(entry.second.empty() || std::find(r.source_errors.begin(),r.source_errors.end(),entry.second)!=r.source_errors.end())continue;
+            if(r.source_errors.size()>=studio_status::issue_limit){r.more_source_errors=true;break;}
+            r.source_errors.push_back(entry.second);
+        }
+        char dissolves[16]{};
+        if(auto* root=project_root(project))GetProjExtState(root,"ReaMier","auto_dissolve",dissolves,sizeof(dissolves));
+        r.automatic_dissolves=std::strcmp(dissolves,"0")!=0;
+    }
+    const auto options=worker->configuration();
+    const auto diagnostics=worker->diagnostics();
+    r.backend=backend_name(options.backend);
+    r.software_only=options.software_only;
+    r.last_backend=diagnostics.active_backend;
+    r.cpu_frames=diagnostics.cpu_frames;
+    r.gpu_frames=diagnostics.gpu_frames;
+    r.direct_frames=diagnostics.direct_presentations;
+    r.fallback=diagnostics.fallback_reason;
+    r.vulkan_device=diagnostics.vk_renderer;
+    r.last_error=worker->last_error(project);
+    r.preview_bytes=options.preview_bytes;
+    r.disk_bytes=options.disk_bytes;
+    r.gpu_bytes=options.buffer_limit;
+    r.preview_divisor=options.preview_divisor;
+    r.compress=options.compress_preview;
+    r.tools_available=ffmpeg_tools.available;
+    r.tools_description=ffmpeg_tools.source+" ("+ffmpeg_tools.version+")";
+    r.ffmpeg=ffmpeg_tools.ffmpeg;
+    r.ffprobe=ffmpeg_tools.ffprobe;
+    r.preparation_error=ffmpeg_tools.error;
+    if(windows_runtime){
+        const auto libraries=windows_runtime->diagnostics();
+        r.mlt_libraries=libraries.ffmpeg_source;
+        r.mlt_directory=libraries.ffmpeg_directory;
+    }
+    return r;
+}
 // The SDK allows us to modify menus only in this callback. REAPER owns the
 // tree once inserted; no HMENU is kept across a menu rebuild or plugin unload.
 int action_id(Command command) {
@@ -2222,6 +2307,8 @@ void on_custom_menu(const char* name,void* native,int phase) {
     if(!own && !tcp && (reamier_top_menu || std::strcmp(name,"Main extensions"))) return;
     const auto menu=static_cast<HMENU>(native);
     constexpr Command workspace_commands[]={Command::audio,Command::video,Command::compositing};
+    constexpr Command backend_commands[]={Command::backend_auto,Command::backend_cpu,Command::backend_gpu};
+    const auto backend=worker ? worker->configuration().backend : RenderBackend::automatic;
     const char* current=GetExtState("ReaMier.UI","mode");
     if(phase==1) {
         if(tcp) return;
@@ -2243,6 +2330,7 @@ void on_custom_menu(const char* name,void* native,int phase) {
         const auto theme=appearance::parse(appearance_state());
         check(Command::ui_dark,theme==appearance::Theme::dark);
         check(Command::ui_light,theme==appearance::Theme::light);
+        for(const auto command:backend_commands)check(command,studio_backend_choice(command)==backend);
         const auto it=workspaces.find(project_root(EnumProjects(-1,nullptr,0)));
         check(Command::lock_viewer,it!=workspaces.end() && it->second.viewer);
         return;
@@ -2250,9 +2338,10 @@ void on_custom_menu(const char* name,void* native,int phase) {
     if(phase!=0) return;
     const auto root=own ? menu : CreatePopupMenu();
     if(!root) return;
-    const auto add=[](HMENU dest,Command command,const char* label) {
+    const auto add=[](HMENU dest,Command command,const char* label,bool marked=false) {
         if(const int id=action_id(command))
-            InsertMenu(dest,GetMenuItemCount(dest),MF_BYPOSITION|MF_STRING,static_cast<UINT_PTR>(id),label);
+            InsertMenu(dest,GetMenuItemCount(dest),MF_BYPOSITION|MF_STRING|(marked?MF_CHECKED:0),
+                       static_cast<UINT_PTR>(id),label);
     };
     const auto submenu=[&](const char* label,auto populate) {
         if(const auto sub=CreatePopupMenu()) {
@@ -2281,6 +2370,21 @@ void on_custom_menu(const char* name,void* native,int phase) {
                 InsertMenu(settings,GetMenuItemCount(settings),MF_BYPOSITION|MF_POPUP,
                            reinterpret_cast<UINT_PTR>(themes),"Appearance");
             }
+            add(settings,Command::performance,"Preview and Memory...");
+            if(const auto backends=CreatePopupMenu()) {
+                add(backends,Command::backend_auto,"Automatic",backend==RenderBackend::automatic);
+                add(backends,Command::backend_cpu,"CPU (Experimental)",backend==RenderBackend::cpu);
+                add(backends,Command::backend_gpu,"GPU (Vulkan)",backend==RenderBackend::gpu);
+                InsertMenu(settings,GetMenuItemCount(settings),MF_BYPOSITION|MF_POPUP,
+                           reinterpret_cast<UINT_PTR>(backends),"Rendering Backend");
+            }
+        });
+        submenu("Status",[&](HMENU status) {
+            add(status,Command::status_overview,"Overview...");
+            add(status,Command::status_sources,"Media Sources...");
+            add(status,Command::status_rendering,"Rendering...");
+            add(status,Command::status_environment,"Environment...");
+            add(status,Command::status,"Full Diagnostics...");
         });
     }
     submenu("Create",[&](HMENU sub) {
@@ -2290,7 +2394,6 @@ void on_custom_menu(const char* name,void* native,int phase) {
         add(sub,Command::create_null,"Null");
     });
     add(root,Command::mark_video,"Mark selected tracks as Video (parks audio)");
-    if(!tcp) add(root,Command::status,"Video preparation status");
     if(!tcp) add(root,Command::check_updates,"Check for Updates...");
     if(!own)
         InsertMenu(menu,GetMenuItemCount(menu),MF_BYPOSITION|MF_POPUP,reinterpret_cast<UINT_PTR>(root),"ReaMier");
@@ -2324,6 +2427,19 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
     auto cmd=action->command;
+    // Status reports and a no-op selection never enter the project Undo/capture path.
+    if(const auto view=studio_status_view(cmd)){
+        if(!worker){ShowMessageBox("ReaMier is not initialized.",studio_status::title(*view),0);return true;}
+        const auto text=studio_status::message(*view,studio_status_readback(project));
+        ShowMessageBox(text.c_str(),studio_status::title(*view),0);
+        return true;
+    }
+    if(const auto choice=studio_backend_choice(cmd)){
+        if(!worker || (studio_status::changes_backend(worker->configuration().backend,*choice) &&
+                       !set_renderer_backend(backend_name(*choice))))
+            ShowMessageBox("Cannot apply the rendering backend.","ReaMier Settings",0);
+        return true;
+    }
     if(cmd==Command::ui_dark || cmd==Command::ui_light) {
         const auto theme=cmd==Command::ui_light ? appearance::Theme::light : appearance::Theme::dark;
         if(appearance::should_write(appearance_state(),theme))
@@ -2685,7 +2801,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             char value[256]{};
             std::snprintf(value,sizeof(value),"%d,%d,%d,%d,%d",int(cfg.preview_bytes>>20),int(cfg.disk_bytes>>20),
                           int(cfg.compress_preview),cfg.preview_divisor,int(cfg.buffer_limit>>20));
-            if(GetUserInputs("Preview and memory",5,"RAM MiB,Disk MiB (0 off),LZ4 (0/1),Preview divisor (1/2/3/4/8),GPU MiB (16-1024)",value,sizeof(value))){
+            if(GetUserInputs("ReaMier Settings: Preview and Memory",5,"Preview RAM (MiB),Disk cache (MiB; 0 off),LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (16-1024 MiB)",value,sizeof(value))){
                 if(!parse_performance(value,cfg)) throw std::runtime_error("Invalid memory or preview setting");
                 worker->configure(cfg);
                 SetExtState("ReaMier","performance",value,true);
