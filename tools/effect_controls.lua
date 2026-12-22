@@ -276,6 +276,25 @@ end
 local function curvePoints(a,b,c)
   return {0,math.min(a,b,c),math.min(b,c),c,1}
 end
+-- Match effect.slang: bounded harmonic tangents shared by adjacent Auto segments.
+-- The 1.5 secant cap keeps the Bézier controls ordered, even with uneven stop spacing.
+local function toneTangent(a,b)
+  if a*b<=0 then return 0 end
+  local h,k=math.min(math.abs(a),math.abs(b)),math.max(math.abs(a),math.abs(b))
+  return (a<0 and -1 or 1)*math.min(2*h/(1+h/k),1.5*h)
+end
+local function toneCubic(a,b,left,right,t)
+  local f=1-t
+  return a+(b-a)*(t*t*(3-2*t))+t*f*(f*left-t*right)
+end
+local function toneValue(points,x)
+  x=clamp(x,0,1)*4
+  local i=math.min(math.floor(x)+1,4)
+  local a,b=points[i],points[i+1]
+  local d=b-a
+  return toneCubic(a,b,i>1 and toneTangent(a-points[i-1],d) or d,
+    i<4 and toneTangent(d,points[i+2]-b) or d,x-(i-1))
+end
 local function rampValue(a,b,c,p,x)
   if x<p then return a+(b-a)*x/p end
   return b+(c-b)*(x-p)/(1-p)
@@ -294,11 +313,15 @@ local function graph(name,x,y,width,get,set,click)
       gfx.line(x,y+j*height/4,x+width,y+j*height/4)
     end
     gfx.set(.6,.85,1,1)
-    for j=1,4 do
-      local xx,yy=x+j*width/4,y+height*(1-points[j+1])
-      gfx.line(xx-width/4,y+height*(1-points[j]),xx,yy)
-      if j<4 then gfx.circle(xx,yy,4,true) end
+    local steps=4*math.ceil(width/8)
+    local last=y+height
+    for n=1,steps do
+      local t=n/steps
+      local nextY=y+height*(1-toneValue(points,t))
+      gfx.line(x+(n-1)*width/steps,last,x+t*width,nextY)
+      last=nextY
     end
+    for j=1,3 do gfx.circle(x+j*width/4,y+height*(1-points[j+1]),4,true) end
     if hit then set(clamp(math.floor(4*mx/width+.5),1,3)-1,1-my/height) end
   else
     local pivot=name=="Gradient Map" and get(9) or .5
@@ -345,7 +368,10 @@ local function makeStops(name,get,id)
       add(n/8,channel(3),channel(2),channel(1))
     end
   elseif name=="Curves" then
-    for j,v in ipairs(curvePoints(get(0),get(1),get(2))) do add((j-1)/4,v,v,v) end
+    for j,v in ipairs(curvePoints(get(0),get(1),get(2))) do
+      add((j-1)/4,v,v,v)
+      a[j].auto=j<5 or nil
+    end
   elseif name=="Gradient Map" then
     add(0,get(0),get(1),get(2))
     add(get(9),get(3),get(4),get(5))
@@ -361,6 +387,17 @@ local function fraction(p,t)
   local r=1-t
   return t*(3*r*(r*p.outgoing+t*p.incoming)/1e6+t*t)
 end
+local function stopChannel(a,lo,key,t)
+  local p,q=a[lo],a[lo+1]
+  local v,w=p[key],q[key]
+  if not p.auto then return v+(w-v)*fraction(p,t) end
+  local dx=q.x-p.x
+  local d=(w-v)/dx
+  local before,after=a[lo-1],a[lo+2]
+  local l=before and toneTangent((v-before[key])/(p.x-before.x),d) or d
+  local r=after and toneTangent(d,(after[key]-w)/(after.x-q.x)) or d
+  return toneCubic(v,w,l*dx,r*dx,t)
+end
 local function sampleStops(a,x)
   local lo,hi=1,#a
   while hi-lo>1 do
@@ -368,8 +405,8 @@ local function sampleStops(a,x)
     if a[mid].x<=x then lo=mid else hi=mid end
   end
   local p,q=a[lo],a[hi]
-  local t=fraction(p,(x-p.x)/(q.x-p.x))
-  return p.r+(q.r-p.r)*t,p.g+(q.g-p.g)*t,p.b+(q.b-p.b)*t,hi
+  local t=clamp((x-p.x)/(q.x-p.x),0,1)
+  return stopChannel(a,lo,"r",t),stopChannel(a,lo,"g",t),stopChannel(a,lo,"b",t),hi
 end
 local function customGraph(a,curve,x,y,width,height,click,edit)
   gfx.set(.09,.1,.13,1)
@@ -379,12 +416,12 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
       gfx.set(j==1 and 1 or .3,j==2 and 1 or .3,j==3 and 1 or .3,1)
       for n=2,#a do
         local p,q=a[n-1],a[n]
-        local steps=p.outgoing and 32 or 1
+        local steps=(p.auto or p.outgoing) and math.max(2,math.ceil((q.x-p.x)*width/2e6)) or 1
         local xx,yy=x+p.x*width/1e6,y+(1-p[key])*height
         for m=1,steps do
           local t=m/steps
           local nx=x+(p.x+(q.x-p.x)*t)*width/1e6
-          local ny=y+(1-p[key]-(q[key]-p[key])*fraction(p,t))*height
+          local ny=y+(1-stopChannel(a,n-1,key,t))*height
           gfx.line(xx,yy,nx,ny)
           xx,yy=nx,ny
         end
@@ -413,7 +450,7 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
   if near then
     gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
     local pick=gfx.showmenu("Edit stop|"..(near>1 and near<#a and "Remove stop" or "#Remove stop")..
-      (near<#a and "|Linear|Smooth|Bezier handles..." or ""))
+      (near<#a and "|Linear|Smooth|Bezier handles..."..(curve and "|Auto curve" or "") or ""))
     if pick>=3 then
       local k=a[near]
       local u,v
@@ -429,7 +466,10 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
         end
         u,v=math.floor(u*1e6+.5),math.floor(v*1e6+.5)
       end
-      edit("Change stop interpolation",function() k.outgoing,k.incoming=u,v end)
+      edit("Change stop interpolation",function()
+        k.outgoing,k.incoming=u,v
+        k.auto=pick==6 or nil
+      end)
       return
     end
     if pick==2 then edit("Remove stop",function() table.remove(a,near) end) return end
@@ -466,15 +506,18 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
   local tick=math.floor(pos*1e6+.5)
   local left,right=a[index-1],a[near and index+1 or index]
   if (left and tick<=left.x) or (right and tick>=right.x) or
-     (not left and tick~=0) or (not right and tick~=1) then
+     (not left and tick~=0) or (not right and tick~=1000000) then
     r.ShowMessageBox("Keep endpoints fixed and positions strictly ordered.","Stop",0) return
   end
   edit("Edit stop",function()
     local k={id=near and a[index].id or r.genGuid(""),x=tick,r=cr,g=cg,b=cb,size=fields[5],opacity=fields[6]}
     if near then
-      k.outgoing,k.incoming=a[index].outgoing,a[index].incoming
+      k.outgoing,k.incoming,k.auto=a[index].outgoing,a[index].incoming,a[index].auto
       a[index]=k
-    else table.insert(a,index,k) end
+    else
+      k.auto=curve and left and left.auto or nil
+      table.insert(a,index,k)
+    end
   end)
 end
 -- Bake only on explicit edits. The renderer never calls the host font API.
@@ -600,7 +643,7 @@ local function rgb(values,index)
   return prefix and values[index+2] and values[index+1].key==prefix.."g"
     and values[index+2].key==prefix.."b"
 end
-if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+if ...=="test" then return {captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,customGraph=customGraph,mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,toneValue=toneValue,graph=graph,rampValue=rampValue,catalogMenu=catalogMenu,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,parameterOffset=parameterOffset} end

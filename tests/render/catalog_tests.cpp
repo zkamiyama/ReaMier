@@ -89,6 +89,54 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
     return output;
 }
 
+static void tone_curves(Renderer& renderer,bool gpu) {
+    auto scene=point_fixture::source();
+    scene.tracks[0].clips[0].rgb=0xd99849;
+    auto fixed=point_fixture::effect("reamier.curves");
+    auto automatic=fixed;
+    const double knots[]{0,.15,.5,.85,1};
+    // Independent cubic Bézier oracle. For the fixed default, endpoint slopes
+    // are .6 and inner slopes .84, 1.4, .84 per unit of input.
+    const double knotsSlope[]{.6,.84,1.4,.84,.6};
+    for(int i=0;i<5;++i) {
+        auto prefix="stop_"+std::to_string(i)+"_";
+        automatic.parameters[prefix+"x"]=i/4.;
+        for(auto c:{"r","g","b"}) automatic.parameters[prefix+c]=knots[i];
+        if(i<4) automatic.parameters[prefix+"auto"]=1;
+    }
+    auto manual=automatic;
+    manual.parameters.erase("stop_0_auto"); // deliberately Linear
+    auto mixed=fixed;
+    mixed.parameters["mix"]=.45;
+    auto identity=fixed;
+    identity.parameters={{"shadows",.25},{"midtones",.5},{"highlights",.75}};
+    for(const auto& effect:{fixed,automatic,manual,mixed,identity}) {
+        scene.tracks[0].effects={effect};
+        const auto before=renderer.diagnostics().gpu_frames;
+        const auto result=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=before+1)
+            throw std::runtime_error("Curves software Vulkan fallback");
+        for(std::size_t n=0;n<result.size();++n) {
+            const int c=n%4;
+            double expected=.5;
+            if(c<3) {
+                double x=point_fixture::decode(c==0?0xd9:(c==1?0x98:0x49));
+                const int i=int(4*x);
+                const double t=4*x-i, f=1-t;
+                const double a=knots[i], b=knots[i+1];
+                const double u=a+knotsSlope[i]/12, v=b-knotsSlope[i+1]/12;
+                const double q=f*f*f*a+3*f*f*t*u+3*f*t*t*v+t*t*t*b;
+                expected=.5*(effect.parameters==identity.parameters ? x :
+                    effect.parameters==manual.parameters && i==0 ? a+(b-a)*t :
+                    effect.parameters==mixed.parameters ? .55*x+.45*q : q);
+            }
+            if(!std::isfinite(result[n]) || std::abs(result[n]-expected)>1e-5)
+                throw std::runtime_error("Curves renderer sample mismatch at "+std::to_string(n));
+        }
+    }
+    std::cout<<"Curves fixed/Auto/Linear/Mix/identity rendered "<<(gpu?"on software Vulkan":"on CPU")<<"\n";
+}
+
 static void variable_payload(Renderer& renderer,bool gpu) {
     auto checkPackage=[&](const char* service,unsigned rgb,std::array<double,4> expected) {
         auto scene=point_fixture::source();
@@ -308,6 +356,7 @@ static int parity() {
     auto frames=pointRenderer.diagnostics().gpu_frames;
     std::cout<<frames<<" catalog frames on "<<pointRenderer.diagnostics().vk_renderer<<"\n";
     variable_payload(pointRenderer,true);
+    tone_curves(pointRenderer,true);
     return frames!=149;
 }
 
@@ -324,6 +373,7 @@ int main(int argc,char** argv) {
     if(!fused) throw std::runtime_error("Missing affine/gain parameter stream");
     Renderer cpu;
     variable_payload(cpu,false);
+    tone_curves(cpu,false);
     Pixels image;
     for(int i=0;i<width*height;++i) {
         float a=i%9==0 ? 0.f : (i%11==0 ? .8f : .5f);
@@ -348,6 +398,28 @@ int main(int argc,char** argv) {
     smooth["stop_0_incoming"]=1;
     smooth["stop_1_x"]=.5;
     const Pixel eighth{.0625f,.0625f,.0625f,.5f};
+    if(!same(sample("reamier.curves",eighth),Pixel{.03375f,.03375f,.03375f,.5f}) ||
+       !same(sample("reamier.curves",{-.1f,.625f,.125f,.5f}),Pixel{-.1f,.625f,.075f,.5f}) ||
+       !same(sample("reamier.curves",eighth,{{"mix",0}}),eighth))
+        throw std::runtime_error("Smooth fixed curve, out-of-range passthrough or Mix=0");
+    // Tight, unevenly spaced stops with different directions per channel.
+    std::map<std::string,double> variable={{"stop_0_x",0},{"stop_0_r",0},{"stop_0_g",1},{"stop_0_b",.2},{"stop_0_auto",1},
+        {"stop_1_x",.125},{"stop_1_r",.9},{"stop_1_g",.3},{"stop_1_b",.2},{"stop_1_auto",1},
+        {"stop_2_x",1},{"stop_2_r",.4},{"stop_2_g",.6},{"stop_2_b",.9}};
+    if(!same(sample("reamier.curves",Pixel{.03125f,.03125f,.03125f,.5f},variable),
+             Pixel{.28125f,.28125f,.1f,.5f}))
+        throw std::runtime_error("Auto turns must flatten, stay between knots and preserve flat spans");
+    for(int invalid=0;invalid<4;++invalid) {
+        auto args=variable;
+        if(invalid==0) args["stop_2_auto"]=1;
+        if(invalid==1) args["stop_1_auto"]=.5;
+        if(invalid==2) args["stop_0_outgoing"]=0;
+        bool rejected=false;
+        try { standalone_point(point_fixture::effect(invalid==3?"reamier.gradient_map":"reamier.curves",args),
+                               *point_effect(invalid==3?"reamier.gradient_map":"reamier.curves")); }
+        catch(const RenderError&) { rejected=true; }
+        if(!rejected) throw std::runtime_error("Invalid Auto stop payload accepted");
+    }
     if(!same(sample("reamier.curves",eighth,smooth),Pixel{.078125f,0,.0390625f,.5f}))
         throw std::runtime_error("Cubic stop interpolation");
     if(!same(sample("reamier.curves",quarter),Pixel{.075f,.075f,.075f,.5f}) ||

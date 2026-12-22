@@ -31,3 +31,6 @@ lean -DwarningAsError=true --run NumericOracle.lean > "$tmp/numeric"
 
 lean -DwarningAsError=true --run EffectLabelOracle.lean > "$tmp/effect-labels"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/effect_labels.lua "$tmp/effect-labels"
+
+lean -DwarningAsError=true --run ToneOracle.lean > "$tmp/tone"
+"${REAMIER_LUA:-lua5.4}" ../tests/host/tone_oracle.lua "$tmp/tone"

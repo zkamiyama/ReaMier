@@ -17,6 +17,16 @@ int main() {
     auto ramp=video::parse("RM1 E a b 1 K u 0 0 0 0 Q 0 1000000 K v 1000000 1 1 1");
     assert(video::parse(video::shifted(ramp,2))[0].stops[1].id=="v");
     assert(video::parse(video::shifted(ramp,2))[0].stops[0].incoming==1000000);
+    const std::string curve="RM1 E a reamier.curves 1 K p 0 0 0 0 J K q 1000000 1 1 1";
+    const auto auto_curve=video::parse(curve);
+    assert(auto_curve[0].stops[0].automatic && !auto_curve[0].stops[1].automatic);
+    assert(video::shifted(auto_curve,0)==curve);
+    auto timed_curve=video::parse("RM1 E a reamier.curves 1 T 2 K~p~0~0~0~0~J~K~q~1000000~1~1~1");
+    assert(video::parse(video::shifted(timed_curve,1))[0].frames.at(1).stops[0].automatic);
+    for(const auto& bad:{curve+" J",std::string("RM1 E a reamier.gradient_map 1 K p 0 0 0 0 J K q 1000000 1 1 1"),
+                        std::string("RM1 E a reamier.curves 1 K p 0 0 0 0 J Q 0 1000000 K q 1000000 1 1 1")}) {
+        try { video::parse(bad); return 1; } catch(const std::runtime_error&) {}
+    }
     auto mesh=video::parse("RM1 E a b 1 M 2 2 2 0 0 0 0 0 0 1 -1");
     assert(video::parse(video::shifted(mesh,2))[0].grid.at(7)==-1);
     assert(video::grid_words(64,64,3)==12288 && !video::grid_words(65,2,2));
