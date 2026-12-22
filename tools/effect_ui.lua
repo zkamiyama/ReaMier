@@ -10,10 +10,12 @@ function M.evaluate(source,def,kind)
   local fields,out={},{}
   for n,d in ipairs(def.values) do fields[d.key]=n end
   local colorUsed={}
-  if kind=="ui" then out.groups={} out.wheels={} out.pads={} out.colors={} end
+  if kind=="ui" then out.groups={} out.wheels={} out.pads={} out.colors={} out.sceneLinearColors={} end
   for line in source:gmatch("[^\r\n]+") do
     if not line:match("^%s*$") and not line:match("^%s*%-%-") then
       local op,a,b=line:match("^%s*(%a+)%('%s*([^%c'|]+)'%s*,%s*'([%w_]+)'%)%s*$")
+      local colorLabel,colorField=line:match("^%s*color%('%s*([^%c'|]+)'%s*,%s*'([%w_]+)'%s*,%s*'scene_linear'%)%s*$")
+      if colorLabel then op,a,b="color",colorLabel,colorField end
       local editor=line:match("^%s*editor%('(%a+)'%)%s*$")
       local mode=line:match("^%s*overlay%('(%a+)'%)%s*$")
       if kind=="viewer" and overlays[mode] and not out.overlay then
@@ -40,6 +42,7 @@ function M.evaluate(source,def,kind)
         if not q or not r or q.key~=g or r.key~=blue or p.discrete or q.discrete or r.discrete
             or colorUsed[n] or colorUsed[n+1] or colorUsed[n+2] then return nil end
         out.colors[n]=a
+        out.sceneLinearColors[n]=colorLabel~=nil
         for j=n,n+2 do colorUsed[j]=true end
       elseif kind=="ui" and op=="group" and fields[b] and not out.groups[b] then
         out.groups[b]=a

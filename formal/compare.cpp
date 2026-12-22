@@ -374,6 +374,9 @@ int main() {
             int e;
             std::cin>>a>>b>>c>>d>>e>>v;
             ok=rv::allow_color_pick(a,b,c,d,e)==bool(v);
+        } else if (op=="hdrChip") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::allow_hdr_chip(a,b,c,d)==bool(v);
         } else if (op=="guideEdit") {
             std::cin>>a>>b>>c>>d>>v;
             ok=rv::guide_edit(a,b,c,d)==bool(v);
@@ -535,5 +538,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=21879;
+    return errors || cases!=21895;
 }

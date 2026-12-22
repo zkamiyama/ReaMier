@@ -1758,6 +1758,19 @@ def allowColorPick (armed current single onCanvas covered : Bool) : Bool :=
 def swatchColor (confirmed current : Bool) (original : α) (draft : Option α) : α :=
   if confirmed && current then draft.getD original else original
 
+-- A preview is a forward-only read from the matching, completed Viewer
+-- transform. Stale/error/unsupported states have no displayed color.
+def hdrChipReady (same settled rgb profile : Bool) : Bool := same && settled && rgb && profile
+
+theorem hdr_chip_wrong_owner (settled rgb profile : Bool) :
+    hdrChipReady false settled rgb profile = false := by simp [hdrChipReady]
+
+theorem hdr_chip_stale (same rgb profile : Bool) :
+    hdrChipReady same false rgb profile = false := by simp [hdrChipReady]
+
+theorem hdr_chip_wrong_space (same settled rgb : Bool) :
+    hdrChipReady same settled rgb false = false := by simp [hdrChipReady]
+
 theorem swatch_cancel_preserves (current : Bool) (old : α) (draft : Option α) :
     swatchColor false current old draft = old := by simp [swatchColor]
 

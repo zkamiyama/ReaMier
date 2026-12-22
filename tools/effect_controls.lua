@@ -1012,7 +1012,7 @@ local function loop()
     colorEditor=nil
   end
   local pickedSeen,editorSeen=false,false
-  local function numericField(left,y,width,id,value,lo,hi,param,commit,definition,instance,suffix,prefix,height)
+  local function numericField(left,y,width,id,value,lo,hi,param,commit,definition,instance,suffix,prefix,height,dragRange)
     height=height or 24
     local active=numeric and numeric.id==id and numeric
     local title=("%.5g"):format(value)
@@ -1034,7 +1034,7 @@ local function loop()
             active.phase="drag"
             active.last=gfx.mouse_x
             local cap=gfx.mouse_cap
-            local step=param and param.discrete and .1 or math.min(1,(hi-lo)/250)
+            local step=param and param.discrete and .1 or math.min(1,(dragRange or hi-lo)/250)
             if cap&4~=0 then step=step*.1
             elseif cap&8~=0 then step=step*10 end
             active.value=clamp(active.value+dx*step,lo,hi)
@@ -1102,7 +1102,7 @@ local function loop()
     local ladder
     if not numeric and middleClick and hit and y>=0 and y+height<=h and left>=0 and left+width<=w
         and math.abs(value)<math.huge and lo<hi and hi-lo<math.huge then
-      ladder=openLadder(w,h,mouseX,mouseY,hi-lo,param and param.discrete)
+      ladder=openLadder(w,h,mouseX,mouseY,dragRange or hi-lo,param and param.discrete)
     end
     if (leftClick and not active) or ladder then
       local project,revision=editScope()
@@ -1739,7 +1739,10 @@ local function loop()
     elseif sector==4 then return q,m,value else return value,m,n end
   end
   local function seedEditor(editor,values)
-    local a,b,c=clamp(values[1],0,1),clamp(values[2],0,1),clamp(values[3],0,1)
+    -- Positive HDR is a wider working interval, not a display transfer.
+    -- Negative values have no HSV representation and remain in the RGB fields.
+    editor.scale=math.max(1,values[1],values[2],values[3])
+    local a,b,c=clamp(values[1]/editor.scale,0,1),clamp(values[2]/editor.scale,0,1),clamp(values[3]/editor.scale,0,1)
     local value=math.max(a,b,c)
     local delta=value-math.min(a,b,c)
     editor.s,editor.v=value>0 and delta/value or 0,value
@@ -1748,8 +1751,8 @@ local function loop()
     elseif value==b then editor.h=((c-a)/delta+2)/6
     else editor.h=((a-b)/delta+4)/6 end
   end
-  local colorEditorHeight=134
-  local function drawColorEditor(y,title,editor,values,apply)
+  local colorEditorHeight=204
+  local function drawColorEditor(y,title,editor,values,minimum,maximum,apply)
     if y<76 or y>=h then return end
     editorSeen=true
     local x,top,svWidth,svHeight=10,y+6,w-56,79
@@ -1762,6 +1765,17 @@ local function loop()
     if click and inside(x,svWidth) then editor.drag="sv"
     elseif click and inside(hx,hw) then editor.drag="h" end
     if not down then editor.drag=nil end
+    local function setDraft(rgb)
+      for j=1,3 do
+        if not rgb[j] or not (math.abs(rgb[j])<math.huge) then editor.validation="Enter finite R, G and B values" return end
+        if rgb[j]~=values[j] and (rgb[j]<minimum[j] or rgb[j]>maximum[j]) then
+          editor.validation=("%s must be in [%g, %g]"):format(("RGB"):sub(j,j),minimum[j],maximum[j])
+          return
+        end
+      end
+      editor.validation=nil
+      editor.draft=(rgb[1]~=values[1] or rgb[2]~=values[2] or rgb[3]~=values[3]) and rgb or nil
+    end
     if editor.drag then
       local yy=clamp((gfx.mouse_y-top)/(svHeight-1),0,1)
       if editor.drag=="h" then editor.h=yy
@@ -1770,9 +1784,11 @@ local function loop()
         editor.v=1-yy
       end
       local draft={editorRGB(editor.h,editor.s,editor.v)}
-      local changed=false
-      for j=1,3 do changed=changed or math.abs(draft[j]-clamp(values[j],0,1))>1e-12 end
-      if changed then editor.draft=draft else editor.draft=nil end
+      for j=1,3 do
+        draft[j]=draft[j]*editor.scale
+        if math.abs(draft[j]-math.max(values[j],0))<=1e-12*editor.scale then draft[j]=values[j] end
+      end
+      setDraft(draft)
     end
     gfx.set(.11,.124,.146,1)
     gfx.rect(0,y,w,colorEditorHeight-2)
@@ -1806,38 +1822,80 @@ local function loop()
     gfx.set(1,1,1,1) gfx.circle(cx,cy,3,false)
     local hy=top+(editor.h%1)*(svHeight-1)
     gfx.line(hx-2,hy,hx+hw+2,hy)
-    local btnY=top+svHeight+24
+    local rgb=editor.draft or values
+    local label=editor.linear and "Scene-linear working RGB" or "Effect-native RGB"
+    local a,b,status,detail=nil,nil,"Effect RGB (unmanaged)",""
+    if editor.linear then
+      local response=r.ReaMier_HdrColorChips and r.ReaMier_HdrColorChips(editor.project,
+        ("%.17g %.17g %.17g %.17g %.17g %.17g"):format(values[1],values[2],values[3],rgb[1],rgb[2],rgb[3])) or "viewer"
+      local mode,space,left,right,ev,gamma,info=response:match("^(%a+) (%S+) (%x+) (%x+) (%S+) (%S+)\n([^%c]+)$")
+      if mode and #left==6 and #right==6 then
+        a,b=tonumber(left,16),tonumber(right,16)
+        label=space.." RGB"
+        status=mode=="ocio" and "Viewer OCIO • SDR preview" or mode=="raw" and "Viewer Raw • SDR preview" or
+          mode=="reference" and "sRGB reference • direct Viewer" or "Viewer sRGB • SDR preview"
+        detail=info.." • EV "..ev.." • Gamma "..gamma
+      else
+        status=({pending="Waiting for current Viewer",error="Viewer transform unavailable",
+          rgb="Use the Viewer A/RGB view",viewer="Open the current unlocked Viewer"})[response] or "Display preview unavailable"
+      end
+    end
+    local chipsY=top+svHeight+6
+    local columns=(w-20)/2
+    local function chip(left,width,color,canvas)
+      if color then
+        gfx.set((color>>16)/255,((color>>8)&255)/255,(color&255)/255,1)
+      elseif not editor.linear then
+        gfx.set(clamp(canvas[1],0,1),clamp(canvas[2],0,1),clamp(canvas[3],0,1),1)
+      else gfx.set(.16,.18,.21,1) end
+      gfx.rect(left,chipsY,width,13)
+      if editor.linear and not color then
+        gfx.set(.29,.32,.36,1)
+        for j=3,width-6,8 do gfx.line(left+j,chipsY+11,left+j+4,chipsY+2,1) end
+      end
+    end
+    chip(x,columns-2,a,values)
+    chip(x+columns,columns-2,b,rgb)
+    row(x,chipsY+14,columns,"Original",false,"context",16)
+    row(x+columns,chipsY+14,columns,"Current",false,"context",16)
+    row(x,chipsY+30,w-20,status,false,"context",16,nil,detail~="" and status.." / "..detail or status)
+    row(x,chipsY+46,w-20,editor.validation or (detail~="" and detail or label),false,"context",16,nil,label)
+    local rgbY=chipsY+62
+    local btnY=rgbY+22
     local slot=(w-12)/3
+    for j=1,3 do
+      local channel=("RGB"):sub(j,j)
+      if row(6+(j-1)*slot,rgbY,slot,("%s %.6g"):format(channel,rgb[j]),false,"field",20,nil,
+          ("%s %s = %.17g"):format(label,channel,rgb[j])) and r.GetUserInputs then
+        local ok,raw=r.GetUserInputs(title.." "..channel,1,channel.." (float),extrawidth=90",("%.17g"):format(rgb[j]))
+        if ok then
+          local draft={rgb[1],rgb[2],rgb[3]}
+          draft[j]=tonumber(raw)
+          setDraft(draft)
+          if not editor.validation then seedEditor(editor,draft) end
+        end
+      end
+    end
     local rgbEdit=row(6,btnY,slot,"RGB...",false,"field",20,nil,"Enter precise RGB values")
     local accept=row(6+slot,btnY,slot,"Apply",editor.draft~=nil,"field",20,nil,"Apply color once")
     local cancel=row(6+2*slot,btnY,slot,"Cancel",false,"field",20,nil,"Discard color draft")
     if rgbEdit and r.GetUserInputs then
-      local displayed=editor.draft or values
-      local seed=("%.17g,%.17g,%.17g"):format(displayed[1],displayed[2],displayed[3])
+      local seed=("%.17g,%.17g,%.17g"):format(rgb[1],rgb[2],rgb[3])
       local ok,raw=r.GetUserInputs(title.." RGB",3,"Red,Green,Blue,extrawidth=78",seed)
       if ok then
         local a,b,c=raw:match("^([^,]+),([^,]+),([^,]+)$")
         local draft={tonumber(a),tonumber(b),tonumber(c)}
-        if draft[1] and draft[2] and draft[3] and math.abs(draft[1])<math.huge and
-            math.abs(draft[2])<math.huge and math.abs(draft[3])<math.huge then
-          if draft[1]==values[1] and draft[2]==values[2] and draft[3]==values[3] then
-            editor.draft=nil
-          else editor.draft=draft end
-          seedEditor(editor,draft)
-        end
+        setDraft(draft)
+        if not editor.validation then seedEditor(editor,draft) end
       end
     end
-    for j,rgb in ipairs({values,editor.draft or values}) do
-      gfx.set(clamp(rgb[1],0,1),clamp(rgb[2],0,1),clamp(rgb[3],0,1),1)
-      gfx.rect(x+(j-1)*(w-20)/2,top+svHeight+6,(w-24)/2,13)
-    end
     if cancel then colorEditor=nil
-    elseif accept or key==13 then
+    elseif (accept or key==13) and not editor.validation then
       colorEditor=nil
       if editor.draft then apply(editor.draft,editor) end
     end
   end
-  local function drawColor(e,p,title,key,expanded,color)
+  local function drawColor(e,p,title,key,expanded,color,sceneLinear)
     local i=e.index
     local values,minimum,maximum={},{},{}
     local animated=false
@@ -1884,7 +1942,9 @@ local function loop()
       local message=r.GetExtState(section,"viewerPickReply")
       if message:sub(1,#prefix)==prefix then
         local context=colorPick
-        local channels=sampledRGB(message:sub(#prefix+1))
+        local sample=message:sub(#prefix+1)
+        if sceneLinear then sample=r.ReaMier_DecodeViewerSample and r.ReaMier_DecodeViewerSample(sample) or "" end
+        local channels=sampledRGB(sample)
         cancelColorPick()
         if channels then apply(channels,context) end
         picking=false
@@ -1912,15 +1972,15 @@ local function loop()
       if editing then colorEditor=nil
       else
         local context=colorContext()
-        context.key,context.h=key,0
+        context.key,context.h,context.linear=key,0,sceneLinear
         seedEditor(context,values)
         colorEditor=context
       end
     end
-    local canPick=not animated and r.ReaMier_BeginViewerPick and r.genGuid
+    local canPick=not animated and r.ReaMier_BeginViewerPick and r.genGuid and (not sceneLinear or r.ReaMier_DecodeViewerSample)
     local tip=animated and "Use each animated RGB channel separately" or
       (picking and "Click a pixel in the ReaMier Viewer, or click again to cancel" or "Sample from the active ReaMier Viewer")
-    if row(eye,y,32,"",picking,not canPick and "disabled" or nil,paramHeight,"pipette",tip) then
+    if row(eye,y,32,"",picking,not canPick and "disabled" or nil,paramHeight,"pipette",tip) and canPick then
       colorEditor=nil
       cancelColorPick()
       if not picking then
@@ -1935,7 +1995,7 @@ local function loop()
       end
     end
     if colorEditor and colorEditor.key==key then
-      drawColorEditor(y+paramHeight,title,colorEditor,values,apply)
+      drawColorEditor(y+paramHeight,title,colorEditor,values,minimum,maximum,apply)
       return expanded,colorEditorHeight
     end
     return expanded,0
@@ -2482,6 +2542,16 @@ local function loop()
       if available or (e.private and i.stops) then
         if e.private then
           if y>=76 and row(12,y,w-24,i.stops and "Restore original controls" or "Edit variable stops from current values") then
+            if widget=="map" and not i.stops then
+              for n=0,8 do
+                local value=fx("GetParam",i,n)
+                if value<0 or value>1 then
+                  r.ShowMessageBox("Variable stops only support RGB values from 0 to 1. Keep the fixed colors to preserve HDR or negative RGB.",
+                    "Gradient Map",0)
+                  return true
+                end
+              end
+            end
             edit("Change curve controls",function()
               if i.stops then i.stops=nil
               else i.stops=makeStops(graphKind,function(n) return (fx("GetParam",i,n)) end,r.genGuid) end
@@ -2512,7 +2582,7 @@ local function loop()
         local key=e.key..":"..e.point.values[p+1].key
         local expanded=colorExpanded[key]
         local extra=0
-        if y>=76 and y<h then expanded,extra=drawColor(e,p,colorTitle,key,expanded,color) end
+        if y>=76 and y<h then expanded,extra=drawColor(e,p,colorTitle,key,expanded,color,ui.sceneLinearColors[p+1]) end
         y=y+paramHeight+extra
         matches=matches+1
         if not expanded then suppressedUntil=p+2 end
@@ -2678,12 +2748,14 @@ local function loop()
           end
           local scalar=#choices==0 and (not param or (param.kind~="toggle" and param.kind~="track"))
           if scalar and not reset then
+            local roles=ui and ui.sceneLinearColors
+            local hdrRange=roles and (roles[p+1] or roles[p] or roles[p-1]) and math.max(1,math.abs(value)) or nil
             numericField(valueX,valueY,prevX-valueX-6,e.key..":"..(param and param.key or p),value,lo,hi,param,function(v)
               edit("Set "..label,function()
                 if unified then setScalar(i,param,curve,value,liveLink,env,idx,here,false,v)
                 else fx("SetParam",i,p,v) fx("EndParamEdit",i,p) end
               end)
-            end,e.private and i.def,e.private and i.id,unitSuffix(param,e.title=="Time Remap"),nil,paramHeight)
+            end,e.private and i.def,e.private and i.id,unitSuffix(param,e.title=="Time Remap"),nil,paramHeight,hdrRange)
           elseif reset or row(valueX,valueY,prevX-valueX-6,choice,false,"field",paramHeight) then
             local selectedId
             local ok,v=true,param and param.initial or defaults(e.title,p)

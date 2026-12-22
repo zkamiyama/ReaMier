@@ -2866,6 +2866,54 @@ void* render_vararg(void** args, int count) {
     if (count != 3 || !args[1]) return nullptr;
     return reinterpret_cast<void*>(static_cast<intptr_t>(render_frame_file(static_cast<ReaProject*>(args[0]), *static_cast<double*>(args[1]), static_cast<const char*>(args[2]))));
 }
+const char* decode_viewer_sample(const char* sample) {
+    static thread_local std::string result;
+    std::size_t limit=0;
+    if(sample) while(limit<192 && sample[limit]) ++limit;
+    if(limit==0 || limit==192) return "";
+    std::istringstream input(std::string(sample,limit));
+    input.imbue(std::locale::classic());
+    std::string name,extra;
+    float rgb[3]{};
+    if(!(input>>name>>rgb[0]>>rgb[1]>>rgb[2]) || input>>extra) return "";
+    int space=0;
+    for(int i=1;i<=4;++i) if(name==spaces[i]) space=i;
+    if(!space) return "";
+    const int destination=rv::scene_linear_space(space);
+    convert_rgb(rgb,space,destination); // Never apply or invert Viewer OCIO, EV or Gamma for a pick.
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text<<spaces[destination]<<std::setprecision(9);
+    for(float v:rgb) {
+        if(!std::isfinite(v)) return "";
+        text<<" "<<v;
+    }
+    result=text.str();
+    return result.c_str();
+}
+void* decode_viewer_sample_vararg(void** args,int count) {
+    return count==1?const_cast<char*>(decode_viewer_sample(static_cast<const char*>(args[0]))):nullptr;
+}
+const char* hdr_color_chips(ReaProject* project,const char* working) {
+    static thread_local std::string result;
+    if(!project || project!=EnumProjects(-1,nullptr,0) || audio_workspace) return "viewer";
+    if(GetPlayStateEx(project)&5) return "pending";
+    std::size_t limit=0;
+    if(working) while(limit<256 && working[limit]) ++limit;
+    if(limit==0 || limit==256) return "error";
+    std::istringstream input(std::string(working,limit));
+    input.imbue(std::locale::classic());
+    std::array<double,6> values{};
+    for(auto& value:values) if(!(input>>value)) return "error";
+    std::string extra;
+    if(input>>extra) return "error";
+    result=rv::hdr_color_chips(project,values);
+    return result.c_str();
+}
+void* hdr_chips_vararg(void** args,int count) {
+    return count==2?const_cast<char*>(hdr_color_chips(static_cast<ReaProject*>(args[0]),
+                                                     static_cast<const char*>(args[1]))):nullptr;
+}
 void* viewer_pick_vararg(void** args,int count) {
     return reinterpret_cast<void*>(static_cast<intptr_t>(count==2 &&
         begin_viewer_pick(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]))));
@@ -2874,6 +2922,8 @@ struct ApiRegistration { const char* name; void* pointer; void* wrapper; const c
 ApiRegistration apis[] = {
     {"ReaMier_ProjectRoot",reinterpret_cast<void*>(project_root),reinterpret_cast<void*>(root_vararg),"ReaProject*\0ReaProject*\0project\0Root of this composition editor."},
     {"ReaMier_ProjectCommand",reinterpret_cast<void*>(project_command),reinterpret_cast<void*>(project_vararg),"const char*\0const char*,const char*,int,double\0operation,source,trackIndex,time\0List, open or insert a composition. Track is one-based, zero selects automatically."},
+    {"ReaMier_DecodeViewerSample",reinterpret_cast<void*>(decode_viewer_sample),reinterpret_cast<void*>(decode_viewer_sample_vararg),"const char*\0const char*\0sample\0Decode the sampled project RGB to scene-linear values in the same primaries."},
+    {"ReaMier_HdrColorChips",reinterpret_cast<void*>(hdr_color_chips),reinterpret_cast<void*>(hdr_chips_vararg),"const char*\0ReaProject*,const char*\0project,working\0Preview two scene-linear RGB triples using the active Viewer. Read-only; working values are not transformed or saved."},
     {"ReaMier_BeginViewerPick",reinterpret_cast<void*>(begin_viewer_pick),reinterpret_cast<void*>(viewer_pick_vararg),"bool\0ReaProject*,const char*\0project,token\0Arm a single RGB pick in the current stopped Viewer. Main thread only."},
     {"ReaMier_GetVersion", reinterpret_cast<void*>(get_version), reinterpret_cast<void*>(version_vararg), "const char*\0\0\0ReaMier version."},
     {"ReaMier_GetDecoderCapabilities", reinterpret_cast<void*>(get_decoder_capabilities), reinterpret_cast<void*>(decoder_capabilities_vararg), "const char*\0\0\0JSON describing validated CLI tools and public native API limits. Main thread only."},
@@ -2914,7 +2964,7 @@ bool rv::edit(Settings& settings,char field){
         if(!s.path.empty() && (!ask("Viewer OCIO","Display",s.display) ||
             !ask("Viewer OCIO","View",s.view) ||
             !ask("Viewer OCIO","Look (blank for default)",s.look)))return false;
-        s.raw=false;
+        s.raw=false;++s.colorRevision;
     }else{
         bool ev=field=='e';
         std::string value=std::to_string(ev?s.exposure:s.gamma);

@@ -89,6 +89,40 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
     return output;
 }
 
+static void hdr_fixed_colors(Renderer& renderer,bool gpu) {
+    const std::array<float,3> pigment{2.75f,-.25f,4.125f};
+    for(int space:{1,2,4}) for(bool fill:{false,true}) for(float mix:{0.f,.25f,1.f}) {
+        auto scene=point_fixture::source(space);
+        const auto source=point_fixture::capture(renderer,scene);
+        auto fx=point_fixture::effect(fill?"reamier.fill":"reamier.gradient_map",{{"mix",mix}});
+        for(int j=0;j<3;++j) {
+            if(fill) fx.parameters[std::array<const char*,3>{"red","green","blue"}[j]]=pigment[j];
+            else for(const auto* prefix:{"low_","middle_","high_"})
+                fx.parameters[std::string(prefix)+"rgb"[j]]=pigment[j];
+        }
+        scene.tracks.front().effects={fx};
+        auto before=renderer.diagnostics().gpu_frames;
+        const auto packet=point_fixture::capture(renderer,scene);
+        if(gpu && renderer.diagnostics().gpu_frames!=before+1)
+            throw std::runtime_error("HDR fixed color fell back from Vulkan");
+        for(std::size_t i=0;i<packet.size();++i) {
+            auto channel=i%4;
+            auto input=source[i]/.5f;
+            if(channel!=3 && space==1)
+                input=input<=.04045f ? input/12.92f : std::pow((input+.055f)/1.055f,2.4f);
+            auto value=channel==3 ? .5f : input*(1-mix)+mix*pigment[channel];
+            if(channel!=3 && space==1) value=point_fixture::encode(value);
+            auto expected=channel==3 ? value : value*.5f;
+            if(!std::isfinite(packet[i]) || std::abs(packet[i]-expected)>6e-6f)
+                throw std::runtime_error("Signed/HDR wet/dry channel mismatch: "+fx.service);
+        }
+        fx.parameters[fill?"red":"low_r"]=65505;
+        bool rejected=false;
+        try {standalone_point(fx,*point_effect(fx.service));}catch(const RenderError&){rejected=true;}
+        if(!rejected) throw std::runtime_error("Out of range HDR fixed color accepted");
+    }
+}
+
 static void tone_curves(Renderer& renderer,bool gpu) {
     auto scene=point_fixture::source();
     scene.tracks[0].clips[0].rgb=0xd99849;
@@ -454,6 +488,7 @@ static int parity() {
     auto frames=pointRenderer.diagnostics().gpu_frames;
     std::cout<<frames<<" catalog frames on "<<pointRenderer.diagnostics().vk_renderer<<"\n";
     variable_payload(pointRenderer,true);
+    hdr_fixed_colors(pointRenderer,true);
     tone_curves(pointRenderer,true);
     tone_channels(pointRenderer,true);
     tone_alpha(pointRenderer,true);
@@ -472,6 +507,7 @@ int main(int argc,char** argv) {
     },[](const Effect&){});
     if(!fused) throw std::runtime_error("Missing affine/gain parameter stream");
     Renderer cpu;
+    hdr_fixed_colors(cpu,false);
     variable_payload(cpu,false);
     tone_curves(cpu,false);
     tone_channels(cpu,false);
