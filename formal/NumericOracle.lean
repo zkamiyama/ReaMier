@@ -18,3 +18,11 @@ def main : IO Unit := do
   for present in [false,true] do
     for visible in [false,true] do
       IO.println s!"envelope {bit present} {bit visible} {bit (toggleFxEnvelopeVisibility present visible)}"
+
+  for j in List.range 129 do
+    let delta := Int.ofNat j - 64
+    for k in List.range 7 do
+      let old := Int.ofNat k - 3
+      for changed in [false,true] do
+        let (ticks, residual) := ladderPixels delta old changed
+        IO.println s!"ladder {delta} {old} {bit changed} {ticks} {residual}"

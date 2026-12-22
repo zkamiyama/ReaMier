@@ -1,13 +1,21 @@
 -- Compare the production Lua gates and paint/hit columns to the Lean oracle.
 reaper={}
 local impl=assert(loadfile("../tools/effect_controls.lua"))("test")
-local count,widths,envelopes=0,0,0
+local count,widths,envelopes,ladder=0,0,0,0
 for line in io.lines(arg[1]) do
   local w,value,previous,nextKey=line:match("^width (%d+) (%d+) (%d+) (%d+)$")
   local native,shown,result=line:match("^envelope ([01]) ([01]) ([01])$")
+  local d,old,changed,ticks,residual=line:match("^ladder (%-?%d+) (%-?%d+) ([01]) (%-?%d+) (%-?%d+)$")
   if native then
     assert(impl.toggleFxEnvelopeVisibility(native=="1",shown=="1")==(result=="1"),line)
     envelopes=envelopes+1
+  elseif d then
+    d,old,ticks,residual=tonumber(d),tonumber(old),tonumber(ticks),tonumber(residual)
+    local n,r=impl.ladderPixels(d,old,changed=="1")
+    assert(n==ticks and r==residual,line)
+    assert((changed=="1" and n==0 and r==0) or
+      (changed=="0" and 4*n+r==d+old and math.abs(r)<4),line)
+    ladder=ladder+1
   elseif w then
     w,value,previous,nextKey=tonumber(w),tonumber(value),tonumber(previous),tonumber(nextKey)
     local compact,actual,prev,last=impl.controlColumns(w)
@@ -20,7 +28,7 @@ for line in io.lines(arg[1]) do
     count=count+1
   end
 end
-assert(count==16 and widths==805 and envelopes==4)
+assert(count==16 and widths==805 and envelopes==4 and ladder==1806)
 assert(impl.unitSuffix({key="rotation_degrees"},false)==" deg")
 assert(impl.unitSuffix(nil,true)==" s" and impl.unitSuffix({key="unknown"},false)=="")
-print("16 numeric editor cases, 4 envelope cases and 805 Effect Controls widths, 0 differences")
+print("16 numeric editor cases, 4 envelope cases, 805 Effect Controls widths and 1806 ladder cases, 0 differences")
