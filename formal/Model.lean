@@ -125,8 +125,19 @@ def applies (owner folder targetOwner targetFolder : Nat) :=
   owner == targetOwner && folder == targetFolder
 theorem isolated (a b c d : Nat) (h : a ≠ c ∨ b ≠ d) :
     applies a b c d = false := by simp [applies]; omega
-end ReaMier
+-- 8-bit alpha compositing is a chrome-only operation over a known opaque base.
+def viewerCoverage (ink background alpha : Nat) : Nat :=
+  (ink * alpha + background * (255 - alpha) + 127) / 255
 
+theorem viewer_coverage_clear (i b : Nat) : viewerCoverage i b 0 = b := by
+  simp only [viewerCoverage, Nat.mul_zero, Nat.sub_zero, Nat.zero_add]
+  omega
+
+theorem viewer_coverage_solid (i b : Nat) : viewerCoverage i b 255 = i := by
+  simp only [viewerCoverage, Nat.sub_self, Nat.mul_zero, Nat.add_zero]
+  omega
+
+end ReaMier
 namespace ReaMier
 
 def window (a b : Int) : Bool :=

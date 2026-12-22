@@ -104,6 +104,35 @@ endif()
 
 
 
+# Build-time mask generation uses only Python's standard library; installed
+# assets are already embedded in the native extension.
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+set(viewer_icon_assets "${PROJECT_SOURCE_DIR}/assets/ui/icons")
+set(viewer_icon_inputs
+  "${viewer_icon_assets}/fit.svg"
+  "${viewer_icon_assets}/store.svg"
+  "${viewer_icon_assets}/wipe.svg"
+  "${viewer_icon_assets}/difference.svg"
+  "${viewer_icon_assets}/roi.svg"
+  "${viewer_icon_assets}/picker.svg"
+  "${viewer_icon_assets}/display.svg"
+  "${viewer_icon_assets}/lock.svg"
+  "${viewer_icon_assets}/overscan.svg"
+  "${viewer_icon_assets}/more.svg")
+set(viewer_icon_header "${CMAKE_CURRENT_BINARY_DIR}/viewer_icons_generated.hpp")
+add_custom_command(OUTPUT "${viewer_icon_header}"
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/generate_viewer_icons.py"
+    "${viewer_icon_assets}" "${viewer_icon_header}"
+  DEPENDS "${PROJECT_SOURCE_DIR}/tools/generate_viewer_icons.py" ${viewer_icon_inputs}
+  VERBATIM)
+add_custom_target(reamier_viewer_icon_masks DEPENDS "${viewer_icon_header}")
+function(reamier_use_viewer_icon_masks target)
+  add_dependencies(${target} reamier_viewer_icon_masks)
+  target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+endfunction()
+reamier_use_viewer_icon_masks(reaper_reamier)
+install(FILES "${viewer_icon_assets}/LUCIDE-LICENSE" DESTINATION licenses/Lucide)
+
 target_sources(reaper_reamier PRIVATE viewer.cpp viewer_window.cpp viewer_present.cpp)
 if(TARGET OpenColorIO::OpenColorIO)
   target_link_libraries(reaper_reamier PRIVATE OpenColorIO::OpenColorIO)
@@ -122,6 +151,7 @@ endif()
 if(REAMIER_BUILD_TESTS)
   add_executable(reamier_viewer_tests "${PROJECT_SOURCE_DIR}/tests/host/viewer.cpp")
   target_include_directories(reamier_viewer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  reamier_use_viewer_icon_masks(reamier_viewer_tests)
   add_test(NAME viewer_contract COMMAND reamier_viewer_tests)
 endif()
 if(REAMIER_BUILD_TESTS AND REAMIER_BUILD_GPU AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -129,6 +159,7 @@ if(REAMIER_BUILD_TESTS AND REAMIER_BUILD_GPU AND CMAKE_SYSTEM_NAME STREQUAL "Lin
   if(REAMIER_XVFB)
     add_executable(reamier_surface_tests "${PROJECT_SOURCE_DIR}/tests/host/viewer_surface.cpp" viewer_window.cpp viewer_present.cpp runtime.cpp)
     target_include_directories(reamier_surface_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    reamier_use_viewer_icon_masks(reamier_surface_tests)
     target_compile_definitions(reamier_surface_tests PRIVATE REAMIER_VIEWER_VK=1)
     target_link_libraries(reamier_surface_tests PRIVATE reamier_lz4 reamier_render Threads::Threads reamier_vk_api X11::X11)
     if(TARGET OpenColorIO::OpenColorIO)

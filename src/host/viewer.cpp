@@ -253,24 +253,28 @@ struct Session {
         buttons=w.buttons;oldX=w.mx;oldY=w.my;
     }
     void paint(const std::vector<unsigned>& pixels={}){
-        static const char* modes[]={"A","B","Wipe","Difference"};
-        static const char* channels[]={"RGB","R","G","B","Alpha"};
         auto& s=settings;auto& w=window;
-        std::ostringstream title,status;
-        title<<"ReaMier Viewer  |  "<<modes[s.mode]<<"  "<<channels[s.channel]<<(locked?"  LOCK":"")
-            <<(gpu?"  Vulkan":"  FP32")<<"  EV "<<s.exposure<<"  Gamma "<<s.gamma<<"  "<<int(s.zoom*100)<<"% fit  "
-            <<(s.raw?"Raw":s.path.empty()?"sRGB":s.display+" / "+s.view+" / "+s.look)
-            <<(b?"  B stored":"  V: capture B")<<(s.roi?"  ROI":"");
-        if(!error.empty())status<<error;
-        else if(s.inspect && image){
+        chrome::State ui;
+        ui.mode=s.mode;ui.channel=s.channel;ui.stored=bool(b);
+        ui.roi=s.roi;ui.inspect=s.inspect;ui.overscan=s.overscan!=0;
+        ui.locked=locked;ui.raw=s.raw;ui.ocio=!s.path.empty();
+        std::ostringstream status,meta,ev,gamma;
+        ev<<std::setprecision(3)<<s.exposure;gamma<<std::setprecision(3)<<s.gamma;
+        ui.exposure=ev.str();ui.gamma=gamma.str();
+        if(!error.empty()){status<<error;ui.issue=true;}
+        else if(s.inspect && image && inside(0,w.w,w.mx) && inside(0,w.h,w.my)){
             View view{w.w,w.h,image->w,image->h,s.zoom,s.panX,s.panY,s.overscan};
             auto [x,y]=view.source(w.mx,w.my);
             status<<(sampleStatus.empty()?"P: sample RGB":sampleStatus.c_str())<<"   ";
             status<<x<<", "<<y<<"  "<<spaces[image->space]<<" premult  A";
-            for(float v:image->at(x,y)) status<<" "<<std::setprecision(9)<<v;
-            if(b){status<<"   B";for(float v:b->at(x,y)) status<<" "<<v;}
-        }else status<<"V  Store B    C  Channels    I  Pixel values    S  Overscan    1  Actual size    Wheel  Zoom    Right drag  Pan    U  Raw";
-        w.paint(pixels,title.str(),status.str());
+            for(float c:image->at(x,y))status<<" "<<std::setprecision(9)<<c;
+            if(b){status<<"   B";for(float c:b->at(x,y))status<<" "<<c;}
+        }else if(s.raw)status<<"Raw display";
+        else if(!s.path.empty())status<<s.display<<" / "<<s.view<<(s.look.empty()?"":" / "+s.look);
+        else status<<"sRGB display";
+        meta<<int(s.zoom*100)<<"%   |   "<<(gpu?"Vulkan":"FP32");
+        ui.status=status.str();ui.meta=meta.str();
+        w.paint(pixels,"ReaMier Viewer",ui);
     }
 };
 std::unique_ptr<Session> session;
@@ -421,6 +425,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(next.points!=v.guide.points) v.dirty=true;
     v.guide=std::move(next);
     if(v.dirty){++v.generation;v.dirty=false;v.shown.reset();}
+    if(w.chromeDirty)v.paint(); // Repaint UI only; no canvas pixel payload.
     if(v.pending.valid()){
         if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         try{

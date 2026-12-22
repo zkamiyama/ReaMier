@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer.hpp"
+#include "viewer_icons.hpp"
 #include <stdexcept>
 #include <cstdlib>
 #include <cstring>
-#include <cctype>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -12,18 +12,144 @@
 #else
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/Xresource.h>
 #endif
 namespace rv {
 namespace {
-constexpr int bar=30;
-const char actions[]="favbwdcriolegs";
-const char* labels[]={"Fit","A","Set B","B","Wipe","Diff","RGB","ROI","Pick","OCIO","Lock","EV","Gamma","Over"};
-void point(Window& s,int x,int y,int mask){
-    if(y<0 && (mask&1) && !(s.buttons&1) && x>=0 && x<14*60)
-        s.keys+=actions[x/60];
-    s.mx=x; s.my=y; s.buttons=mask;
+// Studio Dark UI tokens; no color transform on the Viewer image.
+constexpr unsigned panel=0x202327, rail=0x181a1d, divider=0x363c45;
+constexpr unsigned plain=0xe7ebf0, dim=0xb2bac6, accent=0x82b8ff, caution=0xf0c36d;
+constexpr unsigned selected=0x304966, hovered=0x2d333c, button=0x262a2f;
+icons::Cache& iconMasks(){
+    static icons::Cache cache;
+    return cache;
+}
+template<class Paint> void chromePaint(Window& window,const chrome::State& state,Paint& draw){
+    const int w=window.w,h=window.h,bar=window.bar(),dpi=window.dpi;
+    if(w<=0 || h<=0)return;
+    auto px=[&](int n){return chrome::scaled(n,dpi);};
+    draw.rect(0,0,w,bar,panel);
+    draw.rect(0,bar-1,w,1,divider);
+    draw.rect(0,bar+h,w,bar,rail);
+    draw.rect(0,bar+h,w,1,divider);
+    auto fitText=[&](std::string s,int capacity){
+        if(capacity<=0)return std::string{};
+        if(draw.width(s)<=capacity)return s;
+        const char* dots="...";
+        if(draw.width(dots)>=capacity)return std::string{};
+        do {
+            size_t next=s.size()-1;
+            while(next && (static_cast<unsigned char>(s[next])&0xc0)==0x80)--next;
+            s.resize(next);
+        } while(!s.empty() && draw.width(s)+draw.width(dots)>capacity);
+        return s+dots;
+    };
+    const auto layout=chrome::layout(w,bar,dpi,window.page);
+    int previous=-1;
+    for(int i=0;i<layout.count;++i){
+        const auto b=layout.buttons[i];
+        const auto& c=chrome::controls[b.id];
+        const bool on=chrome::active(c.key,state),over=b.id==window.hover;
+        if(previous>=0 && c.group!=previous && b.id!=chrome::more)
+            draw.rect(b.x-px(5),b.y+px(3),1,b.h-px(6),divider);
+        previous=c.group;
+        const auto background=on?selected:over?hovered:button;
+        draw.rect(b.x,b.y,b.w,b.h,background);
+        const auto ink=on?accent:plain;
+        const int icon=c.icon!=chrome::Icon::none?px(chrome::icon_logical_size):0;
+        auto label=fitText(chrome::label(c,state),b.w-px(7)-icon-(icon?px(4):0));
+        const int textSize=draw.width(label);
+        const int spacing=icon && textSize?px(4):0;
+        const int start=b.x+(b.w-icon-spacing-textSize)/2;
+        if(icon && icon<=b.w && icon<=b.h){
+            const int top=b.y+(b.h-icon)/2;
+            draw.mask(start,top,icon,iconMasks().get(c.icon,icon),ink,background);
+        }
+        // Draw the selected/hover rule after blitting the small tile so the
+        // tile cannot overwrite it at any integral DPI rounding boundary.
+        if(on || over)draw.rect(b.x,b.y+b.h-px(2),b.w,px(2),on?accent:dim);
+        if(!label.empty())draw.text(start+icon+spacing,b.y+b.h/2,label,ink);
+    }
+    std::string hoverHelp;
+    if(window.hover>=0){
+        if(window.hover==chrome::more)
+            hoverHelp="Toolbar "+std::to_string(layout.page+1)+"/"+std::to_string(layout.pages)+
+                "   |   "+chrome::controls[window.hover].help;
+        else hoverHelp=chrome::controls[window.hover].help;
+    }
+    std::string message=!state.issue && !hoverHelp.empty()?hoverHelp:state.status;
+    const int margin=px(10);
+    const auto meta=fitText(
+        hoverHelp.empty()?state.meta:state.issue?hoverHelp:"",
+        w/2-margin*2);
+    int location=w-margin-draw.width(meta);
+    if(!meta.empty())draw.text(location,bar+h+bar/2,meta,dim);
+    message=fitText(std::move(message),location-margin-(meta.empty()?0:margin));
+    if(!message.empty())draw.text(margin,bar+h+bar/2,message,state.issue?caution:plain);
+}
+}
+void Window::pointer(int x,int y,int mask){
+    auto layout=chrome::layout(w,bar(),dpi,page);
+    const auto hit=layout.hit(x,y);
+    if(hover!=hit){hover=hit;chromeDirty=true;}
+    if((mask&1) && !(pointerMask&1) && hit>=0){
+        if(hit==chrome::more){
+            page=(layout.page+1)%layout.pages;
+            chromeDirty=true;
+        }else keys+=chrome::controls[hit].key;
+    }
+    my=y-bar();mx=x;
+    if(!mask)buttons=0;
+    else if(!pointerMask && my>=0 && my<h && x>=0 && x<w)buttons=mask;
+    else buttons&=mask;
+    pointerMask=mask;
 }
 #ifdef _WIN32
+namespace {
+constexpr COLORREF color(unsigned rgb){return RGB(rgb>>16,(rgb>>8)&255,rgb&255);}
+std::wstring wide(std::string_view s){
+    if(s.empty())return {};
+    int n=MultiByteToWideChar(CP_UTF8,0,s.data(),int(s.size()),nullptr,0);
+    std::wstring result(n,L'\0');
+    if(n)MultiByteToWideChar(CP_UTF8,0,s.data(),int(s.size()),result.data(),n);
+    return result;
+}
+struct Paint {
+    HDC dc;
+    int width(const std::string& s){
+        auto value=wide(s);
+        SIZE size{};GetTextExtentPoint32W(dc,value.data(),int(value.size()),&size);
+        return size.cx;
+    }
+    void text(int x,int y,const std::string& s,unsigned rgb){
+        auto value=wide(s);
+        TEXTMETRICW metrics{};GetTextMetricsW(dc,&metrics);
+        SetTextColor(dc,color(rgb));
+        TextOutW(dc,x,y-metrics.tmHeight/2,value.data(),int(value.size()));
+    }
+    void rect(int x,int y,int w,int h,unsigned rgb){
+        RECT r{x,y,x+w,y+h};
+        SetDCBrushColor(dc,color(rgb));FillRect(dc,&r,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    }
+    void mask(int x,int y,int size,const icons::Mask& alpha,unsigned ink,unsigned background){
+        icons::Tile tile;
+        icons::composite(tile,alpha,ink,background);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth=size;info.bmiHeader.biHeight=-size;
+        info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
+        SetDIBitsToDevice(dc,x,y,size,size,0,0,0,size,tile.data(),&info,DIB_RGB_COLORS);
+    }
+};
+void setDpi(Window& window,UINT dpi){
+    const auto normalized=std::clamp(int((dpi*100+48)/96),100,300);
+    if(window.font && window.dpi==normalized)return;
+    window.dpi=normalized;
+    if(window.font)DeleteObject(HFONT(window.font));
+    window.font=CreateFontW(-chrome::scaled(13,window.dpi),0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,
+        DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,
+        DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
+}
 LRESULT CALLBACK handleMessage(HWND hwnd,UINT msg,WPARAM k,LPARAM a){
     auto* s=reinterpret_cast<Window*>(GetWindowLongPtr(hwnd,GWLP_USERDATA));
     if(!s) return DefWindowProcW(hwnd,msg,k,a);
@@ -31,26 +157,49 @@ LRESULT CALLBACK handleMessage(HWND hwnd,UINT msg,WPARAM k,LPARAM a){
     case WM_CLOSE:s->close=true;return 0;
     case WM_PAINT:{PAINTSTRUCT p;BeginPaint(hwnd,&p);EndPaint(hwnd,&p);s->dirty=true;return 0;}
     case WM_ERASEBKGND:return 1;
-    case WM_SIZE:
-        if(k!=SIZE_MINIMIZED){
-            s->w=LOWORD(a);s->h=HIWORD(a)-2*bar;
-            MoveWindow(HWND(s->canvas),0,bar,s->w,s->h,TRUE); s->dirty=true;
+    case WM_DPICHANGED:{
+        setDpi(*s,LOWORD(k));
+        if(s->placement!=2 && a){
+            auto r=reinterpret_cast<const RECT*>(a);
+            SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
         }
+        RECT r{};GetClientRect(hwnd,&r);s->resize(r.right,r.bottom);
+        return 0;
+    }
+    case 0x02E3: { // WM_DPICHANGED_AFTERPARENT on per-monitor-aware REAPER.
+        using DpiForWindow=UINT(WINAPI*)(HWND);
+        const auto getDpi=reinterpret_cast<DpiForWindow>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow"));
+        if(getDpi) {
+            setDpi(*s,getDpi(hwnd));
+            RECT r{};GetClientRect(hwnd,&r);s->resize(r.right,r.bottom);
+        }
+        return 0;
+    }
+    case WM_SIZE:
+        if(k!=SIZE_MINIMIZED)s->resize(LOWORD(a),HIWORD(a));
         return 0;
     case WM_CHAR: if(k<128) s->keys+=char(k);return 0;
     case WM_MOUSEWHEEL:s->keys+=GET_WHEEL_DELTA_WPARAM(k)>0?'+':'-';return 0;
+    case WM_MOUSELEAVE:s->pointer(-1,-1,s->pointerMask);return 0;
+    case WM_CAPTURECHANGED:
+        if(s->pointerMask)s->pointer(-1,-1,0);
+        return 0;
     case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_MBUTTONDOWN:case WM_MBUTTONUP:
     case WM_RBUTTONDOWN:case WM_RBUTTONUP:case WM_MOUSEMOVE:
-        if(msg==WM_LBUTTONDOWN || msg==WM_MBUTTONDOWN || msg==WM_RBUTTONDOWN) {SetFocus(hwnd);SetCapture(hwnd);}
-        if(!(k&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON)) && GetCapture()==hwnd) ReleaseCapture();
-        point(*s,GET_X_LPARAM(a),GET_Y_LPARAM(a)-bar,(k&MK_LBUTTON?1:0)|(k&(MK_MBUTTON|MK_RBUTTON)?2:0));
+        if(msg==WM_LBUTTONDOWN || msg==WM_MBUTTONDOWN || msg==WM_RBUTTONDOWN){SetFocus(hwnd);SetCapture(hwnd);}
+        if(msg==WM_MOUSEMOVE){TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};TrackMouseEvent(&track);}
+        s->pointer(GET_X_LPARAM(a),GET_Y_LPARAM(a),(k&MK_LBUTTON?1:0)|(k&(MK_MBUTTON|MK_RBUTTON)?2:0));
+        if(!s->pointerMask && GetCapture()==hwnd)ReleaseCapture();
         return 0;
     }
     return DefWindowProcW(hwnd,msg,k,a);
 }
-#endif
 }
-#ifdef _WIN32
+void Window::resize(int width,int height){
+    w=width;h=std::max(0,height-2*bar());
+    if(canvas)MoveWindow(HWND(canvas),0,bar(),std::max(1,w),std::max(1,h),TRUE);
+    dirty=chromeDirty=true;hover=-1;
+}
 void Window::open(){
     HMODULE module=nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -63,8 +212,11 @@ void Window::open(){
         CW_USEDEFAULT,CW_USEDEFAULT,1080,720,nullptr,nullptr,module,nullptr);
     if(!hwnd) throw std::runtime_error("Viewer window creation failed");
     handle=uintptr_t(hwnd);
-    RECT area;GetClientRect(hwnd,&area);w=area.right;h=area.bottom-2*bar;
-    canvas=uintptr_t(CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE|WS_DISABLED,0,bar,w,h,hwnd,nullptr,module,nullptr));
+    using DpiForWindow=UINT(WINAPI*)(HWND);
+    const auto getDpi=reinterpret_cast<DpiForWindow>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow"));
+    setDpi(*this,getDpi?getDpi(hwnd):96);
+    RECT area;GetClientRect(hwnd,&area);resize(area.right,area.bottom);
+    canvas=uintptr_t(CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE|WS_DISABLED,0,bar(),w,h,hwnd,nullptr,module,nullptr));
     if(!canvas) throw std::runtime_error("Viewer canvas creation failed");
     SetWindowLongPtr(hwnd,GWLP_USERDATA,LONG_PTR(this));
 #ifndef REAMIER_DOCK
@@ -81,36 +233,89 @@ void Window::place(int mode){
     ShowWindow(hwnd,mode?SW_SHOW:SW_HIDE);
 }
 void Window::poll(){} // REAPER dispatches on the owning UI thread.
-void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const std::string& status){
+void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const chrome::State& state){
     auto hwnd=HWND(handle);
-    if(placement!=2)SetWindowTextA(hwnd,title.c_str());
-    auto dc=GetDC(hwnd);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(217,226,235));
-    auto brush=CreateSolidBrush(RGB(34,38,45));
-    RECT r{0,0,w,h+2*bar};FillRect(dc,&r,brush);DeleteObject(brush);
-    for(int i=0;i<14;i++) TextOutA(dc,i*60+8,6,labels[i],int(strlen(labels[i])));
-    TextOutA(dc,6,h+bar+6,status.c_str(),int(status.size()));ReleaseDC(hwnd,dc);
-    if(pixels.size()==size_t(w)*h){
+    if(placement!=2 && caption!=title){caption=title;SetWindowTextW(hwnd,wide(title).c_str());}
+    auto dc=GetDC(hwnd);
+    if(dc){
+        SetBkMode(dc,TRANSPARENT);
+        auto originalFont=font?SelectObject(dc,HFONT(font)):nullptr;
+        Paint painter{dc};chromePaint(*this,state,painter);
+        if(originalFont)SelectObject(dc,originalFont);
+        ReleaseDC(hwnd,dc);
+    }
+    if(h>0 && pixels.size()==size_t(w)*h){
         BITMAPINFO b{};b.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);b.bmiHeader.biWidth=w;
         b.bmiHeader.biHeight=-h;b.bmiHeader.biPlanes=1;b.bmiHeader.biBitCount=32;
         dc=GetDC(HWND(canvas));SetDIBitsToDevice(dc,0,0,w,h,0,0,0,h,pixels.data(),&b,DIB_RGB_COLORS);
         ReleaseDC(HWND(canvas),dc);
     }
+    chromeDirty=false;
 }
 Window::~Window(){
 #ifdef REAMIER_DOCK
     disposePanel(*this);
 #endif
     if(handle) DestroyWindow(HWND(handle));
+    if(font) DeleteObject(HFONT(font));
     if(platform) UnregisterClassW(L"ReaMierNativeViewer",HMODULE(platform));
 }
 #else
+namespace {
+struct Paint {
+    Display* d;::Window window; GC gc; XFontStruct* font;
+    int width(const std::string& s){return s.empty()?0:font?XTextWidth(font,s.c_str(),int(s.size())):int(s.size())*6;}
+    void text(int x,int y,const std::string& s,unsigned rgb){
+        XSetForeground(d,gc,rgb);
+        XDrawString(d,window,gc,x,y+(font?(font->ascent-font->descent)/2:4),s.c_str(),int(s.size()));
+    }
+    void rect(int x,int y,int w,int h,unsigned rgb){
+        XSetForeground(d,gc,rgb);XFillRectangle(d,window,gc,x,y,w,h);
+    }
+    void mask(int x,int y,int size,const icons::Mask& alpha,unsigned ink,unsigned background){
+        icons::Tile tile, storage;
+        icons::composite(tile,alpha,ink,background);
+        const int screen=DefaultScreen(d);
+        auto img=XCreateImage(d,DefaultVisual(d,screen),DefaultDepth(d,screen),ZPixmap,0,
+            reinterpret_cast<char*>(storage.data()),size,size,32,0);
+        if(!img)return;
+        // XCreateImage defines storage order; XPutPixel handles native channel
+        // byte order. Chosen colors follow the same RGB pixel convention as
+        // the other native Viewer chrome. Never sample the underlying canvas.
+        if(img->bits_per_pixel<=32)
+            for(int row=0;row<size;++row)
+                for(int col=0;col<size;++col)
+                    XPutPixel(img,col,row,tile[std::size_t(row)*size+col]);
+        if(img->bits_per_pixel<=32)XPutImage(d,window,gc,img,0,0,x,y,size,size);
+        img->data=nullptr;XDestroyImage(img);
+    }
+};
+}
+void Window::resize(int width,int height){
+    w=width;h=std::max(0,height-2*bar());
+    if(canvas)XResizeWindow(static_cast<Display*>(platform),canvas,std::max(1,w),std::max(1,h));
+    dirty=chromeDirty=true;hover=-1;
+}
 void Window::open(){
     auto d=XOpenDisplay(nullptr);
     if(!d) throw std::runtime_error("Viewer needs an X11 or XWayland display");
     platform=d;w=1080;h=608;
-    handle=XCreateSimpleWindow(d,DefaultRootWindow(d),0,0,w,h+2*bar,0,0,0x22262d);
-    canvas=XCreateSimpleWindow(d,handle,0,bar,w,h,0,0,0x111318);
-    XSelectInput(d,handle,ExposureMask|StructureNotifyMask|KeyPressMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask);
+    if(const char* resources=XResourceManagerString(d)){
+        XrmInitialize();
+        auto db=XrmGetStringDatabase(resources);
+        XrmValue value{};char* type=nullptr;
+        if(db && XrmGetResource(db,"Xft.dpi","Xft.Dpi",&type,&value) && value.addr){
+            const double configured=std::strtod(value.addr,nullptr);
+            if(configured>=96 && configured<=288)dpi=int(configured*100/96+.5);
+        }
+        if(db)XrmDestroyDatabase(db);
+    }
+    const std::string name="-*-helvetica-medium-r-normal--"+std::to_string(chrome::scaled(13,dpi))+"-*-*-*-*-*-iso8859-1";
+    font=XLoadQueryFont(d,name.c_str());
+    if(!font)font=XLoadQueryFont(d,dpi>=150?"9x15":"fixed");
+    handle=XCreateSimpleWindow(d,DefaultRootWindow(d),0,0,w,h+2*bar(),0,0,panel);
+    canvas=XCreateSimpleWindow(d,handle,0,bar(),w,h,0,0,0x111318);
+    XSelectInput(d,handle,ExposureMask|StructureNotifyMask|KeyPressMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask|LeaveWindowMask);
     auto del=XInternAtom(d,"WM_DELETE_WINDOW",False);XSetWMProtocols(d,handle,&del,1);
     XMapWindow(d,canvas);
 #ifndef REAMIER_DOCK
@@ -128,7 +333,7 @@ void Window::place(int mode){
     }
     if(mode==2){
         XReparentWindow(d,handle,embed,0,0);
-        XMoveResizeWindow(d,handle,0,0,std::max(1,w),std::max(1,h+2*bar));
+        XMoveResizeWindow(d,handle,0,0,std::max(1,w),std::max(1,h+2*bar()));
     }else XResizeWindow(d,handle,1080,668);
     XMapRaised(d,handle);XFlush(d);
 }
@@ -138,29 +343,30 @@ void Window::poll(){
         XEvent e;XNextEvent(d,&e);
         if(e.type==ClientMessage && Atom(e.xclient.data.l[0])==XInternAtom(d,"WM_DELETE_WINDOW",False)) close=true;
         if(e.type==Expose) dirty=true;
-        if(e.type==ConfigureNotify){
-            w=e.xconfigure.width;h=e.xconfigure.height-2*bar;dirty=true;
-            if(h>0) XResizeWindow(d,canvas,w,h);
-        }
+        if(e.type==ConfigureNotify)resize(e.xconfigure.width,e.xconfigure.height);
         if(e.type==KeyPress){
             char key[16];int n=XLookupString(&e.xkey,key,sizeof(key),nullptr,nullptr);
             if(n==1)keys+=key[0];
         }
-        if(e.type==MotionNotify) point(*this,e.xmotion.x,e.xmotion.y-bar,buttons);
+        if(e.type==LeaveNotify)pointer(-1,-1,pointerMask);
+        if(e.type==MotionNotify)pointer(e.xmotion.x,e.xmotion.y,pointerMask);
         if(e.type==ButtonPress || e.type==ButtonRelease){
-            if(e.xbutton.button>3){if(e.type==ButtonPress)keys+=e.xbutton.button==4?'+':'-';}
-            else point(*this,e.xbutton.x,e.xbutton.y-bar,e.type==ButtonRelease?0:e.xbutton.button==1?1:2);
+            if(e.xbutton.button==4 || e.xbutton.button==5){if(e.type==ButtonPress)keys+=e.xbutton.button==4?'+':'-';}
+            if(e.xbutton.button>=1 && e.xbutton.button<=3){
+                const int bit=e.xbutton.button==1?1:2;
+                pointer(e.xbutton.x,e.xbutton.y,e.type==ButtonRelease?pointerMask&~bit:pointerMask|bit);
+            }
         }
     }
 }
-void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const std::string& status){
-    auto d=static_cast<Display*>(platform);auto gc=DefaultGC(d,DefaultScreen(d));
-    XStoreName(d,handle,title.c_str());XSetForeground(d,gc,0x22262d);
-    XFillRectangle(d,handle,gc,0,0,w,bar);XFillRectangle(d,handle,gc,0,h+bar,w,bar);
-    XSetForeground(d,gc,0xd9e2eb);
-    for(int i=0;i<14;i++) XDrawString(d,handle,gc,i*60+8,19,labels[i],int(strlen(labels[i])));
-    XDrawString(d,handle,gc,6,h+bar+19,status.c_str(),int(status.size()));
-    if(pixels.size()==size_t(w)*h){
+void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const chrome::State& state){
+    auto d=static_cast<Display*>(platform);
+    auto gc=XCreateGC(d,handle,0,nullptr);
+    if(caption!=title){caption=title;XStoreName(d,handle,title.c_str());}
+    auto face=static_cast<XFontStruct*>(font);
+    if(face)XSetFont(d,gc,face->fid);
+    Paint draw{d,handle,gc,face};chromePaint(*this,state,draw);
+    if(h>0 && pixels.size()==size_t(w)*h){
         auto img=XCreateImage(d,DefaultVisual(d,DefaultScreen(d)),DefaultDepth(d,DefaultScreen(d)),ZPixmap,0,
             reinterpret_cast<char*>(const_cast<unsigned*>(pixels.data())),w,h,32,0);
         if(img){
@@ -168,12 +374,17 @@ void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,
             img->data=nullptr;XDestroyImage(img);
         }
     }
-    XFlush(d);
+    XFreeGC(d,gc);XFlush(d);chromeDirty=false;
 }
 Window::~Window(){
 #ifdef REAMIER_DOCK
     disposePanel(*this);
 #endif
-    if(platform) XCloseDisplay(static_cast<Display*>(platform));}
+    if(platform){
+        auto d=static_cast<Display*>(platform);
+        if(font)XFreeFont(d,static_cast<XFontStruct*>(font));
+        XCloseDisplay(d);
+    }
+}
 #endif
 }
