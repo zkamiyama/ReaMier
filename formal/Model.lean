@@ -1572,3 +1572,12 @@ theorem reset_discards (s v : Bool) : keepLayout s true v = false := by simp [ke
 theorem stale_layout (r v : Bool) : keepLayout false r v = false := by rfl
 theorem layout_restored : keepLayout true false true = true := by rfl
 end ReaMier
+
+namespace ReaMier
+def updaterLaunchAllowed (official verified confirmed : Bool) :=
+  official && verified && confirmed
+
+theorem updater_only_official (v c : Bool) : updaterLaunchAllowed false v c = false := by rfl
+theorem updater_verified (o c : Bool) : updaterLaunchAllowed o false c = false := by simp [updaterLaunchAllowed]
+theorem updater_confirmed (o v : Bool) : updaterLaunchAllowed o v false = false := by simp [updaterLaunchAllowed]
+end ReaMier
