@@ -1,4 +1,5 @@
 #pragma once
+#include <initializer_list>
 #include <string_view>
 namespace rm_workspace {
 constexpr bool show_scrub(bool same,bool current,bool moving){ return same && current && moving; }
@@ -27,25 +28,35 @@ constexpr int slot_cost(int wanted,int side,bool used) {
 constexpr bool keep_layout(bool same_epoch,bool resetting,bool valid) {
     return same_epoch && !resetting && valid;
 }
+// REAPER's public docking API selects an existing edge/slot; it cannot split
+// Arrange or create a new edge. Do not compete with Viewer for its docker.
+enum DockSide { bottom=0, left=1, top=2, right=3 };
 struct Layout { int project,controls,viewer,timeline,log; };
-// Do not rearrange the other four panels to make room. Prefer an unused
-// bottom docker; if none exists, use a native tab in the timeline's bottom docker.
-inline int log_slot(const int (&sides)[16],const bool (&used)[16],int timeline) {
-    for(int n=0;n<16;++n) if(!used[n] && sides[n]==2) return n;
-    return sides[timeline]==2 ? timeline : -1;
+constexpr int first_slot(const int (&sides)[16],int side,int skip=-1,int another=-1) {
+    for(int n=0;n<16;++n) if(n!=skip && n!=another && sides[n]==side) return n;
+    return -1;
 }
-inline Layout plan(const int (&sides)[16],bool comp) {
-    bool used[16]{};
-    auto pick=[&](int wanted) {
-        int best=32,slot=0;
-        for(int i=0;i<16;++i) {
-            const int score=slot_cost(wanted,sides[i],used[i]);
-            if(score<best){best=score;slot=i;}
-        }
-        used[slot]=true;
-        return slot;
-    };
-    const int project=pick(comp?3:1),controls=pick(comp?1:3),viewer=pick(2),timeline=pick(2);
-    return {project,controls,viewer,timeline,log_slot(sides,used,timeline)};
+inline Layout plan(const int (&sides)[16]) {
+    int viewer=-1;
+    for(const int side:{top,bottom,right,left}) {
+        viewer=first_slot(sides,side);
+        if(viewer>=0) break;
+    }
+    int project=-1;
+    for(const int side:{left,right,bottom,top}) {
+        project=first_slot(sides,side,viewer);
+        if(project>=0) break;
+    }
+    // With a single attached docker, leave explicit panels reachable as
+    // native tabs. Otherwise, a stock all-bottom layout uses just two dockers.
+    if(project<0) project=viewer;
+    int controls=project;
+    if(project>=0 && sides[project]==left) {
+        const auto second=first_slot(sides,left,viewer,project);
+        if(second>=0) controls=second;
+    }
+    const auto footer=project>=0 && sides[project]==bottom && project!=viewer
+        ? project : first_slot(sides,bottom,viewer);
+    return {project,controls,viewer,footer>=0 ? footer : project,footer};
 }
 }

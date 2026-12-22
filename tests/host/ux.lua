@@ -209,6 +209,7 @@ do
     local b="layout2.Compositing."
     vars[a.."default."..role]="1"
     vars[b.."default."..role]="3"
+    vars[b..role]="" -- fresh mode for this case; earlier gfx mock always reported docker 2
     vars[a..role]="1025" -- floating docker must never win over an attached one
     local sync,save=layout.panel(role,"test",100,100)
     assert(position==257)

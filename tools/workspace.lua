@@ -26,8 +26,11 @@ local function docked(role,mode)
   end
   local slot=tonumber(get(base.."default."..role))
   if attached(slot) then return 1+256*slot end
+  -- Manual Command Log may float if no non-Viewer footer exists. The
+  -- automatic switch below intentionally does not open it in that case.
+  if role=="log" and slot==-1 then return 0 end
   if not r.DockGetPosition then return 1 end
-  local side=(role=="timeline" or role=="log") and 2 or ((role=="project")~=(mode=="Compositing") and 1 or 3)
+  local side=(role=="timeline" or role=="log") and 0 or 1
   local preferred=dock(side)
   if preferred~=0 then return preferred end
   for i=0,15 do if attached(i) then return 1+256*i end end
@@ -64,7 +67,8 @@ end
 if ...=="layout" then return panel end
 local function showLogInWorkspace(mode,slot)
   return r.ReaMier_ReadCommandLog and mode~="Audio" and
-    not (slot and slot>=1 and slot<=3) and get("running.log")=="" and get(prefix(mode).."log.hidden")==""
+    not (slot and slot>=1 and slot<=3) and get("running.log")=="" and get(prefix(mode).."log.hidden")=="" and
+    (get(prefix(mode).."default.log")~="-1" or get(prefix(mode).."log")~="")
 end
 local function rows(data,names)
   local tabs={}
@@ -105,10 +109,10 @@ local function change(nextMode)
     if get("controls")=="" then action("SHOW_EFFECTS") end
     local place=gfx.dock(-1)
     put("timelineDocker",tostring(place&1~=0 and place>>8 or -1))
-    action("SHOW_VIEWER")
     -- A custom native Window Set remains authoritative. Do not inject a log
     -- into it, or reopen a panel the user explicitly closed in this mode.
     if showLogInWorkspace(mode,slot) then action("SHOW_COMMAND_LOG") end
+    action("SHOW_VIEWER")
   end
 end
 local function selectTab(tab,close)

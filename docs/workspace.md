@@ -8,9 +8,11 @@ REAPER のメニューバーから **ReaMier → Workspace → Video** を選ぶ
 
 ## パネルの配置を変更する
 
-初回は Project、Effect Controls、Viewer、Timeline を自動でドッキングします。Video では Project を左、Effect Controls を右に置きます。Compositing では左右が入れ替わります。Viewer と Timeline は上部を優先し、できるだけ別々の Docker に置きます。
+Video／Compositing の初期配置では、利用できる上側の Docker を Viewer に確保し、Project と Effect Controls を左に置きます。左に空きが一つだけなら同じ Docker のタブで切り替えます。下側には Timeline（コンポジションのタブ列）と Command Log をまとめます。編集するトラック、波形、タイムラインは REAPER の Arrange に残ります。
 
-希望の位置に Docker がない場合は、別の位置にある Docker を使います。空きが足りないときはタブで切り替えてください。Docker の位置と大きさは REAPER 側で管理します。
+Docker の初期位置がすべて下側の環境では、Viewer とその他のパネルを二つの Docker にまとめます。それぞれを狭い別々の枠には分割しません。Viewer とは別の下側 Docker がない場合、Command Log は自動表示せず、**ReaMier → Panels → Show Command Log** から開けます。既に保存したパネルの位置や Window Set は優先されます。
+
+After Effects／Premiere に近づけるには、Docker のタブの余白を右クリックして REAPER 側で左または上への固定を選び、**Reset Workspace** で ReaMier の標準配置を適用してください。Docker の辺と大きさ、Arrange の位置は REAPER 側の管理です。ReaMier は既存の Docker を選べますが、Arrange を含む二段組みの分割は作りません。
 
 パネルを移動すると、移動先の Docker とドッキングの状態がワークスペースごとに保存されます。**ReaMier → Workspace → Reset Workspace** または **Timeline → Layout → Reset Workspace** で、現在の配置を初期状態に戻せます。閉じたパネルも開き直します。選択していた Window set との関連付けは解除されますが、REAPER の Window set 自体は残ります。
 

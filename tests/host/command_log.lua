@@ -81,6 +81,13 @@ assert(ws.docked("log","Video")==0)
 assert(not ws.showLogInWorkspace("Video",0),"explicitly closed workspace stays hidden")
 assert(ws.showLogInWorkspace("Compositing",0))
 assert(not ws.showLogInWorkspace("Compositing",2),"native saved window set is authoritative")
+ext["ReaMier.UI/layout2.Compositing.default.log"]="-1"
+assert(not ws.showLogInWorkspace("Compositing",0),"do not auto-show Log on Viewer-only dock")
+assert(ws.docked("log","Compositing")==0,"explicit Log can still open floating")
+ext["ReaMier.UI/layout2.Compositing.log"]="513"
+assert(ws.docked("log","Compositing")==513,"saved Log takes precedence over fallback")
+assert(ws.showLogInWorkspace("Compositing",0),"saved Log placement remains available")
+ext["ReaMier.UI/layout2.Compositing.default.log"],ext["ReaMier.UI/layout2.Compositing.log"]=nil,nil
 assert(not ws.showLogInWorkspace("Audio",0))
 ext["ReaMier.UI/layout2.Video.log.hidden"]="" -- reset clears the prior closed preference
 assert(ws.showLogInWorkspace("Video",0))

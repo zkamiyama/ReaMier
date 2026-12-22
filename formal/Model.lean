@@ -1686,6 +1686,54 @@ theorem slot_shared_last (w a b : Nat) (h : a < 4) :
 theorem slot_preferred (w : Nat) (h : w < 4) : slotCost w w false = 0 := by
   simp [slotCost, Nat.not_le.mpr h]
 
+-- Public REAPER Docker positions: 0 bottom, 1 left, 2 top, 3 right.
+-- Normalize float, missing and invalid to 4; use 16 as the sentinel index.
+def workspaceCandidate (wanted side dock skip another : Nat) : Bool :=
+  wanted == side && dock != skip && dock != another
+
+def workspaceSlot (docks : List (Nat × Nat)) (side skip another : Nat) : Nat :=
+  match docks.find? (fun (dock, atSide) => workspaceCandidate side atSide dock skip another) with
+  | some (dock, _) => dock
+  | none => 16
+
+def workspacePick (docks : List (Nat × Nat)) (skip : Nat) : List Nat → Nat
+  | [] => 16
+  | side :: edges =>
+    let slot := workspaceSlot docks side skip 16
+    if slot < 16 then slot else workspacePick docks skip edges
+
+def workspacePlan (sides : List Nat) : Nat × Nat × Nat × Nat × Nat :=
+  let docks := sides.zipIdx.map (fun (side, n) => (n, side))
+  let viewer := workspacePick docks 16 [2, 0, 3, 1]
+  let other := workspacePick docks viewer [1, 3, 0, 2]
+  let project := if other < 16 then other else viewer
+  let second := workspaceSlot docks 1 viewer project
+  let controls := if sides[project]? == some 1 && second < 16 then second else project
+  let footer := if sides[project]? == some 0 && project != viewer then project
+    else workspaceSlot docks 0 viewer 16
+  (project, controls, viewer, if footer < 16 then footer else project, footer)
+
+theorem workspace_reject_other_edge (wanted side dock skip another : Nat)
+    (h : wanted ≠ side) : workspaceCandidate wanted side dock skip another = false := by
+  simp [workspaceCandidate, h]
+
+theorem workspace_reserve_viewer (wanted side viewer another : Nat) :
+    workspaceCandidate wanted side viewer viewer another = false := by
+  simp [workspaceCandidate]
+
+theorem workspace_distinct_second (wanted side project viewer : Nat) :
+    workspaceCandidate wanted side project viewer project = false := by
+  simp [workspaceCandidate]
+
+theorem workspace_stock_two_dockers :
+    workspacePlan (List.replicate 15 0 ++ [4]) = (1, 1, 0, 1, 1) := by decide
+
+theorem workspace_default_log_not_in_single_viewer :
+    workspacePlan [4, 0, 4] = (1, 1, 1, 1, 16) := by decide
+
+theorem workspace_no_float_slot_assigned :
+    workspacePlan (List.replicate 16 4) = (16, 16, 16, 16, 16) := by decide
+
 def keepLayout (sameEpoch resetting valid : Bool) := sameEpoch && !resetting && valid
 theorem reset_discards (s v : Bool) : keepLayout s true v = false := by simp [keepLayout]
 theorem stale_layout (r v : Bool) : keepLayout false r v = false := by rfl
