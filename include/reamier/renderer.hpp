@@ -78,7 +78,7 @@ struct RendererDiagnostics {
     std::uint64_t gpu_decode_jobs=0;
     // Successful, validated, non-cached MLT source frame reads (CPU decoding
     // is also used by the Vulkan compositor). Generated frames are not reads.
-    std::uint64_t cpu_decode_frames=0;
+    std::uint64_t cpu_decode_frames=0, original_decode_frames=0;
     RenderBackend requested_backend = RenderBackend::cpu;
     std::string active_backend = "cpu";
     bool gpu_available = false;

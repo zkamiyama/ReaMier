@@ -74,10 +74,10 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
                 "   |   "+chrome::controls[window.hover].help;
         else hoverHelp=chrome::controls[window.hover].help;
     }
-    std::string message=!state.issue && !hoverHelp.empty()?hoverHelp:state.status;
+    std::string message=!state.issue && !state.pin_status && !hoverHelp.empty()?hoverHelp:state.status;
     const int margin=px(10);
     const auto meta=fitText(
-        hoverHelp.empty()?state.meta:state.issue?hoverHelp:"",
+        state.pin_status?"":hoverHelp.empty()?state.meta:state.issue?hoverHelp:"",
         w/2-margin*2);
     int location=w-margin-draw.width(meta);
     if(!meta.empty())draw.text(location,bar+h+bar/2,meta,style.text_secondary);
