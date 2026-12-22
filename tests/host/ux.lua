@@ -46,7 +46,7 @@ assert(not p.canMoveAll(data,{id=true},"id"))
 local function frame()
   local fn=assert(loadfile("tools/effect_controls.lua"))
   local noop=function() end
-  gfx={init=noop,setfont=noop,set=noop,rect=noop,drawstr=noop,update=noop,getchar=function() return 0 end,
+  gfx={init=noop,setfont=noop,set=noop,rect=noop,drawstr=noop,line=noop,circle=noop,triangle=noop,update=noop,getchar=function() return 0 end,
     w=500,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0}
   reaper.SetExtState=function(section,key,v,persist) assert(section=="ReaMier.UI" and key=="controls" and v=="1" and not persist) end
   reaper.GetExtState=function() return "" end
@@ -85,7 +85,7 @@ local function frame()
   local before,after,draw,proxy
   reaper.GetSetMediaItemTakeInfo_String=function(_,k,v,write)
     if k=="GUID" then return true,"take" end
-    if k=="P_EXT:ReaMier.timeRemap" then return true,"" end
+    if k=="P_EXT:ReaMier.timeRemap" or k=="P_EXT:ReaMier.layer" then return true,"" end
     assert(k=="P_EXT:ReaMier.videoStack")
     if write then data=v end
     return true,data
@@ -117,7 +117,7 @@ local function frame()
     gfx.mouse_cap=0
     draw()
   end
-  click(440)
+  click(gfx.w-44) -- Diamond center in the compact key group.
   assert(after and after:find("P value 1 %- 1 0 1") and not proxy)
   data=before
   draw()
@@ -490,14 +490,14 @@ local function numericPanel()
   local revision,writeCount,undoCount,cursor=0,0,0,0
   local data=""
   local draw,key
-  gfx={init=nop,setfont=nop,set=nop,rect=nop,circle=nop,line=nop,drawstr=nop,update=nop,getchar=function() local k=key or 0 key=nil return k end,
+  gfx={init=nop,setfont=nop,set=nop,rect=nop,circle=nop,line=nop,triangle=nop,drawstr=nop,update=nop,getchar=function() local k=key or 0 key=nil return k end,
     w=500,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0}
   reaper={GetExtState=function() return "" end,SetExtState=function(_,k,v) if k=="scrub" then preview=v end end,atexit=nop,
     defer=function(f) draw=f end,GetSelectedMediaItem=function() return item end,
     GetMediaItemTrack=function() return track end,GetActiveTake=function() return take end,
     GetSetMediaTrackInfo_String=function(_,k) return true,k:find("kind") and "video" or "" end,
     GetSetMediaItemTakeInfo_String=function(_,k,s,write)
-      if k=="P_EXT:ReaMier.timeRemap" then return true,"" end
+      if k=="P_EXT:ReaMier.timeRemap" or k=="P_EXT:ReaMier.layer" then return true,"" end
       if k=="GUID" then return true,"take1" end
       assert(k=="P_EXT:ReaMier.videoStack")
       if write then data=s writeCount=writeCount+1 revision=revision+1 end
@@ -532,17 +532,17 @@ local function numericPanel()
   gfx.drawstr=function(s) if s=="42" then numericRow=gfx.y end end
   input(420,0,0)
   assert(numericRow)
-  input(320,numericRow,1) input(320,numericRow,0)
-  input(320,numericRow,0,57) input(320,numericRow,0,27)
+  input(340,numericRow,1) input(340,numericRow,0)
+  input(340,numericRow,0,57) input(340,numericRow,0,27)
   assert(data:find("translate_x 42") and writeCount==1 and undoCount==1)
-  input(320,numericRow,1) input(360,numericRow,1) input(370,numericRow,1)
+  input(340,numericRow,1) input(360,numericRow,1) input(370,numericRow,1)
   assert(writeCount==1 and undoCount==1)
   assert(preview:find("fx1 reamier.transform translate_x"))
   input(370,numericRow,0)
   assert(preview=="")
   assert(writeCount==2 and undoCount==2 and not data:find("translate_x 42"))
   -- A target/revision change mid-gesture must not edit another saved state.
-  input(320,numericRow,1) input(350,numericRow,1)
+  input(340,numericRow,1) input(350,numericRow,1)
   revision=revision+1
   input(350,numericRow,0)
   assert(writeCount==2 and undoCount==2)
