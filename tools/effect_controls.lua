@@ -517,6 +517,12 @@ local function loop()
     if y>=0 and y<h then gfx.set(.24,.26,.29,1) gfx.rect(0,y,w,1) end
   end
   gfx.set(.125,.137,.153,1) gfx.rect(0,0,w,h)
+  if w<220 then
+    numeric,drag=nil,nil
+    scrub("")
+    row(0,0,w,"Widen Effect Controls",false,"context")
+    gfx.update() r.defer(loop) return
+  end
   -- Keep search wide instead of competing with three text buttons.
   if row(w-34,0,34,"...",true) then
     gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
