@@ -167,6 +167,7 @@ bool same_options(const RendererOptions& a,const RendererOptions& b) {
         a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
         a.workers==b.workers && a.parallel_bytes==b.parallel_bytes;
 }
+struct ViewerCancelled {};
 struct Engine {
     std::unique_ptr<Renderer> renderer;
     std::shared_ptr<Image> cache;
@@ -184,7 +185,7 @@ struct Engine {
         const auto time=work.time;
         auto opts=work.options;
         const auto cancelled=[&]{return !admission.current(ticket);};
-        const auto stop=[&]{if(cancelled()) throw RenderError(RenderErrorCode::cancelled,"Viewer request superseded");};
+        const auto stop=[&]{if(cancelled()) throw ViewerCancelled{};};
         stop();
         perf::Scope worker(perf::Stage::worker);
         Result result;
@@ -251,7 +252,7 @@ struct Engine {
         }
         stop();
         if(ticket.playing && perf::ns()>ticket.deadline)
-            throw RenderError(RenderErrorCode::cancelled,"Viewer playback frame missed its deadline");
+            throw ViewerCancelled{};
         if(!cache || snap!=previous || time!=previousTime){
             auto a=std::make_shared<Image>();
             a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
@@ -301,6 +302,7 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
     {
         perf::Binding bind(sample?&*sample:nullptr);
         try { done.result=engine.draw(req,admission); }
+        catch(const ViewerCancelled&) {done.cancelled=true;}
         catch(const RenderError& e) {done.cancelled=e.code()==RenderErrorCode::cancelled;done.error=std::current_exception();}
         catch(...) {done.error=std::current_exception();}
     }
