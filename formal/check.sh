@@ -17,6 +17,8 @@ python3 ../tests/parameter_schema.py
 "$tmp/working"
 "${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/release_policy.cpp -o "$tmp/update-policy"
 "$tmp/update-policy"
+"${CXX:-c++}" -std=c++17 -pthread -I../include -I../src/host ../tests/host/storage_settings.cpp -o "$tmp/storage_settings"
+"$tmp/storage_settings"
 lean -DwarningAsError=true -o "$tmp/Model.olean" Model.lean
 python3 audit.py "$tmp"
 lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tmp/cases" >&2; exit 1; }

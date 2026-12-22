@@ -76,8 +76,9 @@ public:
         needed=std::min(fullHeight,needed+radius);
     }
     int row=0,fullHeight=0,rowLimit=0;
-    void initialize(GpuInfo& info,bool software,bool force,int rows,std::uint64_t limit,bool surface){
-        rowLimit=rows; vk.limit=std::min<std::uint64_t>(limit,RendererLimits::max_working_buffer_bytes);
+    void initialize(GpuInfo& info,bool software,bool force,int rows,std::uint64_t limit,bool surface,bool auto_budget){
+        rowLimit=rows; vk.limit=std::min(limit,memory::gpu_ceiling);
+        vk.auto_budget=auto_budget;
         stats=&info;
         vk.initialize(info,software,force,surface);
     }
@@ -150,7 +151,9 @@ public:
     const Scene* active=nullptr;
     void bridge_pass(unsigned target,Time at,const Effect* fx,int src,Working dst,const Clip* input=nullptr) {
         if (!bridge || !*bridge) throw GpuError("No CPU bridge");
-        if (!can_reserve(vk.used(),48ULL*width*height,RendererLimits::max_working_buffer_bytes))
+        const auto transfer_bytes=48ULL*width*height;
+        if (transfer_bytes>RendererLimits::max_working_buffer_bytes ||
+            !can_reserve(vk.used(),transfer_bytes,vk.limit))
             throw GpuError("CPU bridge exceeds working memory");
         std::vector<float> pixels(std::size_t(width)*height*4);
 
@@ -506,7 +509,8 @@ public:
         // Drop only the presentation surface when the viewer switches to an FP32 readout.
         if(work.capture) vk.presentation.reset();
         vk.beginFrame();
-        if(vk.pressured()) width=0;
+        vk.refreshBudget();
+        if(vk.used()>vk.limit || vk.pressured()) width=0;
         active=&scene;
         fullHeight=scene.height;
         references.clear();
@@ -653,14 +657,14 @@ void inject_gpu_failure_for_testing(int passes_before_failure) { test_passes_unt
 
 class GpuCompositor::Impl {
 public:
-    explicit Impl(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface) {
+    explicit Impl(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface,bool auto_budget) {
         std::promise<void> initialized;
         auto ready = initialized.get_future();
-        worker = std::thread([this, allow_software, force, rows, limit, surface, done = std::move(initialized)]() mutable {
+        worker = std::thread([this, allow_software, force, rows, limit, surface, auto_budget, done = std::move(initialized)]() mutable {
             std::unique_ptr<Engine> engine;
             try {
                 engine = std::make_unique<Engine>();
-                engine->initialize(info, allow_software,force,rows,limit,surface);
+                engine->initialize(info, allow_software,force,rows,limit,surface,auto_budget);
             } catch (const std::exception& error) {
                 info.error = error.what(); info.available = false; engine.reset();
             } catch (...) {
@@ -704,7 +708,7 @@ public:
     bool stopping = false;
 };
 
-GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface) : impl_(std::make_unique<Impl>(allow_software,force,rows,limit,surface)) {}
+GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface,bool auto_budget) : impl_(std::make_unique<Impl>(allow_software,force,rows,limit,surface,auto_budget)) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
 Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next,GpuWork dispatch) { return impl_->render(scene, time, decode,callback,sink,following,next,dispatch); }

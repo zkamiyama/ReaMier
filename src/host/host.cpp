@@ -2,6 +2,9 @@
 #include "host_api.hpp"
 #include "reamier/point_registry.hpp"
 #include "runtime.hpp"
+#include "cache_location.hpp"
+#include "performance_settings.hpp"
+#include "system_memory.hpp"
 #include "video_stack.hpp"
 #include "workspace.hpp"
 #include "viewer.hpp"
@@ -52,6 +55,8 @@ std::unique_ptr<MediaPreparation> preparation;
 std::unique_ptr<WindowsRuntime> windows_runtime;
 std::unique_ptr<NativeMediaProbe> native_media_probe;
 FfmpegTools ffmpeg_tools;
+storage::Locations cache_locations;
+constexpr const char* rendered_cache_key="rendered_cache_location";
 std::atomic<std::uint64_t> revision{0};
 std::map<ReaProject*, int> observed_changes;
 std::uint64_t preparation_generation = 0;
@@ -1963,31 +1968,22 @@ std::optional<RenderBackend> parse_backend(const char* value) {
     if (std::strcmp(value, "gpu") == 0) return RenderBackend::gpu;
     return std::nullopt;
 }
-bool parse_performance(const char* value,RendererOptions& options){
-    int ram=0,disk=0,compression=0,scale=0,gpu=0;
-    char extra=0;
-    if(!value || std::sscanf(value,"%6d,%6d,%1d,%1d,%6d%c",&ram,&disk,&compression,&scale,&gpu,&extra)!=5 ||
-       ram<0 || disk<0 || (compression!=0 && compression!=1) ||
-       (scale!=1 && scale!=2 && scale!=3 && scale!=4 && scale!=8) || gpu<16 || gpu>1024) return false;
-    options.preview_bytes=std::uint64_t(ram)<<20;
-    options.disk_bytes=std::uint64_t(disk)<<20;
-    options.compress_preview=compression!=0;
-    options.preview_divisor=scale;
-    options.buffer_limit=std::uint64_t(gpu)<<20;
-    return true;
-}
 RendererOptions initial_renderer_options() {
     const char* configured = std::getenv("REAMIER_RENDERER");
     if (!configured || !*configured) configured = GetExtState("ReaMier", "renderer");
     RendererOptions options;
-    options.checkpoint_directory=(std::filesystem::u8path(GetResourcePath())/"ReaMier"/"Feedback").u8string();
+    options.checkpoint_directory=cache_locations.feedback;
+    options.preview_directory=cache_locations.preview;
+    options.preview_disk_enabled=cache_locations.render_error.empty();
     options.backend = parse_backend(configured).value_or(RenderBackend::automatic);
     if(configured && std::strcmp(configured,"software")==0) {
         options.backend=RenderBackend::gpu;
         options.software_only=true;
     }
     const char* software = std::getenv("REAMIER_GPU_ALLOW_SOFTWARE");
-    parse_performance(GetExtState("ReaMier","performance"),options);
+    const auto host=system_memory();
+    const auto raw=GetExtState("ReaMier","performance");
+    if(!raw || !parse_performance(raw,options,host)) parse_performance("Auto,0,1,1,Auto",options,host);
     options.allow_software_vulkan = software && std::strcmp(software, "1") == 0;
     return options;
 }
@@ -1997,6 +1993,7 @@ bool set_renderer_backend(const char* name) {
     auto options = worker->configuration();
     options.backend = *backend;
     options.software_only=false;
+    rv::set_renderer_options(options);
     worker->configure(options);
     SetExtState("ReaMier", "renderer", backend_name(*backend), true);
     clog::emit(LogLevel::info,"render","backend configured",backend_name(*backend));
@@ -2007,6 +2004,9 @@ const char* get_render_diagnostics() {
     static thread_local std::string output;
     const auto diagnostic = worker ? worker->diagnostics() : RendererDiagnostics{};
     const auto configured = worker ? worker->configuration() : RendererOptions{};
+    const auto host=system_memory();
+    const auto viewer=rv::memory_diagnostics();
+    const auto& budget=viewer && viewer->gpu_budget_known ? *viewer : diagnostic;
     output = Json{{"configured_backend", backend_name(configured.backend)},
                   {"last_requested_backend", backend_name(diagnostic.requested_backend)},
                   {"active_backend", diagnostic.active_backend},
@@ -2019,7 +2019,17 @@ const char* get_render_diagnostics() {
                   {"preview_fallbacks",diagnostic.preview_fallbacks},{"archive_hits",diagnostic.archive_hits},
                   {"hot_bytes",diagnostic.hot_bytes},{"preview_divisor",configured.preview_divisor},
                   {"preview_budget",configured.preview_bytes},{"disk_budget",configured.disk_bytes},
-                  {"gpu_budget",configured.buffer_limit},{"compress_preview",configured.compress_preview},
+                  {"gpu_budget",configured.auto_gpu_budget ? budget.gpu_budget_bytes : configured.buffer_limit},
+                  {"gpu_budget_auto",configured.auto_gpu_budget},{"gpu_budget_known",budget.gpu_budget_known},
+                  {"gpu_heap_kind",memory::kind_name(budget.gpu_memory.kind)},{"gpu_heap_size",budget.gpu_memory.total},
+                  {"gpu_heap_budget",budget.gpu_memory.budget},{"gpu_heap_usage",budget.gpu_memory.usage},
+                  {"gpu_heap_owned",budget.gpu_memory.owned},
+                  {"gpu_budget_source",viewer && viewer->gpu_budget_known ? "Viewer" : "render worker"},
+                  {"preview_budget_auto",configured.auto_preview_budget},{"host_ram_total",host.total},
+                  {"host_ram_available",host.available==memory::unknown ? 0 : host.available},
+                  {"preview_cache_folder",cache_locations.preview},{"feedback_cache_folder",cache_locations.feedback},
+                  {"legacy_media_cache_folder",cache_locations.media},{"render_cache_error",cache_locations.render_error},
+                  {"compress_preview",configured.compress_preview},
                   {"parallel_jobs",diagnostic.scheduled},{"joined_requests",diagnostic.joined},
                   {"parallel_peak_bytes",diagnostic.parallel_peak},{"cancelled_jobs",diagnostic.cancelled_jobs},
                   {"gpu_decode_jobs",diagnostic.gpu_decode_jobs},{"gpu_timeline",diagnostic.gpu_timeline},
@@ -2166,7 +2176,7 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { command_log, ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { command_log, ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, cache_location, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
@@ -2247,6 +2257,7 @@ Action actions[] = {
     {"REAMIER_CANCEL_RENDER_PREPARATION", "ReaMier: Cancel opening Render after preparation", Command::cancel_render},
     {"REAMIER_VIDEO_SIZE", "ReaMier: Set project video dimensions", Command::video_size},
     {"REAMIER_PERFORMANCE", "ReaMier: Preview and memory settings", Command::performance},
+    {"REAMIER_CACHE_LOCATION", "ReaMier: Set rendered video disk cache folder", Command::cache_location},
     {"REAMIER_RENDER_BACKEND", "ReaMier: Set rendering backend (auto, cpu [Experimental], gpu)", Command::render_backend},
 };
 std::optional<studio_status::View> studio_status_view(Command command) {
@@ -2311,7 +2322,31 @@ studio_status::Readback studio_status_readback(ReaProject* project) {
     r.last_error=worker->last_error(project);
     r.preview_bytes=options.preview_bytes;
     r.disk_bytes=options.disk_bytes;
-    r.gpu_bytes=options.buffer_limit;
+    const auto host=system_memory();
+    r.host_total=host.total;
+    r.host_available=host.available==memory::unknown ? 0 : host.available;
+    r.preview_auto=options.auto_preview_budget;
+    r.gpu_auto=options.auto_gpu_budget;
+    const auto viewer=rv::memory_diagnostics();
+    const auto& gpu=viewer && viewer->gpu_budget_known ? *viewer : diagnostics;
+    r.gpu_bytes=options.auto_gpu_budget ? gpu.gpu_budget_bytes : options.buffer_limit;
+    r.gpu_known=gpu.gpu_budget_known;
+    r.gpu_kind=memory::kind_name(gpu.gpu_memory.kind);
+    r.gpu_local=gpu.gpu_memory.total;
+    r.gpu_reported=gpu.gpu_memory.budget;
+    r.gpu_usage=gpu.gpu_memory.usage;
+    r.gpu_source=viewer && viewer->gpu_budget_known ? "Viewer" : "render worker";
+    r.preview_folder=cache_locations.preview;
+    r.feedback_folder=cache_locations.feedback;
+    r.cache_error=cache_locations.render_error;
+    r.media_folder=cache_locations.media;
+    const auto pending=GetExtState("ReaMier",rendered_cache_key);
+    const std::string pending_folder=pending && *pending ? pending : "Default";
+    const auto current=cache_locations.feedback.empty()?std::string{}:
+        std::filesystem::u8path(cache_locations.feedback).parent_path().u8string();
+    const auto prior_default=(std::filesystem::u8path(GetResourcePath())/"ReaMier"/"Feedback").u8string();
+    if(pending_folder=="Default" ? cache_locations.feedback!=prior_default : pending_folder!=current)
+        r.next_cache=pending_folder;
     r.preview_divisor=options.preview_divisor;
     r.compress=options.compress_preview;
     r.tools_available=ffmpeg_tools.available;
@@ -2411,6 +2446,7 @@ void on_custom_menu(const char* name,void* native,int phase) {
                            reinterpret_cast<UINT_PTR>(themes),"Appearance");
             }
             add(settings,Command::performance,"Preview and Memory...");
+            add(settings,Command::cache_location,"Rendered Video Cache Folder...");
             if(const auto backends=CreatePopupMenu()) {
                 add(backends,Command::backend_auto,"Automatic",backend==RenderBackend::automatic);
                 add(backends,Command::backend_cpu,"CPU (Experimental)",backend==RenderBackend::cpu);
@@ -2491,6 +2527,29 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         if(!worker){ShowMessageBox("ReaMier is not initialized.",studio_status::title(*view),0);return true;}
         const auto text=studio_status::message(*view,studio_status_readback(project));
         ShowMessageBox(text.c_str(),studio_status::title(*view),0);
+        return true;
+    }
+    if(cmd==Command::cache_location){
+        // Paths are startup-scoped. An in-flight renderer never receives a
+        // path intended for the next process. Old files are not moved or removed.
+        const auto saved=GetExtState("ReaMier",rendered_cache_key);
+        const std::string before=saved ? saved : "";
+        char folder[4096]{};
+        std::snprintf(folder,sizeof(folder),"%s",before.empty()?"Default":before.c_str());
+        if(GetUserInputs("Rendered Video Cache Folder (next REAPER start)",1,
+                         "Existing absolute folder or Default,extrawidth=280",folder,sizeof(folder))){
+            try {
+                auto next=storage::setting(folder);
+                const auto check=storage::locations(std::filesystem::u8path(GetResourcePath()),next);
+                if(!check.render_error.empty()) throw std::runtime_error(check.render_error);
+                if(next!=before){
+                    if(next.empty()) DeleteExtState("ReaMier",rendered_cache_key,true);
+                    else SetExtState("ReaMier",rendered_cache_key,next.c_str(),true);
+                    ShowMessageBox("The new preview and Feedback cache location will be used after restarting REAPER. Existing cache files are unchanged.",
+                                   "ReaMier Cache Folder",0);
+                }
+            } catch(const std::exception& error) { ShowMessageBox(error.what(),"ReaMier Cache Folder",0); }
+        }
         return true;
     }
     if(const auto choice=studio_backend_choice(cmd)){
@@ -2858,12 +2917,13 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         } else if (action->command == Command::performance) {
             auto cfg=worker->configuration();
             char value[256]{};
-            std::snprintf(value,sizeof(value),"%d,%d,%d,%d,%d",int(cfg.preview_bytes>>20),int(cfg.disk_bytes>>20),
-                          int(cfg.compress_preview),cfg.preview_divisor,int(cfg.buffer_limit>>20));
-            if(GetUserInputs("ReaMier Settings: Preview and Memory",5,"Preview RAM (MiB),Disk cache (MiB; 0 off),LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (16-1024 MiB)",value,sizeof(value))){
-                if(!parse_performance(value,cfg)) throw std::runtime_error("Invalid memory or preview setting");
+            std::snprintf(value,sizeof(value),"%s",performance_fields(cfg).c_str());
+            if(GetUserInputs("ReaMier Settings: Preview and Memory",5,"Preview RAM (Auto or MiB),Disk cache (MiB; 0 off),LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (Auto or 16-8192 MiB)",value,sizeof(value))){
+                if(!parse_performance(value,cfg,system_memory())) throw std::runtime_error("Invalid memory or preview setting");
+                rv::set_renderer_options(cfg);
                 worker->configure(cfg);
-                SetExtState("ReaMier","performance",value,true);
+                const auto saved=performance_fields(cfg);
+                SetExtState("ReaMier","performance",saved.c_str(),true);
             }
         } else if (action->command == Command::render_backend) {
             char value[32]{};
@@ -3396,6 +3456,8 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         rv::set_theme(appearance::parse(appearance_state()));
         const auto resource = std::filesystem::u8path(GetResourcePath());
         const auto script = resource / "UserPlugins" / "ReaMier" / "normalize_media.py";
+        const auto configured_cache=GetExtState("ReaMier",rendered_cache_key);
+        cache_locations=storage::locations(resource,configured_cache ? configured_cache : "");
         const auto cache = resource / "ReaMier" / "media";
         FfmpegToolSearch tool_search;
         if (const auto* value = std::getenv("REAMIER_FFMPEG")) tool_search.ffmpeg_override = value;

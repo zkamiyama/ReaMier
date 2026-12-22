@@ -18,6 +18,9 @@ struct GpuInfo {
     std::uint64_t decode_jobs=0;
     bool shared = false, available = false, hardware = false, software = false;
     std::string vendor, renderer, version, error;
+    memory::Heap heap{};
+    std::uint64_t limit=0;
+    bool budget_known=false;
 };
 
 // Renderer-owned callbacks may opt into parallel decoding. Third-party callers
@@ -40,7 +43,7 @@ void inject_gpu_failure_for_testing(int passes_before_failure);
 
 class GpuCompositor {
 public:
-    explicit GpuCompositor(bool allow_software,bool force=false,int rows=0,std::uint64_t limit=RendererLimits::max_working_buffer_bytes,bool surface=false);
+    explicit GpuCompositor(bool allow_software,bool force=false,int rows=0,std::uint64_t limit=RendererLimits::max_working_buffer_bytes,bool surface=false,bool auto_budget=false);
     ~GpuCompositor();
     GpuCompositor(const GpuCompositor&) = delete;
     GpuCompositor& operator=(const GpuCompositor&) = delete;

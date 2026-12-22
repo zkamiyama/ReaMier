@@ -1,4 +1,5 @@
 #pragma once
+#include "reamier/memory_budget.hpp"
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -68,6 +69,9 @@ struct RendererOptions {
     std::uint64_t parallel_bytes=256ULL<<20;
     std::string checkpoint_directory{};
     bool viewer_surface=false;
+    bool auto_gpu_budget=false, auto_preview_budget=false;
+    std::string preview_directory{};
+    bool preview_disk_enabled=true;
 };
 
 struct RendererDiagnostics {
@@ -86,6 +90,9 @@ struct RendererDiagnostics {
     bool software_vulkan = false;
     std::string vk_vendor, vk_renderer, vk_version;
     std::string fallback_reason;
+    memory::Heap gpu_memory{};
+    std::uint64_t gpu_budget_bytes=0;
+    bool gpu_budget_known=false;
     std::uint64_t ahead_hits=0;
     std::uint64_t preview_hits=0,preview_drops=0,preview_fallbacks=0,archive_hits=0,hot_bytes=0;
     std::uint64_t sample_hits=0, gpu_uploads=0, gpu_node_hits=0, gpu_peak_bytes=0, gpu_spills=0, gpu_retries=0;

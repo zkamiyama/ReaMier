@@ -244,7 +244,21 @@ def emitViewerCoverageCases : IO Unit := do
       for a in [0, 1, 63, 127, 128, 254, 255] do
         IO.println s!"viewerCoverage {i} {b} {a} {viewerCoverage i b a}"
 
+def emitMemoryCases : IO Unit := do
+  for total in [0,4096,8192,32768,65536,131072] do
+    for avail in [0,1024,2048,3072,4096,16384,65536] do
+      for known in [false,true] do
+        IO.println s!"previewMemory {total} {avail} {bit known} {autoPreviewRAM total avail known}"
+  for kind in [:4] do
+    for total in [0,2048,8192,24576,65536] do
+      for budget in [0,1024,4096,24576] do
+        for used in [0,512,2048,24576] do
+          for owned in [0,512,1024,32768] do
+            IO.println s!"gpuMemory {kind} {total} {budget} {used} {owned} {autoGPUBuffer kind total budget used owned}"
+
+set_option maxRecDepth 2048 in
 def main : IO Unit := do
+  emitMemoryCases
   emitViewerCoverageCases
   emitViewerColorCases
   emitWorkspaceCases

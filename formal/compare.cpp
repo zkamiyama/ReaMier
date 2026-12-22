@@ -534,6 +534,14 @@ int main() {
         } else if (op=="rampGap") {
             std::cin>>a>>b>>v;
             ok=video::ramp::gap(a,b)==bool(v);
+        } else if (op=="previewMemory") {
+            std::cin>>a>>b>>c>>v;
+            ok=memory::preview({std::uint64_t(a)*memory::MiB,c ? std::uint64_t(b)*memory::MiB : memory::unknown})/memory::MiB==std::uint64_t(v);
+        } else if (op=="gpuMemory") {
+            int owned;
+            std::cin>>a>>b>>c>>d>>owned>>v;
+            ok=memory::gpu({static_cast<memory::Kind>(a),std::uint64_t(b)*memory::MiB,std::uint64_t(c)*memory::MiB,
+                            std::uint64_t(d)*memory::MiB,std::uint64_t(owned)*memory::MiB})/memory::MiB==std::uint64_t(v);
         } else if (op=="showScrub") {
             std::cin>>a>>b>>c>>v;
             ok=rm_workspace::show_scrub(a,b,c)==v;
@@ -556,5 +564,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=23384;
+    return errors || cases!=24748;
 }

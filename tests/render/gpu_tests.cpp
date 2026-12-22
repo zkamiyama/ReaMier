@@ -156,6 +156,17 @@ int main(int argc, char** argv) {
         const auto initial = gpu->diagnostics();
         if (initial.gpu_frames) {
             if(device=="software") {
+                RendererOptions budget_options{RenderBackend::gpu,true};
+                budget_options.software_only=true;
+                budget_options.auto_gpu_budget=true;
+                Renderer adaptive(budget_options);
+                uniform(compare(cpu,adaptive,value,Time(0),"Auto software memory"),{255,0,0,255},"Auto software memory");
+                const auto budget=adaptive.diagnostics();
+                require(budget.gpu_frames==1 && budget.gpu_budget_known &&
+                        budget.gpu_memory.kind==memory::Kind::software &&
+                        budget.gpu_budget_bytes>0 && budget.gpu_budget_bytes<=512*memory::MiB &&
+                        budget.gpu_peak_bytes<=budget.gpu_budget_bytes,
+                        "Real software Vulkan adapter did not apply the measured Auto cap");
                 detail::GpuCompositor owned(true,true);
                 auto work=scene(root);
                 auto& c=work.tracks.front().clips.front();

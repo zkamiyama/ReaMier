@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer.hpp"
+#include "viewer_render_options.hpp"
 #include "command_log.hpp"
 #include "viewer_decode_trace.hpp"
 #include <chrono>
@@ -142,16 +143,21 @@ struct Engine {
     Time previousTime{};
     std::shared_ptr<const ColorDisplay> display;
     Settings last;
-    RenderBackend backend=RenderBackend::automatic;
-    Result draw(Snapshot snap,Time time,RendererOptions opts,Target target,Settings s,std::shared_ptr<Image> b){
+    std::optional<RenderKey> render_key;
+    Result draw(Snapshot snap,Time time,RendererOptions opts,Target target,Settings s,std::shared_ptr<Image> b,
+                const RenderAdmission& admission,std::uint64_t ticket){
         Result result;
         if(!snap->error.empty()) throw std::runtime_error(snap->error);
         const bool neutral=!s.raw && s.path.empty() && snap->scene.ocio_config.empty() && !s.roi &&
             !s.exposure && s.gamma==1 && s.zoom==1 && !s.overscan && !s.panX && !s.panY &&
             snap->scene.profile(snap->scene.bake_owner).space!=4;
         const bool surface=direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
-        if(!renderer || opts.backend!=backend){
-            backend=opts.backend;opts.viewer_surface=true;
+        const RenderKey next_key(opts);
+        if(!renderer || !render_key || !(*render_key==next_key)){
+            render_key=next_key;
+            // Release old GPU allocations before selecting the new budget.
+            renderer.reset();
+            opts.viewer_surface=true;
             opts.checkpoint_directory.clear();
             renderer=std::make_unique<Renderer>(opts);
             cache.reset();
@@ -167,6 +173,10 @@ struct Engine {
         };
         Scene scene=snap->scene;
         scene.snapshot=snap;scene.preview_history=true;scene.placebo_finish=false;
+        const auto cancelled=scene.cancelled;
+        scene.cancelled=[&admission,ticket,cancelled]{
+            return !admission.current(ticket) || (cancelled && cancelled());
+        };
         scene.float_baked=snap->preview_float;scene.baked=snap->preview_bake;
         double fps=scene.frame_rate.to_double();
         scene.animation=[snap,fps](const std::string& id,const std::string& name,Time t)->std::optional<double>{
@@ -185,7 +195,9 @@ struct Engine {
             result.surface_attempt=true;
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
-            renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
+            renderer->present(scene,time,[&](VulkanPreview v,int w,int h){
+                if(admission.current(ticket)) result.gpu=present(target,v,w,h);
+            });
             // Observe direct work even if its presentation failed, then take
             // a separate delta if the same request renders a readback fallback.
             observe();
@@ -252,12 +264,15 @@ struct Session {
     Settings settings;
     DisplayChips chips;
     std::string projectPath,projectDisplay,projectView;
+    RenderAdmission admission;
     std::future<Result> pending;
     std::shared_ptr<Image> image,b;
     void* owner=nullptr;
     void* source=nullptr;
     Snapshot shown;
     RenderBackend currentBackend=RenderBackend::automatic;
+    std::optional<RenderKey> options_key;
+    std::optional<RendererDiagnostics> renderer_memory;
     Time stamp{};
     bool flip=false;
     bool dirty=true,freeze=false,gpu=false,locked=false;
@@ -398,6 +413,19 @@ std::string hdr_color_chips(void* project,const std::array<double,6>& working) {
         return result.str();
     }catch(const std::exception&) { return "error"; }
 }
+void set_renderer_options(const RendererOptions& options){
+    if(!session) return;
+    auto& v=*session;
+    const RenderKey key(options);
+    if(v.options_key && *v.options_key==key) return;
+    v.options_key=key;
+    v.admission.invalidate();
+    v.renderer_memory.reset();
+    v.dirty=true;
+}
+std::optional<RendererDiagnostics> memory_diagnostics(){
+    return session ? session->renderer_memory : std::nullopt;
+}
 void shutdown(){session.reset();}
 void toggle(){
     if(session){session->window.close=true;return;}
@@ -415,6 +443,7 @@ void show(bool flip){
 void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing,std::string overlay,std::string pick){
     if(!session)return;
     auto& v=*session;auto& w=v.window;
+    set_renderer_options(options);
     w.poll();
     auto pressed=std::exchange(w.leftPress,std::nullopt);
 #ifdef REAMIER_DOCK
@@ -633,11 +662,13 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
                         "Accepted Viewer request job count="+std::to_string(r.decode.gpu));
                     v.have_gpu_decode=true;
                 }
+                v.renderer_memory=r.diagnostic;
                 v.error.clear();v.image=r.image;v.gpu=r.gpu;v.chips=std::move(r.chips);
                 if(v.freeze && r.image){v.b=r.image;v.freeze=false;v.settings.mode=1;v.dirty=true;}
                 v.paint(r.pixels);
             }
         }catch(const std::exception& e){
+            if(v.submitted!=v.generation) return;
             if(!v.have_failure) clog::emit(clog::Level::error,"viewer","frame failed",
                 snap->error.empty()?"Renderer or viewing transform failed; see Viewer footer":"Current snapshot is invalid; see Status");
             v.have_failure=true;
@@ -651,8 +682,9 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(picking) settings.inspect=true; // CPU pixels only while explicitly armed.
     if(v.freeze){settings.inspect=true;settings.mode=0;}
     Target target{w.platform,w.canvas,w.w,w.h,v.guide};
-    v.pending=std::async(std::launch::async,[&v,snap,time,options,target,settings,b=v.b]{
-        return v.engine.draw(snap,time,options,target,settings,b);
+    const auto ticket=v.admission.ticket();
+    v.pending=std::async(std::launch::async,[&v,snap,time,options,target,settings,b=v.b,ticket]{
+        return v.engine.draw(snap,time,options,target,settings,b,v.admission,ticket);
     });
 }
 }
