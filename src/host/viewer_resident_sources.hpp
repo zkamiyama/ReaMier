@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "runtime.hpp"
+#include "reamier/original_media.hpp"
+#include "reamier/native_coverage.hpp"
 #include "reamier/point_registry.hpp"
 #include "../render/spatial_footprint.hpp"
 #include <filesystem>
@@ -26,13 +28,21 @@ struct Source {
 // a content hash, filesystem snapshot or one-time cache import guarantee.
 inline std::optional<Source> current_source(const reamier::MediaAsset& asset) {
     namespace fs=std::filesystem;
-    if(!asset.verified_mtime || asset.state!=reamier::MediaState::ready || !asset.exr_path.empty() ||
-       asset.id.rfind("prepared:",0)!=0 || asset.content_hash.size()!=64)return {};
+    if(asset.state!=reamier::MediaState::ready || !asset.exr_path.empty())return {};
+    if(!asset.direct_original && (!asset.verified_mtime ||
+       asset.id.rfind("prepared:",0)!=0 || asset.content_hash.size()!=64))return {};
     std::error_code ec;
     const auto path=fs::u8path(asset.path);
     if(!path.is_absolute() || !fs::is_regular_file(fs::symlink_status(path,ec)) || ec)return {};
     const auto time=fs::last_write_time(path,ec).time_since_epoch().count();
-    if(ec || time!=*asset.verified_mtime)return {};
+    if(ec)return {};
+    if(asset.direct_original) {
+        // Use the exact same inspection identity as the reader. This check
+        // runs on both sides of replay, even when the decoder is bypassed.
+        const auto stamp=reamier::original::file_identity(asset.path);
+        if(!reamier::native_coverage::source_matches(!asset.original_file_identity.empty(),
+                stamp && *stamp==asset.original_file_identity))return {};
+    } else if(time!=*asset.verified_mtime)return {};
 #ifdef _WIN32
     const auto root=path.root_name().native();
     if(root.size()!=2 || root.back()!=L':')return {}; // no UNC/device paths in this first opt-in

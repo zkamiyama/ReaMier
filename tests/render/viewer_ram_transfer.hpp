@@ -2,6 +2,7 @@
 #pragma once
 #include "reamier/renderer.hpp"
 #include "reamier/vulkan_heap_quota.hpp"
+#include "reamier/native_coverage.hpp"
 #include "../../src/render/windows_loader.hpp"
 #include "../../src/render/gpu_compositor.hpp"
 #include <vulkan/vulkan.h>
@@ -101,9 +102,11 @@ inline void verify(bool shared=false){
         return !shared || (options.heap_quota->stats().optional==expected &&
                            options.preview_quota->used(preview_ram::Tier::history)==expected);
     };
+    options.viewer_coverage=std::make_shared<native_coverage::Mailbox>();
+    auto coverage=options.viewer_coverage;
     Renderer renderer(options);
     Scene scene;scene.width=64;scene.height=64;scene.frame_rate=24;
-    scene.snapshot=std::make_shared<int>(1);
+    scene.snapshot=std::make_shared<int>(1);scene.preview_coverage_epoch=1;
     VideoTrack track;track.id="video";
     for(int i=0;i<7;++i){
         Clip clip;
@@ -123,6 +126,9 @@ inline void verify(bool shared=false){
         std::memcpy(center,original.data()+16*(32*64+32),sizeof(center));
         return center[0]>.3f && center[1]>.45f && center[2]>.05f && center[3]==1.f;
     }),"Initial native picture could not be read");
+    coverage->approve(1);
+    require(coverage->read(1) && coverage->read(1)->gpu.contains(Time(0)) &&
+        !coverage->read(1)->ram.contains(Time(0)),"Compositor capture did not stage an exact GPU cell");
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
     while(renderer.diagnostics().viewer_ram_copies==0){
         std::this_thread::sleep_for(std::chrono::milliseconds(8));
@@ -131,11 +137,16 @@ inline void verify(bool shared=false){
         require(std::move(probe).consume([](auto,int,int){return true;}),"Stopped request was rejected");
         require(std::chrono::steady_clock::now()<deadline,"No fence-certified RAM copy");
     }
+    coverage->approve(1);
+    require(coverage->read(1)->ram.contains(Time(0)),"Completed RAM was not eligible for publication");
     for(int i=1;i<6;++i){
         auto miss=renderer.complete_preview(scene,Time(i,24),1,false);
         require(bool(miss) && !miss.replayed() && std::move(miss).consume([](auto,int,int){return true;}),
                 "Foreground native miss did not stay available");
     }
+    coverage->approve(1);
+    require(!coverage->read(1)->gpu.contains(Time(0)) && coverage->read(1)->ram.contains(Time(0)),
+        "GPU eviction lost the independently retained RAM coverage or left stale GPU");
     const auto before=renderer.diagnostics();
     auto replay=renderer.complete_preview(scene,Time(0),1,false);
     const auto after=renderer.diagnostics();
@@ -146,7 +157,7 @@ inline void verify(bool shared=false){
         "GPU-evicted frame decoded or composited instead of replaying RAM");
     require(std::move(replay).consume([&](VulkanPreview v,int w,int h){return read_fp32(v,w,h)==original;}),
         "RAM changed the exact pre-WSI RGBA32F buffer bytes");
-    scene.snapshot=std::make_shared<int>(2);
+    scene.snapshot=std::make_shared<int>(2);scene.preview_coverage_epoch=2;
     auto stale=renderer.complete_preview(scene,Time(0),1,false);
     require(bool(stale) && !stale.replayed() && renderer.diagnostics().viewer_ram_ready_bytes==0,
         "Changed snapshot reused a stale RAM buffer");
@@ -172,6 +183,11 @@ inline void verify(bool shared=false){
                 std::chrono::steady_clock::now()<t,"No pending Vulkan RAM probe");
     }
     require(renderer.diagnostics().viewer_ram_ready_bytes==0,"Pending buffer was published");
+    coverage->approve(2);
+    auto pendingMeta=coverage->read(2);
+    require(pendingMeta && pendingMeta->ramPending && pendingMeta->gpu.contains(Time(0)) &&
+            !pendingMeta->ram.contains(Time(0)) && !coverage->read(1),
+        "A copying or previous-generation slot was exposed as a completed native cell");
     for(int i=1;i<6;++i){
         auto current=renderer.complete_preview(scene,Time(i,24),1,false);
         require(bool(current) && std::move(current).consume([](auto,int,int){return true;}),
@@ -180,10 +196,14 @@ inline void verify(bool shared=false){
     const auto retiring=renderer.diagnostics();
     require(retiring.viewer_ram_gpu_retiring_bytes>=original.size() && retiring.viewer_ram_pending_bytes>=original.size() &&
         !retiring.viewer_ram_ready_bytes && charged(retiring),"Eviction lost the in-flight source or exposed pending RAM");
+    coverage->approve(2);
+    auto retiringMeta=coverage->read(2);
+    require(retiringMeta && retiringMeta->ramPending && !retiringMeta->gpu.contains(Time(0)) &&
+        !retiringMeta->ram.contains(Time(0)),"Retained-for-copy but evicted GPU frame leaked coverage");
     auto old=renderer.complete_preview(scene,Time(0),1,false);
     require(bool(old) && !old.replayed(),"Incomplete RAM survived the real resident eviction");
     old={};
-    scene.snapshot=std::make_shared<int>(3);
+    scene.snapshot=std::make_shared<int>(3);scene.preview_coverage_epoch=3;
     auto invalid=renderer.complete_preview(scene,Time(0),1,false);
     require(bool(invalid) && !invalid.replayed() && renderer.diagnostics().viewer_ram_pending_bytes &&
         !renderer.diagnostics().viewer_ram_ready_bytes && charged(renderer.diagnostics()),"Stale transfer was freed early or replayed");
@@ -194,9 +214,13 @@ inline void verify(bool shared=false){
     require(bool(cleaned) && !cleaned.replayed_from_ram() && !ended.viewer_ram_gpu_retiring_bytes &&
         !ended.viewer_ram_pending_bytes && !ended.viewer_ram_ready_bytes && ended.viewer_ram_copies==1 && charged(ended),
         "Invalidated complete RAM did not retire without publishing");
+    coverage->approve(3);
+    auto finalMeta=coverage->read(3);
+    require(finalMeta && !finalMeta->ramPending && !finalMeta->ram.count && !coverage->read(2),
+        "Acknowledged stale fence colored the new timeline");
 #endif
     if(shared) std::cout<<"Shared heap/host quota: pending target and retiring source charged until its fence; no stale publication\n";
     std::cout<<"Viewer RAM transfer: exact "<<original.size()
-             <<" display-referred FP32 bytes after GPU eviction; no new decode/dispatch; stale rejection passed\n";
+             <<" display-referred FP32 bytes after GPU eviction; no new decode/dispatch; pending/retiring/stale coverage passed\n";
 }
 }

@@ -76,7 +76,7 @@ struct State {
     int mode=0,channel=0;
     bool stored=false,roi=false,inspect=false,overscan=false,locked=false,raw=false,ocio=false;
     std::string exposure="0",gamma="1",status,meta;
-    bool issue=false;
+    bool issue=false,pin_status=false;
 };
 inline constexpr bool active(char key,const State& s) {
     switch(key){

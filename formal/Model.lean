@@ -2406,3 +2406,86 @@ theorem heap_no_double_credit (u o a b hard opt : Nat) (oa ob : Bool)
   simp only [heapCanAdmit, Bool.and_eq_true] at first second
   exact (shared_preview_single_budget u a b hard first.1 second.1).2
 end ReaMier
+
+namespace ReaMier
+-- A committed range is never inferred from a paint or a pending transfer.
+def nativeCoverageReady (scope retained complete certified : Bool) : Bool :=
+  scope && retained && complete && certified
+def nativeCoverageCell (frame left right : Int) : Bool :=
+  decide (frame < right ∧ left < frame+1)
+theorem native_coverage_stale (r c s : Bool) :
+    nativeCoverageReady false r c s = false := by simp [nativeCoverageReady]
+theorem native_coverage_pending (k r s : Bool) :
+    nativeCoverageReady k r false s = false := by simp [nativeCoverageReady]
+theorem native_coverage_retired (k c s : Bool) :
+    nativeCoverageReady k false c s = false := by simp [nativeCoverageReady]
+theorem native_coverage_unverified (k c r : Bool) :
+    nativeCoverageReady k r c false = false := by simp [nativeCoverageReady]
+theorem native_coverage_half_open (i : Int) :
+    nativeCoverageCell i (i+1) (i+2) = false := by simp [nativeCoverageCell]
+end ReaMier
+
+namespace ReaMier
+def viewerFastPresent (playing complete : Bool) : Bool := playing && complete
+def viewerRenew (playing : Bool) (wanted accepted clock deadline : Nat) : Bool :=
+  playing && decide (accepted < wanted ∧ deadline < clock)
+theorem viewer_fast_stopped (complete : Bool) : viewerFastPresent false complete = false := rfl
+theorem viewer_fast_incomplete (playing : Bool) : viewerFastPresent playing false = false := by
+  simp [viewerFastPresent]
+theorem viewer_renew_no_duplicate (p : Bool) (a c d : Nat) : viewerRenew p a a c d = false := by
+  simp [viewerRenew]
+theorem viewer_renew_late (a w c d : Nat) (h : a < w) (t : d < c) :
+    viewerRenew true w a c d = true := by simp [viewerRenew,h,t]
+
+def originalPresentationArrived (target next : Int) : Bool := decide (next ≤ target)
+
+theorem original_presentation_on_boundary (pts : Int) :
+    originalPresentationArrived pts pts = true := by simp [originalPresentationArrived]
+
+theorem original_presentation_before_boundary (target next : Int) (h : target < next) :
+    originalPresentationArrived target next = false := by
+  have outside : ¬ next ≤ target := by omega
+  simp [originalPresentationArrived, outside]
+
+theorem original_presentation_advancing_target (target next later : Int)
+    (h : originalPresentationArrived target next = true) (g : target ≤ later) :
+    originalPresentationArrived later next = true := by
+  have h' : next ≤ target := of_decide_eq_true h
+  exact decide_eq_true (Int.le_trans h' g)
+
+inductive MediaOpenPolicy where | normalOriginal | explicitDerivative deriving DecidableEq
+def mayStartDerivative (p : MediaOpenPolicy) : Bool := decide (p = .explicitDerivative)
+
+theorem original_media_no_automatic_derivative :
+    mayStartDerivative .normalOriginal = false := by decide
+end ReaMier
+
+
+namespace ReaMier
+def originalInterval (t start stop : Int) : Bool := decide (start ≤ t ∧ t < stop)
+theorem original_interval_excludes_successor (start stop : Int) :
+    originalInterval stop start stop = false := by simp [originalInterval]
+theorem original_interval_owns_first (start stop : Int) (h : start < stop) :
+    originalInterval start start stop = true := by simp [originalInterval, h]
+end ReaMier
+
+namespace ReaMier
+def originalAlphaCanPresent (unsupported declared decoded : Bool) : Bool :=
+  !unsupported && (!declared || decoded)
+
+theorem original_alpha_unsupported_no_frame (d p : Bool) :
+    originalAlphaCanPresent true d p = false := rfl
+theorem original_alpha_missing_plane_no_frame :
+    originalAlphaCanPresent false true false = false := rfl
+theorem original_alpha_decoded_plane_allowed :
+    originalAlphaCanPresent false true true = true := rfl
+theorem original_opaque_keeps_path :
+    originalAlphaCanPresent false false false = true := rfl
+end ReaMier
+
+namespace ReaMier
+def viewerOriginalMatch (known equal : Bool) : Bool := known && equal
+theorem viewer_original_changed (known : Bool) : viewerOriginalMatch known false = false := by
+  simp [viewerOriginalMatch]
+theorem viewer_original_unknown (equal : Bool) : viewerOriginalMatch false equal = false := rfl
+end ReaMier

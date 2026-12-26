@@ -685,6 +685,15 @@ void viewerRails(bool ram=false){
         throw std::runtime_error("Production Viewer did not accept the detached native presentation");
     };
     visible(fixture,0,0xff0000);
+    const auto find_cell=[](const std::string& payload,char kind) {
+        return payload.find(std::string(1,kind)+"\t0\t100\n")!=std::string::npos;
+    };
+    auto first_coverage=native_history_coverage(&owner,0,.04,100,"");
+    if(!find_cell(first_coverage,'g') || find_cell(first_coverage,'r'))
+        throw std::runtime_error("Native coverage API did not show the completed GPU-only frame");
+    const auto token=first_coverage.substr(3,first_coverage.find(' ',3)-3);
+    if(native_history_coverage(&owner,0,.04,100,token.c_str())!="same" && !ram)
+        throw std::runtime_error("Unchanged Viewer coverage did not reuse its token");
     if(ram) {
         // Owner queue gets an idle window before we seek through more than
         // four distinct frames. Observing any final reuse is not enough:
@@ -693,6 +702,9 @@ void viewerRails(bool ram=false){
         for(int i=1;i<=5;++i)visible(fixture,i,0xff0000);
         visible(fixture,0,0xff0000);
         if(!session->last_ram_replay)throw std::runtime_error("Production Viewer did not accept GPU-evicted RAM history");
+        const auto extended=native_history_coverage(&owner,0,.04,100,"");
+        if(find_cell(extended,'g') || !find_cell(extended,'r'))
+            throw std::runtime_error("Evicted GPU frame was not visible exclusively in native RAM tier");
     } else {
         visible(fixture,1,0xff0000);visible(fixture,0,0xff0000);
     }
@@ -706,6 +718,9 @@ void viewerRails(bool ram=false){
     unsetenv(variable);
     if(!ram && !replay)throw std::runtime_error("Production Viewer native seek did not accept a resident frame");
     visible(changed,0,0x00ff00);
+    const auto stale_coverage=native_history_coverage(&owner,.04,.08,100,"");
+    if(find_cell(stale_coverage,'g') || find_cell(stale_coverage,'r'))
+        throw std::runtime_error("Old snapshot frame survived native viewport coverage");
     if(session->last_ram_replay)throw std::runtime_error("Production Viewer accepted stale RAM after revision");
     toggle();
     const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(4);
@@ -715,7 +730,7 @@ void viewerRails(bool ram=false){
     }
     if(active())throw std::runtime_error("Detached Viewer failed to finish asynchronous close");
     std::cout<<"Production Viewer tick: "<<(ram?"RAM":"resident")
-             <<" seek, detached revision handoff and asynchronous close passed\n";
+             <<" seek, viewport-scoped committed coverage, revision and asynchronous close passed\n";
 }
 
 }

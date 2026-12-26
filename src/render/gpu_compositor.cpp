@@ -81,6 +81,7 @@ public:
         rowLimit=config.rows; vk.limit=std::min<std::uint64_t>(config.working_limit,RendererLimits::max_working_buffer_bytes);
         stats=&info;
         vk.configure_ram(config.ram_limit,config.preview_quota,config.heap_quota);
+        vk.configure_coverage(config.coverage);
         vk.initialize(info,config.allow_software,config.force_software,config.surface);
     }
     void prepare_canvas(int w,int h){
@@ -508,7 +509,8 @@ public:
         } finish{*this};
         // Drop only the presentation surface when the viewer switches to an FP32 readout.
         if(work.capture) vk.presentation.reset();
-        vk.select_history_scope(sink && !work.capture ? work.history_scope : 0);
+        const bool retain=sink && !work.capture && work.history_scope;
+        vk.select_history_scope(retain ? work.history_scope : 0,retain ? scene.preview_coverage_epoch : 0);
         vk.shed_history_under_pressure();
         vk.beginFrame();
         if(vk.pressured()) width=0;
@@ -724,10 +726,10 @@ public:
         changed.notify_one();
         return result.get();
     }
-    GpuReplay replay(std::uint64_t scope,Time time,int w,int h) {
+    GpuReplay replay(std::uint64_t scope,Time time,int w,int h,std::uint64_t coverage) {
         if(!info.available) return {};
         auto task=std::make_shared<std::packaged_task<GpuReplay(Engine&)>>(
-            [=](Engine& engine){return engine.vk.replay_history(scope,time,w,h);});
+            [=](Engine& engine){return engine.vk.replay_history(scope,time,w,h,coverage);});
         auto result=task->get_future();
         { std::lock_guard<std::mutex> lock(mutex);jobs.emplace_back([task](Engine& e){(*task)(e);}); }
         changed.notify_one();
@@ -753,7 +755,9 @@ public:
 GpuCompositor::GpuCompositor(GpuConfig config) : impl_(std::make_unique<Impl>(std::move(config))) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
-GpuReplay GpuCompositor::replay(std::uint64_t scope,Time time,int w,int h) {return impl_->replay(scope,time,w,h);}
+GpuReplay GpuCompositor::replay(std::uint64_t scope,Time time,int w,int h,std::uint64_t coverage) {
+    return impl_->replay(scope,time,w,h,coverage);
+}
 void GpuCompositor::offer_ram(GpuRamOffer offer) {impl_->offer_ram(offer);}
 Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next,GpuWork dispatch) { return impl_->render(scene, time, decode,callback,sink,following,next,dispatch); }
 } // namespace reamier::detail

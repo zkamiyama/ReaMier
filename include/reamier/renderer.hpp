@@ -15,6 +15,7 @@
 
 namespace reamier {
 namespace gpu_memory { class Pool; }
+namespace native_coverage {class Mailbox;}
 // Borrowed VkDevice and VkBuffer (RGBA32F, tightly packed) after GPU completion.
 // Finish access during the callback. Do not reenter the renderer.
 struct VulkanPreview { void* device; void* buffer;
@@ -123,6 +124,7 @@ struct RendererOptions {
     bool auto_preview_ram=false;
     std::shared_ptr<preview_ram::Quota> preview_quota;
     std::shared_ptr<gpu_memory::Pool> heap_quota;
+    std::shared_ptr<native_coverage::Mailbox> viewer_coverage{};
 };
 
 struct RendererDiagnostics {
@@ -133,7 +135,7 @@ struct RendererDiagnostics {
     std::uint64_t gpu_decode_jobs=0;
     // Successful, validated, non-cached MLT source frame reads (CPU decoding
     // is also used by the Vulkan compositor). Generated frames are not reads.
-    std::uint64_t cpu_decode_frames=0;
+    std::uint64_t cpu_decode_frames=0, original_decode_frames=0;
     RenderBackend requested_backend = RenderBackend::cpu;
     std::string active_backend = "cpu";
     bool gpu_available = false;

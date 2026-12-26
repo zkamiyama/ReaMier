@@ -14,6 +14,12 @@ struct Stamp {
     Count epoch=0,id=0,deadline=0;
     bool playing=false;
 };
+constexpr bool fast_present(Stamp request,bool complete) noexcept {
+    return request.playing && complete;
+}
+constexpr bool needs_renewal(Stamp request,Count accepted,Count now) noexcept {
+    return request.playing && accepted<request.id && request.deadline<now;
+}
 constexpr bool admissible(Stamp request,Stamp wanted,Count last,Count now) noexcept {
     return wanted.id && request.epoch==wanted.epoch && request.playing==wanted.playing &&
         request.id>last && request.id<=wanted.id &&

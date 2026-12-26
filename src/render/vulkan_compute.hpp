@@ -7,6 +7,7 @@
 #include "private_driver.hpp"
 #include "vulkan_timeline.hpp"
 #include "viewer_resident_policy.hpp"
+#include "reamier/native_coverage.hpp"
 #include "viewer_ram_policy.hpp"
 #include "compute_spv.h"
 #include "kernel_layout.hpp"
@@ -274,16 +275,35 @@ class Compute {
         const auto extra=gpu_history_charge();
         return can_reserve(used_now,extra,limit) && can_reserve(used_now+extra,requested,limit);
     }
+    std::shared_ptr<native_coverage::Mailbox> coverage;
+    std::uint64_t coverage_epoch=0;
+    void stage_coverage() noexcept {
+        if(!coverage || !coverage_epoch)return;
+        static_assert(viewer_resident::slots==native_coverage::gpu_capacity);
+        static_assert(viewer_ram::slots==native_coverage::ram_capacity);
+        native_coverage::Inventory payload;
+        payload.epoch=coverage_epoch;
+        payload.state=native_coverage::State::ready;
+        payload.ramEnabled=ram_limit && !ram_disabled;
+        payload.ramPending=payload.ramEnabled && ram_pending.source && !ram_pending.stale;
+        // Called only on real inventory mutations, maximum twelve entries.
+        // Pending, retiring, scratch and rejected buffers are not listed.
+        for(unsigned i=0;i<history_count;++i)payload.gpu.push(history[i].time);
+        for(unsigned i=0;i<ram_count;++i)payload.ram.push(ram_ready[i].key.time);
+        coverage->stage(payload);
+    }
     void evict_ram() noexcept {
         if(!ram_count)return;
         auto& entry=ram_ready[--ram_count];
+        stage_coverage(); // withdraw before returning the Vulkan allocation
         ram_ready_bytes-=entry.data.allocation;
         release(entry.data);entry={};
     }
     void drop_ram() noexcept {
-        while(ram_count)evict_ram();
         // An invalidated copy stays charged until it completes.
         if(ram_pending.source)ram_pending.stale=true;
+        while(ram_count)evict_ram();
+        stage_coverage();
     }
     void report_ram() noexcept {
         // Only published on synchronous owner calls, not from the background offer.
@@ -305,6 +325,7 @@ class Compute {
             // ordinary device-error/teardown path still owns destruction.
             ram_disabled=true;
             ram_pending.stale=true;
+            stage_coverage();
             return;
         }
         release(ram_pending.retiring_source);
@@ -319,6 +340,7 @@ class Compute {
             ++ram_copies;
         } else release(candidate.data);
         ram_pending={};
+        stage_coverage();
     }
     void report_history() noexcept {
         stats->resident_bytes=gpu_history_charge()+staging_history.data.allocation;
@@ -326,6 +348,7 @@ class Compute {
     void evict_history() noexcept {
         if(!history_count)return;
         auto& old=history[--history_count];
+        stage_coverage(); // also withdraw when its owner moves to retirement
         // Quiescent: destructor follows the compute fence, or an owning
         // request has returned from the WSI final-read fence. There is no
         // reusable-but-retiring slot or separate async destruction queue.
@@ -411,6 +434,7 @@ public:
         ram_limit=std::min(requested,viewer_ram::max_pool);
         preview_quota=std::move(owner);heap_quota=std::move(heaps);
     }
+    void configure_coverage(std::shared_ptr<native_coverage::Mailbox> sink) noexcept {coverage=std::move(sink);}
     void initialize(GpuInfo& info,bool software,bool force,bool surface=false){
         windowed=surface;
         stats=&info;
@@ -715,8 +739,11 @@ public:
     }
     VulkanPreview preview(unsigned id){return view_of(buffers.at(id).buffer);}
     VulkanPreview view_of(VkBuffer buffer) {return {device,buffer,instance,physical,queue,family,windowed?&presentation:nullptr};}
-    void select_history_scope(std::uint64_t scope) noexcept {
-        if(history_scope!=scope) {drop_ram();drop_history();history_scope=scope;}
+    void select_history_scope(std::uint64_t scope,std::uint64_t epoch=0) noexcept {
+        if(history_scope!=scope || coverage_epoch!=epoch) {
+            drop_ram();drop_history();history_scope=scope;coverage_epoch=scope?epoch:0;
+            stage_coverage();
+        }
         const auto over=[&] {
             return preview_quota && (preview_quota->pressured() ||
                 preview_quota->used(preview_ram::Tier::history)>preview_quota->limit(preview_ram::Tier::history));
@@ -739,8 +766,8 @@ public:
     void shed_history_under_pressure() {
         if(history_count && pressured()) drop_history();
     }
-    GpuReplay replay_history(std::uint64_t scope,Time time,int w,int h) {
-        select_history_scope(scope);
+    GpuReplay replay_history(std::uint64_t scope,Time time,int w,int h,std::uint64_t epoch) {
+        select_history_scope(scope,epoch);
         shed_history_under_pressure();
         if(!windowed || !scope || staging_history.data.buffer) return {};
         for(unsigned i=0;i<history_count;++i) {
@@ -798,6 +825,7 @@ public:
             ram_peak=std::max(ram_peak,ram_ready_bytes+buffer.allocation);
             ram_pending.target=std::move(entry);
             ram_pending.source=source.data.buffer;
+            stage_coverage();
             return;
         }
     }
@@ -879,6 +907,7 @@ public:
             history_bytes+=staging_history.data.allocation;
             history.front()=std::move(staging_history);
             ++history_count;++stats->resident_copies;
+            stage_coverage();
         } else release(staging_history.data);
         staging_history={};
         report_history();

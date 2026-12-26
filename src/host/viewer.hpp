@@ -54,6 +54,7 @@ void disposePanel(Window&);
 bool active();
 std::string hdr_color_chips(void* project,const std::array<double,6>& working);
 void shutdown();
+std::string native_history_coverage(void* project,double left,double right,int pixels,const char* known);
 void start_performance_capture();
 std::string save_performance_capture(const char* resource);
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,

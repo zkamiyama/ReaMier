@@ -52,6 +52,7 @@ struct GpuConfig {
     std::uint64_t working_limit=RendererLimits::max_working_buffer_bytes, ram_limit=0;
     std::shared_ptr<preview_ram::Quota> preview_quota;
     std::shared_ptr<gpu_memory::Pool> heap_quota;
+    std::shared_ptr<native_coverage::Mailbox> coverage{};
 };
 
 class GpuCompositor {
@@ -61,7 +62,7 @@ public:
     GpuCompositor(const GpuCompositor&) = delete;
     GpuCompositor& operator=(const GpuCompositor&) = delete;
     const GpuInfo& info() const noexcept;
-    GpuReplay replay(std::uint64_t scope,Time,int w,int h);
+    GpuReplay replay(std::uint64_t scope,Time,int w,int h,std::uint64_t coverage=0);
     void offer_ram(GpuRamOffer);
     Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& bridge={},const PreviewSink& sink={},Time following={},Frame* next=nullptr,GpuWork work={});
 private:

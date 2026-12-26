@@ -13,4 +13,4 @@ def main : IO Unit := do
               for d in [:3] do
                 for p in [false,true] do
                   for q in [false,true] do
-                    IO.println s!"{a} {b} {r} {w} {l} {c} {d} {bit p} {bit q} {bit (viewerRequestAccept a b r w l c d p q)}"
+                    IO.println s!"{a} {b} {r} {w} {l} {c} {d} {bit p} {bit q} {bit (viewerRequestAccept a b r w l c d p q)} {bit (viewerFastPresent p q)} {bit (viewerRenew p r l c d)}"

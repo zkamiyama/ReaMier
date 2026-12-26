@@ -3,6 +3,8 @@
 #include "reamier/renderer.hpp"
 #include "viewer_ram_policy.hpp"
 #include "reamier/viewer_perf.hpp"
+
+#include "reamier/original_media.hpp"
 #include "kernel_plan.hpp"
 #include "time_graph.hpp"
 #include "slang_cpu.hpp"
@@ -367,6 +369,7 @@ public:
     std::atomic<std::uint64_t> sample_hits{0};
     std::atomic<std::uint64_t> cpu_decode_frames{0};
     detail::DemandGraph<Surface> demand;
+    original::Pool original_sources;
     struct Generation {
         Impl& impl;
         explicit Generation(Impl& owner,const Scene& scene):impl(owner) {
@@ -544,13 +547,14 @@ public:
         const auto bytes=now.pixels.size()*sizeof(Pixel);
         const auto key=scene.snapshot ? detail::history_key(scene,*input,fx,start) : std::string{};
         const bool save=!key.empty() && bytes<=options.buffer_limit/8;
+        const bool verified_original_identity=original::allows_persistent_feedback(scene);
         const bool resume=save && checkpoint && checkpoint->snapshot.lock()==scene.snapshot &&
             resume_at(checkpoint->key==key,checkpoint->index,n);
         detail::CheckpointFiles files(options);
         std::int64_t prev=resume?checkpoint->index:-1;
         std::optional<Surface> saved;
         if(resume) saved=checkpoint->image;
-        if(!key.empty() && files.enabled(bytes) && prev<n-1) {
+        if(verified_original_identity && !key.empty() && files.enabled(bytes) && prev<n-1) {
             Surface disk(scene.width,scene.height);
             const auto index=[&]{
                 perf::Scope disk_io(perf::Stage::checkpoint_io);
@@ -587,7 +591,7 @@ public:
             if(!canonical_state(gpu_sample,j==n)) continue;
             bool latest=j==n || (gpu_sample && j==n-1);
             if(save && latest) checkpoint=Checkpoint{scene.snapshot,key,j,state};
-            if(!key.empty() && (latest || j%24==0) && files.enabled(bytes)) {
+            if(verified_original_identity && !key.empty() && (latest || j%24==0) && files.enabled(bytes)) {
                 check_current(scene);
                 perf::Scope disk_io(perf::Stage::checkpoint_io);
                 if(files.write(key,j,state.pixels.data(),bytes)) ++diagnostic.checkpoint_writes;
@@ -840,6 +844,14 @@ public:
         const auto& asset = find_media(scene, clip.source_id);
         if (asset.state != MediaState::ready)
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
+        if(asset.direct_original) {
+            try {
+                return original_sources.sample(asset,asset.is_still_image?Time(0):video_source_time(scene,clip,time),scene.cancelled);
+            } catch(const RenderError& error) {
+                if(error.code()==RenderErrorCode::cancelled) throw;
+                throw SourceError(asset,error);
+            }
+        }
         std::int64_t index = 0;
         if (!asset.is_still_image) {
             const auto source_time = video_source_time(scene, clip, time);
@@ -1379,6 +1391,7 @@ public:
                     config.surface=options.viewer_surface;
                     config.preview_quota=options.preview_quota;
                     config.heap_quota=options.heap_quota;
+                    config.coverage=options.viewer_coverage;
                     if(options.viewer_surface && options.viewer_ram_history)
                         config.ram_limit=options.preview_quota ? detail::viewer_ram::max_pool :
                             detail::viewer_ram::pool_limit(options.preview_bytes);
@@ -1595,7 +1608,7 @@ CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::ui
     if(history_scope && impl->gpu) {
         check_current(scene);
         detail::GpuReplay retained{};
-        try {retained=impl->gpu->replay(history_scope,time,scene.width,scene.height);}
+        try {retained=impl->gpu->replay(history_scope,time,scene.width,scene.height,scene.preview_coverage_epoch);}
         catch(const std::bad_alloc&){} // optional replay bookkeeping, demand wins
         catch(const std::system_error&){}
         check_current(scene);
@@ -1680,6 +1693,8 @@ RendererDiagnostics Renderer::diagnostics() const {
         result.viewer_ram_gpu_retiring_bytes=gpu.ram_retiring;
     }
 #endif
+
+    result.original_decode_frames=impl_->original_sources.decoded();
     return result;
 }
 

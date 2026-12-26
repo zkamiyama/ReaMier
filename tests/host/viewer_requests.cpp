@@ -16,8 +16,11 @@ template<class Predicate> void await(Predicate predicate) {
 }
 int main(int argc,char** argv){
     if(argc==2 && std::string_view(argv[1])=="--oracle"){
-        Count a,b,r,w,l,c,d,p,q,expected,count=0;
-        while(std::cin>>a>>b>>r>>w>>l>>c>>d>>p>>q>>expected){
+        Count a,b,r,w,l,c,d,p,q,expected,fast,renew,count=0;
+        while(std::cin>>a>>b>>r>>w>>l>>c>>d>>p>>q>>expected>>fast>>renew){
+            Stamp req{a,r,d,bool(p)};
+            if(fast_present(req,bool(q))!=bool(fast) || needs_renewal(req,l,c)!=bool(renew))
+                throw std::runtime_error("Playback dispatch disagrees with Lean");
             if(admissible({a,r,d,bool(p)},{b,w,0,bool(q)},l,c)!=bool(expected))
                 throw std::runtime_error("Viewer request disagrees with the Lean acceptance oracle");
             ++count;

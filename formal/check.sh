@@ -113,3 +113,13 @@ lean -DwarningAsError=true --run PreviewQuotaOracle.lean > "$tmp/preview-quota"
 lean -DwarningAsError=true --run HeapQuotaOracle.lean > "$tmp/heap-quota"
 "${CXX:-c++}" -std=c++17 -pthread -I../include ../tests/render/vulkan_heap_quota_policy.cpp -o "$tmp/heap-quota-test"
 "$tmp/heap-quota-test" < "$tmp/heap-quota"
+
+lean -DwarningAsError=true --run NativeCoverageOracle.lean > "$tmp/native-coverage"
+"${CXX:-c++}" -std=c++17 -pthread -I../include ../tests/host/native_coverage.cpp ../src/core/model.cpp -o "$tmp/native-coverage-test"
+"$tmp/native-coverage-test" < "$tmp/native-coverage"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/timeline_native_coverage.lua)
+
+# Isolated source-side policy. This does not alter the Viewer oracle.
+lean -DwarningAsError=true --run OriginalAheadPolicy.lean > "$tmp/original-ahead"
+"${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/original_ahead_policy.cpp -o "$tmp/original-ahead-test"
+"$tmp/original-ahead-test" < "$tmp/original-ahead"
