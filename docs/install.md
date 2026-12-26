@@ -8,7 +8,7 @@
 | --- | --- |
 | REAPER | 64bit。実機試験に使用しているバージョンは7.86です。 |
 | Windows | x64、MSVC ABIでビルド。MLT・FFmpegの専用ランタイムを同梱する構成です。Visual C++のx64ランタイムが必要です。 |
-| Linux | x64。MLT 7の開発・実行環境、FFmpeg、ffprobeを使用します。CIはUbuntu 24.04です。 |
+| Linux | x64。MLT 7とビルド時に選択した互換ABIのFFmpegライブラリを使用します。CIはUbuntu 24.04です。通常再生にFFmpeg CLI・ffprobe・Pythonは不要です。 |
 | 素材準備用FFmpeg | `ffmpeg`と`ffprobe`の同じ構成の組。FFmpeg 6以降を対象とします。REAPERが使うデコード用ライブラリとは別に検出します。 |
 | GPU（任意） | Vulkan Computeを使用します。Windows x64版には専用Vulkanローダーを同梱します。GPUを使えない環境ではCPU合成を使用します。 |
 | Python | Python 3.10以降。素材の準備処理が使用します。REAPER本体のReaScript Python設定は不要です。 |

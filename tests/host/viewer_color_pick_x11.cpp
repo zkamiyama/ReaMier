@@ -31,6 +31,11 @@ Renderer::Renderer(RendererOptions opts,std::string):impl_(std::make_unique<Impl
 }
 Renderer::~Renderer()=default;
 RendererDiagnostics Renderer::diagnostics() const {return impl_->diagnostic;}
+bool Renderer::preview_busy() const noexcept {return false;}
+CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::uint64_t,bool){
+    present(scene,time,{});
+    return {};
+}
 bool Renderer::present(const Scene& scene,Time,const PreviewSink&){
     if(scene.viewed_source=="test:gpu-fallback") ++impl_->diagnostic.gpu_decode_jobs;
     return false;
@@ -67,7 +72,7 @@ std::optional<double> SampledParameter::sample(double) const {return {};}
 }
 }
 namespace rv {
-bool present(const Target&,reamier::VulkanPreview,int,int){return false;}
+bool present(const Target&,reamier::VulkanPreview,int,int,const PresentAdmission&){return false;}
 bool edit(Settings& s,char field) {
     if(field=='e') s.exposure=1;
     else if(field=='g') s.gamma=2;

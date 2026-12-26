@@ -2,6 +2,15 @@
 #include "viewer.hpp"
 #include "command_log.hpp"
 #include "viewer_decode_trace.hpp"
+#include "viewer_perf_export.hpp"
+#include "viewer_requests.hpp"
+#include "viewer_resident_sources.hpp"
+#include "system_memory.hpp"
+#include "reamier/native_coverage.hpp"
+#include <cstdlib>
+#include <limits>
+#include <fstream>
+#include <filesystem>
 #include <chrono>
 #include <sstream>
 #include <iomanip>
@@ -13,6 +22,7 @@ namespace rv {
 using namespace reamier;
 namespace {
 using Snapshot=std::shared_ptr<const host::PreparedProject>;
+perf::Capture trace;
 // Map final canvas coordinates back to the selected effect input.
 std::optional<Affine> guideMatrix(const host::PreparedProject& project,Time time,const std::string& id) {
     const auto& scene=project.scene;
@@ -130,32 +140,161 @@ const char* safe_backend(const std::string& raw) {
 struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
-    bool gpu=false, surface_attempt=false;
+    bool gpu=false, surface_attempt=false,ram_replay=false;
     RendererDiagnostics diagnostic;
     decode_trace::Work decode;
     DisplayChips chips;
+    CompletedPreview completed;
+};
+struct Work {
+    Snapshot snap;
+    Time time;
+    RendererOptions options;
+    Target target;
+    Settings settings;
+    std::shared_ptr<Image> b;
+    requests::Stamp stamp;
+    perf::Row trace;
+    bool force_readback=false;
+    decode_trace::Work previous_decode;
+    void* root=nullptr;
+    void* project=nullptr;
+    bool locked=false;
+    std::uint64_t coverage_epoch=0;
+};
+struct Done {
+    Snapshot snap;
+    Time time;
+    requests::Stamp stamp;
+    perf::Row trace;
+    Result result;
+    std::exception_ptr error;
+    bool cancelled=false,busy=false,readback_retry=false;
+    std::optional<Work> fallback;
+};
+// Ignore offline paths; these already do not drive Viewer presentation.
+bool same_options(const RendererOptions& a,const RendererOptions& b) {
+    return a.backend==b.backend && a.allow_software_vulkan==b.allow_software_vulkan &&
+        a.software_only==b.software_only && a.tile_rows==b.tile_rows &&
+        a.buffer_limit==b.buffer_limit && a.preview_bytes==b.preview_bytes && a.preview_quota==b.preview_quota && a.heap_quota==b.heap_quota &&
+        a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
+        a.workers==b.workers && a.parallel_bytes==b.parallel_bytes;
+}
+bool native_surface(const Snapshot& snap,const Settings& s,const RendererOptions& opts,bool readback=false) {
+    const bool neutral=!s.raw && s.path.empty() && snap->scene.ocio_config.empty() && !s.roi &&
+        !s.exposure && s.gamma==1 && s.zoom==1 && !s.overscan && !s.panX && !s.panY &&
+        snap->scene.profile(snap->scene.bake_owner).space!=4;
+    return !readback && direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
+}
+struct ViewerCancelled {};
+struct ViewerLeaseBusy {};
+bool history_enabled() {
+    const auto* value=std::getenv("REAMIER_VIEWER_GPU_HISTORY");
+    return value && std::string_view(value)=="1";
+}
+bool ram_history_enabled() {
+    const auto* value=std::getenv("REAMIER_VIEWER_RAM_HISTORY");
+    return value && std::string_view(value)=="1";
+}
+struct ResidentContext {
+    std::weak_ptr<const host::PreparedProject> snapshot;
+    std::optional<std::vector<resident::Source>> stamps;
+    bool unsafe=false,reopen=false;
+    std::uint64_t epoch=0,revision=0;
+    bool active=false;
+    void* root=nullptr;
+    void* project=nullptr;
+    void* platform=nullptr;
+    uintptr_t canvas=0;
+    int width=0,height=0;
+    unsigned color=0;
+    std::uint64_t coverage_epoch=0;
+    bool locked=false;
+    bool validate(const Snapshot& snap) {
+        try {
+            auto now=resident::sources(*snap);
+            if(!now || (stamps && *stamps!=*now)) {
+                unsafe=true;
+                // If a previously certified stand-in changed (including an
+                // inode replacement with the same mtime), drop the old
+                // decoder too before asking the normal renderer to retry.
+                reopen=bool(stamps);
+            } else if(!stamps)stamps=std::move(now);
+        } catch(...) {unsafe=true;} // optional result, not a render error
+        if(unsafe)active=false;
+        return !unsafe;
+    }
+    std::uint64_t scope(const Work& w,bool eligible) {
+        if(!eligible) {active=false;return 0;}
+        if(snapshot.lock()!=w.snap || revision!=w.snap->revision) {
+            snapshot=w.snap;revision=w.snap->revision;
+            stamps.reset();unsafe=false;active=false;reopen=false;
+            if(!resident::predictable(*w.snap))unsafe=true;
+        }
+        if(unsafe || !validate(w.snap) || epoch==std::numeric_limits<std::uint64_t>::max())return 0;
+        if(!active || w.root!=root || w.project!=project || w.target.platform!=platform ||
+           w.target.canvas!=canvas || w.target.w!=width || w.target.h!=height ||
+           w.settings.colorRevision!=color || w.locked!=locked || w.coverage_epoch!=coverage_epoch) {
+            ++epoch;active=true;
+            root=w.root;project=w.project;platform=w.target.platform;canvas=w.target.canvas;
+            width=w.target.w;height=w.target.h;color=w.settings.colorRevision;locked=w.locked;coverage_epoch=w.coverage_epoch;
+        }
+        return epoch;
+    }
 };
 struct Engine {
+    explicit Engine(bool enabled=history_enabled(),bool ram=ram_history_enabled(),
+                    std::shared_ptr<native_coverage::Mailbox> coverage={}):
+        enable_history(enabled || ram),enable_ram_history(ram),coverage(std::move(coverage)){}
+    bool enable_history=false,enable_ram_history=false;
+    std::shared_ptr<native_coverage::Mailbox> coverage;
+    ResidentContext resident;
     std::unique_ptr<Renderer> renderer;
     std::shared_ptr<Image> cache;
     Snapshot previous;
     Time previousTime{};
     std::shared_ptr<const ColorDisplay> display;
     Settings last;
-    RenderBackend backend=RenderBackend::automatic;
-    Result draw(Snapshot snap,Time time,RendererOptions opts,Target target,Settings s,std::shared_ptr<Image> b){
+    RendererOptions rendererOptions;
+    static bool wsi_cacheable(const Work& w) {
+        return w.root && w.project && w.target.canvas && w.target.w>0 && w.target.h>0 &&
+            w.target.guide.points.empty() && !w.settings.overlayMode && w.settings.overlayId.empty();
+    }
+    Result draw(const Work& work,requests::Admission& admission){
+        const auto& snap=work.snap;
+        const auto& target=work.target;
+        const auto& s=work.settings;
+        const auto& b=work.b;
+        const auto ticket=work.stamp;
+        const auto time=work.time;
+        auto opts=work.options;
+        const auto cancelled=[&]{return !admission.current(ticket);};
+        const auto stop=[&]{if(cancelled()) throw ViewerCancelled{};};
+        stop();
+        perf::Scope worker(perf::Stage::worker);
         Result result;
         if(!snap->error.empty()) throw std::runtime_error(snap->error);
-        const bool neutral=!s.raw && s.path.empty() && snap->scene.ocio_config.empty() && !s.roi &&
-            !s.exposure && s.gamma==1 && s.zoom==1 && !s.overscan && !s.panX && !s.panY &&
-            snap->scene.profile(snap->scene.bake_owner).space!=4;
-        const bool surface=direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
-        if(!renderer || opts.backend!=backend){
-            backend=opts.backend;opts.viewer_surface=true;
-            opts.checkpoint_directory.clear();
-            renderer=std::make_unique<Renderer>(opts);
+        host::sample_preview_ram(opts.preview_quota);
+        stop();
+        const bool surface=native_surface(snap,s,opts,work.force_readback);
+        const auto clear_coverage=[&](native_coverage::State state=native_coverage::State::unavailable){
+            if(coverage && work.coverage_epoch)coverage->clear(work.coverage_epoch,state);
+        };
+        if(renderer && renderer->preview_busy()) throw ViewerLeaseBusy{};
+        const auto init=[&] {
+            perf::Scope setup(perf::Stage::renderer_init);
+            clear_coverage(native_coverage::State::waiting);
+            auto live=opts;live.viewer_surface=true;live.viewer_ram_history=enable_ram_history;
+            live.viewer_coverage=coverage;
+            live.checkpoint_directory.clear();
+            renderer=std::make_unique<Renderer>(live);
+            rendererOptions=opts;resident.active=false;
             cache.reset();
-        }
+        };
+        if(!renderer || !same_options(opts,rendererOptions))init();
+        auto history=resident.scope(work,enable_history && surface && wsi_cacheable(work));
+        if(std::exchange(resident.reopen,false)) {init();history=0;}
+        if(!history)clear_coverage();
         // Establish a fresh baseline on the actual renderer selected for
         // this request. Its cached pixels and lifetime counters outlive tabs.
         result.diagnostic=renderer->diagnostics();
@@ -163,10 +302,17 @@ struct Engine {
             auto next=renderer->diagnostics();
             result.decode.add(result.diagnostic.cpu_decode_frames,next.cpu_decode_frames,
                               result.diagnostic.gpu_decode_jobs,next.gpu_decode_jobs);
+            result.decode.original=decode_trace::sum(result.decode.original,
+                decode_trace::delta(result.diagnostic.original_decode_frames,next.original_decode_frames));
             result.diagnostic=std::move(next);
         };
         Scene scene=snap->scene;
+        const auto original_cancel=scene.cancelled;
+        scene.cancelled=[&admission,ticket,original_cancel]{
+            return !admission.current(ticket) || (original_cancel && original_cancel());
+        };
         scene.snapshot=snap;scene.preview_history=true;scene.placebo_finish=false;
+        scene.preview_coverage_epoch=history?work.coverage_epoch:0;
         scene.float_baked=snap->preview_float;scene.baked=snap->preview_bake;
         double fps=scene.frame_rate.to_double();
         scene.animation=[snap,fps](const std::string& id,const std::string& name,Time t)->std::optional<double>{
@@ -177,24 +323,44 @@ struct Engine {
             for(auto& fx:effects) for(auto& a:snap->automation) if(a.effect_id==fx.id)
                 if(auto v=a.sample(time.to_double()*fps)) fx.parameters[a.parameter_id]=*v;
         };
+        {perf::Scope prepare(perf::Stage::scene_prepare);
         for(auto& track:scene.tracks){
             apply(track.effects);
             for(auto& c:track.clips) if(c.owner.empty() && c.range.contains(time)) apply(c.effects);
+        }
         }
         if(surface){
             result.surface_attempt=true;
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
-            renderer->present(scene,time,[&](VulkanPreview v,int w,int h){result.gpu=present(target,v,w,h);});
-            // Observe direct work even if its presentation failed, then take
-            // a separate delta if the same request renders a readback fallback.
+            result.completed=renderer->complete_preview(scene,time,history,enable_ram_history && !ticket.playing);
+            if(history && !resident.validate(snap) && std::exchange(resident.reopen,false)){
+                clear_coverage();
+                history=0;scene.preview_coverage_epoch=0;
+                // Retire scratch/resident lease before a device/decoder
+                // change. One normal retry; the unsafe snapshot won't
+                // retain history again, even if the path still resolves.
+                result.completed={};
+                stop();
+                observe();
+                init();
+                result.diagnostic=renderer->diagnostics();
+                result.completed=renderer->complete_preview(scene,time);
+            }
             observe();
-            if(result.gpu) {
+            if(result.completed) {
+                if(history && !resident.unsafe && coverage && !cancelled())coverage->approve(work.coverage_epoch);
+                else if(!history || resident.unsafe)clear_coverage();
                 cache.reset();previous.reset();
                 result.chips={std::make_shared<ColorDisplay>(s),s,scene.profile(scene.bake_owner).space,true};
-                return result;
+                return result; // No WSI calls under the renderer or compositor lock.
             }
         }
+        clear_coverage();
+        result.surface_attempt=result.surface_attempt || work.force_readback;
+        stop();
+        if(ticket.playing && perf::ns()>ticket.deadline)
+            throw ViewerCancelled{};
         if(!cache || snap!=previous || time!=previousTime){
             auto a=std::make_shared<Image>();
             a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
@@ -208,6 +374,7 @@ struct Engine {
         result.image=cache;
         if(s.mode && (!b || b->w!=a.w || b->h!=a.h || b->space!=a.space))
             throw std::runtime_error("Capture B again at the same dimensions and working space");
+        perf::Scope display_work(perf::Stage::display_cpu);
         if(!display || s.path!=last.path || s.display!=last.display || s.view!=last.view ||
             s.look!=last.look || s.raw!=last.raw || s.exposure!=last.exposure || s.channel!=last.channel ||
             s.colorRevision!=last.colorRevision){
@@ -227,6 +394,7 @@ struct Engine {
             out=display->color(pixel,a.space,s,k==2);
             if(s.mode==2 && x==cut)out=0xffba45;
         }
+        stop();
         target.guide.paint(view.w,view.h,[&](int left,int top,int right,int bottom){
             for(int y=top;y<bottom;++y) for(int x=left;x<right;++x)
                 result.pixels[size_t(y)*view.w+x]=0x00ffff;
@@ -234,9 +402,112 @@ struct Engine {
         return result;
     }
 };
+void add_phases(perf::Row& row,const perf::Values& extra) noexcept {
+    for(std::size_t i=0;i<extra.size();++i){
+        row.phases[i].wall_ns+=extra[i].wall_ns;
+        row.phases[i].count+=extra[i].count;
+    }
+}
+Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcept {
+    Done done;done.snap=req.snap;done.time=req.time;done.stamp=req.stamp;done.trace=req.trace;
+    const bool measured=done.trace.ticket.id!=0;
+    std::optional<perf::Sample> sample;
+    if(measured){
+        sample.emplace();
+        if(!done.trace.begin)done.trace.begin=perf::ns();
+    }
+    {
+        perf::Binding bind(sample?&*sample:nullptr);
+        try { done.result=engine.draw(req,admission); }
+        catch(const ViewerCancelled&) {done.cancelled=true;}
+        catch(const ViewerLeaseBusy&) {done.busy=true;}
+        catch(const RenderError& e) {done.cancelled=e.code()==RenderErrorCode::cancelled;done.error=std::current_exception();}
+        catch(...) {done.error=std::current_exception();}
+    }
+    if(measured){
+        done.trace.finished=perf::ns();
+        done.trace.resident_viewer_hit=done.result.completed.replayed();
+        add_phases(done.trace,sample->read());
+    }
+    if(req.force_readback && !done.busy){
+        done.result.decode.original=decode_trace::sum(req.previous_decode.original,done.result.decode.original);
+        done.result.decode.cpu=decode_trace::sum(req.previous_decode.cpu,done.result.decode.cpu);
+        done.result.decode.gpu=decode_trace::sum(req.previous_decode.gpu,done.result.decode.gpu);
+    }
+    if(done.result.completed || (done.busy && req.force_readback))
+        done.fallback.emplace(std::move(req));
+    return done;
+}
+Done present_work(Done done,requests::Admission& admission) noexcept {
+    auto& r=done.result;
+    const auto stamp=done.stamp;
+    const auto expired=[&]{return !admission.current(stamp) || (stamp.playing && perf::ns()>stamp.deadline);};
+    std::optional<perf::Sample> sample;
+    if(done.trace.ticket.id) sample.emplace();
+    {
+        perf::Binding bind(sample?&*sample:nullptr);
+        if(!expired()){
+            perf::Scope display_call(perf::Stage::direct_present_api);
+            // The lease releases immediately after transfer completion, even
+            // if swapchain presentation fails. It does not escape this worker.
+            try {
+                r.ram_replay=r.completed.replayed_from_ram();
+                r.gpu=std::move(r.completed).consume([&](VulkanPreview view,int w,int h){
+                    return present(done.fallback->target,view,w,h,[&]{return admission.commit(stamp,perf::ns());});
+                });
+            } catch (...) { r.gpu=false; }
+        }
+        r.completed={};
+    }
+    if(sample)add_phases(done.trace,sample->read());
+    done.cancelled=!r.gpu && expired();
+    done.readback_retry=!r.gpu && !done.cancelled;
+    if(done.readback_retry){
+        // The native buffer is display-referred. It does not provide the FP32
+        // working pixels and color processor required by the existing fallback.
+        done.fallback->force_readback=true;
+        done.fallback->previous_decode=r.decode;
+        done.fallback->trace=done.trace;
+    } else done.fallback.reset();
+    return done;
+}
+// A UI namespace, independent of the presentation ticket epoch (ordinary
+// seeks invalidate tickets but must not hide committed frames of this scope).
+std::uint64_t next_coverage_epoch=0;
+struct CoverageContext {
+    std::uint64_t epoch=0;
+    std::weak_ptr<const host::PreparedProject> snapshot;
+    void* root=nullptr;void* project=nullptr;void* platform=nullptr;
+    uintptr_t canvas=0;
+    int w=0,h=0;
+    unsigned color=0;
+    bool locked=false;
+    RendererOptions options;
+    Time rate{};
+    void reset(){epoch=0;}
+    void update(const Work& work,bool eligible) {
+        if(!eligible){reset();return;}
+        const auto& target=work.target;
+        if(epoch && snapshot.lock()==work.snap && root==work.root && project==work.project &&
+           locked==work.locked && platform==target.platform && canvas==target.canvas && w==target.w &&
+           h==target.h && color==work.settings.colorRevision && same_options(options,work.options))return;
+        if(next_coverage_epoch==std::numeric_limits<std::uint64_t>::max()){reset();return;}
+        epoch=++next_coverage_epoch;snapshot=work.snap;root=work.root;project=work.project;locked=work.locked;
+        platform=target.platform;canvas=target.canvas;w=target.w;h=target.h;color=work.settings.colorRevision;
+        options=work.options;rate=work.snap->scene.frame_rate;
+    }
+};
 struct Session {
     int scope_status=-1, presented=-1;
-    bool last_surface_fallback=false, have_decode=false, have_gpu_decode=false, have_failure=false;
+    bool last_surface_fallback=false, have_decode=false, have_gpu_decode=false, have_failure=false,last_ram_replay=false;
+    bool have_original_decode=false;
+    std::string source_status;
+    bool source_failed=false;
+    void set_source_status(std::string status,bool failed=false) {
+        if(status!=source_status || failed!=source_failed) window.chromeDirty=true;
+        source_status=std::move(status);
+        source_failed=failed;
+    }
     std::string last_render_backend;
     void trace_scope(int next) {
         if(scope_status==next) return;
@@ -248,11 +519,43 @@ struct Session {
     }
 
     Window window;
-    Engine engine;
     Settings settings;
     DisplayChips chips;
     std::string projectPath,projectDisplay,projectView;
-    std::future<Result> pending;
+    requests::Admission admission;
+    bool coverage_enabled=history_enabled() || ram_history_enabled();
+    CoverageContext coverage_context;
+    std::shared_ptr<native_coverage::Mailbox> coverage=coverage_enabled?std::make_shared<native_coverage::Mailbox>():nullptr;
+    // Declared after admission and window so the renderer is stopped before
+    // either disappears, including plugin unload. Engine lives on this worker.
+    requests::Worker<Work,Done> worker{[engine=Engine{history_enabled(),ram_history_enabled(),coverage},&gate=admission](Work w) mutable {
+        auto done=render_work(engine,std::move(w),gate);
+        // During playback consume the single lease immediately, outside the
+        // renderer lock. present_work rechecks the epoch after the GPU copy.
+        // Stopped requests still require UI confirmation of the exact caret.
+        if(requests::fast_present(done.stamp,bool(done.result.completed)))
+            return present_work(std::move(done),gate);
+        return done;
+    }};
+    requests::Worker<Done,Done> presenter{[&gate=admission](Done w) {
+        return present_work(std::move(w),gate);
+    }};
+    std::optional<Done> awaiting_present;
+    std::optional<Work> fallback;
+    bool presenting=false;
+    requests::Stamp wanted;
+    perf::Row desiredTrace;
+    Snapshot requested;
+    Time desiredTime{};
+    requests::Count requestId=0,lastAccepted=0,submittedId=0;
+    std::optional<RendererOptions> desiredOptions;
+    std::optional<double> playhead;
+    perf::Nanoseconds playTick=0;
+    bool closing=false,reopen=false,reopenFlip=false;
+    void forget() {
+        admission.invalidate();wanted={};requested.reset();playhead.reset();playTick=0;
+        awaiting_present.reset();fallback.reset();
+    }
     std::shared_ptr<Image> image,b;
     void* owner=nullptr;
     void* source=nullptr;
@@ -266,7 +569,6 @@ struct Session {
     Guide guide;
     bool dragging=false;
     int dragIndex=-1;
-    unsigned generation=0,submitted=0;
     void input(int iw,int ih,bool picking){
         auto& s=settings;auto& w=window;
         for(char key:w.keys){
@@ -322,6 +624,9 @@ struct Session {
             status<<(pickStatus.empty()?"Pick RGB: click the current image   Esc: cancel":pickStatus.c_str());
             ui.issue=true; // The pending action instruction takes precedence over hover help.
         }
+        else if(!source_status.empty() && source_status!="Original: Ready") {
+            status<<source_status; ui.pin_status=true; ui.issue=source_failed;
+        }
         else if(s.inspect && image && inside(0,w.w,w.mx) && inside(0,w.h,w.my)){
             View view{w.w,w.h,image->w,image->h,s.zoom,s.panX,s.panY,s.overscan};
             auto [x,y]=view.source(w.mx,w.my);
@@ -329,10 +634,11 @@ struct Session {
             status<<x<<", "<<y<<"  "<<spaces[image->space]<<" premult  A";
             for(float c:image->at(x,y))status<<" "<<std::setprecision(9)<<c;
             if(b){status<<"   B";for(float c:b->at(x,y))status<<" "<<c;}
-        }else if(s.raw)status<<"Raw display";
+        }else if(!source_status.empty()) status<<source_status;
+        else if(s.raw)status<<"Raw display";
         else if(!s.path.empty())status<<s.display<<" / "<<s.view<<(s.look.empty()?"":" / "+s.look);
         else status<<"sRGB display";
-        meta<<int(s.zoom*100)<<"%   |   "<<(gpu?"Vulkan":"FP32");
+        if(!ui.pin_status) meta<<int(s.zoom*100)<<"%   |   "<<(gpu?"Vulkan":"FP32");
         ui.status=status.str();ui.meta=meta.str();
         w.paint(pixels,"ReaMier Viewer",ui);
     }
@@ -363,7 +669,7 @@ std::string hdr_color_chips(void* project,const std::array<double,6>& working) {
     if(s.channel || s.mode || s.roi || s.overlayMode) return "rgb";
     if(!v.error.empty()) return "error";
     const auto& a=p.settings;
-    const bool fresh=!v.dirty && !v.pending.valid() && v.shown && s.path==a.path && s.display==a.display &&
+    const bool fresh=!v.dirty && v.error.empty() && v.lastAccepted==v.wanted.id && v.shown && s.path==a.path && s.display==a.display &&
         s.view==a.view && s.look==a.look && s.raw==a.raw && s.exposure==a.exposure && s.gamma==a.gamma &&
         s.colorRevision==a.colorRevision;
     if(!allow_hdr_chip(v.source==project,fresh,!s.channel,p.workingSpace>=1 && p.workingSpace<=4 &&
@@ -398,9 +704,9 @@ std::string hdr_color_chips(void* project,const std::array<double,6>& working) {
         return result.str();
     }catch(const std::exception&) { return "error"; }
 }
-void shutdown(){session.reset();}
+void shutdown(){if(session) session->admission.invalidate();session.reset();}
 void toggle(){
-    if(session){session->window.close=true;return;}
+    if(session){session->forget();session->window.close=true;return;}
     auto v=std::make_unique<Session>();
     v->window.theme=theme;
     v->window.open();
@@ -408,39 +714,84 @@ void toggle(){
 }
 void show(bool flip){
     if(!session)toggle();
+    if(session->closing){session->reopen=true;session->reopenFlip=flip;return;}
+    session->forget();
     session->window.close=false;
     session->flip=flip;
     session->dirty=true;
 }
 void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing,std::string overlay,std::string pick){
-    if(!session)return;
+    const auto ticket=trace.tick();
+    perf::Row point;point.ticket=ticket;point.playing=playing;
+    const auto event=[&](perf::Event kind) noexcept {
+        if(!ticket.id) return;
+        point.event=kind;point.at=perf::ns();trace.append(point);
+    };
+    if(!session){event(perf::Event::viewer_closed);return;}
     auto& v=*session;auto& w=v.window;
     w.poll();
+    if(v.wanted.id && (hidden || w.close || w.dirty || !root || !snap ||
+       v.owner!=root || v.source!=project || v.locked!=locked || v.requested!=snap ||
+       v.wanted.playing!=playing || !v.desiredOptions || !same_options(options,*v.desiredOptions))) v.forget();
+    point.viewer_w=w.w;point.viewer_h=w.h;
+    if(snap){point.width=snap->scene.width;point.height=snap->scene.height;}
     auto pressed=std::exchange(w.leftPress,std::nullopt);
 #ifdef REAMIER_DOCK
     if(!w.close){
         bool visible=w.arrange(hidden,true,v.flip);
         v.flip=false;
-        if(!visible){v.trace_scope(0);v.dirty=true;return;}
+        if(!visible){v.coverage_context.reset();event(perf::Event::hidden);v.trace_scope(0);if(v.wanted.id)v.forget();v.dirty=true;return;}
+        if(w.dirty && v.wanted.id)v.forget();
     }
 #else
     if(hidden) w.close=true;
 #endif
     if(w.close){
+        v.coverage_context.reset();
+        event(perf::Event::closing);
         v.trace_scope(1);
-        if(!v.pending.valid() || v.pending.wait_for(std::chrono::seconds(0))==std::future_status::ready) shutdown();
+        if(!v.closing){v.forget();v.closing=true;}
+        if(auto discarded=v.worker.try_take();discarded && discarded->trace.ticket.id) {
+            discarded->trace.event=perf::Event::discarded_on_close;
+            discarded->trace.at=perf::ns();trace.append(discarded->trace);
+        }
+        v.presenter.try_close();
+        if(v.presenter.exited())v.worker.try_close(); // retire WSI before its renderer owner
+        if(v.worker.exited()){
+            const bool reopen=v.reopen,flip=v.reopenFlip;
+            shutdown();
+            if(reopen) show(flip);
+        }
         return;
     }
     if(!root || !snap){
+        v.coverage_context.reset();
+        event(perf::Event::no_snapshot);
         v.trace_scope(2);
-        if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();++v.generation;}
+        v.set_source_status({});
+        if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();}
         if(w.chromeDirty)v.paint();
         return;
     }
-    if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds)){v.trace_scope(3);return;}
+    if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds)){
+        v.coverage_context.reset();
+        if(v.wanted.id)v.forget();
+        event(perf::Event::invalid);v.trace_scope(3);return;
+    }
+    const auto rate=snap->scene.frame_rate;
+    const auto frame=std::llround(seconds*rate.to_double());
+    const auto time=frame_time(frame,rate);
+    const auto now=perf::ns();
+    if(v.wanted.id && !playing && v.desiredTime!=time) v.forget();
+    if(playing && v.playhead) {
+        // REAPER provides clock position rather than a seek serial. Treat a
+        // transport discontinuity larger than clock + frame jitter as new.
+        const auto wall=double(perf::elapsed(v.playTick,now))/1e9;
+        if(std::abs(seconds-*v.playhead)>std::max(.25,4*wall+2/rate.to_double())) v.forget();
+    }
     v.trace_scope(locked?5:4);
     if(v.owner!=root){
-        v.presented=-1;v.have_decode=false;v.have_gpu_decode=false;v.last_render_backend.clear();
+        v.presented=-1;v.have_decode=false;v.have_gpu_decode=false;v.have_original_decode=false;v.last_render_backend.clear();
         v.owner=root;v.b.reset();v.image.reset();v.freeze=false;v.settings={};
         v.projectPath.clear();v.projectDisplay.clear();v.projectView.clear();
         v.dirty=true;
@@ -456,11 +807,16 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(v.source!=project || options.backend!=v.currentBackend) {
         v.have_decode=false;
         v.have_gpu_decode=false;
+        v.have_original_decode=false;
     }
-    if(v.source!=project || w.dirty || v.locked!=locked || options.backend!=v.currentBackend){
+    if(v.source!=project || w.dirty || v.locked!=locked || options.backend!=v.currentBackend ||
+       !v.desiredOptions || !same_options(options,*v.desiredOptions)){
+        if(v.source!=project){v.image.reset();v.b.reset();v.shown.reset();v.freeze=false;v.chips={};v.error.clear();}
         v.currentBackend=options.backend;
+        v.desiredOptions=options;
         v.source=project;v.locked=locked;w.dirty=false;v.dirty=true;
     }
+    if(v.requested!=snap || v.wanted.playing!=playing) v.dirty=true;
     if(v.pickToken!=pick) {
         v.pickToken=std::move(pick);
         v.pickStatus.clear();
@@ -470,7 +826,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     const bool picking=!v.pickToken.empty();
     bool moved=w.mx!=v.oldX || w.my!=v.oldY;
     if(moved) v.sampleStatus.clear();
-    const bool current=!playing && !v.dirty && !v.pending.valid() && v.error.empty() &&
+    const bool current=!playing && !v.dirty && v.lastAccepted==v.wanted.id && v.error.empty() &&
         v.shown==snap && v.image && v.stamp==frame_time(std::llround(seconds*snap->scene.frame_rate.to_double()),snap->scene.frame_rate);
     if(picking) {
         const auto& s=v.settings;
@@ -601,58 +957,211 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }
     if(next.points!=v.guide.points) v.dirty=true;
     v.guide=std::move(next);
-    if(v.dirty){++v.generation;v.dirty=false;v.shown.reset();}
-    if(w.chromeDirty)v.paint(); // Repaint UI only; no canvas pixel payload.
-    auto rate=snap->scene.frame_rate;
-    const auto time=frame_time(std::llround(seconds*rate.to_double()),rate);
-    if(v.pending.valid()){
-        if(v.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
-        try{
-            auto r=v.pending.get();
-            if(v.submitted==v.generation){
-                const int route=r.gpu?1:0;
-                if(route!=v.presented || v.have_failure) clog::emit(clog::Level::info,"viewer",
-                    r.gpu?"direct Vulkan surface presented":"working frame sent to display",safe_backend(r.diagnostic.active_backend));
-                v.presented=route;v.have_failure=false;
-                const bool fallback=r.surface_attempt && !r.gpu;
-                if(fallback && !v.last_surface_fallback) clog::emit(clog::Level::warning,"viewer",
-                    "direct surface unavailable","Using CPU display transfer; renderer may still be Vulkan");
-                v.last_surface_fallback=fallback;
-                if(r.diagnostic.active_backend!=v.last_render_backend) {
-                    v.last_render_backend=r.diagnostic.active_backend;
-                    clog::emit(clog::Level::info,"viewer","renderer backend",safe_backend(v.last_render_backend));
-                }
-                const bool current_trace=decode_trace::attributable(v.shown==snap,playing,v.stamp==time);
-                if(current_trace && r.decode.cpu && !v.have_decode) {
-                    clog::emit(clog::Level::info,"viewer","MLT source frames decoded",
-                        "Accepted Viewer request read count="+std::to_string(r.decode.cpu));
-                    v.have_decode=true;
-                }
-                if(current_trace && r.decode.gpu && !v.have_gpu_decode) {
-                    clog::emit(clog::Level::trace,"viewer","GPU decode work observed",
-                        "Accepted Viewer request job count="+std::to_string(r.decode.gpu));
-                    v.have_gpu_decode=true;
-                }
-                v.error.clear();v.image=r.image;v.gpu=r.gpu;v.chips=std::move(r.chips);
-                if(v.freeze && r.image){v.b=r.image;v.freeze=false;v.settings.mode=1;v.dirty=true;}
-                v.paint(r.pixels);
-            }
-        }catch(const std::exception& e){
+    if(w.close){v.coverage_context.reset();v.forget();event(perf::Event::closing);return;}
+    if(v.dirty){v.forget();v.dirty=false;v.shown.reset();v.error.clear();}
+    if(playing){v.playhead=seconds;v.playTick=now;}
+    point.frame=frame;point.generation=v.admission.epoch();
+    const auto discarded=[&](perf::Row row) noexcept {
+        if(!row.ticket.id)return;
+        row.event=perf::Event::stale;row.at=perf::ns();row.newer_frame_requested=true;trace.append(row);
+    };
+    const auto request_frame=[&] {
+        if(v.wanted.id && v.wanted.id!=v.submittedId) discarded(v.desiredTrace);
+        const auto window=std::uint64_t(std::clamp(12./rate.to_double(),.15,.50)*1e9);
+        v.wanted={v.admission.epoch(),++v.requestId,playing?now+window:0,playing};
+        v.requested=snap;v.desiredTime=time;point.generation=v.wanted.epoch;
+        v.desiredTrace=point;
+    };
+    if(!v.wanted.id || v.requested!=snap || v.desiredTime!=time) request_frame();
+    // Invalidate synchronously before the next timeline read; there is no
+    // wait for the worker with the previous target to finish.
+    auto effective=v.settings;
+    if(picking)effective.inspect=true;
+    if(v.freeze){effective.inspect=true;effective.mode=0;}
+    Target pane{w.platform,w.canvas,w.w,w.h,v.guide};
+    if(v.coverage_enabled){
+        Work scope{snap,time,options,pane,effective,v.b,v.wanted,{}};
+        scope.root=root;scope.project=project;scope.locked=locked;
+        const bool eligible=snap->error.empty() && !snap->pending && native_surface(snap,effective,options) &&
+            Engine::wsi_cacheable(scope);
+        v.coverage_context.update(scope,eligible);
+    }
+    using namespace reamier::host::source_loading;
+    if(const auto loading=at(snap->viewer_sources,time,Clock::now())) {
+        const auto elapsed="  "+std::to_string(std::max(0LL,loading->seconds))+" s";
+        const bool seeking=!playing && (v.shown!=snap || v.stamp!=time || v.lastAccepted!=v.wanted.id);
+        switch(loading->stage) {
+        case Stage::queued: v.set_source_status("Original: Queued"+elapsed); break;
+        case Stage::opening: v.set_source_status("Opening original"+elapsed); break;
+        case Stage::ready: v.set_source_status(seeking?"Reading original frame":"Original: Ready"); break;
+        case Stage::failed: v.set_source_status("Original: Failed - see Status",true); break;
+        case Stage::audio_only: v.set_source_status({}); break;
+        }
+    } else v.set_source_status({});
+    if(w.chromeDirty)v.paint(); // Chrome is independent of canvas pixels.
+    auto observed=v.presenter.try_take();
+    if(observed)v.presenting=false;
+    else observed=v.worker.try_take();
+    if(auto& done=observed;done){
+        auto& completed=done->trace;
+        auto& r=done->result;
+        const auto finish=[&](perf::Event result) noexcept {
+            if(!completed.ticket.id) return;
+            completed.event=result;completed.at=perf::ns();
+            completed.newer_frame_requested=done->stamp.id!=v.wanted.id;
+            trace.append(completed);
+        };
+        // For a native submission already admitted, a later-than-deadline UI
+        // observation is not itself a second presentation. Context/mode/ID
+        // checks still prevent it modifying UI for a replacement request.
+        const auto acceptanceClock=r.gpu?std::min(now,done->stamp.deadline):now;
+        const bool accepted=!done->cancelled && requests::admissible(done->stamp,v.wanted,v.lastAccepted,acceptanceClock);
+        if(completed.ticket.id) {
+            completed.result_observed=true;
+            completed.direct_api_ok=r.gpu;completed.surface_attempt=r.surface_attempt;
+            completed.route=r.diagnostic.active_backend=="vulkan-hardware"?perf::Route::vulkan_hardware:
+                            r.diagnostic.active_backend=="vulkan-software"?perf::Route::vulkan_software:
+                            r.diagnostic.active_backend=="cpu"?perf::Route::cpu:perf::Route::unreported;
+        }
+        if(!accepted) finish(perf::Event::stale);
+        else if(r.completed) v.awaiting_present.emplace(std::move(*done));
+        else if(done->readback_retry || done->busy){
+            if(done->readback_retry)v.coverage_context.reset();
+            if(done->fallback)v.fallback=std::move(done->fallback);
+            if(done->stamp.id==v.wanted.id) v.submittedId=0;
+            finish(perf::Event::busy);
+        } else if(done->error) {
+            v.coverage_context.reset();
+            v.lastAccepted=done->stamp.id;
             if(!v.have_failure) clog::emit(clog::Level::error,"viewer","frame failed",
-                snap->error.empty()?"Renderer or viewing transform failed; see Viewer footer":"Current snapshot is invalid; see Status");
+                done->snap->error.empty()?"Renderer or viewing transform failed; see Viewer footer":"Current snapshot is invalid; see Status");
             v.have_failure=true;
-            v.error=e.what();v.paint();
+            try {std::rethrow_exception(done->error);}
+            catch(const std::exception& e){v.error=e.what();}
+            catch(...){v.error="Unknown Viewer rendering failure";}
+            v.paint();finish(perf::Event::failed);
+        } else {
+            v.lastAccepted=done->stamp.id;
+            v.shown=done->snap;v.stamp=done->time;
+            const int route=r.gpu?1:0;
+            if(route!=v.presented || v.have_failure) clog::emit(clog::Level::info,"viewer",
+                r.gpu?"direct Vulkan surface presented":"working frame sent to display",safe_backend(r.diagnostic.active_backend));
+            v.presented=route;v.have_failure=false;
+            const bool ram=r.gpu && r.ram_replay;
+            if(ram && !v.last_ram_replay)clog::emit(clog::Level::trace,"viewer","RAM replay accepted",
+                                                   "Reused exact display frame; no new decode or composition");
+            v.last_ram_replay=ram;
+            const bool fallback=r.surface_attempt && !r.gpu;
+            if(fallback && !v.last_surface_fallback) clog::emit(clog::Level::warning,"viewer",
+                "direct surface unavailable","Using CPU display transfer; renderer may still be Vulkan");
+            v.last_surface_fallback=fallback;
+            if(r.diagnostic.active_backend!=v.last_render_backend) {
+                v.last_render_backend=r.diagnostic.active_backend;
+                clog::emit(clog::Level::info,"viewer","renderer backend",safe_backend(v.last_render_backend));
+            }
+            if(r.decode.cpu && !v.have_decode) {
+                clog::emit(clog::Level::info,"viewer","MLT source frames decoded",
+                    "Accepted Viewer request read count="+std::to_string(r.decode.cpu));
+                v.have_decode=true;
+            }
+            if(r.decode.original && !v.have_original_decode) {
+                clog::emit(clog::Level::info,"viewer","Original frames decoded",
+                    "Accepted Viewer request read count="+std::to_string(r.decode.original));
+                v.have_original_decode=true;
+            }
+            if(r.decode.gpu && !v.have_gpu_decode) {
+                clog::emit(clog::Level::trace,"viewer","GPU decode work observed",
+                    "Accepted Viewer request job count="+std::to_string(r.decode.gpu));
+                v.have_gpu_decode=true;
+            }
+            v.error.clear();v.image=std::move(r.image);v.gpu=r.gpu;v.chips=std::move(r.chips);
+            if(v.freeze && v.image){v.b=v.image;v.freeze=false;v.settings.mode=1;v.dirty=true;}
+            completed.frame_to_paint=!r.pixels.empty();
+            std::optional<perf::Sample> painted;
+            if(completed.ticket.id) painted.emplace();
+            {perf::Scope paint_call(perf::Stage::native_paint_api,painted?&*painted:nullptr);v.paint(r.pixels);}
+            if(painted) completed.phases[unsigned(perf::Stage::native_paint_api)]=
+                painted->read()[unsigned(perf::Stage::native_paint_api)];
+            finish(perf::Event::accepted);
         }
     }
     if(moved && v.settings.inspect)v.paint();
-    if(v.shown==snap && v.stamp==time)return;
-    v.shown=snap;v.stamp=time;v.submitted=v.generation;
-    auto settings=v.settings;
-    if(picking) settings.inspect=true; // CPU pixels only while explicitly armed.
-    if(v.freeze){settings.inspect=true;settings.mode=0;}
-    Target target{w.platform,w.canvas,w.w,w.h,v.guide};
-    v.pending=std::async(std::launch::async,[&v,snap,time,options,target,settings,b=v.b]{
-        return v.engine.draw(snap,time,options,target,settings,b);
-    });
+    if(v.awaiting_present && !v.presenting){
+        std::optional<Done> replaced;
+        if(v.presenter.try_submit(std::move(*v.awaiting_present),replaced)){
+            v.awaiting_present.reset();v.presenting=true;
+        }
+    }
+    // A slow transport can hold one time longer than the deadline. Renew
+    // only after observing any successful presentation for this tick.
+    if(requests::needs_renewal(v.wanted,v.lastAccepted,now)) request_frame();
+    if(!v.presenting && !v.awaiting_present && v.submittedId!=v.wanted.id){
+        auto row=v.desiredTrace;
+        if(row.ticket.id) row.submitted=perf::ns();
+        Work ordinary{snap,time,options,std::move(pane),std::move(effective),v.b,v.wanted,row};
+        ordinary.root=root;ordinary.project=project;ordinary.locked=locked;
+        ordinary.coverage_epoch=v.coverage_context.epoch;
+        const bool retry=v.fallback && v.fallback->stamp.id==v.wanted.id;
+        if(!retry)v.fallback.reset();
+        std::optional<Work> replaced;
+        if(v.worker.try_submit(retry?std::move(*v.fallback):std::move(ordinary),replaced)){
+            v.submittedId=v.wanted.id;v.fallback.reset();
+            if(row.ticket.id && !retry){row.event=perf::Event::submitted;row.at=perf::ns();trace.append(row);}
+            if(replaced)discarded(replaced->trace);
+        }else event(perf::Event::busy);
+    }else event(v.lastAccepted==v.wanted.id?perf::Event::repeat:perf::Event::busy);
+
+}
+std::string native_history_coverage(void* project,double left,double right,int pixels,const char* known) {
+    namespace coverage=native_coverage;
+    if(!session || session->closing || session->window.close)return "closed";
+    const auto& v=*session;
+    if(!v.coverage_enabled || !v.coverage)return "off";
+    const auto& key=v.coverage_context;
+    if(!key.epoch || key.project!=project || !project || key.snapshot.expired() ||
+       v.window.dirty || v.window.canvas!=key.canvas || v.window.w!=key.w || v.window.h!=key.h)
+        return "unavailable";
+    if(!std::isfinite(left) || !std::isfinite(right-left) || !(left<right) ||
+       pixels<1 || pixels>coverage::max_width)return "unavailable";
+    const auto live=v.coverage->read(key.epoch);
+    if(!live || live->state==coverage::State::waiting)return "waiting";
+    if(live->state!=coverage::State::ready)return "unavailable";
+    const auto token=std::to_string(live->epoch)+":"+std::to_string(live->serial);
+    if(known && token==known)return "same";
+    std::string result="N1 "+token+" "+(live->ramPending?"copying":live->ramEnabled?"ready":"off")+"\n";
+    auto tier=[&](const auto& frames,char discriminator) {
+        std::optional<coverage::Span> pending;
+        const auto output=[&] {
+            result+=discriminator;
+            result+='\t';result+=std::to_string(pending->a);
+            result+='\t';result+=std::to_string(pending->b);result+='\n';
+        };
+        for(unsigned i=0;i<frames.count;++i){
+            auto cell=coverage::project(frames.time[i],key.rate,left,right,pixels);
+            if(!cell)continue;
+            if(pending && cell->a<=pending->b)pending->b=std::max(pending->b,cell->b);
+            else {if(pending)output();pending=cell;}
+        }
+        if(pending)output();
+    };
+    tier(live->gpu,'g');tier(live->ram,'r');
+    return result;
+}
+void start_performance_capture(){trace.start();}
+std::string save_performance_capture(const char* resource) {
+    trace.stop();
+    if(!trace.size()) return "No Viewer trace captured. Use Start Viewer performance capture first.";
+    const auto dir=std::filesystem::u8path(resource)/"ReaMier"/"ViewerTraces";
+    std::filesystem::create_directories(dir);
+    const auto name=std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    auto destination=dir/("viewer-"+name);
+    for(unsigned i=1;!std::filesystem::create_directory(destination);++i)
+        destination=dir/("viewer-"+name+"-"+std::to_string(i));
+    const auto file=destination/"trace.csv";
+    std::ofstream out(file,std::ios::out);
+    if(!out) throw std::runtime_error("Cannot open a new Viewer trace file");
+    out.imbue(std::locale::classic());perf::csv(trace,out);out.close();
+    if(!out) throw std::runtime_error("Failed to write Viewer trace");
+    return "Saved "+std::to_string(trace.size())+(trace.full()?" bounded entries (capture reached capacity):\n":" entries:\n")+file.u8string();
 }
 }

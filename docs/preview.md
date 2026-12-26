@@ -43,3 +43,11 @@ GPUの障害を検出した後は同じRendererで再試行を繰り返しませ
 Vulkanの中間バッファはコンポジションの精度に合わせます。メモリが不足すると、利用可能なシステムメモリのヒープを試し、分割できる場合は横帯の高さを半分にして再試行します。元画像、最終出力、エフェクトの作業領域も必要になるため、すべてのプロジェクトが収まる保証はありません。
 
 オフライン出力では条件を満たす場合に次の1フレームを先読みします。診断情報の `ahead_hits` は先読みの再利用回数です。`gpu_node_hits` は同じ時刻と範囲のプリコンポを再利用した回数、`gpu_retries` は分割の再試行回数を示します。
+
+## Native Viewer coverage on the ReaMier Timeline
+
+In the Video/Compositing workspace, the Timeline shows separately labelled **Viewer GPU** and **Viewer RAM** lanes for the visible Arrange range. Enable the existing experimental Viewer history flags to populate them. The lanes only represent complete current frames that can actually be reused. Decode progress, speculative work, uploaded scratch, pending or retiring transfers, CPU display frames and export are not covered. A completed GPU frame can be available before display; this is a residency bar, not a presentation or real-time performance meter. Narrow Timeline panels show compact status text instead of drawing clipped bars.
+
+The cache owner's metadata is bounded to four GPU and eight RAM entries; the UI reads it without contacting the renderer, polling a GPU fence or reading files. A removal is visible before the allocation retires. New entries are published after the Viewer clears its existing source and request checks. Pending RAM is informational, not colored; the normal cache owner observes its fence on subsequent work, so a stopped Timeline may wait for a new request to acknowledge completion.
+
+The lanes use exact frame cells and the public Arrange visible range. A different project, revision, render/display mode, target or incompatible pin mapping cannot reuse the old bars. Usual file and revision checks are process-local and do not make a filesystem or presentation snapshot atomic. When the distinct Bridge-only coverage API is installed, the Timeline shows **Bridge RAM** separately; neither subsystem is inferred from the other. No caching option, playback settings, workspace profile or disk behavior is changed by the read-only coverage query.

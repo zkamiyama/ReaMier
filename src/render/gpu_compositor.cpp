@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "reamier/viewer_perf.hpp"
 #include "windows_loader.hpp"
 #include "gpu_compositor.hpp"
 #include "vulkan_compute.hpp"
@@ -76,10 +77,12 @@ public:
         needed=std::min(fullHeight,needed+radius);
     }
     int row=0,fullHeight=0,rowLimit=0;
-    void initialize(GpuInfo& info,bool software,bool force,int rows,std::uint64_t limit,bool surface){
-        rowLimit=rows; vk.limit=std::min<std::uint64_t>(limit,RendererLimits::max_working_buffer_bytes);
+    void initialize(GpuInfo& info,const GpuConfig& config){
+        rowLimit=config.rows; vk.limit=std::min<std::uint64_t>(config.working_limit,RendererLimits::max_working_buffer_bytes);
         stats=&info;
-        vk.initialize(info,software,force,surface);
+        vk.configure_ram(config.ram_limit,config.preview_quota,config.heap_quota);
+        vk.configure_coverage(config.coverage);
+        vk.initialize(info,config.allow_software,config.force_software,config.surface);
     }
     void prepare_canvas(int w,int h){
         if(w!=width){
@@ -133,6 +136,7 @@ public:
         const unsigned source=slot?203:6;
         victim=1-slot;
         if(!image.sample_token || image.sample_token!=uploaded[slot]){
+            perf::Scope upload(perf::Stage::upload_cpu);
             uploaded[slot].reset();
             vk.allocate(source,bytes,hdr?4:1);
             if(hdr) std::memcpy(vk.data(source),image.linear_premultiplied.data(),bytes);
@@ -505,6 +509,9 @@ public:
         } finish{*this};
         // Drop only the presentation surface when the viewer switches to an FP32 readout.
         if(work.capture) vk.presentation.reset();
+        const bool retain=sink && !work.capture && work.history_scope;
+        vk.select_history_scope(retain ? work.history_scope : 0,retain ? scene.preview_coverage_epoch : 0);
+        vk.shed_history_under_pressure();
         vk.beginFrame();
         if(vk.pressured()) width=0;
         active=&scene;
@@ -575,6 +582,7 @@ public:
                         // Future media can be unavailable or out of range.
                         vk.abandon();
                     }
+                    perf::Scope readback(perf::Stage::gpu_readback_copy);
                     std::memcpy(result.rgba.data(),vk.data(204),cost);
                 } else renderStrip(scene,time,decode,callback,sink,result);
                 if(!nodes.empty() || !timeCache.empty() || !vectors.empty() || visibleGuide) vk.releaseNodes();
@@ -612,6 +620,7 @@ public:
             vk.flush();
             if(needed<=halo) {
                 auto pixels=static_cast<const float*>(vk.data(200));
+                perf::Scope readback(perf::Stage::gpu_readback_copy);
                 std::memcpy(work.capture->data()+std::size_t(outputRow)*width*4,
                             pixels+std::size_t(outputRow-row)*width*4,std::size_t(width)*outputRows*16);
             }
@@ -633,7 +642,16 @@ public:
         pass(fused?13:5,output,visibleGuide?177:0,defer?204:201,1,sink?4:1);
         p.parameter_span[2]=p.parameter_span[3]=0;
         if(defer){ vk.submitBatch(); return; }
+        if(sink && work.history_scope && !visibleGuide && width==scene.width && height==scene.height){
+            check_current(scene);
+            vk.stage_history(201,time,width,height);
+        }
         vk.flush();
+        if(sink && work.history_scope) {
+            try {check_current(scene);}
+            catch(...) {vk.finish_history(false);throw;}
+            vk.finish_history(true);
+        }
 
         if(direct_preview(bool(sink),true,true)){
             sink(vk.preview(201),width,height);
@@ -641,6 +659,7 @@ public:
         }
         if(needed>halo) return;
         auto* pixels=static_cast<const std::uint8_t*>(vk.data(201));
+        perf::Scope readback(perf::Stage::gpu_readback_copy);
         std::memcpy(result.rgba.data()+std::size_t(outputRow)*width*4,
                     pixels+std::size_t(outputRow-row)*width*4,std::size_t(width)*outputRows*4);
     }
@@ -649,18 +668,19 @@ public:
 
 #if defined(REAMIER_GPU_TEST_HOOKS)
 void inject_gpu_failure_for_testing(int passes_before_failure) { test_passes_until_failure = passes_before_failure; }
+void hold_ram_fence_observation_for_testing(bool hold) noexcept {hold_ram_fence_probe.store(hold,std::memory_order_relaxed);}
 #endif
 
 class GpuCompositor::Impl {
 public:
-    explicit Impl(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface) {
+    explicit Impl(GpuConfig config) {
         std::promise<void> initialized;
         auto ready = initialized.get_future();
-        worker = std::thread([this, allow_software, force, rows, limit, surface, done = std::move(initialized)]() mutable {
+        worker = std::thread([this, config=std::move(config), done = std::move(initialized)]() mutable {
             std::unique_ptr<Engine> engine;
             try {
                 engine = std::make_unique<Engine>();
-                engine->initialize(info, allow_software,force,rows,limit,surface);
+                engine->initialize(info,config);
             } catch (const std::exception& error) {
                 info.error = error.what(); info.available = false; engine.reset();
             } catch (...) {
@@ -670,13 +690,18 @@ public:
             if (!engine) return;
             for (;;) {
                 std::function<void(Engine&)> job;
+                std::optional<GpuRamOffer> optional;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
-                    changed.wait(lock, [&] { return stopping || !jobs.empty(); });
+                    changed.wait(lock, [&] { return stopping || !jobs.empty() || ram_offer.has_value(); });
                     if (stopping && jobs.empty()) break;
-                    job = std::move(jobs.front()); jobs.pop_front();
+                    if(!jobs.empty()) {
+                        ram_offer.reset(); // an unsubmitted capture must not crowd demand
+                        job=std::move(jobs.front());jobs.pop_front();
+                    } else optional=std::exchange(ram_offer,std::nullopt);
                 }
-                job(*engine);
+                if(job) job(*engine);
+                else if(optional) engine->vk.offer_ram(*optional);
             }
             // All Vulkan objects and the context are released on their owner thread.
         });
@@ -689,23 +714,50 @@ public:
     }
     Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next,GpuWork dispatch) {
         if (!info.available) throw GpuError(info.error);
+        auto* request_trace=perf::current;
         auto task = std::make_shared<std::packaged_task<Frame(Engine&)>>(
-            [&](Engine& engine) { return engine.render(scene, time, decode,callback,sink,following,next,dispatch); });
+            [&,request_trace](Engine& engine) {
+                perf::Binding bind(request_trace);
+                perf::Scope render_cpu_wall(perf::Stage::compose_gpu_host);
+                return engine.render(scene, time, decode,callback,sink,following,next,dispatch);
+            });
         auto result = task->get_future();
         { std::lock_guard<std::mutex> lock(mutex); jobs.emplace_back([task](Engine& engine) { (*task)(engine); }); }
         changed.notify_one();
         return result.get();
+    }
+    GpuReplay replay(std::uint64_t scope,Time time,int w,int h,std::uint64_t coverage) {
+        if(!info.available) return {};
+        auto task=std::make_shared<std::packaged_task<GpuReplay(Engine&)>>(
+            [=](Engine& engine){return engine.vk.replay_history(scope,time,w,h,coverage);});
+        auto result=task->get_future();
+        { std::lock_guard<std::mutex> lock(mutex);jobs.emplace_back([task](Engine& e){(*task)(e);}); }
+        changed.notify_one();
+        return result.get();
+    }
+    void offer_ram(GpuRamOffer offer) {
+        {
+            std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);
+            if(!lock || stopping || !jobs.empty() || ram_offer) return;
+            ram_offer=offer;
+        }
+        changed.notify_one();
     }
     GpuInfo info;
     std::thread worker;
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<std::function<void(Engine&)>> jobs;
+    std::optional<GpuRamOffer> ram_offer;
     bool stopping = false;
 };
 
-GpuCompositor::GpuCompositor(bool allow_software,bool force,int rows,std::uint64_t limit,bool surface) : impl_(std::make_unique<Impl>(allow_software,force,rows,limit,surface)) {}
+GpuCompositor::GpuCompositor(GpuConfig config) : impl_(std::make_unique<Impl>(std::move(config))) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
+GpuReplay GpuCompositor::replay(std::uint64_t scope,Time time,int w,int h,std::uint64_t coverage) {
+    return impl_->replay(scope,time,w,h,coverage);
+}
+void GpuCompositor::offer_ram(GpuRamOffer offer) {impl_->offer_ram(offer);}
 Frame GpuCompositor::render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& callback,const PreviewSink& sink,Time following,Frame* next,GpuWork dispatch) { return impl_->render(scene, time, decode,callback,sink,following,next,dispatch); }
 } // namespace reamier::detail

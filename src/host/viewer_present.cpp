@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer.hpp"
+#include "reamier/viewer_perf.hpp"
 #ifdef REAMIER_VIEWER_VK
 #ifdef _WIN32
 #include "../render/windows_loader.hpp"
@@ -27,11 +28,13 @@ struct Swap {
     VkImage src{};
     VkDeviceMemory memory{};
     VkSemaphore ready{};
+    VkFence transfer{};
     std::vector<VkImage> images;
     ~Swap(){
         if(d){
             vkQueueWaitIdle(queue);
             vkDestroySemaphore(d,ready,nullptr);
+            vkDestroyFence(d,transfer,nullptr);
             vkDestroyCommandPool(d,pool,nullptr);
             vkDestroyImage(d,src,nullptr);
             vkFreeMemory(d,memory,nullptr);
@@ -102,8 +105,10 @@ struct Swap {
         check(vkAllocateCommandBuffers(d,&ac,&cmd));
         VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         check(vkCreateSemaphore(d,&sem,nullptr,&ready));
+        VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        check(vkCreateFence(d,&fence,nullptr,&transfer));
     }
-    void draw(VkBuffer pixels,const Guide& guide){
+    bool draw(VkBuffer pixels,const Guide& guide,const PresentAdmission& admission){
         uint32_t index=0;
         check(vkAcquireNextImageKHR(d,chain,100000000,ready,VK_NULL_HANDLE,&index));
         auto dst=images.at(index);
@@ -119,8 +124,10 @@ struct Swap {
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,0,nullptr,1,&m);
         };
         VkMemoryBarrier visible{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        visible.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;visible.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
-        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&visible,0,nullptr,0,nullptr);
+        visible.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        visible.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&visible,0,nullptr,0,nullptr);
         constexpr auto write=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         barrier(src,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
         VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={uint32_t(w),uint32_t(h),1};
@@ -156,26 +163,41 @@ struct Swap {
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.waitSemaphoreCount=1;submit.pWaitSemaphores=&ready;submit.pWaitDstStageMask=&stage;
         submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;
-        check(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));
+        check(vkResetFences(d,1,&transfer));
+        {
+            reamier::perf::Scope submit_cpu(reamier::perf::Stage::gpu_submit_api);
+            check(vkQueueSubmit(queue,1,&submit,transfer));
+        }
         VkPresentInfoKHR p{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         p.swapchainCount=1;p.pSwapchains=&chain;p.pImageIndices=&index;
-        check(vkQueuePresentKHR(queue,&p));
-        check(vkQueueWaitIdle(queue));
+        {
+            reamier::perf::Scope wait_cpu(reamier::perf::Stage::gpu_wait_cpu);
+            // This CPU wait is on the independent WSI worker. The copy and
+            // image transition (and the buffer's final use) are complete
+            // before presentation; no present semaphore needs retirement.
+            check(vkWaitForFences(d,1,&transfer,VK_TRUE,UINT64_MAX));
+        }
+        // This is deliberately after both potentially blocking operations.
+        const bool commit=!admission || admission();
+        if(commit) check(vkQueuePresentKHR(queue,&p));
+        return commit;
     }
 };
 }
-bool present(const Target& t,reamier::VulkanPreview v,int w,int h){
-    if(!v.presentation) return false;
+bool present(const Target& t,reamier::VulkanPreview v,int w,int h,const PresentAdmission& admission){
+    if(!v.presentation || !t.canvas || t.w<=0 || t.h<=0) return false;
     try{
         auto swap=std::static_pointer_cast<Swap>(*v.presentation);
         if(!swap || swap->w!=w || swap->h!=h || swap->t.w!=t.w || swap->t.h!=t.h || swap->t.canvas!=t.canvas){
             v.presentation->reset();swap.reset();
             swap=std::make_shared<Swap>();swap->init(t,v,w,h);*v.presentation=swap;
         }
-        swap->draw(VkBuffer(v.buffer),t.guide);return true;
+        if(swap->draw(VkBuffer(v.buffer),t.guide,admission)) return true;
+        v.presentation->reset(); // Acquired image drained but never queued to display.
+        return false;
     }catch(...){v.presentation->reset();return false;}
 }
 }
 #else
-bool rv::present(const Target&,reamier::VulkanPreview,int,int){return false;}
+bool rv::present(const Target&,reamier::VulkanPreview,int,int,const PresentAdmission&){return false;}
 #endif
