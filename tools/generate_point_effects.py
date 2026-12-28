@@ -56,6 +56,12 @@ TIME_MODES = ("past","pair","absolute","sequence","average","trail","decay",
 def validate_time(entry):
     mode = entry["temporal"]
     params = entry["parameters"]
+    if entry["key"] == "frame_hold":
+        if (mode != "absolute" or entry.get("group") != "Time" or len(params) != 2
+                or params[0][0] != "frame" or params[0][3:6] != [0,1000000,1]
+                or params[1][0] != "mix" or params[1][3:5] != [0,1]):
+            raise ValueError("Frame Hold requires an absolute frame and mix")
+        return
     if (entry.get("group") != "Time" or mode not in TIME_MODES
             or len(params) < 2 or params[0][0] != "step" or params[1][0] != "mix"
             or params[0][3:6] != [1,16,1] or params[1][3:5] != [0,1]):

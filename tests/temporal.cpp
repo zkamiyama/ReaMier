@@ -27,7 +27,8 @@ int main() {
     assert(std::abs(echo[6].x-1.f/3)<1e-5 && std::abs(echo[7].x-2.f/3)<1e-5);
     assert(render(PointId::temporal_median,{1,1})[7].x==0);
     assert(render(PointId::accumulation,{1,1,1})[6].x==.5f);
-    assert(render(PointId::frame_hold,{1,1,1})[8].x==1);
+    assert(point_effect("reamier.frame_hold")->count==2);
+    assert(render(PointId::frame_hold,{1,1})[8].x==1);
     for(const auto& s:point_effects) if(detail::temporal_effect(s.id)) {
         std::vector<float> args;
         for(int i=0;i<s.count;++i) args.push_back(float(s.parameters[i].initial));

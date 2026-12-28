@@ -101,7 +101,7 @@ void run_time(const Scene& scene,Time now,const TimeInput& node,const Effect& fx
     const bool motion=mode==TimeMode::motion || mode==TimeMode::flow || mode==TimeMode::stabilize;
     float weight=1,total=1;
     for(int j=1;j<=count;++j) {
-        get(mode==TimeMode::absolute?int(k.color[2]):reference_delta(mode==TimeMode::flow,step,j),0);
+        get(mode==TimeMode::absolute?absolute_frame(id,int(k.color[0]),int(k.color[2])):reference_delta(mode==TimeMode::flow,step,j),0);
         if(mode==TimeMode::pair) get(step,1);
         if(motion) {
             k.bounds[2]=1; emit(k,false);

@@ -983,7 +983,7 @@ def pointArity (id : Nat) : Nat :=
   | 170 => 2
   | 171 => 3
   | 172 => 3
-  | 173 => 3
+  | 173 => 2
   | 174 => 3
   | 175 => 3
   | 176 => 4
@@ -2488,4 +2488,21 @@ def viewerOriginalMatch (known equal : Bool) : Bool := known && equal
 theorem viewer_original_changed (known : Bool) : viewerOriginalMatch known false = false := by
   simp [viewerOriginalMatch]
 theorem viewer_original_unknown (equal : Bool) : viewerOriginalMatch false equal = false := rfl
+end ReaMier
+
+namespace ReaMier
+-- The absolute hold consumes the first control. Relative and third-party
+-- temporal modes keep their own offset contract.
+def holdSlot (builtin : Bool) (first third : Nat) := if builtin then first else third
+theorem hold_direct (f old : Nat) : holdSlot true f old = f := rfl
+theorem hold_external_preserved (f old : Nat) : holdSlot false f old = old := rfl
+
+-- Integer numerator of the linear/smoothstep blend over a single dip leg.
+def dipNumerator (x width : Nat) := (100-width)*x*10000 + width*x*x*(300-2*x)
+theorem dip_start (w : Nat) : dipNumerator 0 w = 0 := by simp [dipNumerator]
+theorem dip_finish (w : Nat) (h : w ≤ 100) : dipNumerator 100 w = 100000000 := by
+  unfold dipNumerator
+  omega
+theorem dip_hard (x : Nat) : dipNumerator x 0 = x*1000000 := by
+  simp [dipNumerator,Nat.mul_comm,Nat.mul_assoc,Nat.mul_left_comm]
 end ReaMier

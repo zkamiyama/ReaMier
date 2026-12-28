@@ -1,6 +1,8 @@
 #include "video_stack.hpp"
 #include <cassert>
 int main() {
+    const auto oldHold=video::parse("RM1 E a reamier.frame_hold 1 P step 2 - 0 P frame 6 - 0 P mix .5 - 0");
+    assert(oldHold[0].params.size()==2 && oldHold[0].params.at("frame").base==6);
     // V is appended after its P numeric keys; only verified vector owners opt in.
     {
         const auto noMarker=video::parse("RM1 E a reamier.checkerboard 1 P dark_r .125 {old} 0");

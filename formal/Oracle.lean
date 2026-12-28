@@ -251,7 +251,7 @@ def emitViewerCoverageCases : IO Unit := do
       for a in [0, 1, 63, 127, 128, 254, 255] do
         IO.println s!"viewerCoverage {i} {b} {a} {viewerCoverage i b a}"
 
-def main : IO Unit := do
+def existingCases : IO Unit := do
   emitViewerCoverageCases
   emitViewerColorCases
   emitWorkspaceCases
@@ -444,3 +444,10 @@ def main : IO Unit := do
   for left in ([0,1,2,999997,999998,999999,1000000] : List Int) do
     for right in ([0,1,2,999997,999998,999999,1000000] : List Int) do
       IO.println s!"rampGap {left} {right} {bit (rampGap left right)}"
+
+def main : IO Unit := do
+  existingCases
+  for builtin in [false,true] do
+    for frame in [0,1,7,1000000] do
+      for old in [0,9] do
+        IO.println s!"holdSlot {bit builtin} {frame} {old} {holdSlot builtin frame old}"

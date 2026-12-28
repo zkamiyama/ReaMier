@@ -8,11 +8,11 @@ return [=[
   "group": "Time",
   "parameters": [
     [
-      "step",
-      "Step",
-      1,
-      1,
-      16,
+      "frame",
+      "Frame",
+      0,
+      0,
+      1000000,
       1
     ],
     [
@@ -22,14 +22,6 @@ return [=[
       0,
       1,
       0.001
-    ],
-    [
-      "frame",
-      "Frame",
-      0,
-      0,
-      1000000,
-      1
     ]
   ],
   "temporal": "absolute"

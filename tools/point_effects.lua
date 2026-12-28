@@ -1233,9 +1233,8 @@ return {
     { key="samples", label="Samples", low=1, high=16, initial=4, discrete=true, kind="integer", hold=false, native_curve=false, choices={} },
   } },
   { group="Time", name="Frame Hold", plugin="reamier.frame_hold", values={
-    { key="step", label="Step", low=1, high=16, initial=1, discrete=true, kind="integer", hold=false, native_curve=true, choices={} },
-    { key="mix", label="Mix", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, native_curve=true, choices={} },
     { key="frame", label="Frame", low=0, high=1000000, initial=0, discrete=true, kind="integer", hold=false, native_curve=true, choices={} },
+    { key="mix", label="Mix", low=0, high=1, initial=1, discrete=false, kind="float", hold=false, native_curve=true, choices={} },
   } },
   { group="Time", name="Temporal Denoise", plugin="reamier.temporal_denoise", values={
     { key="step", label="Step", low=1, high=16, initial=1, discrete=true, kind="integer", hold=false, native_curve=true, choices={} },

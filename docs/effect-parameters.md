@@ -178,7 +178,7 @@
 | 170 | Temporal Median | Step 1 (1 … 16)<br>Mix 1 (0 … 1) |
 | 171 | Motion Trail | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Samples 4 (1 … 16) |
 | 172 | Accumulation | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Samples 4 (1 … 16) |
-| 173 | Frame Hold | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Frame 0 (0 … 1000000) |
+| 173 | Frame Hold | Frame 0 (0 … 1000000)<br>Mix 1 (0 … 1) |
 | 174 | Temporal Denoise | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Sigma 0.1 (0.001 … 1) |
 | 175 | Time Displacement | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Span 4 (1 … 16) |
 | 176 | Adaptive Motion Blur | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1) |
