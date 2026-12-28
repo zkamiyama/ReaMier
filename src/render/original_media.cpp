@@ -9,6 +9,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavformat/version.h>
 #include <libavutil/buffer.h>
+#include <libavutil/opt.h>
 #include <libavutil/display.h>
 #include <libavutil/version.h>
 #include <libavutil/pixdesc.h>
@@ -20,6 +21,7 @@ extern "C" {
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <thread>
 #include <list>
 #include <iterator>
 #include <mutex>
@@ -111,16 +113,18 @@ private:
 
 // libswscale 9+ exposes the frame-aware dynamic conversion path used by
 // current FFmpeg CLI. Old ABIs use the established legacy matrix converter.
-#if LIBSWSCALE_VERSION_MAJOR >= 9
 #define FRAME_SCALER_APIS(X) X(avutil,av_frame_ref) X(avutil,av_buffer_create) \
     X(swscale,sws_alloc_context) X(swscale,sws_scale_frame)
+#if LIBSWSCALE_VERSION_MAJOR < 9
+#define STATIC_SCALER_APIS(X) X(avutil,av_opt_set_int) X(swscale,sws_init_context)
 #else
-#define FRAME_SCALER_APIS(X)
+#define STATIC_SCALER_APIS(X)
 #endif
 struct Api {
 #define FIELD(lib,fn) decltype(&::fn) fn=nullptr;
     DIRECT_APIS(FIELD)
     FRAME_SCALER_APIS(FIELD)
+    STATIC_SCALER_APIS(FIELD)
 #undef FIELD
     Api() {
 #ifdef _WIN32
@@ -132,11 +136,13 @@ struct Api {
 #endif
         DIRECT_APIS(BIND)
         FRAME_SCALER_APIS(BIND)
+        STATIC_SCALER_APIS(BIND)
 #undef BIND
     }
 };
 #undef DIRECT_APIS
 #undef FRAME_SCALER_APIS
+#undef STATIC_SCALER_APIS
 Rational ratio(AVRational value) {
     return value.num>0 && value.den>0?Rational(value.num,value.den):Rational(0);
 }
@@ -445,6 +451,57 @@ Inspection inspect(const std::string& path,int ordinal,Cancel cancel) {
     return out;
 }
 
+namespace {
+// Each reader owns at most one returned buffer. A consumer can keep a result
+// alive past the reader or release it on another thread. Only the last owner
+// can recycle its storage; a new sample always gets a fresh upload token.
+struct ReturnedPixels {
+    std::mutex mutex;
+    std::vector<std::uint8_t> bytes;
+};
+std::shared_ptr<DecodedFrame> take_output(const std::shared_ptr<ReturnedPixels>& slot) {
+    std::shared_ptr<DecodedFrame> result(new DecodedFrame,
+        [weak=std::weak_ptr<ReturnedPixels>(slot)](DecodedFrame* image) noexcept {
+            std::unique_ptr<DecodedFrame> destroy(image);
+            if(auto available=weak.lock()) {
+                std::lock_guard<std::mutex> lock(available->mutex);
+                if(available->bytes.empty()) available->bytes.swap(image->rgba);
+            }
+        });
+    std::lock_guard<std::mutex> lock(slot->mutex);
+    result->rgba.swap(slot->bytes);
+    return result;
+}
+
+// At most two enlarged reverse windows in this module, even across pools.
+std::atomic<unsigned> reverse_windows{0};
+struct ReverseWindow {
+    unsigned remaining=0;
+    void observe(bool backwards) {
+        if(backwards) {
+            if(!remaining) {
+                unsigned n=reverse_windows.load(std::memory_order_relaxed);
+                do { if(n>=2) return; }
+                while(!reverse_windows.compare_exchange_weak(n,n+1,std::memory_order_relaxed));
+            }
+            remaining=64;
+        } else if(remaining>1) --remaining;
+    }
+    void release() {
+        if(remaining) {
+            reverse_windows.fetch_sub(1,std::memory_order_relaxed);
+            remaining=0;
+        }
+    }
+    ~ReverseWindow(){release();}
+};
+
+unsigned process_threads() {
+    const char* value=std::getenv("REAMIER_ORIGINAL_THREADS");
+    return value && value[0]>='1' && value[0]<='4' && !value[1]?unsigned(value[0]-'0'):0;
+}
+}
+
 class Reader::Impl {
 public:
     Input in;
@@ -452,8 +509,13 @@ public:
     AVFrame *current=nullptr,*next=nullptr;
     AVPacket* packet=nullptr;
     SwsContext* sws=nullptr;
-#if LIBSWSCALE_VERSION_MAJOR >= 9
     AVFrame *sws_source=nullptr,*sws_dest=nullptr;
+    unsigned workers=1;
+    std::shared_ptr<ReturnedPixels> returned=std::make_shared<ReturnedPixels>();
+#if LIBSWSCALE_VERSION_MAJOR < 9
+    SwsContext* parallel=nullptr;
+    int parallel_matrix=-1;
+    bool parallel_full=false;
 #endif
     MediaAsset asset;
     std::shared_ptr<const DecodedFrame> cached;
@@ -471,11 +533,11 @@ public:
     // Native (not converted RGBA) in-memory frames for short non-monotone
     // requests. Never infer an interval before observing its successor PTS.
     struct Reusable { std::int64_t first,after; AVFrame* frame; std::size_t bytes; };
-    static constexpr std::size_t reuse_bytes_limit=12ULL*1024*1024, reuse_count_limit=12;
+    ReverseWindow reverse;
     std::deque<Reusable> reusable;
     std::size_t reuse_bytes=0;
 
-    explicit Impl(const MediaAsset& a,Cancel cancelled,bool measure):
+    explicit Impl(const MediaAsset& a,Cancel cancelled,bool measure,unsigned requested):
         in(a.path,std::move(cancelled)),asset(a),time_demux(measure) {
         try {
             if(a.video_stream_index<0 || a.video_stream_index>=int(in.media->nb_streams))
@@ -491,22 +553,32 @@ public:
                 hevc_length_size=1+(declared.extradata[21]&3);
             const auto* decoder=in.api.avcodec_find_decoder(declared.codec_id);
             if(!decoder) fail("Original video codec is not available");
-            codec=in.api.avcodec_alloc_context3(decoder);
+            workers=a.is_still_image?1:worker_count(std::thread::hardware_concurrency(),
+                std::uint64_t(a.width)*a.height,requested?requested:process_threads());
             current=in.api.av_frame_alloc(); next=in.api.av_frame_alloc(); packet=in.api.av_packet_alloc();
-            if(!codec || !current || !next || !packet ||
-               in.api.avcodec_parameters_to_context(codec,stream.codecpar)<0)
-                fail("Could not initialize the original video decoder");
-            codec->thread_count=1;
-            codec->pkt_timebase=stream.time_base;
-            codec->err_recognition=AV_EF_EXPLODE;
-            if(in.api.avcodec_open2(codec,decoder,nullptr)<0) fail("Could not open the original video codec");
-#if LIBSWSCALE_VERSION_MAJOR >= 9
-            sws=in.api.sws_alloc_context();
+            if(!current || !next || !packet) fail("Could not initialize the original video decoder");
+            const auto open_codec=[&](unsigned threads) {
+                codec=in.api.avcodec_alloc_context3(decoder);
+                if(!codec || in.api.avcodec_parameters_to_context(codec,stream.codecpar)<0)
+                    fail("Could not initialize the original video decoder");
+                codec->thread_count=int(threads);
+                codec->pkt_timebase=stream.time_base;
+                codec->err_recognition=AV_EF_EXPLODE;
+                return in.api.avcodec_open2(codec,decoder,nullptr)>=0;
+            };
+            // Keep auxiliary-plane and unusual codecs on the proven serial path.
+            const bool threaded=declared.codec_id==AV_CODEC_ID_H264 || hevc;
+            if(!open_codec(threaded?workers:1)) {
+                if(!threaded || workers==1) fail("Could not open the original video codec");
+                in.api.avcodec_free_context(&codec);
+                workers=1;
+                if(!open_codec(1)) fail("Could not open the original video codec");
+            }
             sws_source=in.api.av_frame_alloc();
             sws_dest=in.api.av_frame_alloc();
-            if(!sws || !sws_source || !sws_dest) fail("Original video pixel conversion is unavailable");
-            sws->flags=SWS_BICUBIC|SWS_ACCURATE_RND|SWS_BITEXACT;
-            sws->threads=1;
+            if(!sws_source || !sws_dest) fail("Original video pixel conversion is unavailable");
+#if LIBSWSCALE_VERSION_MAJOR >= 9
+            init_scaler(workers);
 #endif
         } catch(...) { close(); throw; }
     }
@@ -515,10 +587,11 @@ public:
         for(auto& entry:reusable) in.api.av_frame_free(&entry.frame);
         reusable.clear();
         if(sws) in.api.sws_freeContext(sws);
-#if LIBSWSCALE_VERSION_MAJOR >= 9
+#if LIBSWSCALE_VERSION_MAJOR < 9
+        if(parallel) in.api.sws_freeContext(parallel);
+#endif
         if(sws_source) in.api.av_frame_free(&sws_source);
         if(sws_dest) in.api.av_frame_free(&sws_dest);
-#endif
         if(packet) in.api.av_packet_free(&packet);
         if(current) in.api.av_frame_free(&current);
         if(next) in.api.av_frame_free(&next);
@@ -584,30 +657,74 @@ public:
                 in.failed("Original video rejected a packet");
         }
     }
-    void remember_interval() {
-        const auto first=current->best_effort_timestamp, after=next->best_effort_timestamp;
-        if(!presentation_advances(first,after) || current->nb_extended_buf ||
-           std::any_of(reusable.begin(),reusable.end(),[&](const auto& e){return e.first==first && e.after==after;})) return;
-        // Charge the actual libav buffer allocation conservatively (double
-        // count shared references, never undercount them).
-        std::size_t bytes=0;
-        for(const auto* buffer:current->buf) if(buffer) {
-            if(buffer->size>reuse_bytes_limit-bytes) return;
-            bytes+=buffer->size;
-        }
-        if(!bytes) return;
-        while(!reusable.empty() && (reusable.size()>=reuse_count_limit || bytes>reuse_bytes_limit-reuse_bytes)) {
+    void trim_intervals(std::size_t incoming,bool expanded) {
+        const auto limit=history_limit(expanded);
+        const std::size_t slots=expanded?32:12;
+        while(!reusable.empty() && (reusable.size()+(incoming?1:0)>slots ||
+              !can_charge(reuse_bytes,incoming,limit))) {
             auto& oldest=reusable.front();
             reuse_bytes-=oldest.bytes;
             in.api.av_frame_free(&oldest.frame);
             reusable.pop_front();
         }
+    }
+    void remember_interval() {
+        const auto first=current->best_effort_timestamp, after=next->best_effort_timestamp;
+        if(!presentation_advances(first,after) || current->nb_extended_buf ||
+           std::any_of(reusable.rbegin(),reusable.rend(),[&](const auto& e){return e.first==first && e.after==after;})) return;
+        // Charge the actual libav buffer allocation conservatively.
+        std::size_t bytes=0;
+        for(const auto* buffer:current->buf) if(buffer) {
+            if(!can_charge(bytes,buffer->size,history_limit(reverse.remaining!=0))) return;
+            bytes+=buffer->size;
+        }
+        if(!bytes) return;
+        trim_intervals(bytes,reverse.remaining!=0);
         if(auto* frame=in.api.av_frame_clone(current)) {
             try { reusable.push_back({first,after,frame,bytes}); }
             catch(...) { in.api.av_frame_free(&frame); throw; }
             reuse_bytes+=bytes;
         }
     }
+#if LIBSWSCALE_VERSION_MAJOR >= 9
+    void init_scaler(unsigned threads) {
+        if(sws) in.api.sws_freeContext(sws);
+        sws=in.api.sws_alloc_context();
+        if(!sws) fail("Original video pixel conversion is unavailable");
+        sws->flags=SWS_BICUBIC|SWS_ACCURATE_RND|SWS_BITEXACT;
+        sws->threads=int(threads);
+    }
+#else
+    // Static swscale ABIs need a context initialized with the matrix and
+    // ranges before slice workers are created. Rebuild if either changes.
+    SwsContext* row_scaler(int w,int h,AVPixelFormat pf,int colors,bool full) {
+        if(workers<=1 || pf!=AV_PIX_FMT_YUV420P || w%16 || h%4) return nullptr;
+        if(parallel && parallel_matrix==colors && parallel_full==full) return parallel;
+        if(parallel) in.api.sws_freeContext(parallel);
+        parallel=in.api.sws_alloc_context();
+        const auto set=[&](const char* key,int value) {
+            return in.api.av_opt_set_int(parallel,key,value,0)>=0;
+        };
+        const auto* coeff=in.api.sws_getCoefficients(colors);
+        if(parallel && set("srcw",w) && set("srch",h) && set("dstw",w) && set("dsth",h) &&
+           set("src_format",pf) && set("dst_format",AV_PIX_FMT_RGBA) &&
+           set("sws_flags",SWS_BICUBIC|SWS_ACCURATE_RND|SWS_BITEXACT) &&
+           set("threads",int(workers)) && set("src_range",int(full)) && set("dst_range",1) &&
+           in.api.sws_setColorspaceDetails(parallel,coeff,int(full),coeff,1,0,1<<16,1<<16)>=0 &&
+           in.api.sws_init_context(parallel,nullptr,nullptr)>=0 &&
+           // Initialization may restore the default matrix on slice contexts.
+           // Propagate the selected matrix again after workers exist.
+           in.api.sws_setColorspaceDetails(parallel,coeff,int(full),coeff,1,0,1<<16,1<<16)>=0) {
+            parallel_matrix=colors;
+            parallel_full=full;
+            return parallel;
+        }
+        if(parallel) in.api.sws_freeContext(parallel);
+        parallel=nullptr;
+        workers=1;
+        return nullptr;
+    }
+#endif
     std::shared_ptr<const DecodedFrame> pixels(const AVFrame& frame){
         const auto pts=asset.is_still_image?0:frame.best_effort_timestamp;
         bool premultiplied=false;
@@ -642,18 +759,10 @@ public:
         const bool full=range==AVCOL_RANGE_JPEG || (desc->flags & AV_PIX_FMT_FLAG_RGB) ||
             pf==AV_PIX_FMT_YUVJ420P || pf==AV_PIX_FMT_YUVJ422P || pf==AV_PIX_FMT_YUVJ444P;
         const auto colors=matrix(space);
-#if LIBSWSCALE_VERSION_MAJOR < 9
-        sws=in.api.sws_getCachedContext(sws,w,h,pf,w,h,AV_PIX_FMT_RGBA,
-            SWS_BICUBIC|SWS_ACCURATE_RND|SWS_BITEXACT,nullptr,nullptr,nullptr);
-        if(!sws) fail("Original video pixel conversion is unavailable");
-        const int* coeff=in.api.sws_getCoefficients(colors);
-        if(in.api.sws_setColorspaceDetails(sws,coeff,int(full),coeff,1,0,1<<16,1<<16)<0 &&
-           !(desc->flags & AV_PIX_FMT_FLAG_RGB))
-            fail("Original video color conversion is unavailable");
-#else
-        (void)colors; // Validate allowed input matrices on both supported APIs.
-#endif
-        auto result=std::make_shared<DecodedFrame>();
+        // Drop only our reference. The last consumer returns the bytes.
+        cached.reset();
+        cached_pts.reset();
+        auto result=take_output(returned);
         result->width=out_width;
         result->height=out_height;
         // Pad/align converted rows before handing their ownership to consumers.
@@ -664,42 +773,61 @@ public:
         if(direct_rows) result->rgba.resize(image_bytes+64);
         else temp.resize(std::size_t(stride)*h+64);
         auto* bytes=direct_rows?result->rgba.data():temp.data();
+        auto convert=[&](SwsContext* context) {
+            // Frame-aware conversion preserves matrix, range and chroma siting
+            // across current swscale's RGB pipeline. Our padded destination is
+            // borrowed for this call only: no second copy for aligned rows.
+            struct Unref {
+                Api& api;
+                AVFrame* input;
+                AVFrame* output;
+                ~Unref(){api.av_frame_unref(input);api.av_frame_unref(output);}
+            } cleanup{in.api,sws_source,sws_dest};
+            if(in.api.av_frame_ref(sws_source,&frame)<0) fail("Cannot retain original video frame");
+            sws_source->color_primaries=primaries;
+            sws_source->color_trc=transfer;
+            sws_source->colorspace=space;
+            sws_source->color_range=full?AVCOL_RANGE_JPEG:AVCOL_RANGE_MPEG;
+            if(sws_source->chroma_location==AVCHROMA_LOC_UNSPECIFIED)
+                sws_source->chroma_location=declared.chroma_location;
+            sws_dest->width=w;
+            sws_dest->height=h;
+            sws_dest->format=AV_PIX_FMT_RGBA;
+            sws_dest->colorspace=AVCOL_SPC_RGB;
+            sws_dest->color_range=AVCOL_RANGE_JPEG;
+            sws_dest->color_primaries=primaries;
+            sws_dest->color_trc=transfer;
+            sws_dest->buf[0]=in.api.av_buffer_create(bytes,std::size_t(stride)*h+64,
+                +[](void*,std::uint8_t*){},nullptr,0);
+            if(!sws_dest->buf[0]) fail("Cannot borrow original video output buffer");
+            sws_dest->data[0]=bytes;
+            sws_dest->linesize[0]=stride;
+            return in.api.sws_scale_frame(context,sws_dest,sws_source)>=0 && sws_dest->data[0]==bytes;
+        };
 #if LIBSWSCALE_VERSION_MAJOR >= 9
-        // Frame-aware conversion preserves matrix, range and chroma siting
-        // across current swscale's RGB pipeline. Our padded destination is
-        // borrowed for this call only: no second copy for aligned rows.
-        struct Unref {
-            Api& api;
-            AVFrame* input;
-            AVFrame* output;
-            ~Unref(){api.av_frame_unref(input);api.av_frame_unref(output);}
-        } cleanup{in.api,sws_source,sws_dest};
-        if(in.api.av_frame_ref(sws_source,&frame)<0) fail("Cannot retain original video frame");
-        sws_source->color_primaries=primaries;
-        sws_source->color_trc=transfer;
-        sws_source->colorspace=space;
-        sws_source->color_range=full?AVCOL_RANGE_JPEG:AVCOL_RANGE_MPEG;
-        if(sws_source->chroma_location==AVCHROMA_LOC_UNSPECIFIED)
-            sws_source->chroma_location=declared.chroma_location;
-        sws_dest->width=w;
-        sws_dest->height=h;
-        sws_dest->format=AV_PIX_FMT_RGBA;
-        sws_dest->colorspace=AVCOL_SPC_RGB;
-        sws_dest->color_range=AVCOL_RANGE_JPEG;
-        sws_dest->color_primaries=primaries;
-        sws_dest->color_trc=transfer;
-        sws_dest->buf[0]=in.api.av_buffer_create(bytes,std::size_t(stride)*h+64,
-            +[](void*,std::uint8_t*){},nullptr,0);
-        if(!sws_dest->buf[0]) fail("Cannot borrow original video output buffer");
-        sws_dest->data[0]=bytes;
-        sws_dest->linesize[0]=stride;
-        if(in.api.sws_scale_frame(sws,sws_dest,sws_source)<0 || sws_dest->data[0]!=bytes)
-            fail("Original video frame-aware pixel conversion failed");
+        (void)colors;
+        if(!convert(sws)) {
+            if(workers==1) fail("Original video frame-aware pixel conversion failed");
+            workers=1;
+            init_scaler(1);
+            if(!convert(sws)) fail("Original video frame-aware pixel conversion failed");
+        }
 #else
-        std::uint8_t* output[]{bytes,nullptr,nullptr,nullptr};
-        const int strides[]{stride,0,0,0};
-        if(in.api.sws_scale(sws,frame.data,frame.linesize,0,h,output,strides)!=h)
-            fail("Original video pixel conversion failed");
+        auto* rows=row_scaler(w,h,pf,colors,full);
+        if(!rows || !convert(rows)) {
+            if(rows) workers=1;
+            sws=in.api.sws_getCachedContext(sws,w,h,pf,w,h,AV_PIX_FMT_RGBA,
+                SWS_BICUBIC|SWS_ACCURATE_RND|SWS_BITEXACT,nullptr,nullptr,nullptr);
+            if(!sws) fail("Original video pixel conversion is unavailable");
+            const int* coeff=in.api.sws_getCoefficients(colors);
+            if(in.api.sws_setColorspaceDetails(sws,coeff,int(full),coeff,1,0,1<<16,1<<16)<0 &&
+               !(desc->flags & AV_PIX_FMT_FLAG_RGB))
+                fail("Original video color conversion is unavailable");
+            std::uint8_t* output[]{bytes,nullptr,nullptr,nullptr};
+            const int strides[]{stride,0,0,0};
+            if(in.api.sws_scale(sws,frame.data,frame.linesize,0,h,output,strides)!=h)
+                fail("Original video pixel conversion failed");
+        }
 #endif
         result->rgba.resize(image_bytes);
         if(!direct_rows) for(int y=0;y<h;++y){
@@ -736,6 +864,11 @@ public:
             // frame's duration. Never clamp frame selection to that header.
         }
         if(!asset.is_still_image) {
+            reverse.observe(last_request && target<*last_request);
+            if(reverse.remaining==1) {
+                trim_intervals(0,false);
+                reverse.release();
+            }
             const auto hit=std::find_if(reusable.rbegin(),reusable.rend(),[&](const auto& e){
                 return in_decoded_interval(target,e.first,e.after);
             });
@@ -799,8 +932,8 @@ public:
     }
 };
 
-Reader::Reader(const MediaAsset& asset,Cancel cancel,bool measure_demux):
-    impl_(std::make_unique<Impl>(asset,std::move(cancel),measure_demux)) {}
+Reader::Reader(const MediaAsset& asset,Cancel cancel,bool measure_demux,unsigned workers):
+    impl_(std::make_unique<Impl>(asset,std::move(cancel),measure_demux,workers)) {}
 Reader::~Reader()=default;
 std::shared_ptr<const DecodedFrame> Reader::sample(Time source,Cancel cancel) {
     return impl_->sample(source,std::move(cancel));
@@ -821,6 +954,7 @@ public:
         std::uint64_t pixels=0;
         // Scheduling hint only; the Reader resolves exact rational/PTS order.
         double latest=0;
+        std::optional<double> previous;
         unsigned reservations=0;
     };
     using Cursor=std::shared_ptr<Entry>;
@@ -853,7 +987,7 @@ void check_cancelled(const Cancel& cancel) {
 CursorOptions process_cursor_options() {
     const char* configured=std::getenv("REAMIER_ORIGINAL_DISTANT_CURSORS");
     const bool on=configured && std::string_view(configured)=="1";
-    return {on,on};
+    return {on,on,!configured || !*configured};
 }
 }
 
@@ -922,7 +1056,12 @@ std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time ti
             impl_->closing_pixels-=retired_pixels;
             impl_->available.notify_all();
         };
-        const bool extra=distant_spare(impl_->options.distant && !asset.is_still_image,matches,distance,room());
+        // Only A -> B -> near A promotes a cold cursor in Auto. Single
+        // seeks and normal forward playback retain one decoder.
+        const auto previous=matches==1?(*nearest)->previous:std::optional<double>{};
+        const bool promote=split_hint(impl_->options.distant,impl_->options.adaptive,
+                                      previous.has_value(),std::abs(previous.value_or(target)-target));
+        const bool extra=distant_spare(promote && !asset.is_still_image,matches,distance,room());
         if(nearest==readers.end() || extra) {
             // An optional second cursor cannot evict an independent project
             // source. Only a previously unseen source needs budget eviction.
@@ -945,7 +1084,7 @@ std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time ti
                 continue;
             }
             auto fresh=std::make_shared<Impl::Entry>();
-            fresh->path=asset.path;fresh->file=*identity;
+            fresh->path=asset.path;fresh->file=*identity;fresh->latest=target;
             fresh->stream=asset.video_stream_index;fresh->pixels=pixels;
             readers.push_front(std::move(fresh));
             impl_->pixels+=pixels;
@@ -953,6 +1092,7 @@ std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time ti
             if(extra) impl_->secondary.fetch_add(1,std::memory_order_relaxed);
         } else readers.splice(readers.begin(),readers,nearest);
         cursor=readers.front();
+        cursor->previous=cursor->latest;
         cursor->latest=target;
         ++cursor->reservations;
         close_retired();

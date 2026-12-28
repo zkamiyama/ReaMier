@@ -2506,3 +2506,44 @@ theorem dip_finish (w : Nat) (h : w ≤ 100) : dipNumerator 100 w = 100000000 :=
 theorem dip_hard (x : Nat) : dipNumerator x 0 = x*1000000 := by
   simp [dipNumerator,Nat.mul_comm,Nat.mul_assoc,Nat.mul_left_comm]
 end ReaMier
+
+namespace ReaMier
+-- Auto leaves capacity for the host, even with simultaneous frame and row workers.
+def originalWorkers (cores pixels requested : Nat) : Nat :=
+  if requested > 0 then min requested 4
+  else if pixels < 230400 then 1
+  else max 1 (min 4 (cores / 2))
+theorem original_workers_bound (c p r : Nat) :
+    1 ≤ originalWorkers c p r ∧ originalWorkers c p r ≤ 4 := by
+  by_cases h : r > 0 <;> by_cases hp : p < 230400 <;> simp [originalWorkers,h,hp] <;> omega
+theorem original_small_serial (c p : Nat) (h : p < 230400) : originalWorkers c p 0 = 1 := by
+  simp [originalWorkers, h]
+theorem original_serial_override (c p : Nat) : originalWorkers c p 1 = 1 := by
+  rfl
+-- Per-cursor native interval storage. Extra capacity only after a backward request.
+def originalHistoryMiB (reverse : Bool) := if reverse then 64 else 12
+theorem original_history_bound (r : Bool) : originalHistoryMiB r ≤ 64 := by
+  cases r <;> decide
+def originalCharge (used extra cap : Nat) : Bool :=
+  decide (used ≤ cap ∧ extra ≤ cap - used)
+theorem original_charge_bounded (used extra cap : Nat)
+    (h : originalCharge used extra cap = true) : used + extra ≤ cap := by
+  simp [originalCharge] at h
+  omega
+theorem original_charge_denied_overflow (used extra cap : Nat) (h : cap < used + extra) :
+    originalCharge used extra cap = false := by
+  simp [originalCharge]
+  omega
+end ReaMier
+
+namespace ReaMier
+-- A second cursor is optional. Auto needs a return to a previous local window.
+def originalSplitHint (force autoMode seen : Bool) (deltaMs : Nat) : Bool :=
+  force || (autoMode && seen && decide (deltaMs ≤ 250))
+theorem original_hint_unseen (d : Nat) : originalSplitHint false true false d = false := rfl
+theorem original_hint_outside (d : Nat) (h : 250 < d) :
+    originalSplitHint false true true d = false := by
+  simp [originalSplitHint, Nat.not_le.mpr h]
+theorem original_hint_disabled (s : Bool) (d : Nat) :
+    originalSplitHint false false s d = false := rfl
+end ReaMier

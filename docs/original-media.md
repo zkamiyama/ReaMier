@@ -71,15 +71,28 @@ extension still loads, but original input reports the compatible library
 requirement. Use a distribution-matched build; no incompatible library
 substitution, CLI fallback, file conversion or system configuration is attempted.
 
-## Measured reader cost
+## CPU decoding and conversion
 
-The direct reader retains only certified decoded intervals `[PTS, next PTS)`
-for reverse/jog requests: at most 12 native decoded frames and 12 MiB per
-lease, up to eight leases. Reuse never advances the actual decoding cursor.
-An available intervening keyframe can skip forward work, and aligned
-unrotated RGBA goes straight into its owned result buffer. File identity is
-checked before and after each sample, so a changed original cannot inherit
-an old decode even if its path, size and modification time match.
+H.264 and HEVC use FFmpeg decoder threads. FFmpeg also converts eligible
+frames to RGBA in parallel. Auto uses half the reported logical CPU count,
+rounded down and clamped to 1–4 workers per stage. Small video frames below
+640 × 360 pixels and stills stay serial. Set `REAMIER_ORIGINAL_THREADS=1`
+before starting REAPER for a serial comparison or use 2–4 to override Auto
+for video. Each cursor owns its own FFmpeg contexts.
+
+The reader reuses output storage only after its last consumer releases it.
+Every newly converted frame receives a fresh GPU upload identity.
+Before and after each Pool sample, ReaMier checks the source file identity.
+
+A cursor retains up to 12 native frames within 12 MiB. A backward request
+can expand this to 32 frames within 64 MiB. At most two cursors in the
+module can expand at once. Forward requests shrink the window again after
+63 calls. Only observed intervals `[PTS, next PTS)` are eligible. A hit
+leaves the decoder position unchanged. The limits cover native frame
+buffers. FFmpeg internals, a converted frame, one returned RGBA buffer
+and images held by consumers have separate lifetimes.
+
+## Earlier measurements
 
 On one Linux CPU environment with FFmpeg 7.1.6, a synthetic 32-second
 1280×720 H.264 clip at 30000/1001 (960 frames, GOP 30, two B frames, 26.7 MB)
@@ -118,13 +131,29 @@ c++ -O2 -std=c++17 -Iinclude $(pkg-config --cflags libavformat libavcodec libavu
   tests/render/original_bench.cpp src/render/original_media.cpp src/core/model.cpp \
   -ldl -o /tmp/ReaMier-bench
 /tmp/ReaMier-bench /tmp/ReaMier-bench.mp4 jog
+/tmp/ReaMier-bench /tmp/ReaMier-bench.mp4 burst
 ```
 
-## Opt-in distant source cursors (Phase 4a)
+Use `burst` to time 240 consecutive requests with one sampled byte per frame.
+Use `sequential`, `reverse`, `jog` or `random` to hash every returned RGBA
+byte outside the timed interval. These numbers measure the reader through
+RGBA conversion. Measure Viewer presentation separately.
 
-Launch REAPER or the renderer with `REAMIER_ORIGINAL_DISTANT_CURSORS=1` to use this experimental original-file policy. It is off by default. For the same current file identity, absolute path and selected stream, a foreground request far from the most recent cursor position (at least 2 seconds) can start a second cursor. Once two exist, the nearest is used. The seconds-based hint only chooses a cursor; the existing rational seek, decoded PTS interval, color, rotation and alpha checks still select the output frame. Nearby reads and still images do not open a second cursor.
+## Alternating source positions
 
-There are at most two cursors per current file/stream and eight total, within the existing 64M source-pixel budget. Closing contexts count until they actually close. This is a source-pixel cap, not a total resident-memory guarantee: each retained cursor may also use up to 12 MiB of recent native frames, a converted frame, and libav internal buffers. An optional cursor cannot evict another source. A needed slot evicts only an unreserved cursor; an independent source does not wait behind someone else's decoder lease under the registry mutex. Waiters can cancel every approximately five milliseconds. This is a wait-to-acquire policy, **not** a promise to interrupt a filesystem syscall already in libav.
+Auto keeps one decoder on a single seek. For example, when two visible
+layers read the same stream at 1 s, 8 s and then 1.04 s, the return to the
+first layer can open a second decoder. The current jump must span at least
+2 s and land within 250 ms of the position two requests ago. Subsequent
+requests use the closer decoder. Each decoder resolves exact PTS itself.
+
+Set `REAMIER_ORIGINAL_DISTANT_CURSORS=0` for one cursor per stream or
+`REAMIER_ORIGINAL_DISTANT_CURSORS=1` to split on the first distant jump.
+Leave it unset for Auto. The pool permits up to two cursors per file and
+stream, eight total and 64 Mi source pixels. A second cursor can use only
+available capacity. Closing contexts count until they close. Waiting for a
+busy cursor checks cancellation every five milliseconds. A blocked file
+system call inside FFmpeg may take longer.
 
 The original reader has a separate **demanded packet** step for `av_read_frame`: one packet at a time, no queued compressed bytes, speculative reads, auxiliary handles, or disk writes. The local benchmark records packet count and optional host-wall time around that call only. It does not count packet wait as decode, and does not time scan-out. Existing audio, stream selection and packet/frame alpha rejection remain unchanged.
 
@@ -141,7 +170,7 @@ ffmpeg -f lavfi -i "testsrc2=s=640x360:r=30" -frames:v 360 -c:v libx264 -preset 
 /tmp/ReaMier-bench /tmp/ReaMier-distant.mp4 distant
 ```
 
-The fixture changes source positions between two far-apart windows in one file. Compare decoded frames, seeks, demanded packet work and RGBA signature before comparing timing. The native codec fixture also tests byte-for-byte output and a two-layer renderer with opt-in on/off. These are synthetic CPU/FFmpeg results, not Windows desktop, physical GPU, or arbitrary filesystem performance claims.
+The fixture changes source positions between two far-apart windows in one file. Compare decoded frames, seeks, demanded packet work and RGBA signature before comparing timing. The native codec fixture also tests byte-for-byte output and a two-layer renderer with forced splitting enabled and disabled. These are synthetic CPU/FFmpeg results, not Windows desktop, physical GPU, or arbitrary filesystem performance claims.
 
 One Linux FFmpeg 7.1.6 run of the above 192 requests returned the same RGBA signature for both policies (`11977228329031464941`). Decoded frames went from 2,223 to 258, seeks from 134 to 9, and demanded packets from 2,493 to 278. Total demand-read host wall time was 24.35→3.36 ms; per-request p50 was 5.71→1.54 ms and p95 11.98→3.49 ms. Peak reader count rose from one to two, so this trades bounded memory for less seek/decode work; only counts and output correctness are CI requirements.
 

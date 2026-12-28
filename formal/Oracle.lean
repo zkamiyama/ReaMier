@@ -451,3 +451,17 @@ def main : IO Unit := do
     for frame in [0,1,7,1000000] do
       for old in [0,9] do
         IO.println s!"holdSlot {bit builtin} {frame} {old} {holdSlot builtin frame old}"
+  for c in [0,1,2,3,4,6,8,64] do
+    for p in [1,230399,230400,8294400] do
+      for r in [0,1,2,4,16] do
+        IO.println s!"originalWorkers {c} {p} {r} {originalWorkers c p r}"
+  for rev in [false,true] do
+    let cap := originalHistoryMiB rev
+    for used in [0,1,cap-1,cap,cap+1] do
+      for extra in [0,1,2,12,64,65] do
+        IO.println s!"originalCharge {bit rev} {used} {extra} {bit (originalCharge used extra cap)}"
+  for enable in [false,true] do
+    for adaptive in [false,true] do
+      for seen in [false,true] do
+        for ms in [0,1,249,250,251,2000] do
+          IO.println s!"originalSplit {bit enable} {bit adaptive} {bit seen} {ms} {bit (originalSplitHint enable adaptive seen ms)}"

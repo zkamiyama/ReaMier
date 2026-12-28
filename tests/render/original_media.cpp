@@ -28,13 +28,58 @@ template<class Image> char color(const Image& frame) {
     if(p[2]>180 && p[0]<70 && p[1]<70) return 'B';
     return '?';
 }
+void test_parallel_reader(const fs::path& root) {
+    const auto a=original::inspect((root/"distant.mp4").u8string()).asset;
+    original::Reader serial(a,{},false,1), fast(a,{},false,4);
+    std::vector<std::vector<std::uint8_t>> reference;
+    for(int i=0;i<100;++i) {
+        auto frame=serial.sample(Time(i,30));
+        require(bool(frame),"Missing serial reference frame");
+        reference.push_back(frame->rgba);
+    }
+    auto first=fast.sample(Time(0));
+    auto token=first->sample_token;
+    auto compare=[&](int i){
+        auto image=fast.sample(Time(i,30));
+        require(image && image->rgba==reference[i],"Threaded conversion/seek changed presentation bytes");
+        if(i) require(image->sample_token!=token,"New pixels inherited a live upload token");
+        return image;
+    };
+    for(int i=1;i<44;++i) compare(i);
+    // The first reverse request promotes subsequent native interval retention.
+    compare(42);
+    for(int i=44;i<80;++i) compare(i);
+    auto work=fast.decoded(), seeks=fast.seeks();
+    for(int i=78;i>=56;--i) compare(i);
+    require(fast.decoded()==work && fast.seeks()==seeks,"Reverse jog repeatedly sought within a small GOP");
+    for(int i:{0,2,98,17,7,88,88,55,40,41,3,90,4})compare(i);
+    require(first->rgba==reference[0] && first->sample_token==token,"A leased result was overwritten");
+    auto held=compare(12);
+    require(held==compare(12),"Repeated PTS lost the immutable converted sample");
+    auto prior=held->sample_token;
+    const auto data=held->rgba.data();
+    held.reset();
+    auto following=compare(13);
+    require(following->rgba.data()==data && following->sample_token!=prior,
+            "Unleased aligned buffer not reused with a fresh identity");
+    std::cout<<"Serial/parallel H.264 B frames, held output, buffer reuse and bounded reverse seek work passed\n";
+}
+
 void test_cursors(const fs::path& root) {
     using namespace std::chrono_literals;
     const auto source=original::inspect((root/"distant.mp4").u8string()).asset;
-    original::Pool serial({false,true}), dual({true,true});
+    original::Pool serial({false,true}), dual({true,true}), adaptive;
+    // An isolated far seek should not open another decoder in Auto.
+    adaptive.sample(source,Time(9,30));
+    adaptive.sample(source,Time(155,30));
+    require(adaptive.work().peak==1,"One jump unnecessarily split the automatic cursor");
+    adaptive.sample(source,Time(10,30));
+    require(adaptive.work().peak==2,"Returning to the first layer did not split the automatic cursor");
     const auto compare=[&](int frame) {
         const auto a=serial.sample(source,Time(frame,30));
         const auto b=dual.sample(source,Time(frame,30));
+        const auto auto_image=adaptive.sample(source,Time(frame,30));
+        require(a && auto_image && auto_image->rgba==a->rgba,"Auto cursor changed source bytes");
         require(a && b && a->width==b->width && a->height==b->height && a->rgba==b->rgba,
                 "Distant cursor changed presentation bytes");
     };
@@ -45,6 +90,8 @@ void test_cursors(const fs::path& root) {
             now.seeks<old.seeks && now.decoded<old.decoded && now.demuxed<old.demuxed &&
             now.demux_wall_ns>0 && old.demux_wall_ns>0,
             "Opt-in did not reuse a bounded distant cursor");
+    require(adaptive.work().secondary_created==1 && adaptive.work().decoded<old.decoded &&
+            adaptive.work().seeks<old.seeks,"Automatic cursor did not reduce distant source work");
     std::cout<<"Distant original cursor: seeks "<<old.seeks<<" -> "<<now.seeks
              <<", decoded "<<old.decoded<<" -> "<<now.decoded<<", byte-identical alternating/reverse\n";
 
@@ -114,10 +161,9 @@ void test_cursors(const fs::path& root) {
     }
     auto setting=[](bool on){
 #ifdef _WIN32
-        _putenv_s("REAMIER_ORIGINAL_DISTANT_CURSORS",on?"1":"");
+        _putenv_s("REAMIER_ORIGINAL_DISTANT_CURSORS",on?"1":"0");
 #else
-        if(on) setenv("REAMIER_ORIGINAL_DISTANT_CURSORS","1",1);
-        else unsetenv("REAMIER_ORIGINAL_DISTANT_CURSORS");
+        setenv("REAMIER_ORIGINAL_DISTANT_CURSORS",on?"1":"0",1);
 #endif
     };
     setting(false);Renderer reference;
@@ -140,6 +186,7 @@ int main(int argc,char** argv){
         original::set_resolver([&](const char* lib,const char* sym){return runtime.ffmpeg_symbol(lib,sym);});
 #endif
         auto root=fs::absolute(fs::u8path(argv[1]));
+        test_parallel_reader(root);
         test_cursors(root);
         for(const auto* name:{"alpha-vp9.webm","alpha-block-only.webm"}) {
             bool rejected=false;
@@ -218,6 +265,9 @@ int main(int argc,char** argv){
             auto range=original::inspect((root/(std::string(label)+".mp4")).u8string()).asset;
             original::Reader reader(range);
             const auto sample=reader.sample(Time(0));
+            original::Reader threaded(range,{},false,4);
+            auto parallel=threaded.sample(Time(0));
+            require(sample && parallel && parallel->rgba==sample->rgba,"Parallel BT.709 conversion changed range");
             std::ifstream expected(root/(std::string(label)+".rgba"),std::ios::binary);
             const std::vector<std::uint8_t> rgba{std::istreambuf_iterator<char>(expected),std::istreambuf_iterator<char>()};
             require(sample && sample->rgba.size()==rgba.size(),"Original RGBA shape differs from FFmpeg CLI");

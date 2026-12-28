@@ -87,7 +87,16 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="originalAlpha") {
+        if (op=="originalWorkers") {
+            std::cin>>a>>b>>c>>v;
+            ok=original::worker_count(a,b,c)==unsigned(v);
+        } else if (op=="originalSplit") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=original::split_hint(a,b,c,d/1000.)==bool(v);
+        } else if (op=="originalCharge") {
+            std::cin>>a>>b>>c>>v;
+            ok=original::can_charge(b*1048576ULL,c*1048576ULL,original::history_limit(a))==bool(v);
+        } else if (op=="originalAlpha") {
             std::cin>>a>>b>>c>>v;
             ok=original::alpha_can_present(a,b,c)==bool(v);
         } else if (op=="mid") {
@@ -563,5 +572,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=23408;
+    return errors || cases!=23676;
 }
