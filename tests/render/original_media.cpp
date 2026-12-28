@@ -49,17 +49,17 @@ void test_cursors(const fs::path& root) {
              <<", decoded "<<old.decoded<<" -> "<<now.decoded<<", byte-identical alternating/reverse\n";
 
     {
-        original::Pool near({true,false});
-        for(int k=0;k<20;++k) require(bool(near.sample(source,Time(k,30))),"Missing near source");
-        require(near.work().secondary_created==0 && near.work().peak==1,"Near reads opened another cursor");
+        original::Pool nearby_pool({true,false});
+        for(int k=0;k<20;++k) require(bool(nearby_pool.sample(source,Time(k,30))),"Missing near source");
+        require(nearby_pool.work().secondary_created==0 && nearby_pool.work().peak==1,"Near reads opened another cursor");
         // Aliases are different paths and therefore different bounded sources.
         for(int i=0;i<10;++i) {
             const auto path=root/("cursor-copy-"+std::to_string(i)+".mp4");
             fs::copy_file(fs::u8path(source.path),path);
             auto copy=source;copy.path=path.u8string();copy.original_file_identity.clear();
-            require(bool(near.sample(copy,Time(0))),"Bounded eviction lost a valid source");
+            require(bool(nearby_pool.sample(copy,Time(0))),"Bounded eviction lost a valid source");
         }
-        require(near.work().resident<=8 && near.work().peak==8 && near.work().demux_wall_ns==0,
+        require(nearby_pool.work().resident<=8 && nearby_pool.work().peak==8 && nearby_pool.work().demux_wall_ns==0,
                 "Cursor budget exceeded or disabled timing recorded");
     }
 

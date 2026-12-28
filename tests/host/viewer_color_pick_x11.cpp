@@ -2,6 +2,7 @@
 // Real native X11 window and Viewer input/presentation loop with a deliberately
 // tiny deterministic premultiplied image. This isolates picking from codecs/MLT.
 #include "viewer.hpp"
+#include "reamier/original_media.hpp"
 #include "command_log.hpp"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -20,6 +21,8 @@
 #include <thread>
 
 namespace reamier {
+// Synthetic pick frames have no backing file. Never certify a media cache hit.
+original::SourceStamp original::file_identity(const std::string&) { return std::nullopt; }
 std::atomic<unsigned> renders{};
 std::atomic<bool> blocked{},releaseBlocked{};
 class Renderer::Impl {
