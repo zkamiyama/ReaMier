@@ -59,6 +59,10 @@ static void transitions() {
     }
 }
 using Keys = std::set<std::string>;
+static const std::map<std::string, std::array<double, 2>> peaks = {
+#include "control_peaks.inc"
+};
+static int mismatches = 0;
 // The second fixture activates mode-dependent controls, including nonzero
 // audio bands, a separate matte, an out-of-frame warp and subthreshold alpha.
 static void probe(int w, int h, int f, bool alt, Keys &pending) {
@@ -174,8 +178,7 @@ static void probe(int w, int h, int f, bool alt, Keys &pending) {
         for (int j = 0; j < s.count; j++) {
             const auto &p = s.parameters[j];
             auto key = std::string(s.service) + "." + p.key;
-            if (!pending.count(key))
-                continue;
+            double peak = 0;
             for (double x :
                  {p.low, p.high, p.low + .3137 * (p.high - p.low), p.low + .7923 * (p.high - p.low)}) {
                 if (s.id == PointId::levels && ((std::string_view(p.key) == "input_black" && x >= 1) ||
@@ -185,15 +188,25 @@ static void probe(int w, int h, int f, bool alt, Keys &pending) {
                 fx.parameters[p.key] = x;
                 // Check host name -> slot routing independently of pixel responsiveness.
                 auto args = standalone_point(fx, s);
-                if (s.id != PointId::gradient_ramp || j < 10) {
-                    const auto expected = float(p.discrete ? std::floor(x + .5) : x);
-                    if (args.scalar(j) != expected)
-                        throw std::runtime_error(key + " wrong control slot");
+                const auto expected = float(p.discrete ? std::floor(x + .5) : x);
+                float actual = args.scalar(j);
+                if (s.id == PointId::gradient_ramp && j >= 10) {
+                    const int options = int(args.scalar(10));
+                    actual = float(j == 10 ? options & 1 : options >> 1);
                 }
-                if (diff(d, run(fx)) > 1e-6f) {
-                    pending.erase(key);
-                    break;
-                }
+                if (actual != expected)
+                    throw std::runtime_error(key + " wrong control slot");
+                peak = std::max(peak, double(diff(d, run(fx))));
+            }
+            if (peak > 1e-6)
+                pending.erase(key);
+            // Allow float math variation across compilers. A neutral control
+            // must remain neutral even when its active case passes.
+            const double reference = peaks.at(key)[alt];
+            if (std::abs(peak - reference) > 1e-5 + .005 * reference) {
+                std::cerr << key << " fixture " << alt << " expected " << reference
+                          << " observed " << peak << '\n';
+                ++mismatches;
             }
         }
     }
@@ -231,13 +244,9 @@ int main() {
     const auto count = pending.size();
     probe(47, 35, 8, false, pending);
     probe(73, 49, 6, true, pending);
-    if (!pending.empty())
-        probe(96, 54, 37, false, pending);
-    if (!pending.empty())
-        probe(51, 89, 19, true, pending);
     for (auto &k : pending)
         std::cerr << "No observable response: " << k << '\n';
     transitions();
     std::cout << count - pending.size() << "/" << count << " controls changed pixels\n";
-    return !pending.empty() || count != 924;
+    return mismatches || !pending.empty() || count != 924 || peaks.size() != count;
 }

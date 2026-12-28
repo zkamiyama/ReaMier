@@ -19,3 +19,25 @@ for _,test in ipairs({
   entry.params[selector].bridge="external"
   assert(ui.active(entry,key,0,stack.eval))
 end
+for _,rule in ipairs({
+  {"shadow","mode",{{"center_x",1},{"center_y",1},{"angle_deg",0}}},
+  {"warp","shape",{{"phase",1}}},
+  {"surface_projection","shape",{{"perspective",2,3}}},
+  {"fractal","type",{{"constant_x",1},{"constant_y",1}}},
+  {"image_tiles","mode",{{"progress",1,2},{"seed",1,2},{"angle_deg",1}}},
+  {"readout","mode",{{"value",1}}},
+  {"audio_display","mode",{{"width_px",0}}}
+}) do
+  local def=defs["reamier."..rule[1]]
+  local entry=stack.new(def,"x")
+  local selector=rule[2]
+  local high
+  for _,v in ipairs(def.values) do if v.key==selector then high=v.high end end
+  for mode=0,high do
+    entry.params[selector].base=mode
+    for _,control in ipairs(rule[3]) do
+      local key=control[1]
+      assert(entry.params[key] and ui.active(entry,key,0,stack.eval)==(mode==control[2] or mode==control[3]),rule[1].."."..key)
+    end
+  end
+end
