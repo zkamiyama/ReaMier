@@ -64,7 +64,7 @@ void temporal_pixels(Image& now,PointId id,const std::vector<float>& a,Fetch fet
         }
     } else {
         bool hold=id==PointId::frame_hold;
-        auto ref=fetch(hold?int(a[2]):id==PointId::flow_interpolation?step:-step);
+        auto ref=fetch(hold?int(a[0]):id==PointId::flow_interpolation?step:-step);
         const auto& old=ref->pixels;
         if(hold) result=old;
         else if(id==PointId::temporal_median || id==PointId::temporal_denoise) {

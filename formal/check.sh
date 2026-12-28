@@ -123,3 +123,4 @@ lean -DwarningAsError=true --run NativeCoverageOracle.lean > "$tmp/native-covera
 lean -DwarningAsError=true --run OriginalAheadPolicy.lean > "$tmp/original-ahead"
 "${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/original_ahead_policy.cpp -o "$tmp/original-ahead-test"
 "$tmp/original-ahead-test" < "$tmp/original-ahead"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/effect_conditions.lua)

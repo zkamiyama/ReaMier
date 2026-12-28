@@ -551,6 +551,9 @@ int main() {
         } else if (op=="viewerCoverage") {
             std::cin>>a>>b>>c>>v;
             ok=rv::chrome::coverage_channel(a,b,c)==v;
+        } else if (op=="holdSlot") {
+            std::cin>>a>>b>>c>>v;
+            ok=detail::absolute_frame(a?PointId::frame_hold:PointId::echo,b,c)==v;
         } else if (op=="present") {
             std::cin>>a>>v;
             ok=direct_preview(a&1,a&2,a&4)==v;
@@ -560,5 +563,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=23392;
+    return errors || cases!=23408;
 }

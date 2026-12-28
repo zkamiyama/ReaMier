@@ -1961,6 +1961,7 @@ local function loop()
   local function parameterActive(e,p,widget)
     if not e.private then return true end
     local i=e.index
+    if not layouts.active(i,i.def.values[p+1].key,pos,video.eval) then return false end
     if i.tones and p<3 then return false end
     if i.ramp and ((widget=="map" and p<=9) or (widget=="ramp" and p>=4 and p<=9)) then return false end
     if i.stops and ((widget=="curve" and p<3) or (widget=="map" and p<10) or
@@ -3413,7 +3414,7 @@ local function loop()
     local suppressedUntil=-1
     for p=0,parameters-1 do
       local vector=e.private and i.def.fixed_vectors and i.def.fixed_vectors[p+1]
-      if vector and vector.kind=="xy" and (filter=="" or labelMatches(vector.label)) then
+      if vector and vector.kind=="xy" and parameterActive(e,p,widget) and (filter=="" or labelMatches(vector.label)) then
         local key=e.key..":"..i.def.values[p+1].key
         local expanded,edited=colorExpanded[key]~=false,false
         if y>=76 and y<h then expanded,edited=Vec.xy(e,p,vector,y,key) end
@@ -3525,7 +3526,7 @@ local function loop()
           local graphWidth=compact and 24 or 44
           local graphX=editX-graphWidth
           local guideX=graphX-56
-          local pressed=y>=76 and row(x,y,graphX-x-(handle and 56 or dial and 30 or 0),label,false,nil,paramHeight,nil,label)
+          local pressed=y>=76 and row(x,y,graphX-x-(handle and 56 or dial and 30 or 0),label,false,nil,paramHeight,nil,param and layouts.tip(e.point.plugin,param.key,label) or label)
           if dial and y>=76 then
             wheels.dial(gfx,graphX-16,y+11,value,click,function(v)
               if v>hi and v-360>=lo then v=v-360 elseif v<lo and v+360<=hi then v=v+360 end

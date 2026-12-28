@@ -368,7 +368,10 @@ function M.decode(text,defs,pos,nested)
       local name=nextWord()
       assert(token=="P" and e and not seen[name])
       seen[name]=true
-      local c=assert(e.params[name])
+      local c=e.params[name]
+      -- Consume the retired Step record without exporting it on the next save.
+      if name=="step" and e.def.plugin=="reamier.frame_hold" then c={keys={}} end
+      assert(c)
       c.base,c.bridge=number(),nextWord()
       assert(not links[c.bridge])
       if c.bridge~="-" then links[c.bridge]=true end

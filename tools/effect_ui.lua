@@ -1,6 +1,43 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Parse only literal declarations. No Lua chunk or project text is executed.
 local M={}
+-- Hide only controls excluded by the selected algorithm. A bridged selector
+-- may be evaluated by REAPER, so leave all controls accessible in that case.
+local modes={
+  ["reamier.shadow"]={"mode",center_x=1,center_y=1,angle_deg=0},
+  ["reamier.warp"]={"shape",phase=1},
+  ["reamier.surface_projection"]={"shape",perspective={2,3}},
+  ["reamier.fractal"]={"type",constant_x=1,constant_y=1},
+  ["reamier.image_tiles"]={"mode",progress={1,2},seed={1,2},angle_deg=1},
+  ["reamier.readout"]={"mode",value=1},
+  ["reamier.audio_display"]={"mode",width_px=0}
+}
+function M.active(entry,key,pos,evaluate)
+  local rule=modes[entry.def.plugin]
+  if not rule or rule[key]==nil then return true end
+  local curve=entry.params[rule[1]]
+  if not curve or curve.bridge~="-" or curve.target then return true end
+  local mode=math.floor(evaluate(curve,pos,true)+.5)
+  local allowed=rule[key]
+  if type(allowed)=="number" then return mode==allowed end
+  return mode==allowed[1] or mode==allowed[2]
+end
+
+local conditions={
+  ["reamier.contrast"]={pivot="Change Amount from 1 to see the pivot."},
+  ["reamier.gradient_ramp"]={edge_mode="Reduce Scale or shift Offset to reveal the edges."},
+  ["reamier.mirror"]={center_y="Rotate the mirror away from a vertical axis."},
+  ["reamier.audio_display"]={amount="Select audio or set a nonzero band."},
+  ["reamier.difference_matte"]={threshold="Select a different Map Track.",feather="Select a different Map Track."},
+  ["reamier.edge_color_extend"]={radius="Use partially transparent pixels below Threshold."},
+  ["reamier.color_dip"]={map_track="The destination appears after 50% completion.",feather="Ease the approach to and departure from the dip color."}
+}
+function M.tip(plugin,key,label)
+  local hint=conditions[plugin] and conditions[plugin][key]
+  if key=="edges" then hint="Affects samples outside the input image." end
+  if plugin=="reamier.strobe" then hint="The flash is visible during the active part of each cycle." end
+  return hint and (label.." — "..hint) or label
+end
 local overlays={alpha=1,clipping=2,edges=3,histogram=4,motion=5,package=6}
 local function key(def)
   return assert(def.plugin:match("^reamier%.([a-z][a-z0-9_]*)$"))

@@ -282,6 +282,7 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
         const int shapes=int(e.color_ramp.mode>=0)+int(e.has_tones())+int(!e.path.empty())+int(!e.stops.empty())+int(!e.ghosts.empty())+int(!e.grid.empty())+int(!e.weights.empty());
         require(nested?shapes==1:shapes+int(!e.frames.empty())<=1);
     }
+    for(auto& e:entries) if(e.plugin=="reamier.frame_hold") e.params.erase("step");
     return entries;
 }
 inline void write_shape(std::ostream& out,const Entry& e) {

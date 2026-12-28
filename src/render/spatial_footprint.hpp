@@ -6,6 +6,9 @@
 #include <optional>
 
 namespace reamier::detail {
+constexpr int absolute_frame(PointId id,int first,int third) {
+    return id==PointId::frame_hold ? first : third;
+}
 constexpr bool path_count(std::size_t n) {return n>=3 && n<=64;}
 constexpr bool sibling_stage(bool sameFolder,std::size_t consumer,std::size_t source) {
     return sameFolder && consumer<source;
