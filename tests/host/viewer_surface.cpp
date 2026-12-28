@@ -13,6 +13,23 @@
 namespace rv {
 bool edit(Settings&,char){return false;}
 void lock(){}
+static unsigned long readCanvasPixel(rv::Window& window,int x,int y){
+    auto d=static_cast<::Display*>(window.platform);
+    XSync(d,False);
+    auto image=XGetImage(d,window.canvas,x,y,1,1,AllPlanes,ZPixmap);
+    if(!image)throw std::runtime_error("Native video surface unavailable");
+    const auto rgb=XGetPixel(image,0,0)&0xffffff;XDestroyImage(image);return rgb;
+}
+static bool awaitCanvasPixel(rv::Window& window,int x,int y,unsigned long want){
+    // vkQueuePresentKHR acknowledges submission before X11 makes it visible.
+    // Poll the same submitted frame without redrawing or charging a new lease.
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    do {
+        if(readCanvasPixel(window,x,y)==want)return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }while(std::chrono::steady_clock::now()<until);
+    return false;
+}
 void smoke(){
     XInitThreads();
     rv::Window window;window.open();window.poll();
@@ -55,23 +72,9 @@ void smoke(){
         if(!first.gpu || !first.pixels.empty()) throw std::runtime_error("Presentation failed: "+engine.renderer->diagnostics().active_backend);
     }
     auto d=static_cast<::Display*>(window.platform);
-    const auto canvasPixel=[&](int x,int y){
-        XSync(d,False);
-        auto image=XGetImage(d,window.canvas,x,y,1,1,AllPlanes,ZPixmap);
-        if(!image)throw std::runtime_error("Native video surface unavailable");
-        const auto rgb=XGetPixel(image,0,0)&0xffffff;XDestroyImage(image);return rgb;
-    };
+    const auto canvasPixel=[&](int x,int y){return readCanvasPixel(window,x,y);};
     const auto center=[&]{return canvasPixel(window.w/2,window.h/2);};
-    const auto waitPixel=[&](int x,int y,unsigned long want){
-        // vkQueuePresentKHR success is submission, not X11 scan-out. Keep
-        // the production WSI worker nonblocking on presentation completion.
-        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
-        do {
-            if(canvasPixel(x,y)==want)return true;
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }while(std::chrono::steady_clock::now()<until);
-        return false;
-    };
+    const auto waitPixel=[&](int x,int y,unsigned long want){return awaitCanvasPixel(window,x,y,want);};
     const auto waitCenter=[&](unsigned long want){return waitPixel(window.w/2,window.h/2,want);};
     if(!waitCenter(0xff0000))throw std::runtime_error("Wrong Vulkan pixel");
     // Invalidate after real acquisition and transfer, immediately at the
@@ -613,11 +616,8 @@ void viewerHeapQuota() {
             if(!r.completed || r.diagnostic.active_backend!="vulkan-software" ||
                !std::move(r.completed).consume([&](VulkanPreview v,int w,int h){return present(target,v,w,h);}))
                 throw std::runtime_error("Second independently created context did not present native Vulkan");
-            auto* display=static_cast<::Display*>(window.platform);XSync(display,False);
-            auto* pixel=XGetImage(display,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
-            const auto color=pixel?XGetPixel(pixel,0,0)&0xffffff:0;
-            if(pixel)XDestroyImage(pixel);
-            if(color!=0xff0000)throw std::runtime_error("Shared-quota native color changed");
+            if(!awaitCanvasPixel(window,window.w/2,window.h/2,0xff0000))
+                throw std::runtime_error("Shared-quota native color changed");
         };
         auto first=draw(0,project);show(first);
         const auto both=owned->stats().working;
