@@ -14,7 +14,7 @@ constexpr std::uint64_t sum(std::uint64_t a,std::uint64_t b) {
     return a>max-b ? max : a+b;
 }
 struct Work {
-    std::uint64_t cpu=0,gpu=0;
+    std::uint64_t cpu=0,gpu=0,original=0;
     constexpr void add(std::uint64_t cb,std::uint64_t ca,std::uint64_t gb,std::uint64_t ga) {
         cpu=sum(cpu,delta(cb,ca));
         gpu=sum(gpu,delta(gb,ga));

@@ -80,6 +80,11 @@ jobs:
           MLT_VULKAN_DEVICE_ID: "0"
           REAMIER_REQUIRE_MLT_VULKAN: "1"
         run: python3 tests/render/run_gpu_tests.py build/reamier_gpu_tests --device software --diagnostics build/gpu-software-diagnostics.json
+      - name: Verify lossless and eviction-safe native RAM Viewer transfer
+        run: |
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          build/reamier_viewer_ram_transfer
       - name: Benchmark Slang serial, parallel and Lavapipe
         run: |
           export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"

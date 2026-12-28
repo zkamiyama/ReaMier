@@ -1,4 +1,7 @@
+#include "reamier/original_media.hpp"
 #define REAPERAPI_IMPLEMENT
+#include "preview_ram_settings.hpp"
+#include "reamier/vulkan_heap_quota.hpp"
 #include "host_api.hpp"
 #include "reamier/point_registry.hpp"
 #include "runtime.hpp"
@@ -1059,15 +1062,13 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                             continue;
                         }
                         if (filename.empty()) throw std::runtime_error("The associated video path is empty");
-                        const auto stored_fps = item_text(item, "P_EXT:ReaMier.normalization_fps");
-                        const auto normalization_fps = stored_fps.empty() ? prepared->scene.frame_rate : parse_rational(stored_fps);
                         auto ext=std::filesystem::u8path(filename).extension().u8string();
                         std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return char(std::tolower(c));});
                         if(ext==".mp4" || ext==".m4v") ++mp4_candidates;
-                        const auto preparation_key = filename + "|" + ratio_string(normalization_fps);
+                        const auto& preparation_key = filename;
                         auto [entry, inserted] = sources.try_emplace(preparation_key);
-                        if (inserted) entry->second = refresh_media ? preparation->retry(filename, normalization_fps)
-                                                                   : preparation->request(filename, normalization_fps);
+                        if (inserted) entry->second = refresh_media ? preparation->retry(filename)
+                                                                   : preparation->request(filename);
                         result = entry->second;
                         const auto extension=std::filesystem::u8path(filename).extension().string();
                         if (extension==".exr" || extension==".EXR") result.asset.exr_path=filename;
@@ -1075,7 +1076,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                         const auto proxy=take_text(take,"P_EXT:ReaMier.preview_proxy");
                         if (!proxy.empty() && proxy!=filename && result.asset.state==MediaState::ready) {
                             try {
-                                const auto alt=preparation->request(proxy,normalization_fps);
+                                const auto alt=preparation->request(proxy);
                                 prepared->watched_sources.insert(alt.asset.id);
                                 const auto& a=alt.asset;
                                 const auto& m=result.asset;
@@ -1105,10 +1106,15 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                         continue;
                     }
                     if (result.audio_only) result.error = "Associated file contains no video";
-                    if (!result.error.empty())
-                        prepared->media_errors[result.asset.id] = ffmpeg_tools.available
-                            ? "Unavailable video: " + filename + ": " + result.error.substr(0, 1024)
-                            : result.error;
+                    if (!result.error.empty()) {
+                        if(!result.loading || result.audio_only) {
+                            result.loading=std::make_shared<source_loading::Job>();
+                            result.loading->stage.store(source_loading::Stage::failed);
+                        }
+                        prepared->media_errors[result.asset.id] =
+                            "Unavailable video: " + filename + ": " + result.error.substr(0, 1024);
+                    }
+                    if(result.loading) prepared->source_loading_jobs.emplace(result.asset.id,result.loading);
                     clip.source_id = result.asset.id;
                     if (added_sources.insert(clip.source_id).second)
                         prepared->scene.media.push_back(result.asset);
@@ -1963,18 +1969,20 @@ std::optional<RenderBackend> parse_backend(const char* value) {
     if (std::strcmp(value, "gpu") == 0) return RenderBackend::gpu;
     return std::nullopt;
 }
-bool parse_performance(const char* value,RendererOptions& options){
-    int ram=0,disk=0,compression=0,scale=0,gpu=0;
-    char extra=0;
-    if(!value || std::sscanf(value,"%6d,%6d,%1d,%1d,%6d%c",&ram,&disk,&compression,&scale,&gpu,&extra)!=5 ||
-       ram<0 || disk<0 || (compression!=0 && compression!=1) ||
-       (scale!=1 && scale!=2 && scale!=3 && scale!=4 && scale!=8) || gpu<16 || gpu>1024) return false;
-    options.preview_bytes=std::uint64_t(ram)<<20;
-    options.disk_bytes=std::uint64_t(disk)<<20;
-    options.compress_preview=compression!=0;
-    options.preview_divisor=scale;
-    options.buffer_limit=std::uint64_t(gpu)<<20;
-    return true;
+bool ram_env(const char* key){
+    const auto* raw=std::getenv(key);
+    return raw && std::string_view(raw)=="1";
+}
+void configure_preview_quota(RendererOptions& options) {
+    // A host keeps the same owner after changing Auto to Manual. No owner
+    // replacement or forgetting charges from a previously published frame.
+    if(!options.heap_quota && ram_env("REAMIER_SHARED_VULKAN_BUDGET"))
+        options.heap_quota=std::make_shared<gpu_memory::Pool>();
+    if(options.heap_quota)options.heap_quota->configure(options.buffer_limit);
+    if(!options.preview_quota && (options.auto_preview_ram || options.heap_quota ||
+                                  ram_env("REAMIER_VIEWER_RAM_HISTORY") || ram_env("REAMIER_PREVIEW_SHARED_RAM")))
+        options.preview_quota=std::make_shared<preview_ram::Quota>();
+    if(options.preview_quota)options.preview_quota->configure(options.preview_bytes,options.auto_preview_ram);
 }
 RendererOptions initial_renderer_options() {
     const char* configured = std::getenv("REAMIER_RENDERER");
@@ -1987,7 +1995,9 @@ RendererOptions initial_renderer_options() {
         options.software_only=true;
     }
     const char* software = std::getenv("REAMIER_GPU_ALLOW_SOFTWARE");
-    parse_performance(GetExtState("ReaMier","performance"),options);
+    const auto saved=GetExtState("ReaMier","performance");
+    if(saved) host::read_preview_performance(saved,options,{});
+    configure_preview_quota(options);
     options.allow_software_vulkan = software && std::strcmp(software, "1") == 0;
     return options;
 }
@@ -2007,6 +2017,11 @@ const char* get_render_diagnostics() {
     static thread_local std::string output;
     const auto diagnostic = worker ? worker->diagnostics() : RendererDiagnostics{};
     const auto configured = worker ? worker->configuration() : RendererOptions{};
+    const auto quota=configured.preview_quota;
+    const auto heaps=configured.heap_quota?configured.heap_quota->stats():gpu_memory::Pool::Stats{};
+    const auto host=quota?quota->last_observation():preview_ram::HostRam{};
+    const auto* why=!quota?"legacy":quota->pressured()?"pressure":!configured.auto_preview_ram?"manual":
+        host.available==preview_ram::unknown?"auto-fallback":"auto-measured";
     output = Json{{"configured_backend", backend_name(configured.backend)},
                   {"last_requested_backend", backend_name(diagnostic.requested_backend)},
                   {"active_backend", diagnostic.active_backend},
@@ -2018,11 +2033,26 @@ const char* get_render_diagnostics() {
                   {"preview_hits",diagnostic.preview_hits},{"preview_drops",diagnostic.preview_drops},
                   {"preview_fallbacks",diagnostic.preview_fallbacks},{"archive_hits",diagnostic.archive_hits},
                   {"hot_bytes",diagnostic.hot_bytes},{"preview_divisor",configured.preview_divisor},
-                  {"preview_budget",configured.preview_bytes},{"disk_budget",configured.disk_bytes},
+                  {"preview_budget",configured.preview_quota ? configured.preview_quota->configured_history() : configured.preview_bytes},
+                  {"shared_preview_ram",bool(configured.preview_quota)},
+                  {"preview_ram_auto",configured.auto_preview_ram},
+                  {"preview_ram_policy",why},
+                  {"preview_ram_detected_total",host.total?Json(host.total):Json(nullptr)},
+                  {"preview_ram_detected_available",host.available!=preview_ram::unknown?Json(host.available):Json(nullptr)},
+                  {"preview_history_limit",configured.preview_quota ? configured.preview_quota->limit(preview_ram::Tier::history):configured.preview_bytes},
+                  {"preview_history_charged",configured.preview_quota ? configured.preview_quota->used(preview_ram::Tier::history):0},
+                  {"preview_scratch_charged",configured.preview_quota ? configured.preview_quota->used(preview_ram::Tier::scratch):0},
+                  {"preview_delivery_charged",configured.preview_quota ? configured.preview_quota->used(preview_ram::Tier::delivery):0},
+                  {"shared_vulkan_heap_budget",bool(configured.heap_quota)},
+                  {"tracked_vulkan_adapters",heaps.adapters},
+                  {"tracked_vulkan_working_bytes",heaps.working},
+                  {"tracked_vulkan_optional_bytes",heaps.optional},
+                  {"host_backed_vulkan_working_bytes",quota?quota->used(preview_ram::Tier::gpu_working):0},
+                  {"disk_budget",configured.disk_bytes},
                   {"gpu_budget",configured.buffer_limit},{"compress_preview",configured.compress_preview},
                   {"parallel_jobs",diagnostic.scheduled},{"joined_requests",diagnostic.joined},
                   {"parallel_peak_bytes",diagnostic.parallel_peak},{"cancelled_jobs",diagnostic.cancelled_jobs},
-                  {"gpu_decode_jobs",diagnostic.gpu_decode_jobs},{"gpu_timeline",diagnostic.gpu_timeline},
+                  {"original_decode_frames",diagnostic.original_decode_frames},{"gpu_decode_jobs",diagnostic.gpu_decode_jobs},{"gpu_timeline",diagnostic.gpu_timeline},
                   {"gpu_shared_device",diagnostic.gpu_shared_device},{"feedback_jobs",diagnostic.feedback_jobs},
                   {"checkpoint_hits",diagnostic.checkpoint_hits},{"checkpoint_writes",diagnostic.checkpoint_writes},
                   {"ahead_hits",diagnostic.ahead_hits},{"sample_hits",diagnostic.sample_hits},{"gpu_node_hits",diagnostic.gpu_node_hits},{"gpu_uploads",diagnostic.gpu_uploads},{"gpu_peak_bytes",diagnostic.gpu_peak_bytes},
@@ -2048,6 +2078,7 @@ const char* get_decoder_capabilities() {
                   {"ffmpeg", ffmpeg_tools.ffmpeg}, {"ffprobe", ffmpeg_tools.ffprobe}, {"version", ffmpeg_tools.version},
                   {"ffmpeg_version", ffmpeg_tools.ffmpeg_version}, {"ffprobe_version", ffmpeg_tools.ffprobe_version},
                   {"error", ffmpeg_tools.error}, {"attempts", attempts}}},
+                  {"original_input", "FFmpeg libraries, on-demand presentation timestamps; no automatic conversion"},
                   {"native_source_inspection", native_media_probe && native_media_probe->available()},
                   {"native_timeline_video_processor", reaper_host && reaper_host->GetFunc("video_CreateVideoProcessor") != nullptr},
                   {"native_arbitrary_time_video_decode", false},
@@ -2166,12 +2197,14 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { command_log, ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { trace_start, trace_save, command_log, ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
     {"REAMIER_APPEARANCE_DARK","ReaMier: Appearance: Studio Dark",Command::ui_dark},
     {"REAMIER_APPEARANCE_LIGHT","ReaMier: Appearance: Studio Light",Command::ui_light},
+    {"REAMIER_VIEWER_TRACE_START","ReaMier: Start Viewer performance capture",Command::trace_start},
+    {"REAMIER_VIEWER_TRACE_SAVE","ReaMier: Save Viewer performance capture",Command::trace_save},
     {"REAMIER_SHOW_COMMAND_LOG","ReaMier: Show Command Log",Command::command_log},
     {"REAMIER_SHOW_VIEWER","ReaMier: Show workspace Viewer",Command::show_viewer},
     {"REAMIER_DOCK_VIEWER","ReaMier: Dock or float Viewer",Command::dock_viewer},
@@ -2309,7 +2342,7 @@ studio_status::Readback studio_status_readback(ReaProject* project) {
     r.fallback=diagnostics.fallback_reason;
     r.vulkan_device=diagnostics.vk_renderer;
     r.last_error=worker->last_error(project);
-    r.preview_bytes=options.preview_bytes;
+    r.preview_bytes=options.preview_quota?options.preview_quota->configured_history():options.preview_bytes;
     r.disk_bytes=options.disk_bytes;
     r.gpu_bytes=options.buffer_limit;
     r.preview_divisor=options.preview_divisor;
@@ -2469,6 +2502,18 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     auto* project = EnumProjects(-1, nullptr, 0);
     auto cmd=action->command;
     clog::emit(LogLevel::info,"command","invoked",std::string_view(action->id).substr(8));
+    if(cmd==Command::trace_start || cmd==Command::trace_save) {
+        try {
+            if(cmd==Command::trace_start) {
+                rv::start_performance_capture();
+                clog::emit(LogLevel::info,"viewer","performance capture started","8 seconds; Status > Save Viewer performance capture");
+            } else {
+                const auto result=rv::save_performance_capture(GetResourcePath());
+                ShowMessageBox(result.c_str(),"ReaMier Viewer performance capture",0);
+            }
+        } catch(const std::exception& error) {ShowMessageBox(error.what(),"ReaMier Viewer performance capture",0);}
+        return true;
+    }
     if(cmd==Command::command_log) {
         const auto* mode=GetExtState("ReaMier.UI","mode");
         if(mode && std::strcmp(mode,"Audio")==0) {
@@ -2858,12 +2903,14 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         } else if (action->command == Command::performance) {
             auto cfg=worker->configuration();
             char value[256]{};
-            std::snprintf(value,sizeof(value),"%d,%d,%d,%d,%d",int(cfg.preview_bytes>>20),int(cfg.disk_bytes>>20),
-                          int(cfg.compress_preview),cfg.preview_divisor,int(cfg.buffer_limit>>20));
-            if(GetUserInputs("ReaMier Settings: Preview and Memory",5,"Preview RAM (MiB),Disk cache (MiB; 0 off),LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (16-1024 MiB)",value,sizeof(value))){
-                if(!parse_performance(value,cfg)) throw std::runtime_error("Invalid memory or preview setting");
+            const auto old=host::preview_performance(cfg);
+            std::strncpy(value,old.c_str(),sizeof(value)-1);
+            if(GetUserInputs("ReaMier Settings: Preview and Memory",5,"Preview RAM (Auto or MiB),Disk cache (MiB; 0 off),LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (16-1024 MiB)",value,sizeof(value))){
+                if(!host::read_preview_performance(value,cfg,{})) throw std::runtime_error("Invalid memory or preview setting");
+                configure_preview_quota(cfg);
                 worker->configure(cfg);
-                SetExtState("ReaMier","performance",value,true);
+                const auto saved=host::preview_performance(cfg);
+                SetExtState("ReaMier","performance",saved.c_str(),true);
             }
         } else if (action->command == Command::render_backend) {
             char value[32]{};
@@ -2899,17 +2946,12 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             if (snapshot && snapshot->non_visual_items)
                 message += "\nSkipped non-visual items: " + std::to_string(snapshot->non_visual_items)
                     + ". Use Associate original video for extracted audio, or move to Sound for playback.";
-            if (snapshot && ffmpeg_tools.available) for (const auto& entry : snapshot->media_errors) {
+            if (snapshot) for (const auto& entry : snapshot->media_errors) {
                 if (entry.second == snapshot->export_error) continue;
                 if (message.size() > 4096) { message += "\n…"; break; }
                 message += "\n" + entry.second;
             }
-            if (ffmpeg_tools.available) {
-                message += "\n\nVideo preparation tools: " + ffmpeg_tools.source + " (" + ffmpeg_tools.version + ")"
-                    + "\nFFmpeg: " + ffmpeg_tools.ffmpeg + "\nffprobe: " + ffmpeg_tools.ffprobe;
-            } else {
-                message += "\n\nVideo preparation tools: unavailable\n" + ffmpeg_tools.error;
-            }
+            message += "\n\nVideo input: original file, on-demand FFmpeg library decoding. No automatic intermediate.";
             message += "\n\nSound uses REAPER's own decoder path. Independent native video decoding is not exposed by the public REAPER SDK.";
             if (windows_runtime) {
                 const auto libraries = windows_runtime->diagnostics();
@@ -3161,6 +3203,26 @@ void* ramp_preview_vararg(void** args,int count) {
     return const_cast<char*>(color_ramp_preview(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]),
         int(reinterpret_cast<intptr_t>(args[2])),*static_cast<const double*>(args[3])));
 }
+const char* native_timeline_coverage(ReaProject* project,double left,double right,int pixels,const char* known) {
+    static thread_local std::string result;
+    try {
+        if(!project || audio_workspace || project!=EnumProjects(-1,nullptr,0))return "unavailable";
+        const auto route=std::atomic_load(&preview_route);
+        if(route && route->editor==project && (route->viewer!=project || route->scale!=1 || route->offset!=0))
+            return "locked";
+        const auto seen=observed_changes.find(project);
+        if(seen==observed_changes.end() || seen->second!=GetProjectStateChangeCount(project) ||
+           !preparation || preparation->generation()!=preparation_generation)return "waiting";
+        result=rv::native_history_coverage(project,left,right,pixels,known);
+        return result.c_str();
+    } catch(...) {return "unavailable";}
+}
+void* native_timeline_coverage_vararg(void** args,int count) {
+    if(count!=5 || !args[1] || !args[2])return const_cast<char*>("unavailable");
+    return const_cast<char*>(native_timeline_coverage(static_cast<ReaProject*>(args[0]),
+        *static_cast<const double*>(args[1]),*static_cast<const double*>(args[2]),
+        int(reinterpret_cast<intptr_t>(args[3])),static_cast<const char*>(args[4])));
+}
 const char* get_composition_size(ReaProject* project) {
     static char dimensions[32]{};
     try {
@@ -3292,6 +3354,8 @@ ApiRegistration apis[] = {
         "bool\0const char*\0ascii\0Copy an explicit selection of ASCII Command Log diagnostics. Main thread only."},
     {"ReaMier_RecordPanelEvent",reinterpret_cast<void*>(record_panel_event),reinterpret_cast<void*>(record_panel_event_vararg),
         "bool\0int\0eventCode\0Record a predefined, path-free panel action. Main thread only."},
+    {"ReaMier_GetNativeViewerCoverage",reinterpret_cast<void*>(native_timeline_coverage),reinterpret_cast<void*>(native_timeline_coverage_vararg),
+        "const char*\0ReaProject*,double,double,int,const char*\0project,visibleStart,visibleEnd,pixels,knownToken\0Read bounded current native GPU/RAM coverage, not Bridge RAM. Clear knownToken when the viewport changes. Main thread only."},
     {"ReaMier_GetCompositionSize",reinterpret_cast<void*>(get_composition_size),reinterpret_cast<void*>(composition_size_vararg),
         "const char*\0ReaProject*\0project\0Read the current active composition's render width and height, or an empty string if unavailable."},
     {"ReaMier_RampPreview",reinterpret_cast<void*>(color_ramp_preview),reinterpret_cast<void*>(ramp_preview_vararg),
@@ -3380,7 +3444,8 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
             bridge_idle.wait(lock, [] { return bridge_calls == 0; });
         }
         rv::shutdown();
-        preparation.reset(); worker.reset(); native_media_probe.reset(); windows_runtime.reset(); reaper_host = nullptr;
+        preparation.reset(); worker.reset(); native_media_probe.reset(); original::set_resolver({});
+        windows_runtime.reset(); reaper_host = nullptr;
         return 0;
     }
     if (info->caller_version != REAPER_PLUGIN_VERSION || !info->GetFunc || REAPERAPI_LoadAPI(info->GetFunc)) return 0;
@@ -3395,40 +3460,34 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
     try {
         rv::set_theme(appearance::parse(appearance_state()));
         const auto resource = std::filesystem::u8path(GetResourcePath());
-        const auto script = resource / "UserPlugins" / "ReaMier" / "normalize_media.py";
-        const auto cache = resource / "ReaMier" / "media";
-        FfmpegToolSearch tool_search;
-        if (const auto* value = std::getenv("REAMIER_FFMPEG")) tool_search.ffmpeg_override = value;
-        if (const auto* value = std::getenv("REAMIER_FFPROBE")) tool_search.ffprobe_override = value;
-        tool_search.path_directories = split_executable_path(environment_or("PATH", ""));
-        if (const auto* path = GetExePath(); path && *path) {
-            const auto executable = std::filesystem::u8path(path);
-            tool_search.reaper_directories = {executable.u8string(), (executable / "Plugins").u8string(),
-                                             (executable / "UserPlugins").u8string()};
-        }
-        tool_search.reaper_directories.push_back((resource / "UserPlugins").u8string());
-        tool_search.bundled_bin = (resource / "UserPlugins" / "ReaMier" / "runtime" / "bin").u8string();
 #ifdef _WIN32
-        const auto runtime = WindowsRuntime::bundled_root(module);
-        windows_runtime = std::make_unique<WindowsRuntime>(runtime, tool_search.reaper_directories);
-        const char* default_python = "python";
-        tool_search.bundled_bin = (std::filesystem::u8path(runtime) / "bin").u8string();
+        std::vector<std::string> reaper_directories;
+        if(const auto* path=GetExePath();path && *path) {
+            const auto executable=std::filesystem::u8path(path);
+            reaper_directories={executable.u8string(),(executable/"Plugins").u8string(),
+                                (executable/"UserPlugins").u8string()};
+        }
+        reaper_directories.push_back((resource/"UserPlugins").u8string());
+        windows_runtime=std::make_unique<WindowsRuntime>(WindowsRuntime::bundled_root(module),reaper_directories);
+        original::set_resolver([](const char* library,const char* symbol) {
+            return windows_runtime->ffmpeg_symbol(library,symbol);
+        });
 #else
-        (void)module;
-        const char* default_python = "python3";
+        (void)module; (void)resource;
 #endif
-        ffmpeg_tools = discover_ffmpeg_tools(tool_search);
-        const bool explicit_python=std::getenv("REAMIER_PYTHON")!=nullptr;
-        std::error_code script_error;
-        const bool script_exists=std::filesystem::is_regular_file(script,script_error);
-        clog::emit(script_exists ? LogLevel::info : LogLevel::error,"setup","normalizer script",
-            script_exists ? "installed" : "missing or inaccessible");
-        clog::emit(LogLevel::info,"setup","Python selection",explicit_python ? "environment override" : "default executable name");
+        ffmpeg_tools={};
+        ffmpeg_tools.error="CLI not used: playback reads original files via FFmpeg libraries.";
+        clog::emit(LogLevel::info,"setup","original input","on-demand presentation timestamps; no automatic intermediate");
         native_media_probe = std::make_unique<NativeMediaProbe>(NativeMediaApi{PCM_Source_CreateFromFile, PCM_Source_Destroy});
         worker = std::make_unique<RenderWorker>(initial_renderer_options());
-        preparation = std::make_unique<MediaPreparation>(script.u8string(), cache.u8string(),
-            environment_or("REAMIER_PYTHON", default_python), ffmpeg_tools.ffmpeg, ffmpeg_tools.ffprobe,
-            std::chrono::seconds(3600), ffmpeg_tools.error);
+        preparation=std::make_unique<MediaPreparation>([](const std::string& path,int ordinal,const std::atomic<bool>& cancel) {
+            auto opened=original::inspect(path,ordinal,[&]{return cancel.load(std::memory_order_acquire);});
+            PreparationResult result;
+            result.asset=std::move(opened.asset);
+            result.audio_only=opened.audio_only;
+            if(result.audio_only) result.asset.state=MediaState::unsupported;
+            return result;
+        },original::file_identity);
         if (!register_video_source(reaper_host)) throw std::runtime_error("Cannot register Video media source");
         reaper_host->Register("API_ReaMier_GetBridgeApi", reinterpret_cast<void*>(get_bridge_api));
         register_apis(true);
@@ -3458,7 +3517,8 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         startup_error = error.what();
         ShowConsoleMsg(("ReaMier load failed: " + startup_error + "\n").c_str());
         rv::shutdown();
-        preparation.reset(); worker.reset(); native_media_probe.reset(); windows_runtime.reset(); reaper_host = nullptr;
+        preparation.reset(); worker.reset(); native_media_probe.reset(); original::set_resolver({});
+        windows_runtime.reset(); reaper_host = nullptr;
         return 0;
     }
 }

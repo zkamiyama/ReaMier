@@ -21,6 +21,12 @@
 
 using namespace reamier;
 namespace {
+detail::GpuConfig gpu_fixture(bool allow_software,bool force_software=false) {
+    detail::GpuConfig config;
+    config.allow_software=allow_software;
+    config.force_software=force_software;
+    return config;
+}
 int checks = 0, cases = 0, auto_cases = 0, maximum_error = 0;
 void require(bool ok, const std::string& message) { ++checks; if (!ok) throw std::runtime_error(message); }
 // Run these without a driver, including on machines with no Vulkan device.
@@ -156,7 +162,7 @@ int main(int argc, char** argv) {
         const auto initial = gpu->diagnostics();
         if (initial.gpu_frames) {
             if(device=="software") {
-                detail::GpuCompositor owned(true,true);
+                detail::GpuCompositor owned(gpu_fixture(true,true));
                 auto work=scene(root);
                 auto& c=work.tracks.front().clips.front();
                 c.kind=LayerKind::solid; c.rgb=0xff0000;
@@ -165,7 +171,7 @@ int main(int argc, char** argv) {
                 uniform(owned.render(work,0,{}),{255,0,0,255},"timeline bank reuse");
                 require(owned.info().timeline && owned.info().submissions>=3,"standalone timeline execution");
             }
-            detail::GpuCompositor mixed(device=="software");
+            detail::GpuCompositor mixed(gpu_fixture(device=="software"));
             if(std::getenv("REAMIER_REQUIRE_MLT_VULKAN")) {
                 require(mixed.info().shared,"Missing shared MLT Vulkan device");
                 require(mixed.info().timeline && initial.gpu_shared_device && initial.gpu_timeline,
@@ -185,7 +191,7 @@ int main(int argc, char** argv) {
                 }
                 detail::omit_shared_features_once=true;
                 {
-                    detail::GpuCompositor fallback(device=="software");
+                    detail::GpuCompositor fallback(gpu_fixture(device=="software"));
                     require(fallback.info().shared && !fallback.info().timeline && fallback.info().available,
                             "unverified MLT features must select a fence on the same device");
                     uniform(fallback.render(chain,0,{}),{255,0,0,255},"shared fence fallback");
@@ -193,7 +199,7 @@ int main(int argc, char** argv) {
                             "fence fallback must recycle both banks");
                 }
                 {
-                    detail::GpuCompositor interrupted(device=="software");
+                    detail::GpuCompositor interrupted(gpu_fixture(device=="software"));
                     require(interrupted.info().shared && interrupted.info().timeline,"shared timeline recovery");
                     detail::inject_gpu_failure_for_testing(70);
                     bool failed=false;
@@ -275,7 +281,7 @@ int main(int argc, char** argv) {
                 effect("reamier.opacity",{{"value",.5}})};
             fx[1].id="after-clamp";
             // The non-managed clamp must happen before the second gain.
-            detail::GpuCompositor specialized(device=="software");
+            detail::GpuCompositor specialized(gpu_fixture(device=="software"));
             uniform(specialized.render(timeline,0,{}),{64,0,0,128},"generic fused clamp");
             require(specialized.info().fused==3 && !specialized.info().specialized,
                     "cold pass must fuse without waiting for a variant");

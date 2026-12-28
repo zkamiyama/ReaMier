@@ -85,3 +85,41 @@ lean -DwarningAsError=true --run CommandLogOracle.lean > "$tmp/command-log"
 
 "${CXX:-c++}" -std=c++17 ../tests/host/media_log_policy.cpp -o "$tmp/media-log-policy"
 "$tmp/media-log-policy"
+
+lean -DwarningAsError=true --run ViewerPerfOracle.lean > "$tmp/viewer-perf"
+"${CXX:-c++}" -std=c++17 -pthread -I../include -I../src/host ../tests/host/viewer_perf.cpp -o "$tmp/viewer-perf-test"
+"$tmp/viewer-perf-test" < "$tmp/viewer-perf"
+
+lean -DwarningAsError=true --run ViewerRequestOracle.lean > "$tmp/viewer-request"
+"${CXX:-c++}" -std=c++17 -pthread -I../src/host ../tests/host/viewer_requests.cpp -o "$tmp/viewer-request-test"
+"$tmp/viewer-request-test" --oracle < "$tmp/viewer-request"
+
+lean -DwarningAsError=true --run ViewerLeaseOracle.lean > "$tmp/viewer-lease"
+"${CXX:-c++}" -std=c++17 -I../include ../tests/render/preview_lease_policy.cpp -o "$tmp/viewer-lease-test"
+"$tmp/viewer-lease-test" < "$tmp/viewer-lease"
+
+lean -DwarningAsError=true --run ViewerResidentOracle.lean > "$tmp/viewer-resident"
+"${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/viewer_resident_policy.cpp -o "$tmp/viewer-resident-test"
+"$tmp/viewer-resident-test" < "$tmp/viewer-resident"
+
+lean -DwarningAsError=true --run ViewerRamOracle.lean > "$tmp/viewer-ram"
+"${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/viewer_ram_policy.cpp -o "$tmp/viewer-ram-test"
+"$tmp/viewer-ram-test" < "$tmp/viewer-ram"
+
+lean -DwarningAsError=true --run PreviewQuotaOracle.lean > "$tmp/preview-quota"
+"${CXX:-c++}" -std=c++17 -pthread -I../include ../tests/render/preview_ram_quota_policy.cpp -o "$tmp/preview-quota-test"
+"$tmp/preview-quota-test" < "$tmp/preview-quota"
+
+lean -DwarningAsError=true --run HeapQuotaOracle.lean > "$tmp/heap-quota"
+"${CXX:-c++}" -std=c++17 -pthread -I../include ../tests/render/vulkan_heap_quota_policy.cpp -o "$tmp/heap-quota-test"
+"$tmp/heap-quota-test" < "$tmp/heap-quota"
+
+lean -DwarningAsError=true --run NativeCoverageOracle.lean > "$tmp/native-coverage"
+"${CXX:-c++}" -std=c++17 -pthread -I../include ../tests/host/native_coverage.cpp ../src/core/model.cpp -o "$tmp/native-coverage-test"
+"$tmp/native-coverage-test" < "$tmp/native-coverage"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/timeline_native_coverage.lua)
+
+# Isolated source-side policy. This does not alter the Viewer oracle.
+lean -DwarningAsError=true --run OriginalAheadPolicy.lean > "$tmp/original-ahead"
+"${CXX:-c++}" -std=c++17 -I../src/render ../tests/render/original_ahead_policy.cpp -o "$tmp/original-ahead-test"
+"$tmp/original-ahead-test" < "$tmp/original-ahead"

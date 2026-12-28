@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <string_view>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -214,6 +215,13 @@ public:
 
     WindowsRuntimeDiagnostics diagnostics;
 
+    void* ffmpeg_symbol(const char* library,const char* symbol) const {
+        for(std::size_t i=0;i<ffmpeg_specs.size();++i)
+            if(std::string_view(library)==ffmpeg_specs[i].stem && ffmpeg_modules_[i])
+                return reinterpret_cast<void*>(GetProcAddress(ffmpeg_modules_[i],symbol));
+        return nullptr;
+    }
+
 private:
     void check_non_ffmpeg_conflicts(const fs::path& bin, const fs::path& modules) {
         for (const auto& directory : {bin, modules}) {
@@ -287,6 +295,7 @@ private:
             // All potentially allocating preparation is complete. Transfer
             // each owned handle once, before publishing diagnostics.
             libraries_.insert(libraries_.end(), pending.begin(), pending.end());
+            std::copy(pending.begin(),pending.end(),ffmpeg_modules_.begin());
             pending.clear();
             diagnostics = std::move(next);
         } catch (...) {
@@ -340,6 +349,7 @@ private:
         libraries_.clear();
     }
     std::vector<HMODULE> libraries_;
+    std::array<HMODULE,ffmpeg_specs.size()> ffmpeg_modules_{};
     bool active_ = false;
 };
 
@@ -366,6 +376,14 @@ WindowsRuntime::WindowsRuntime(std::string prefix, std::vector<std::string> host
     : impl_(std::make_unique<Impl>(prefix, host_directories)) {}
 WindowsRuntime::~WindowsRuntime() = default;
 WindowsRuntimeDiagnostics WindowsRuntime::diagnostics() const { return impl_->diagnostics; }
+void* WindowsRuntime::ffmpeg_symbol(const char* library,const char* symbol) const {
+#ifdef _WIN32
+    return impl_->ffmpeg_symbol(library,symbol);
+#else
+    (void)library; (void)symbol;
+    return nullptr;
+#endif
+}
 
 } // namespace reamier::host
 

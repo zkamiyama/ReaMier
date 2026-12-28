@@ -1,3 +1,4 @@
+#include "../src/render/original_policy.hpp"
 #include "../src/render/cpu_rows.hpp"
 #include "../src/render/backend_retry.hpp"
 #include "../src/render/fusion.hpp"
@@ -86,7 +87,10 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="mid") {
+        if (op=="originalAlpha") {
+            std::cin>>a>>b>>c>>v;
+            ok=original::alpha_can_present(a,b,c)==bool(v);
+        } else if (op=="mid") {
             std::cin>>a>>b>>v;
             ok=std::floor(frame_center_seconds(a,b)*b)==v;
         } else if (op=="reuse" || op=="plugin") {
@@ -556,5 +560,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=23384;
+    return errors || cases!=23392;
 }

@@ -6,7 +6,7 @@
 #include <vector>
 #define NOMINMAX
 #include <windows.h>
-#include <vulkan/vulkan.h>
+#include "viewer_ram_transfer.hpp"
 
 static std::vector<std::string> environment() {
     std::vector<std::string> result;
@@ -59,5 +59,9 @@ int main(int argc,char** argv) {
             if(!std::isfinite(got[i]) || std::abs(got[i]-reference[i])>4e-5f) { std::cerr<<"failed check 5"<<std::endl; return 5; }
         if(environment()!=env) { std::cerr<<"driver environment changed\n"; return 6; }
         if(GetModuleHandleW(L"vulkan-1.dll")!=peer || otherInstance()!=count) { std::cerr<<"unrelated instance changed\n"; return 7; }
+    }
+    if(installed) {
+        try {viewer_ram_test::verify();}
+        catch(const std::exception& e) {std::cerr<<e.what()<<std::endl;return 11;}
     }
 }

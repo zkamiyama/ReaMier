@@ -2222,3 +2222,270 @@ theorem viewer_decode_stale_stopped_frame (b a : Nat) :
 theorem viewer_decode_lifetime_not_replayed (g s p f : Bool) (n : Nat) :
     acceptedViewerReads g s p f n n = 0 := by simp [acceptedViewerReads]
 end ReaMier
+
+namespace ReaMier
+def viewerTraceOwns (running : Bool) (capture expected id : Nat) : Bool :=
+  running && capture == expected && id != 0
+
+-- 0 accepted, 1 stale, 2 failed. Does not drive render admission.
+def viewerTraceCompletion (current success : Bool) : Nat :=
+  if !success then 2 else if current then 0 else 1
+
+theorem viewer_trace_stopped (c e i : Nat) : viewerTraceOwns false c e i = false := by rfl
+theorem viewer_trace_no_zero (a : Bool) (c e : Nat) : viewerTraceOwns a c e 0 = false := by
+  simp [viewerTraceOwns]
+theorem viewer_trace_no_cross_capture (running : Bool) (c e i : Nat) (h : c ≠ e) :
+    viewerTraceOwns running c e i = false := by
+  simp [viewerTraceOwns, h]
+theorem viewer_trace_not_accepted_stale : viewerTraceCompletion false true = 1 := by rfl
+theorem viewer_trace_error (current : Bool) : viewerTraceCompletion current false = 2 := by rfl
+end ReaMier
+
+namespace ReaMier
+-- UI and native submissions use separately instrumented gates; this models
+-- the complete latest/still versus deadline/playing acceptance predicate.
+def viewerRequestAccept (requestEpoch wantedEpoch requestId wantedId last clock deadline : Nat)
+    (wasPlaying nowPlaying : Bool) : Bool :=
+  decide (wantedId ≠ 0) && decide (requestEpoch = wantedEpoch) &&
+    decide (wasPlaying = nowPlaying) && decide (requestId > last) &&
+    decide (requestId ≤ wantedId) &&
+    (if wasPlaying then decide (clock ≤ deadline) else decide (requestId = wantedId))
+
+theorem viewer_scheduler_stale_epoch (a b r w l c d : Nat) (p q : Bool) (h : a ≠ b) :
+    viewerRequestAccept a b r w l c d p q = false := by
+  simp [viewerRequestAccept, h]
+
+theorem viewer_scheduler_stopped_is_latest (a b r w l c d : Nat) (h : r ≠ w) :
+    viewerRequestAccept a b r w l c d false false = false := by
+  simp [viewerRequestAccept, h]
+
+theorem viewer_scheduler_expired_playback (a b r w l c d : Nat) (h : d < c) :
+    viewerRequestAccept a b r w l c d true true = false := by
+  have miss : ¬ c ≤ d := by omega
+  simp [viewerRequestAccept, miss]
+
+theorem viewer_scheduler_no_replay (a b r w l c d : Nat) (p q : Bool) (h : r ≤ l) :
+    viewerRequestAccept a b r w l c d p q = false := by
+  have old : ¬ r > l := by omega
+  simp [viewerRequestAccept, old]
+
+theorem viewer_scheduler_mode_boundary (a b r w l c d : Nat) :
+    viewerRequestAccept a b r w l c d true false = false := by
+  simp [viewerRequestAccept]
+end ReaMier
+
+namespace ReaMier
+-- The renderer wrapper and its move-only present lease are independent
+-- owners. Generation/queue admission remains the separate Viewer policy.
+def previewLeaseAllowsRender (held : Bool) : Bool := !held
+def previewLeaseAllowsConsume (held consumer : Bool) : Bool := held && consumer
+def previewLeaseKeepsStorage (wrapper : Bool) (lease : Option Nat) : Bool :=
+  wrapper || lease.isSome
+
+def previewLeaseReturn (lease : Option Nat) (id : Nat) : Option Nat :=
+  if lease = some id then none else lease
+
+theorem preview_lease_no_reuse_while_held : previewLeaseAllowsRender true = false := rfl
+theorem preview_lease_empty_unconsumable (consumer : Bool) :
+    previewLeaseAllowsConsume false consumer = false := rfl
+theorem preview_lease_outlives_wrapper (id : Nat) : previewLeaseKeepsStorage false (some id) = true := rfl
+theorem preview_lease_old_token_preserves_new (old current : Nat) (h : current ≠ old) :
+    previewLeaseReturn (some current) old = some current := by simp [previewLeaseReturn, h]
+theorem preview_lease_return_reclaims_last_owner (id : Nat) :
+    previewLeaseKeepsStorage false (previewLeaseReturn (some id) id) = false := by
+  simp [previewLeaseReturn, previewLeaseKeepsStorage]
+end ReaMier
+
+namespace ReaMier
+-- Actual Vulkan completion and destruction order still require native tests.
+-- Bytes include all allocated history slots, pending copies and retirement.
+def viewerResidentRoom (used pending retiring allocation budget live maxSlots : Nat) : Bool :=
+  decide (allocation > 0 ∧ used + pending + retiring + allocation ≤ budget ∧ live < maxSlots)
+def viewerResidentHit (sameScope sameTime sameShape complete current : Bool) : Bool :=
+  sameScope && sameTime && sameShape && complete && current
+
+theorem viewer_resident_bound (u p r a b l m : Nat)
+    (h : viewerResidentRoom u p r a b l m = true) : u + p + r + a ≤ b := by
+  simp [viewerResidentRoom] at h
+  omega
+theorem viewer_resident_slots (u p r a b l m : Nat)
+    (h : viewerResidentRoom u p r a b l m = true) : l < m := by
+  simp [viewerResidentRoom] at h
+  omega
+theorem viewer_resident_retiring_not_reusable (u p r a b l m : Nat)
+    (h : b < u + p + r + a) : viewerResidentRoom u p r a b l m = false := by
+  have no : ¬ u + p + r + a ≤ b := by omega
+  simp [viewerResidentRoom, no]
+theorem viewer_resident_pending_no_use (s t f c : Bool) :
+    viewerResidentHit s t f false c = false := by
+  simp [viewerResidentHit]
+theorem viewer_resident_scope_no_use (t f ready current : Bool) :
+    viewerResidentHit false t f ready current = false := by
+  simp [viewerResidentHit]
+theorem viewer_resident_stale_no_use (s t f ready : Bool) :
+    viewerResidentHit s t f ready false = false := by
+  simp [viewerResidentHit]
+
+-- Phase 8a is independent of WSI acceptance and never grants reuse early.
+-- "spent" already includes the host bytes of ready, pending and stale/retiring buffers.
+def viewerRamAdmit (spent alloc limit frameMax slots slotMax : Nat) (accepted playing pending : Bool) : Bool :=
+  accepted && !playing && !pending && decide (slots < slotMax ∧ alloc > 0 ∧ alloc ≤ frameMax ∧
+                                                spent ≤ limit ∧ alloc ≤ limit-spent)
+
+def viewerRamPublish (same signaled retained : Bool) : Bool := same && signaled && retained
+
+theorem viewer_ram_bound (u a b f n m : Nat) (accepted playing pending : Bool)
+    (h : viewerRamAdmit u a b f n m accepted playing pending = true) : u+a ≤ b ∧ n+1 ≤ m := by
+  simp [viewerRamAdmit] at h
+  omega
+
+theorem viewer_ram_no_playback (u a b f n m : Nat) (accepted pending : Bool) :
+    viewerRamAdmit u a b f n m accepted true pending = false := by
+  simp [viewerRamAdmit]
+theorem viewer_ram_one_pending (u a b f n m : Nat) (accepted playing : Bool) :
+    viewerRamAdmit u a b f n m accepted playing true = false := by
+  simp [viewerRamAdmit]
+theorem viewer_ram_no_unaccepted (u a b f n m : Nat) (playing pending : Bool) :
+    viewerRamAdmit u a b f n m false playing pending = false := by rfl
+theorem viewer_ram_needs_completion (same retained : Bool) : viewerRamPublish same false retained = false := by
+  simp [viewerRamPublish]
+theorem viewer_ram_stale_not_published (signaled retained : Bool) : viewerRamPublish false signaled retained = false := by rfl
+
+def viewerRamRetireSource (submitted sourceMatches : Bool) : Bool := submitted && sourceMatches
+theorem viewer_ram_source_held : viewerRamRetireSource true true = true := rfl
+theorem viewer_ram_other_source_free (submitted : Bool) : viewerRamRetireSource submitted false = false := by
+  simp [viewerRamRetireSource]
+
+def sharedPreviewAdmit (used request cap : Nat) : Bool :=
+  decide (request > 0 ∧ used ≤ cap ∧ request ≤ cap-used)
+
+theorem shared_preview_single_budget (u a b c : Nat)
+    (first : sharedPreviewAdmit u a c = true) (second : sharedPreviewAdmit (u+a) b c = true) :
+    a > 0 ∧ u+a+b ≤ c := by
+  simp [sharedPreviewAdmit] at first
+  have ha : 0 < a := first.1
+  simp [sharedPreviewAdmit] at second
+  exact ⟨ha,by omega⟩
+
+theorem shared_preview_no_new_on_shrink (u r c : Nat) (over : c < u) :
+    sharedPreviewAdmit u r c = false := by
+  have no : ¬ u ≤ c := by omega
+  simp [sharedPreviewAdmit, no]
+
+theorem shared_preview_no_history_zero (u r : Nat) : sharedPreviewAdmit u r 0 = false := by
+  simp [sharedPreviewAdmit]
+  omega
+
+end ReaMier
+
+namespace ReaMier
+def heapStaticCap (heap working : Nat) (dedicated : Bool) : Nat :=
+  min (2*working) (if dedicated then heap - heap/4 else min (heap/4) 2048)
+
+def heapOptionalCap (hard budget reported : Nat) (software : Bool) : Nat :=
+  if budget = 0 then (if software then hard/8 else 0)
+  else min (hard/8) (budget - min (budget/4) 256 - reported)
+
+def heapCanAdmit (u o bytes hard opt : Nat) (optional : Bool) : Bool :=
+  sharedPreviewAdmit u bytes hard && (!optional || sharedPreviewAdmit o bytes opt)
+
+theorem heap_optional_preserves_working (h b r : Nat) (s : Bool) :
+    heapOptionalCap h b r s ≤ h/8 := by
+  unfold heapOptionalCap
+  split
+  · split <;> omega
+  · exact Nat.min_le_left _ _
+
+theorem heap_zero_unknown_hardware (h r : Nat) :
+    heapOptionalCap h 0 r false = 0 := by simp [heapOptionalCap]
+
+theorem heap_no_double_credit (u o a b hard opt : Nat) (oa ob : Bool)
+    (first : heapCanAdmit u o a hard opt oa = true)
+    (second : heapCanAdmit (u+a) (o + if oa then a else 0) b hard opt ob = true) :
+    u+a+b ≤ hard := by
+  simp only [heapCanAdmit, Bool.and_eq_true] at first second
+  exact (shared_preview_single_budget u a b hard first.1 second.1).2
+end ReaMier
+
+namespace ReaMier
+-- A committed range is never inferred from a paint or a pending transfer.
+def nativeCoverageReady (scope retained complete certified : Bool) : Bool :=
+  scope && retained && complete && certified
+def nativeCoverageCell (frame left right : Int) : Bool :=
+  decide (frame < right ∧ left < frame+1)
+theorem native_coverage_stale (r c s : Bool) :
+    nativeCoverageReady false r c s = false := by simp [nativeCoverageReady]
+theorem native_coverage_pending (k r s : Bool) :
+    nativeCoverageReady k r false s = false := by simp [nativeCoverageReady]
+theorem native_coverage_retired (k c s : Bool) :
+    nativeCoverageReady k false c s = false := by simp [nativeCoverageReady]
+theorem native_coverage_unverified (k c r : Bool) :
+    nativeCoverageReady k r c false = false := by simp [nativeCoverageReady]
+theorem native_coverage_half_open (i : Int) :
+    nativeCoverageCell i (i+1) (i+2) = false := by simp [nativeCoverageCell]
+end ReaMier
+
+namespace ReaMier
+def viewerFastPresent (playing complete : Bool) : Bool := playing && complete
+def viewerRenew (playing : Bool) (wanted accepted clock deadline : Nat) : Bool :=
+  playing && decide (accepted < wanted ∧ deadline < clock)
+theorem viewer_fast_stopped (complete : Bool) : viewerFastPresent false complete = false := rfl
+theorem viewer_fast_incomplete (playing : Bool) : viewerFastPresent playing false = false := by
+  simp [viewerFastPresent]
+theorem viewer_renew_no_duplicate (p : Bool) (a c d : Nat) : viewerRenew p a a c d = false := by
+  simp [viewerRenew]
+theorem viewer_renew_late (a w c d : Nat) (h : a < w) (t : d < c) :
+    viewerRenew true w a c d = true := by simp [viewerRenew,h,t]
+
+def originalPresentationArrived (target next : Int) : Bool := decide (next ≤ target)
+
+theorem original_presentation_on_boundary (pts : Int) :
+    originalPresentationArrived pts pts = true := by simp [originalPresentationArrived]
+
+theorem original_presentation_before_boundary (target next : Int) (h : target < next) :
+    originalPresentationArrived target next = false := by
+  have outside : ¬ next ≤ target := by omega
+  simp [originalPresentationArrived, outside]
+
+theorem original_presentation_advancing_target (target next later : Int)
+    (h : originalPresentationArrived target next = true) (g : target ≤ later) :
+    originalPresentationArrived later next = true := by
+  have h' : next ≤ target := of_decide_eq_true h
+  exact decide_eq_true (Int.le_trans h' g)
+
+inductive MediaOpenPolicy where | normalOriginal | explicitDerivative deriving DecidableEq
+def mayStartDerivative (p : MediaOpenPolicy) : Bool := decide (p = .explicitDerivative)
+
+theorem original_media_no_automatic_derivative :
+    mayStartDerivative .normalOriginal = false := by decide
+end ReaMier
+
+
+namespace ReaMier
+def originalInterval (t start stop : Int) : Bool := decide (start ≤ t ∧ t < stop)
+theorem original_interval_excludes_successor (start stop : Int) :
+    originalInterval stop start stop = false := by simp [originalInterval]
+theorem original_interval_owns_first (start stop : Int) (h : start < stop) :
+    originalInterval start start stop = true := by simp [originalInterval, h]
+end ReaMier
+
+namespace ReaMier
+def originalAlphaCanPresent (unsupported declared decoded : Bool) : Bool :=
+  !unsupported && (!declared || decoded)
+
+theorem original_alpha_unsupported_no_frame (d p : Bool) :
+    originalAlphaCanPresent true d p = false := rfl
+theorem original_alpha_missing_plane_no_frame :
+    originalAlphaCanPresent false true false = false := rfl
+theorem original_alpha_decoded_plane_allowed :
+    originalAlphaCanPresent false true true = true := rfl
+theorem original_opaque_keeps_path :
+    originalAlphaCanPresent false false false = true := rfl
+end ReaMier
+
+namespace ReaMier
+def viewerOriginalMatch (known equal : Bool) : Bool := known && equal
+theorem viewer_original_changed (known : Bool) : viewerOriginalMatch known false = false := by
+  simp [viewerOriginalMatch]
+theorem viewer_original_unknown (equal : Bool) : viewerOriginalMatch false equal = false := rfl
+end ReaMier

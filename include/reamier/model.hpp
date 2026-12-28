@@ -102,6 +102,14 @@ struct MediaAsset {
     std::int64_t normalized_frame_count = 0; // Stored CFR frame count; required for a finite last-frame hold.
     std::optional<std::int64_t> verified_mtime = std::nullopt; // Ephemeral cache stamp, not persisted in RPP.
     std::string exr_path{};
+    // Ordinary original input, sampled by presentation timestamp, not by
+    // derivative frame count or nominal frame rate. Host observations only.
+    bool direct_original = false;
+    Time original_epoch{};
+    Rational original_pts_base{1};
+    int original_rotation = 0; // Counter-clockwise quarter-turns.
+    std::optional<std::uintmax_t> verified_size{};
+    std::string original_file_identity{};
 };
 
 Time normalized_source_time(const MediaAsset& asset, const SourceMapping& mapping, Time time);
@@ -223,6 +231,7 @@ struct Scene {
     // Only callers with immutable, versioned inputs may opt into replay reuse.
     std::shared_ptr<const void> snapshot{};
     bool preview_history=false;
+    std::uint64_t preview_coverage_epoch=0; // Native history metadata only; never serialized.
     // Transient display requests. Never part of serialized effect state.
     std::string preview_overlay_id{};
     int preview_overlay_mode=0;

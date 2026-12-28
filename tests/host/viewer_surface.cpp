@@ -2,15 +2,19 @@
 #include <fstream>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 // Keep the session and frame internals private in production.
 #include "../../src/host/viewer.cpp"
 #include <iostream>
+#include "../../src/host/preview_archive.hpp"
+#include "reamier/vulkan_heap_quota.hpp"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 namespace rv {
 bool edit(Settings&,char){return false;}
 void lock(){}
 void smoke(){
+    XInitThreads();
     rv::Window window;window.open();window.poll();
     auto project=std::make_shared<host::PreparedProject>();
     auto& scene=project->scene;scene.width=scene.height=16;
@@ -33,21 +37,83 @@ void smoke(){
     RendererOptions opts;opts.backend=RenderBackend::gpu;opts.allow_software_vulkan=opts.software_only=true;
     Settings s;
     Engine engine;
+    requests::Admission admission;
+    requests::Count seq=0;
+    const auto compose=[&](reamier::Time time,std::shared_ptr<Image> b={}) {
+        return engine.draw(Work{project,time,opts,target,s,std::move(b),
+                               {admission.epoch(),++seq,0,false},{}},admission);
+    };
+    const auto viewerDraw=[&](reamier::Time time,std::shared_ptr<Image> b={}) {
+        auto result=compose(time,std::move(b));
+        if(result.completed) result.gpu=std::move(result.completed).consume([&](VulkanPreview v,int width,int height){
+            return present(target,v,width,height);
+        });
+        return result;
+    };
     for(int i=0;i<2;++i){
-        auto first=engine.draw(project,reamier::Time(i,25),opts,target,s,{});
+        auto first=viewerDraw(reamier::Time(i,25));
         if(!first.gpu || !first.pixels.empty()) throw std::runtime_error("Presentation failed: "+engine.renderer->diagnostics().active_backend);
     }
     auto d=static_cast<::Display*>(window.platform);
-    XSync(d,False);
-    auto screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
-    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xff0000) throw std::runtime_error("Wrong Vulkan pixel");
-    XDestroyImage(screen);
-    auto canvasPixel=[&]{
+    const auto canvasPixel=[&](int x,int y){
         XSync(d,False);
-        auto image=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
+        auto image=XGetImage(d,window.canvas,x,y,1,1,AllPlanes,ZPixmap);
         if(!image)throw std::runtime_error("Native video surface unavailable");
         const auto rgb=XGetPixel(image,0,0)&0xffffff;XDestroyImage(image);return rgb;
     };
+    const auto center=[&]{return canvasPixel(window.w/2,window.h/2);};
+    const auto waitPixel=[&](int x,int y,unsigned long want){
+        // vkQueuePresentKHR success is submission, not X11 scan-out. Keep
+        // the production WSI worker nonblocking on presentation completion.
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        do {
+            if(canvasPixel(x,y)==want)return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }while(std::chrono::steady_clock::now()<until);
+        return false;
+    };
+    const auto waitCenter=[&](unsigned long want){return waitPixel(window.w/2,window.h/2,want);};
+    if(!waitCenter(0xff0000))throw std::runtime_error("Wrong Vulkan pixel");
+    // Invalidate after real acquisition and transfer, immediately at the
+    // present boundary, not just before entering the renderer. This rejected
+    // native buffer must never overwrite the last completed native pixels.
+    scene.tracks[0].clips[0].rgb=0x0000ff;
+    auto blue=compose(reamier::Time(2,25));
+    if(!blue.completed || !engine.renderer->preview_busy() || center()!=0xff0000)
+        throw std::runtime_error("Completion did not reserve an unpresented native frame");
+    requests::Stamp rejected{admission.epoch(),++seq,0,false};
+    std::promise<void> reached,proceed;
+    auto reachedGate=reached.get_future();
+    auto proceedGate=proceed.get_future();
+    auto ws=std::async(std::launch::async,[&,lease=std::move(blue.completed)]() mutable {
+        return std::move(lease).consume([&](VulkanPreview out,int width,int height){
+            return present(target,out,width,height,[&]{
+                reached.set_value();
+                if(proceedGate.wait_for(std::chrono::seconds(4))!=std::future_status::ready) return false;
+                return admission.commit(rejected,perf::ns());
+            });
+        });
+    });
+    if(reachedGate.wait_for(std::chrono::seconds(4))!=std::future_status::ready)
+        throw std::runtime_error("WSI did not reach its post-copy admission gate");
+    // The lease must reject reuse promptly but keep diagnostics accessible.
+    // Use a timer bound so a regression cannot deadlock the test.
+    auto inspect=std::async(std::launch::async,[&]{
+        (void)engine.renderer->diagnostics();
+        try { engine.renderer->complete_preview(scene,reamier::Time(3,25)); }
+        catch(const RenderError& e){return e.code()==RenderErrorCode::media_not_ready;}
+        return false;
+    });
+    const bool available=inspect.wait_for(std::chrono::milliseconds(700))==std::future_status::ready;
+    admission.invalidate();proceed.set_value();
+    if(!available || !inspect.get() || ws.get() || engine.renderer->preview_busy() || center()!=0xff0000)
+        throw std::runtime_error("Blocked WSI retained frame lock, reused the slot early or presented stale blue");
+    scene.tracks[0].clips[0].rgb=0x00ff00;
+    if(!viewerDraw(reamier::Time(3,25)).gpu || !waitCenter(0x00ff00))
+        throw std::runtime_error("Rejected acquired swapchain image prevented later green presentation");
+    scene.tracks[0].clips[0].rgb=0xff0000;
+    if(!viewerDraw(reamier::Time(4,25)).gpu || !waitCenter(0xff0000))
+        throw std::runtime_error("Replacement swapchain did not continue presenting");
     // Exercise the visible chrome on the same native window and prove that
     // hovering and repainting it cannot enqueue a rendering input, nor overwrite
     // the existing direct Vulkan surface.
@@ -109,11 +175,11 @@ void smoke(){
             if(rgb!=0x262a2f && rgb!=0xe7ebf0)++intermediate;
         }
     XDestroyImage(iconImage);
-    if(intermediate<3 || canvasPixel()!=0xff0000)
+    if(intermediate<3 || center()!=0xff0000)
         throw std::runtime_error("No native SVG edge coverage, or modified Vulkan canvas");
     std::cout<<"Native Viewer SVG "<<size<<" px: "<<intermediate<<" intermediate edge pixels\n";
 
-    if(selected==idle || idle==hover || selected==hover || canvasPixel()!=0xff0000)
+    if(selected==idle || idle==hover || selected==hover || center()!=0xff0000)
         throw std::runtime_error("Chrome repaint changed presented image or did not mark state");
     window.pointer(secondButton.x+1,secondButton.y+1,1);
     window.pointer(secondButton.x+2,secondButton.y+1,1);
@@ -133,64 +199,49 @@ void smoke(){
     captureChrome("-narrow");
     window.page=0;window.resize(originalWidth,originalHeight);
     target.guide.points={{window.w/2,window.h/2},{window.w/4,window.h/4}};
-    auto guide=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto guide=viewerDraw(reamier::Time(0));
     if(!guide.gpu || guide.image || !guide.pixels.empty()) throw std::runtime_error("Guide forced readback");
-    XSync(d,False);
-    screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
-    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0x00ffff) throw std::runtime_error("Missing GPU guide");
-    XDestroyImage(screen);
-    screen=XGetImage(d,window.canvas,window.w/4,window.h/4,1,1,AllPlanes,ZPixmap);
-    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0x00ffff) throw std::runtime_error("Missing second GPU guide");
-    XDestroyImage(screen);
+    if(!waitCenter(0x00ffff) || !waitPixel(window.w/4,window.h/4,0x00ffff))
+        throw std::runtime_error("Missing Vulkan guides");
     target.guide={};
     scene.tracks[0].effects={Effect{"probe","reamier.invert",true,{}, {}}};
     s.overlayId="probe";s.overlayMode=1;
-    auto diagnostic=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto diagnostic=viewerDraw(reamier::Time(0));
     if(!diagnostic.gpu || diagnostic.image || !diagnostic.pixels.empty()) throw std::runtime_error("Overlay forced readback");
-    XSync(d,False);
-    screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
-    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xffffff) throw std::runtime_error("Missing alpha overlay");
-    XDestroyImage(screen);
+    if(!waitCenter(0xffffff))throw std::runtime_error("Missing alpha overlay");
     s.overlayMode=6;
-    auto custom=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto custom=viewerDraw(reamier::Time(0));
     if(!custom.gpu || custom.image || !custom.pixels.empty()) throw std::runtime_error("Package guide forced readback");
-    XSync(d,False);
-    screen=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
-    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0xffffff) throw std::runtime_error("Missing Invert guide");
-    XDestroyImage(screen);
+    if(!waitCenter(0xffffff))throw std::runtime_error("Missing Invert guide");
     s.overlayMode=4;
-    auto hist=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto hist=viewerDraw(reamier::Time(0));
     if(!hist.gpu || hist.image || !hist.pixels.empty()) throw std::runtime_error("Histogram forced readback");
-    XSync(d,False);
-    // Inverted solid red is cyan. Peak RGB is one, so only the last bin is lit.
+    // Inverted solid red is cyan. Wait for the positive witness before
+    // checking that the unrelated bin did not also change.
     const int span=std::min(window.w,window.h);
-    for(int bin:{8,15}) {
-        screen=XGetImage(d,window.canvas,(window.w-span)/2+(2*bin+1)*span/32,window.h/2,1,1,AllPlanes,ZPixmap);
-        if(!screen || ((XGetPixel(screen,0,0)&0xffffff)==0x00ffff)!=(bin==15))
-            throw std::runtime_error("Histogram peak bin");
-        XDestroyImage(screen);
-    }
+    const auto histogramX=[&](int bin){return (window.w-span)/2+(2*bin+1)*span/32;};
+    if(!waitPixel(histogramX(15),window.h/2,0x00ffff) ||
+       canvasPixel(histogramX(8),window.h/2)==0x00ffff)
+        throw std::runtime_error("Histogram peak bin");
     scene.frame_rate=25;
     scene.tracks[0].effects={Effect{"ramp","reamier.gradient_ramp",true,{{"offset",0}},{}},
                              Effect{"motion","reamier.stabilization",true,{{"similarity",1}}, {}}};
     project->automation.push_back({"ramp","offset",0,std::make_shared<const std::vector<double>>(std::vector<double>{0,.125})});
     s.overlayId="motion";s.overlayMode=5;
-    auto motion=engine.draw(project,reamier::Time(1,25),opts,target,s,{});
+    auto motion=viewerDraw(reamier::Time(1,25));
     if(!motion.gpu || motion.image || !motion.pixels.empty()) throw std::runtime_error("Motion guide forced readback");
-    XSync(d,False);
-    screen=XGetImage(d,window.canvas,(window.w-span)/2+7*span/32,(window.h-span)/2+7*span/32,1,1,AllPlanes,ZPixmap);
-    if(!screen || (XGetPixel(screen,0,0)&0xffffff)!=0x00ffff) throw std::runtime_error("Missing motion guide");
-    XDestroyImage(screen);
+    if(!waitPixel((window.w-span)/2+7*span/32,(window.h-span)/2+7*span/32,0x00ffff))
+        throw std::runtime_error("Missing motion guide");
     project->automation.clear();
     scene.tracks[0].effects.clear();s.overlayId.clear();s.overlayMode=0;
     s.inspect=true;
-    auto a=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto a=viewerDraw(reamier::Time(0));
     if(!a.image || a.image->at(1,1)[0]!=1.f) throw std::runtime_error("Working pixel missing");
     s.mode=3;
-    auto diff=engine.draw(project,reamier::Time(0),opts,target,s,a.image);
+    auto diff=viewerDraw(reamier::Time(0),a.image);
     if(diff.pixels[size_t(window.h/2)*window.w+window.w/2]) throw std::runtime_error("A-A is not black");
     s.mode=0;s.roi=true;s.x1=s.y1=2;
-    auto cropped=engine.draw(project,reamier::Time(0),opts,target,s,{});
+    auto cropped=viewerDraw(reamier::Time(0));
     if(cropped.pixels[size_t(window.h/2)*window.w+window.w/2]!=0x121417) throw std::runtime_error("ROI leak");
 #ifdef REAMIER_VIEWER_OCIO
     const char* path="reamier-viewer-test.ocio";
@@ -229,7 +280,463 @@ colorspaces:
     if(!scene.ocio_config.empty() || !scene.ocio_view.empty())throw std::runtime_error("Viewer changed scene");
     std::remove(path);
 #endif
-    std::cout<<"Vulkan surface, FP32, difference and ROI passed\n";
+    s.inspect=false;s.roi=false;s.mode=0;
+    auto unusable=compose(reamier::Time(5,25));
+    if(!unusable.completed || std::move(unusable.completed).consume([&](VulkanPreview v,int w,int h){
+        auto no_window=target;no_window.canvas=0;return present(no_window,v,w,h);
+    }) || engine.renderer->preview_busy())
+        throw std::runtime_error("A missing native target leaked its completed frame");
+    auto last=compose(reamier::Time(6,25));
+    engine.renderer.reset(); // Destroy the wrapper while the completed frame is still owned.
+    if(!last.completed || !std::move(last.completed).consume([&](VulkanPreview v,int w,int h){
+        return present(target,v,w,h);
+    }) || std::move(last.completed).consume([](VulkanPreview,int,int){return true;}))
+        throw std::runtime_error("A live lease lost its renderer or was consumed twice");
+    std::cout<<"Vulkan surface, detached lease/reuse/teardown, FP32, difference and ROI passed\n";
 }
+void viewerHistory(bool ram=false,bool shared=false){
+    namespace fs=std::filesystem;
+    auto path=fs::temp_directory_path()/("reamier-viewer-resident-"+std::to_string(perf::ns()));
+    if(!fs::create_directory(path))throw std::runtime_error("Cannot create synthetic media directory");
+    struct Cleanup { fs::path path;~Cleanup(){std::error_code ec;fs::remove_all(path,ec);} } cleanup{path};
+    rv::Window window;window.open();window.poll();
+    auto* d=static_cast<::Display*>(window.platform);
+    Target target{window.platform,window.canvas,window.w,window.h};
+    auto snap=std::make_shared<host::PreparedProject>();
+    snap->revision=1; snap->scene.width=96;snap->scene.height=64;
+    const auto write=[&](const fs::path& dest,int channel) {
+        std::ofstream out(dest,std::ios::binary);
+        out<<"P6\n96 64\n255\n";
+        for(int i=0;i<96*64;++i)for(int c=0;c<3;++c)
+            out.put(char(c==channel?(240+(i%4)):0));
+        if(!out)throw std::runtime_error("Synthetic PPM write");
+    };
+    VideoTrack track;track.id="resident-track";
+    for(int i=0;i<2;++i){
+        const auto p=path/("original-"+std::to_string(i)+".ppm");
+        write(p,i?2:0);
+        MediaAsset a;a.id="prepared:resident-"+std::to_string(i);a.path=p.u8string();
+        a.width=96;a.height=64;a.frame_rate=25;a.is_still_image=true;
+        a.content_hash=std::string(64,i?'a':'b');
+        a.verified_mtime=fs::last_write_time(p).time_since_epoch().count();
+        snap->scene.media.push_back(a);
+        Clip c;c.kind=LayerKind::media;c.source_id=a.id;c.id=c.take_id=c.participant_id=a.id;
+        c.range={reamier::Time(i,25),i?reamier::Time(1):reamier::Time(1,25)};track.clips.push_back(c);
+    }
+    snap->scene.tracks={track};
+    Engine engine{true,ram};
+    RendererOptions opts;opts.backend=RenderBackend::gpu;opts.allow_software_vulkan=opts.software_only=true;
+    using preview_ram::Tier;
+    constexpr std::uint64_t bridge_bytes=96*64*4, display_bytes=96*64*16;
+    std::shared_ptr<preview_ram::Quota> quota;
+    std::unique_ptr<host::RenderWorker> bridge;
+    std::shared_ptr<const Frame> held;
+    auto bridge_scene=std::make_shared<host::PreparedProject>();
+    bridge_scene->scene.width=96;bridge_scene->scene.height=64;
+    Clip color;color.kind=LayerKind::solid;color.id=color.take_id=color.participant_id="bridge-solid";
+    color.range={0,1};color.rgb=0x00ff00;
+    VideoTrack bridge_track;bridge_track.id="bridge-test";bridge_track.clips={color};
+    bridge_scene->scene.tracks={bridge_track};
+    int bridge_owner=0;
+    const auto bridge_frame=[&](double time) {
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(8);
+        do {
+            auto frame=bridge->preview_now(&bridge_owner,bridge_scene,time);
+            if(frame && frame->width==96 && frame->height==64 && frame->rgba.size()==bridge_bytes &&
+               frame->rgba[0]==0 && frame->rgba[1]==255 && frame->rgba[2]==0) return frame;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        } while(std::chrono::steady_clock::now()<until);
+        throw std::runtime_error("Bridge did not publish real green pixels under the shared quota");
+    };
+    if(shared) {
+        quota=std::make_shared<preview_ram::Quota>();
+        quota->configure(display_bytes,false);
+        // Fix the integration fixture's simulated memory measurement without
+        // depending on what the hosted runner happens to have free.
+        quota->claim_sample(UINT64_MAX);
+        opts.preview_quota=quota;
+        auto cpu=opts;cpu.backend=RenderBackend::cpu;cpu.disk_bytes=0;
+        bridge=std::make_unique<host::RenderWorker>(cpu);
+        bridge->publish(&bridge_owner,bridge_scene);
+        held=bridge_frame(0);
+        bridge->forget(&bridge_owner);
+        if(quota->used(Tier::history)!=held->rgba.capacity() || bridge->preview_size()!=0)
+            throw std::runtime_error("Bridge released a retained consumer's history charge too early");
+    }
+    requests::Admission admission;
+    requests::Count seq=0;
+    Settings settings;
+    int root=0,project=1,other=2;
+    auto draw=[&](const Snapshot& input,int frame,void* editor,void* source,bool playing=false){
+        Work w{input,reamier::Time(frame,25),opts,target,settings,{},{admission.epoch(),++seq,playing?std::numeric_limits<std::uint64_t>::max():0,playing},{}};
+        w.root=editor;w.project=source;
+        return engine.draw(w,admission);
+    };
+    const auto submit=[&](Result& result,const PresentAdmission& gate={}) {
+        return std::move(result.completed).consume([&](VulkanPreview v,int w,int h){return present(target,v,w,h,gate);});
+    };
+    const auto pixels=[&] {
+        XSync(d,False);
+        auto* img=XGetImage(d,window.canvas,0,0,window.w,window.h,AllPlanes,ZPixmap);
+        if(!img)throw std::runtime_error("Cannot read X11 validation canvas");
+        std::vector<unsigned long> result;
+        for(int y=0;y<window.h;++y)for(int x=0;x<window.w;++x)result.push_back(XGetPixel(img,x,y)&0xffffff);
+        XDestroyImage(img);
+        return result;
+    };
+    const auto channel_pixel=[&](unsigned shift) {
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(std::chrono::steady_clock::now()<limit) {
+            XSync(d,False);
+            auto image=XGetImage(d,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
+            if(image) {
+                const auto px=XGetPixel(image,0,0)&0xffffff;XDestroyImage(image);
+                const auto primary=(px>>shift)&255u;
+                const auto second=(px>>((shift+8)%24))&255u;
+                const auto third=(px>>((shift+16)%24))&255u;
+                if(primary>195 && second<=16 && third<=16)return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+    auto a=draw(snap,0,&root,&project);
+    if(!a.completed || a.completed.replayed() || !a.diagnostic.resident_viewer_copies ||
+       !a.diagnostic.cpu_decode_frames || a.diagnostic.resident_viewer_bytes<96*64*16 ||
+       a.diagnostic.active_backend!="vulkan-software" || !submit(a) || !channel_pixel(16))
+        throw std::runtime_error("First resident capture was not a real decoded Vulkan picture");
+    const auto red=pixels();
+    if(shared) {
+        auto blocked=draw(snap,0,&root,&project);
+        if(!blocked.completed.replayed() || blocked.diagnostic.viewer_ram_pending_bytes ||
+           blocked.diagnostic.viewer_ram_ready_bytes || quota->used(Tier::history)!=held->rgba.capacity() ||
+           !submit(blocked))
+            throw std::runtime_error("Native RAM ignored the held Bridge frame or blocked foreground Vulkan");
+        held.reset();
+        if(quota->used(Tier::history)) throw std::runtime_error("Dropped Bridge frame still owns history bytes");
+        // Prior refused offer must not become a hit or prevent a fresh
+        // stopped present. Reopen the exact scene as a new revision.
+        snap=std::make_shared<host::PreparedProject>(*snap);
+        ++snap->revision;
+        auto retry=draw(snap,0,&root,&project);
+        if(!retry.completed || retry.completed.replayed() || !submit(retry))
+            throw std::runtime_error("Native Viewer did not present after the charge was returned");
+    }
+    if(ram){
+        // Poll on ordinary demands instead of a waiting production method.
+        // Each attempt releases its old lease before accepting another offer.
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        bool ready=false;
+        do {
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            auto check=draw(snap,0,&root,&project);
+            if(!check.completed.replayed() || check.completed.replayed_from_ram())
+                throw std::runtime_error("RAM copy should not replace the resident hit");
+            if(check.diagnostic.viewer_ram_ready_bytes==96*64*16 && check.diagnostic.viewer_ram_copies==1) {
+                ready=true;break;
+            }
+            if(!submit(check))throw std::runtime_error("Viewer could not show the resident frame");
+        } while(std::chrono::steady_clock::now()<deadline);
+        if(!ready)throw std::runtime_error("Accepted paused Viewer offered no ready RAM copy");
+    }
+    if(shared) {
+        if(quota->used(Tier::history)!=display_bytes)
+            throw std::runtime_error("Exact Vulkan host allocation was not charged into the common pool");
+        bridge->publish(&bridge_owner,bridge_scene);
+        held=bridge_frame(1.0/25);
+        // Viewer owns every history byte, while Bridge still delivers one
+        // acknowledged picture through the independent foreground slot.
+        if(quota->used(Tier::history)!=display_bytes || quota->used(Tier::delivery)!=held->rgba.capacity())
+            throw std::runtime_error("Bridge double-spent history or failed its separate delivery");
+        bridge->forget(&bridge_owner);held.reset();
+        if(quota->used(Tier::delivery))throw std::runtime_error("Retired Bridge delivery remained charged");
+    }
+    auto b=draw(snap,1,&root,&project);
+    if(!b.completed || b.completed.replayed() || !submit(b) || !channel_pixel(0))
+        throw std::runtime_error("Second native request did not present blue");
+    const auto blue=pixels();
+    if(red==blue)throw std::runtime_error("History fixture did not change pixels");
+    const auto prior=engine.renderer->diagnostics();
+    auto hit=draw(snap,0,&root,&project);
+    const auto actual=hit.diagnostic;
+    if(!hit.completed.replayed() || !engine.renderer->preview_busy() || hit.decode.cpu || hit.decode.gpu ||
+       actual.cpu_decode_frames!=prior.cpu_decode_frames || actual.gpu_decode_jobs!=prior.gpu_decode_jobs ||
+       actual.gpu_dispatches!=prior.gpu_dispatches || actual.gpu_submissions!=prior.gpu_submissions ||
+       actual.direct_presentations!=prior.direct_presentations || actual.cpu_frames!=prior.cpu_frames ||
+       actual.gpu_frames!=prior.gpu_frames || actual.resident_viewer_copies!=prior.resident_viewer_copies ||
+       actual.resident_viewer_hits!=prior.resident_viewer_hits+1)
+        throw std::runtime_error("Resident Viewer hit repeated composition or source decode");
+    bool reservation_held=false;
+    try {(void)draw(snap,1,&root,&project);}catch(const ViewerLeaseBusy&){reservation_held=true;}
+    if(!reservation_held)throw std::runtime_error("Cached presentation did not retain the short WSI reservation");
+    const requests::Stamp stale{admission.epoch(),seq,0,false};
+    if(submit(hit,[&]{admission.invalidate();return admission.commit(stale,perf::ns());}) ||
+       pixels()!=blue || engine.renderer->preview_busy())throw std::runtime_error("Stale resident transfer modified the actual canvas");
+    hit=draw(snap,0,&root,&project);
+    if(!hit.completed.replayed() || !submit(hit) || !channel_pixel(16) || pixels()!=red)
+        throw std::runtime_error("Resident replay changed displayed native pixels");
+
+    // Move the cache past its four-slot budget. New times intentionally use
+    // the same blue source, so frame identity cannot be inferred from pixels.
+    for(int i=2;i<=5;++i){
+        auto f=draw(snap,i,&root,&project,ram);
+        if(!f.completed || f.completed.replayed() || !submit(f))throw std::runtime_error("Uncached frame was substituted");
+    }
+    const auto before_ram=engine.renderer->diagnostics();
+    auto evicted=draw(snap,0,&root,&project);
+    if(ram){
+        auto after=evicted.diagnostic;
+        if(!evicted.completed.replayed_from_ram() || !after.resident_viewer_evictions ||
+           after.viewer_ram_hits!=before_ram.viewer_ram_hits+1 || after.viewer_ram_copies!=before_ram.viewer_ram_copies ||
+           after.viewer_ram_host_peak>(64ULL<<20) || evicted.decode.cpu || evicted.decode.gpu ||
+           after.gpu_dispatches!=before_ram.gpu_dispatches || after.gpu_submissions!=before_ram.gpu_submissions ||
+           after.direct_presentations!=before_ram.direct_presentations || after.cpu_decode_frames!=before_ram.cpu_decode_frames)
+            throw std::runtime_error("RAM did not replay the GPU-evicted frame without a new decode or dispatch");
+        const requests::Stamp stale_ram{admission.epoch(),seq,0,false};
+        if(submit(evicted,[&]{admission.invalidate();return admission.commit(stale_ram,perf::ns());}) ||
+           pixels()!=blue || engine.renderer->preview_busy())
+            throw std::runtime_error("Stale RAM transfer modified native output");
+        auto replay=draw(snap,0,&root,&project);
+        if(!replay.completed.replayed_from_ram() || !submit(replay) || !channel_pixel(16) || pixels()!=red)
+            throw std::runtime_error("RAM replayed different actual displayed pixels");
+    } else if(evicted.completed.replayed() || !evicted.diagnostic.resident_viewer_evictions || !submit(evicted))
+        throw std::runtime_error("Evicted frame was incorrectly replayed");
+    auto other_root=draw(snap,0,&other,&project);
+    if(other_root.completed.replayed() || (ram && other_root.diagnostic.viewer_ram_ready_bytes) || !submit(other_root))
+        throw std::runtime_error("Root identity reused the old scope");
+    auto other_owner=draw(snap,0,&other,&other);
+    if(other_owner.completed.replayed() || !submit(other_owner))throw std::runtime_error("Source owner reused the old scope");
+    if(shared) {
+        quota->configure(0,false);
+        auto off=draw(snap,0,&other,&other);
+        if(!off.completed || !submit(off) || !channel_pixel(16) || quota->used(Tier::history))
+            throw std::runtime_error("Manual zero stopped foreground Viewer or retained freeable history");
+        bridge->publish(&bridge_owner,bridge_scene);
+        held=bridge_frame(2.0/25);
+        if(!quota->used(Tier::delivery) || quota->used(Tier::history))
+            throw std::runtime_error("Manual zero stopped Bridge or still cached a frame");
+        bridge->forget(&bridge_owner);held.reset();
+        host::PreviewArchive archive;
+        quota->configure(display_bytes,false);
+        archive.reset(1,display_bytes,0,true,quota);
+        Frame source;
+        source.width=96;source.height=64;source.rgba.assign(bridge_bytes,97);
+        archive.store(0,source);
+        if(!archive.used() || archive.used()>=bridge_bytes ||
+           quota->used(Tier::history)!=archive.used() || quota->used(Tier::scratch))
+            throw std::runtime_error("Bridge archive did not charge compressed capacity exactly once");
+        auto stored=archive.load(1,0);
+        if(!stored || stored->rgba!=source.rgba || quota->used(Tier::scratch)!=stored->rgba.capacity())
+            throw std::runtime_error("Decoded archive pixels or scratch lifetime were not retained");
+        archive.reset(2,0,0,true,quota);
+        if(quota->used(Tier::history) || quota->used(Tier::scratch)!=stored->rgba.capacity())
+            throw std::runtime_error("Archive reset reclaimed a still-held decoded frame");
+        stored.reset();
+        if(quota->used(Tier::scratch))throw std::runtime_error("Released archive scratch left a stale charge");
+        std::cout<<"Shared X11: retained Bridge capacity "<<bridge_bytes<<" B blocked "<<display_bytes
+                 <<" B native offer; native replay after release, current Bridge delivery at full history and manual zero, archive lease passed\n";
+    }
+    auto new_revision=std::make_shared<host::PreparedProject>(*snap);
+    new_revision->revision=snap->revision+1;
+    auto edited=draw(new_revision,0,&other,&other);
+    if(edited.completed.replayed() || !submit(edited))throw std::runtime_error("Edited snapshot reused the old scope");
+    settings.colorRevision=1;
+    auto display_changed=draw(new_revision,0,&other,&other);
+    if(display_changed.completed.replayed() || !submit(display_changed))
+        throw std::runtime_error("Display revision reused the old scope");
+    settings.roi=true;settings.x1=settings.y1=2;
+    auto roi=draw(new_revision,0,&other,&other);
+    if(roi.completed || !roi.image || roi.pixels[size_t(window.h/2)*window.w+window.w/2]!=0x121417)
+        throw std::runtime_error("ROI reused display-referred storage");
+    settings.roi=false;
+
+    auto prime=draw(new_revision,0,&other,&other);
+    if(prime.completed.replayed() || !submit(prime) || !channel_pixel(16))
+        throw std::runtime_error("Neutral view failed to reset its scope");
+    const auto original=fs::u8path(new_revision->scene.media[0].path);
+    const auto timestamp=fs::last_write_time(original);
+    const auto replacement=path/"replacement.ppm";write(replacement,1);
+    fs::last_write_time(replacement,timestamp);
+    if(fs::file_size(original)!=fs::file_size(replacement))throw std::runtime_error("Incorrect media identity negative control");
+    fs::rename(replacement,original);
+    auto replaced=draw(new_revision,0,&other,&other);
+    if(!replaced.completed || replaced.completed.replayed() || replaced.diagnostic.resident_viewer_bytes ||
+       !submit(replaced) || !channel_pixel(8))throw std::runtime_error("Same-size/same-mtime replacement reused old pixels");
+
+    opts.backend=RenderBackend::cpu;
+    const auto cpu=draw(new_revision,0,&other,&other);
+    if(cpu.completed || !cpu.image || cpu.diagnostic.active_backend!="cpu")
+        throw std::runtime_error("Forced CPU depended on history");
+    opts.backend=RenderBackend::gpu;
+    const auto fresh=draw(new_revision,0,&other,&other);
+    if(!fresh.completed || fresh.completed.replayed())throw std::runtime_error("New device reused old device storage");
+    if(ram) {
+        if(std::distance(fs::directory_iterator(path),fs::directory_iterator{})!=2)
+            throw std::runtime_error("RAM Viewer changed files in the media directory");
+        std::cout<<"RAM X11: accepted stopped-frame copy, playback bypass, actual GPU eviction, exact visible replay, stale gate, no new decode/dispatch, scope/media changes, no storage writes passed\n";
+    } else
+        std::cout<<"Resident X11: decoded cold red/blue, exact canvas replay with zero extra decode/dispatch, stale gate, LRU, roots, owners, revision, ROI, replacement and CPU/device passed\n";
 }
-int main(){try{rv::smoke();}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
+
+void viewerHeapQuota() {
+    namespace pr=preview_ram;
+    rv::Window window;window.open();window.poll();
+    auto owned=std::make_shared<gpu_memory::Pool>();
+    auto ram=std::make_shared<pr::Quota>();
+    ram->configure(8*pr::MiB,false);
+    ram->claim_sample(UINT64_MAX); // deterministic synthetic OS budget
+    RendererOptions opts;opts.backend=RenderBackend::gpu;opts.software_only=opts.allow_software_vulkan=true;
+    opts.heap_quota=owned;opts.preview_quota=ram;
+    const auto project=std::make_shared<host::PreparedProject>();
+    project->revision=1;project->scene.width=96;project->scene.height=64;
+    Clip clip;clip.kind=LayerKind::solid;clip.id=clip.participant_id=clip.take_id="heap-red";
+    clip.range={0,1};clip.rgb=0xff0000;
+    VideoTrack track;track.id="heap-track";track.clips={clip};project->scene.tracks={track};
+    auto bridge=std::make_unique<Renderer>(opts);
+    const auto pixels=bridge->render(project->scene,reamier::Time(0));
+    const auto bridge_bytes=owned->stats().working;
+    if(pixels.rgba.empty() || pixels.rgba[0]!=255 || !bridge_bytes ||
+       bridge->diagnostics().active_backend!="vulkan-software" || owned->stats().adapters!=1 ||
+       ram->used(pr::Tier::gpu_working)!=bridge_bytes)
+        throw std::runtime_error("First separate Vulkan device did not prove host-backed working charge");
+    {
+        Engine viewer{true,true};
+        Target target{window.platform,window.canvas,window.w,window.h};
+        requests::Admission admission;requests::Count seq=0;
+        int owner=0;
+        const auto draw=[&](int frame,const Snapshot& snapshot) {
+            Work request{snapshot,reamier::Time(frame,25),opts,target,Settings{},{},{admission.epoch(),++seq,0,false},{}};
+            request.root=&owner;request.project=&owner;
+            return viewer.draw(request,admission);
+        };
+        const auto show=[&](Result& r) {
+            if(!r.completed || r.diagnostic.active_backend!="vulkan-software" ||
+               !std::move(r.completed).consume([&](VulkanPreview v,int w,int h){return present(target,v,w,h);}))
+                throw std::runtime_error("Second independently created context did not present native Vulkan");
+            auto* display=static_cast<::Display*>(window.platform);XSync(display,False);
+            auto* pixel=XGetImage(display,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
+            const auto color=pixel?XGetPixel(pixel,0,0)&0xffffff:0;
+            if(pixel)XDestroyImage(pixel);
+            if(color!=0xff0000)throw std::runtime_error("Shared-quota native color changed");
+        };
+        auto first=draw(0,project);show(first);
+        const auto both=owned->stats().working;
+        if(owned->stats().adapters!=1 || both<=bridge_bytes || ram->used(pr::Tier::gpu_working)!=both ||
+           owned->stats().optional<96*64*16)
+            throw std::runtime_error("Separate VkDevices did not share identity/meters or history charge");
+        bridge.reset();
+        if(owned->stats().working!=both-bridge_bytes ||
+           ram->used(pr::Tier::gpu_working)!=both-bridge_bytes)
+            throw std::runtime_error("Destroying first context released the wrong working memory");
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        std::uint64_t charged=0;
+        do {
+            auto check=draw(0,project);show(check);
+            charged=owned->stats().optional;
+            if(check.diagnostic.viewer_ram_ready_bytes)break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }while(std::chrono::steady_clock::now()<deadline);
+        if(charged!=2*96*64*16 || ram->used(pr::Tier::history)!=charged)
+            throw std::runtime_error("GPU history plus host capture was untracked or double charged");
+        ram->configure(0,false);
+        const auto changed=std::make_shared<host::PreparedProject>(*project);++changed->revision;
+        auto fresh=draw(1,changed);show(fresh);
+        if(owned->stats().optional || ram->used(pr::Tier::history) || !ram->used(pr::Tier::gpu_working))
+            throw std::runtime_error("Manual zero should drain optional history without disabling working buffers");
+        std::cout<<"Two software Vulkan contexts: one identity, "<<bridge_bytes<<" + "<<both-bridge_bytes
+                 <<" B working, "<<charged<<" B optional with no double host charge, retirement and zero-cap native pixels passed\n";
+    }
+    if(owned->stats().working || owned->stats().optional || ram->used(pr::Tier::gpu_working) || ram->used(pr::Tier::history))
+        throw std::runtime_error("A Vulkan context destruction leaked shared charges");
+}
+
+void viewerRails(bool ram=false){
+    auto fixture=std::make_shared<host::PreparedProject>();
+    fixture->scene.width=96;fixture->scene.height=64;fixture->scene.frame_rate=25;
+    Clip clip;clip.kind=LayerKind::solid;clip.id=clip.participant_id=clip.take_id="rail-solid";
+    clip.range={0,1};clip.rgb=0xff0000;
+    VideoTrack track;track.id="rail-track";track.clips={clip};fixture->scene.tracks={track};
+    auto changed=std::make_shared<host::PreparedProject>(*fixture);
+    changed->scene.tracks[0].clips[0].rgb=0x00ff00;
+    struct Close {~Close(){rv::shutdown();}} close;
+    RendererOptions opt;opt.backend=RenderBackend::gpu;opt.allow_software_vulkan=opt.software_only=true;
+    int owner=0;
+    const char* variable=ram?"REAMIER_VIEWER_RAM_HISTORY":"REAMIER_VIEWER_GPU_HISTORY";
+    setenv(variable,"1",1);
+    trace.start();
+    show();
+    const auto visible=[&](const Snapshot& snap,int frame,unsigned long rgb){
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(12);
+        do {
+            tick(&owner,&owner,snap,double(frame)/25,opt,false,false);
+            if(session && session->gpu && session->shown==snap &&
+               session->stamp==reamier::Time(frame,25)){
+                const auto& window=session->window;
+                auto* display=static_cast<::Display*>(window.platform);
+                XSync(display,False);
+                auto* pixel=XGetImage(display,window.canvas,window.w/2,window.h/2,1,1,AllPlanes,ZPixmap);
+                if(pixel){
+                    const auto value=XGetPixel(pixel,0,0)&0xffffff;XDestroyImage(pixel);
+                    if(value==rgb) return;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }while(std::chrono::steady_clock::now()<limit);
+        throw std::runtime_error("Production Viewer did not accept the detached native presentation");
+    };
+    visible(fixture,0,0xff0000);
+    const auto find_cell=[](const std::string& payload,char kind) {
+        return payload.find(std::string(1,kind)+"\t0\t100\n")!=std::string::npos;
+    };
+    auto first_coverage=native_history_coverage(&owner,0,.04,100,"");
+    if(!find_cell(first_coverage,'g') || find_cell(first_coverage,'r'))
+        throw std::runtime_error("Native coverage API did not show the completed GPU-only frame");
+    const auto token=first_coverage.substr(3,first_coverage.find(' ',3)-3);
+    if(native_history_coverage(&owner,0,.04,100,token.c_str())!="same" && !ram)
+        throw std::runtime_error("Unchanged Viewer coverage did not reuse its token");
+    if(ram) {
+        // Owner queue gets an idle window before we seek through more than
+        // four distinct frames. Observing any final reuse is not enough:
+        // assert the actual accepted product route is specifically RAM.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        for(int i=1;i<=5;++i)visible(fixture,i,0xff0000);
+        visible(fixture,0,0xff0000);
+        if(!session->last_ram_replay)throw std::runtime_error("Production Viewer did not accept GPU-evicted RAM history");
+        const auto extended=native_history_coverage(&owner,0,.04,100,"");
+        if(find_cell(extended,'g') || !find_cell(extended,'r'))
+            throw std::runtime_error("Evicted GPU frame was not visible exclusively in native RAM tier");
+    } else {
+        visible(fixture,1,0xff0000);visible(fixture,0,0xff0000);
+    }
+    bool replay=false;
+    for(std::size_t i=0;i<trace.size();++i){
+        const auto& row=trace[i];
+        if(row.event==perf::Event::accepted && row.direct_api_ok && row.frame==0 && row.resident_viewer_hit)
+            replay=true;
+    }
+    trace.stop();
+    unsetenv(variable);
+    if(!ram && !replay)throw std::runtime_error("Production Viewer native seek did not accept a resident frame");
+    visible(changed,0,0x00ff00);
+    const auto stale_coverage=native_history_coverage(&owner,.04,.08,100,"");
+    if(find_cell(stale_coverage,'g') || find_cell(stale_coverage,'r'))
+        throw std::runtime_error("Old snapshot frame survived native viewport coverage");
+    if(session->last_ram_replay)throw std::runtime_error("Production Viewer accepted stale RAM after revision");
+    toggle();
+    const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+    while(active() && std::chrono::steady_clock::now()<limit){
+        tick(&owner,&owner,changed,0,opt,false,false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+    if(active())throw std::runtime_error("Detached Viewer failed to finish asynchronous close");
+    std::cout<<"Production Viewer tick: "<<(ram?"RAM":"resident")
+             <<" seek, viewport-scoped committed coverage, revision and asynchronous close passed\n";
+}
+
+}
+int main(int argc,char** argv){try{
+    if(argc==2 && std::string_view(argv[1])=="--shared-vulkan-budget") {XInitThreads();rv::viewerHeapQuota();}
+    else if(argc==2 && std::string_view(argv[1])=="--shared-preview-ram") {XInitThreads();rv::viewerHistory(true,true);}
+    else if(argc==2 && std::string_view(argv[1])=="--ram-history") {rv::viewerHistory(true);rv::viewerRails(true);}
+    else {rv::smoke();rv::viewerHistory();rv::viewerRails();}
+}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "reamier/renderer.hpp"
+#include "viewer_ram_policy.hpp"
+#include "reamier/viewer_perf.hpp"
+
+#include "reamier/original_media.hpp"
 #include "kernel_plan.hpp"
 #include "time_graph.hpp"
 #include "slang_cpu.hpp"
@@ -355,11 +359,17 @@ public:
         }
     };
     std::mutex frame_mutex,decoder_mutex;
+    std::atomic<bool> preview_reserved{false};
+    void require_preview_slot() const {
+        if(!preview_ownership::reusable(preview_reserved.load(std::memory_order_acquire)))
+            throw RenderError(RenderErrorCode::media_not_ready,"Viewer output still leased to presentation");
+    }
     unsigned worker_count=0;
     std::uint64_t parallel_limit=0,decode_limit=0;
     std::atomic<std::uint64_t> sample_hits{0};
     std::atomic<std::uint64_t> cpu_decode_frames{0};
     detail::DemandGraph<Surface> demand;
+    original::Pool original_sources;
     struct Generation {
         Impl& impl;
         explicit Generation(Impl& owner,const Scene& scene):impl(owner) {
@@ -537,15 +547,19 @@ public:
         const auto bytes=now.pixels.size()*sizeof(Pixel);
         const auto key=scene.snapshot ? detail::history_key(scene,*input,fx,start) : std::string{};
         const bool save=!key.empty() && bytes<=options.buffer_limit/8;
+        const bool verified_original_identity=original::allows_persistent_feedback(scene);
         const bool resume=save && checkpoint && checkpoint->snapshot.lock()==scene.snapshot &&
             resume_at(checkpoint->key==key,checkpoint->index,n);
         detail::CheckpointFiles files(options);
         std::int64_t prev=resume?checkpoint->index:-1;
         std::optional<Surface> saved;
         if(resume) saved=checkpoint->image;
-        if(!key.empty() && files.enabled(bytes) && prev<n-1) {
+        if(verified_original_identity && !key.empty() && files.enabled(bytes) && prev<n-1) {
             Surface disk(scene.width,scene.height);
-            const auto index=files.read(key,n,disk.pixels.data(),bytes);
+            const auto index=[&]{
+                perf::Scope disk_io(perf::Stage::checkpoint_io);
+                return files.read(key,n,disk.pixels.data(),bytes);
+            }();
             if(index>prev) {
                 prev=index;
                 saved=std::move(disk);
@@ -577,8 +591,9 @@ public:
             if(!canonical_state(gpu_sample,j==n)) continue;
             bool latest=j==n || (gpu_sample && j==n-1);
             if(save && latest) checkpoint=Checkpoint{scene.snapshot,key,j,state};
-            if(!key.empty() && (latest || j%24==0) && files.enabled(bytes)) {
+            if(verified_original_identity && !key.empty() && (latest || j%24==0) && files.enabled(bytes)) {
                 check_current(scene);
+                perf::Scope disk_io(perf::Stage::checkpoint_io);
                 if(files.write(key,j,state.pixels.data(),bytes)) ++diagnostic.checkpoint_writes;
             }
         }
@@ -733,6 +748,7 @@ public:
             profile->colorspace = 709; profile->is_explicit = 1;
             {
                 std::lock_guard<std::mutex> factory(mlt_mutex);
+                perf::Scope producer_open(perf::Stage::source_open_mlt);
                 decoder->producer = mlt_factory_producer(profile, "avformat", asset.path.c_str());
             }
             if (!decoder->producer) throw RenderError(RenderErrorCode::decode_failed, "MLT could not open media: " + asset.path);
@@ -782,19 +798,24 @@ public:
             position=0;
         }
 #endif
-        if (mlt_producer_seek(input,position))
-            throw RenderError(RenderErrorCode::decode_failed, "MLT seek failed");
+        {
+            perf::Scope seek(perf::Stage::source_seek_api);
+            if (mlt_producer_seek(input,position))
+                throw RenderError(RenderErrorCode::decode_failed, "MLT seek failed");
+        }
         FrameGuard frame;
-        if (mlt_service_get_frame(mlt_producer_service(input), &frame.frame, 0) || !frame.frame)
-            throw RenderError(RenderErrorCode::decode_failed, "MLT did not return a frame");
         auto format = mlt_image_rgba;
         int width = asset.width, height = asset.height;
         std::uint8_t* pixels = nullptr;
-        // Decoding is lazy: get_image must finish while both frame and producer
-        // are alive and under this producer’s exclusive lease.
-        if (mlt_frame_get_image(frame.frame, &pixels, &format, &width, &height, 0)
-            || !pixels || format != mlt_image_rgba || mlt_frame_is_test_card(frame.frame))
-            throw RenderError(RenderErrorCode::decode_failed, "MLT image decoding failed");
+        // MLT's pull includes any lazy demux, seek, decode and conversion.
+        {
+            perf::Scope pull(perf::Stage::source_pull_mlt);
+            if (mlt_service_get_frame(mlt_producer_service(input), &frame.frame, 0) || !frame.frame)
+                throw RenderError(RenderErrorCode::decode_failed, "MLT did not return a frame");
+            if (mlt_frame_get_image(frame.frame, &pixels, &format, &width, &height, 0)
+                || !pixels || format != mlt_image_rgba || mlt_frame_is_test_card(frame.frame))
+                throw RenderError(RenderErrorCode::decode_failed, "MLT image decoding failed");
+        }
         if (width != asset.width || height != asset.height)
             throw RenderError(RenderErrorCode::decode_failed, "Decoded dimensions disagree with prepared media metadata");
         const auto properties = mlt_producer_properties(stored->producer);
@@ -807,7 +828,10 @@ public:
             throw RenderError(RenderErrorCode::decode_failed, "Requested video stream was not selected");
         const auto byte_count = checked_source_bytes(width, height);
         DecodedFrame result{width, height, {}};
-        result.rgba.assign(pixels, pixels + byte_count); // Owned before frame close.
+        {
+            perf::Scope copy(perf::Stage::decoded_copy);
+            result.rgba.assign(pixels, pixels + byte_count); // Owned before frame close.
+        }
         result.sample_token=std::make_shared<const int>(0);
         stored->sample=std::make_shared<const DecodedFrame>(std::move(result));
         stored->last_index=frame_index;
@@ -820,6 +844,14 @@ public:
         const auto& asset = find_media(scene, clip.source_id);
         if (asset.state != MediaState::ready)
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
+        if(asset.direct_original) {
+            try {
+                return original_sources.sample(asset,asset.is_still_image?Time(0):video_source_time(scene,clip,time),scene.cancelled);
+            } catch(const RenderError& error) {
+                if(error.code()==RenderErrorCode::cancelled) throw;
+                throw SourceError(asset,error);
+            }
+        }
         std::int64_t index = 0;
         if (!asset.is_still_image) {
             const auto source_time = video_source_time(scene, clip, time);
@@ -1011,8 +1043,10 @@ public:
         }
         const detail::Region full{0,0,scene.width,scene.height};
         auto key=key_for(scene,clip,at,count,full);
+        auto* request_trace=perf::current;
         const bool accepted=demand.prefetch(key,cost,job_priority(scene.speculative,scene.preview_history),
-            [this,&scene,&clip,key,at,stages=std::move(stages),full,depth] {
+            [this,&scene,&clip,key,at,stages=std::move(stages),full,depth,request_trace] {
+                perf::Binding bind(request_trace);
                 check_current(scene);
                 return demand.pull(key,full,full,0,0,[&] {
                     FrameCache cache;
@@ -1287,6 +1321,7 @@ public:
 
     Frame render(const Scene& scene, Time time,Time following={},Frame* next=nullptr) {
         std::lock_guard<std::mutex> guard(frame_mutex);
+        require_preview_slot();
         const bool use_gpu=options.backend!=RenderBackend::cpu && !gpu_disabled;
         if(!canvas_fits(scene.width,scene.height,use_gpu))
             throw RenderError(RenderErrorCode::invalid_scene,"Unsupported render size");
@@ -1321,6 +1356,10 @@ public:
     bool present(const Scene& scene,Time time,const PreviewSink& sink) {
         if (!sink || options.backend==RenderBackend::cpu) return false;
         std::lock_guard<std::mutex> guard(frame_mutex);
+        require_preview_slot();
+        return preview_frame(scene,time,sink);
+    }
+    bool preview_frame(const Scene& scene,Time time,const PreviewSink& sink,std::uint64_t history_scope=0) {
         const auto size=checked_canvas_pixels(scene.width,scene.height);
         validate_scene(scene);
         Generation frame(*this,scene);
@@ -1328,11 +1367,11 @@ public:
         compose_frame(scene,time,size,[&](VulkanPreview texture,int w,int h) {
             sink(texture,w,h);
             delivered=true;
-        });
+        },{},nullptr,nullptr,history_scope);
         return delivered;
     }
 
-    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={},Time following={},Frame* next=nullptr,std::vector<float>* capture=nullptr) {
+    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={},Time following={},Frame* next=nullptr,std::vector<float>* capture=nullptr,std::uint64_t history_scope=0) {
         const bool exr=std::any_of(scene.media.begin(),scene.media.end(),[](const auto& a){
             return direct_exr(true,a.state==MediaState::ready,a.is_still_image,!a.exr_path.empty());
         });
@@ -1343,9 +1382,20 @@ public:
                 if (!gpu) {
                     ++diagnostic.gpu_attempts;
                     std::lock_guard<std::mutex> factory(mlt_mutex);
-                    gpu = std::make_unique<detail::GpuCompositor>(
-                        software_stage || options.software_only || (options.backend == RenderBackend::gpu && options.allow_software_vulkan),
-                        software_stage || options.software_only,options.tile_rows,options.buffer_limit,options.viewer_surface);
+                    detail::GpuConfig config;
+                    config.allow_software=software_stage || options.software_only ||
+                        (options.backend == RenderBackend::gpu && options.allow_software_vulkan);
+                    config.force_software=software_stage || options.software_only;
+                    config.rows=options.tile_rows;
+                    config.working_limit=options.buffer_limit;
+                    config.surface=options.viewer_surface;
+                    config.preview_quota=options.preview_quota;
+                    config.heap_quota=options.heap_quota;
+                    config.coverage=options.viewer_coverage;
+                    if(options.viewer_surface && options.viewer_ram_history)
+                        config.ram_limit=options.preview_quota ? detail::viewer_ram::max_pool :
+                            detail::viewer_ram::pool_limit(options.preview_bytes);
+                    gpu=std::make_unique<detail::GpuCompositor>(std::move(config));
                     const auto& info = gpu->info();
                     diagnostic.vk_vendor = info.vendor; diagnostic.vk_renderer = info.renderer;
                     diagnostic.vk_version = info.version; diagnostic.software_vulkan = info.software;
@@ -1376,7 +1426,9 @@ public:
                 const MediaAsset* still=nullptr;
                 std::shared_ptr<const DecodedFrame> stillSample;
 #endif
-                auto frame = gpu->render(scene,time,[&](const Clip& clip,Time at){
+                auto* request_trace=perf::current;
+                auto frame = gpu->render(scene,time,[&,request_trace](const Clip& clip,Time at){
+                    perf::Binding bind(request_trace);
 #ifdef REAMIER_EXR
                     const auto& asset=find_media(scene,clip.source_id);
                     if(direct_exr(!scene.working.empty(),asset.state==MediaState::ready,asset.is_still_image,!asset.exr_path.empty())) {
@@ -1393,7 +1445,7 @@ public:
                     }
 #endif
                     return decode_clip(scene,clip,at);
-                },bridge,sink,following,next,{worker_count,decode_limit,capture});
+                },bridge,sink,following,next,{worker_count,decode_limit,capture,history_scope});
                 diagnostic.gpu_decode_jobs=gpu->info().decode_jobs;
                 diagnostic.gpu_timeline=gpu->info().timeline;
                 diagnostic.gpu_shared_device=gpu->info().shared;
@@ -1429,7 +1481,10 @@ public:
         int visits = 0;
         graphs.begin_frame(scene);
         FrameCache cache;
-        auto output = group(scene,time,scene.bake_owner,"",0,visits,cache);
+        auto output = [&]{
+            perf::Scope compose(perf::Stage::compose_cpu);
+            return group(scene,time,scene.bake_owner,"",0,visits,cache);
+        }();
         if(capture) {
             capture->resize(canvas_pixels*4);
             std::memcpy(capture->data(),output.pixels.data(),capture->size()*sizeof(float));
@@ -1479,6 +1534,8 @@ public:
     RendererOptions options;
     RendererDiagnostics diagnostic;
     bool gpu_disabled = false, software_stage = false;
+    std::uint64_t resident_namespace=0,resident_caller=0;
+    std::weak_ptr<const void> resident_snapshot;
 #if defined(REAMIER_BUILD_GPU)
     std::unique_ptr<detail::GpuCompositor> gpu;
 #endif
@@ -1489,7 +1546,7 @@ public:
     std::uint64_t evicted_decoders = 0;
 };
 
-Renderer::Renderer(std::string repository, RendererOptions options) : impl_(std::make_unique<Impl>(repository, options)) {}
+Renderer::Renderer(std::string repository, RendererOptions options) : impl_(std::make_shared<Impl>(repository, options)) {}
 Renderer::Renderer(RendererOptions options, std::string repository) : Renderer(std::move(repository), options) {}
 Renderer::~Renderer() = default;
 std::vector<std::string> Renderer::openfx_filters() const {
@@ -1506,6 +1563,72 @@ std::vector<std::string> Renderer::openfx_filters() const {
 bool Renderer::present(const Scene& scene,Time time,const PreviewSink& sink) {
     return impl_->present(scene,time,sink);
 }
+bool Renderer::preview_busy() const noexcept {
+    return impl_->preview_reserved.load(std::memory_order_acquire);
+}
+CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::uint64_t history_scope,bool ram_if_shown) {
+    auto impl=impl_;
+    if(!impl->options.viewer_surface || impl->options.backend==RenderBackend::cpu) return {};
+    std::lock_guard<std::mutex> guard(impl->frame_mutex);
+    impl->require_preview_slot();
+    struct Pin {
+        std::shared_ptr<Impl> impl;
+        bool owns=false;
+        ~Pin(){if(owns) impl->preview_reserved.store(false,std::memory_order_release);}
+    };
+    auto pin=std::make_shared<Pin>();pin->impl=impl;
+    impl->preview_reserved.store(true,std::memory_order_release);
+    pin->owns=true;
+    // Without an immutable scene or with display-altering overlays, use
+    // the existing one-slot render path, never a retained display buffer.
+    if(!scene.snapshot || scene.placebo_finish || !scene.ocio_config.empty() ||
+       !scene.preview_overlay_id.empty() || scene.preview_overlay_mode)history_scope=0;
+    if(history_scope) {
+        if(history_scope!=impl->resident_caller || scene.snapshot!=impl->resident_snapshot.lock()) {
+            if(impl->resident_namespace==std::numeric_limits<std::uint64_t>::max())history_scope=0;
+            else {
+                ++impl->resident_namespace;
+                impl->resident_caller=history_scope;
+                impl->resident_snapshot=scene.snapshot;
+            }
+        }
+        if(history_scope)history_scope=impl->resident_namespace;
+    }
+    if(!history_scope)impl->resident_caller=0;
+    std::function<void()> offer;
+#if defined(REAMIER_BUILD_GPU)
+    if(history_scope && ram_if_shown && impl->options.viewer_ram_history && !scene.speculative) {
+        try {
+            // Only invoked while CompletedPreview still owns its Pin.
+            offer=[owner=impl.get(),stamp=detail::GpuRamOffer{history_scope,time,scene.width,scene.height}]{
+                if(owner->gpu) owner->gpu->offer_ram(stamp);
+            };
+        } catch(const std::bad_alloc&) {}
+    }
+    if(history_scope && impl->gpu) {
+        check_current(scene);
+        detail::GpuReplay retained{};
+        try {retained=impl->gpu->replay(history_scope,time,scene.width,scene.height,scene.preview_coverage_epoch);}
+        catch(const std::bad_alloc&){} // optional replay bookkeeping, demand wins
+        catch(const std::system_error&){}
+        check_current(scene);
+        if(retained.view.buffer && retained.view.presentation) {
+            ++impl->diagnostic.resident_viewer_hits;
+            if(retained.ram) ++impl->diagnostic.viewer_ram_hits;
+            return CompletedPreview(pin,retained.view,scene.width,scene.height,true,retained.ram,
+                                    retained.ram?std::function<void()>{}:std::move(offer));
+        }
+    }
+#endif
+    CompletedPreview out;
+    // Compute::flush has completed this exact buffer before the callback.
+    // Surface configurations use a private queue, not MLT's borrowed device.
+    impl->preview_frame(scene,time,[&](VulkanPreview handles,int w,int h){
+        if(handles.presentation) out=CompletedPreview(pin,handles,w,h,false,false,std::move(offer));
+    },history_scope);
+    return out;
+}
+
 Frame Renderer::render(const Scene& scene, Time time) {
     try { return impl_->render(scene, time); }
     catch (const RenderError&) { throw; }
@@ -1541,6 +1664,7 @@ Frame Renderer::render_frame(const Scene& scene, std::int64_t index) {
 void Renderer::clear_cache() {
     std::lock_guard<std::mutex> guard(impl_->frame_mutex);
     impl_->checkpoint.reset();
+    impl_->resident_caller=0; // invalidate, but a presenter may still hold its last-use reservation
     impl_->filters.clear();
     impl_->graphs.entries.clear();
     impl_->decoders.clear();
@@ -1556,6 +1680,21 @@ RendererDiagnostics Renderer::diagnostics() const {
     auto result=impl_->diagnostic;
     result.cpu_tractor_builds=impl_->graphs.builds;
     result.cpu_decode_frames=impl_->cpu_decode_frames.load(std::memory_order_relaxed);
+#if defined(REAMIER_BUILD_GPU)
+    if(impl_->gpu) {
+        const auto& gpu=impl_->gpu->info();
+        result.resident_viewer_copies=gpu.resident_copies;
+        result.resident_viewer_bytes=gpu.resident_bytes;
+        result.resident_viewer_evictions=gpu.resident_evictions;
+        result.viewer_ram_copies=gpu.ram_copies;
+        result.viewer_ram_ready_bytes=gpu.ram_ready;
+        result.viewer_ram_pending_bytes=gpu.ram_pending;
+        result.viewer_ram_host_peak=gpu.ram_peak;
+        result.viewer_ram_gpu_retiring_bytes=gpu.ram_retiring;
+    }
+#endif
+
+    result.original_decode_frames=impl_->original_sources.decoded();
     return result;
 }
 

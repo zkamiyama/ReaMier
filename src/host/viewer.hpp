@@ -4,6 +4,7 @@
 #include "viewer_math.hpp"
 #include "viewer_chrome.hpp"
 #include "ui_theme_tokens.hpp"
+#include <functional>
 namespace rv {
 struct Settings {
     std::string overlayId;
@@ -44,7 +45,8 @@ struct Window {
     ~Window();
 };
 struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{};};
-bool present(const Target&,reamier::VulkanPreview,int,int);
+using PresentAdmission=std::function<bool()>;
+bool present(const Target&,reamier::VulkanPreview,int,int,const PresentAdmission& admission={});
 void toggle();
 void show(bool flip=false);
 void set_theme(reamier::appearance::Theme);
@@ -52,6 +54,9 @@ void disposePanel(Window&);
 bool active();
 std::string hdr_color_chips(void* project,const std::array<double,6>& working);
 void shutdown();
+std::string native_history_coverage(void* project,double left,double right,int pixels,const char* known);
+void start_performance_capture();
+std::string save_performance_capture(const char* resource);
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,
           std::string request={},std::string* response=nullptr,bool playing=false,std::string overlay={},std::string pick={});

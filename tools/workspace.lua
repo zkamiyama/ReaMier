@@ -79,7 +79,14 @@ local function rows(data,names)
 end
 if ...=="test" then return {rows=rows,dock=dock,docked=docked,panel=panel,showLogInWorkspace=showLogInWorkspace} end
 if get("running")=="1" then return end
-local syncTimeline,saveTimeline=panel("timeline","ReaMier Timeline",880,42)
+local coverageRow
+if r.ReaMier_GetNativeViewerCoverage or r.ReaMier_GetBridgePreviewCoverage then
+  local dir=debug.getinfo(1,"S").source:sub(2):match("^(.*[/\\])") or ""
+  local loadTheme,loadCoverage=loadfile(dir.."ui_theme_tokens.lua"),loadfile(dir.."timeline_coverage.lua")
+  if loadTheme and loadCoverage then coverageRow=loadCoverage().panel(r,gfx,loadTheme().read) end
+end
+local syncTimeline,saveTimeline=panel("timeline","ReaMier Timeline",880,
+  coverageRow and (r.ReaMier_GetBridgePreviewCoverage and 76 or 64) or 42)
 gfx.setfont(1,"Arial",15)
 put("running","1")
 r.atexit(function()
@@ -149,7 +156,7 @@ local function loop()
   gfx.set(.095,.10,.12) gfx.rect(0,0,gfx.w,gfx.h,1)
   local left=gfx.mouse_cap&1~=0
   local click=left and not down
-  local x,y=4,4
+  local x,y=4,coverageRow and coverageRow(mode~="Audio" and active or nil,now) or 4
   local function button(label,on)
     local w=gfx.measurestr(label)+18
     if x+w>gfx.w and x>4 then x=4 y=y+30 end
