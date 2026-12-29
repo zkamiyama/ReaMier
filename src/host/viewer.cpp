@@ -140,7 +140,7 @@ const char* safe_backend(const std::string& raw) {
 struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
-    bool gpu=false, surface_attempt=false,ram_replay=false;
+    bool gpu=false, surface_attempt=false,ram_replay=false,packed=false;
     RendererDiagnostics diagnostic;
     decode_trace::Work decode;
     DisplayChips chips;
@@ -457,6 +457,7 @@ Done present_work(Done done,requests::Admission& admission) noexcept {
             try {
                 r.ram_replay=r.completed.replayed_from_ram();
                 r.gpu=std::move(r.completed).consume([&](VulkanPreview view,int w,int h){
+                    r.packed=view.packed_rgba8;
                     return present(done.fallback->target,view,w,h,[&]{return admission.commit(stamp,perf::ns());});
                 });
             } catch (...) { r.gpu=false; }
@@ -504,7 +505,7 @@ struct CoverageContext {
 struct Session {
     int scope_status=-1, presented=-1;
     bool last_surface_fallback=false, have_decode=false, have_gpu_decode=false, have_failure=false,last_ram_replay=false;
-    bool have_original_decode=false, have_playback_buffer=false;
+    bool have_original_decode=false, have_playback_buffer=false, last_packed=false;
     std::string source_status;
     bool source_failed=false;
     void set_source_status(std::string status,bool failed=false) {
@@ -1050,7 +1051,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             const int route=r.gpu?1:0;
             if(route!=v.presented || v.have_failure) clog::emit(clog::Level::info,"viewer",
                 r.gpu?"direct Vulkan surface presented":"working frame sent to display",safe_backend(r.diagnostic.active_backend));
-            v.presented=route;v.have_failure=false;
+            v.presented=route;v.have_failure=false;v.last_packed=r.gpu && r.packed;
             const bool ram=r.gpu && r.ram_replay;
             if(ram && !v.last_ram_replay)clog::emit(clog::Level::trace,"viewer","RAM replay accepted",
                                                    "Reused exact display frame; no new decode or composition");

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "original_playback.hpp"
+#include "packed_preview.hpp"
 #include <iostream>
 #include <future>
 #include <fstream>
@@ -29,6 +30,29 @@ int main() try {
     a.direct_original=true;a.original_file_identity=*file_identity(a.path);scene.media={a};
     Clip c;c.kind=LayerKind::media;c.source_id=a.id;c.range={0,4};
     VideoTrack track;track.clips={c};scene.tracks={track};
+    {
+        auto single=scene;single.width=16;single.height=8;
+        auto plain=[&] {return packed_clip(single,Time(0),false)!=nullptr;};
+        auto& root=single.tracks.front();
+        auto& video=root.clips.front();
+        check(plain() && !packed_clip(single,Time(0),true),"Plain Viewer vs retained history");
+        video.opacity=.5;check(!plain(),"Opacity bypassed");video.opacity=1;
+        video.fade_in=TimeRange{0,1};check(!plain(),"Fade bypassed");video.fade_in.reset();
+        root.effects.emplace_back();check(!plain(),"Track effect bypassed");root.effects.clear();
+        video.effects.emplace_back();check(!plain(),"Clip effect bypassed");video.effects.clear();
+        video.parent="p";check(!plain(),"Parent bypassed");video.parent.clear();
+        single.preview_overlay_mode=1;check(!plain(),"Overlay bypassed");single.preview_overlay_mode=0;
+        single.working[""]={4,2};check(!plain(),"Linear working space bypassed");single.working.clear();
+        single.ocio_config="view";check(!plain(),"OCIO bypassed");single.ocio_config.clear();
+        single.width=32;check(!plain(),"Fit bypassed");single.width=16;
+        single.playback_epoch=0;check(!plain(),"Stopped frame bypassed");single.playback_epoch=1;
+        check(plain(),"Neutral frame rejected after undo");
+        single.tracks.emplace_back();check(!plain(),"Multiple tracks bypassed");
+        DecodedFrame frame;frame.width=16;frame.height=8;frame.rgba.assign(16*8*4,255);
+        frame.rgba.front()=5;check(packed_pixels(frame,16,8),"Opaque source rejected");
+        frame.rgba.back()=254;check(!packed_pixels(frame,16,8),"Translucent source bypassed");
+        frame.rgba.pop_back();check(!packed_pixels(frame,16,8),"Short source bypassed");
+    }
     const auto cost=16*8*4+64;
     auto quota=std::make_shared<preview_ram::Quota>();
     quota->configure(cost*6,false);

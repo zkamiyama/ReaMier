@@ -94,6 +94,9 @@ int main() {
         } else if (op=="originalSplit") {
             std::cin>>a>>b>>c>>d>>v;
             ok=original::split_hint(a,b,c,d/1000.)==bool(v);
+        } else if (op=="packedPreview") {
+            std::cin>>a>>b>>c>>d>>w>>v;
+            ok=original::packed_preview(a,b,c,d,w)==bool(v);
         } else if (op=="aheadDeliver") {
             std::cin>>a>>b>>c>>d>>v;
             ok=original::ahead_deliver(a,b,c,d)==bool(v);
@@ -579,5 +582,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=24172;
+    return errors || cases!=24204;
 }

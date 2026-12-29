@@ -82,6 +82,7 @@ jobs:
             grep -oE 'sampled_signature=[0-9]+' "$RUNNER_TEMP/$mode.txt" > "$RUNNER_TEMP/$mode.sig"
           done
           cmp "$RUNNER_TEMP/direct.sig" "$RUNNER_TEMP/ahead.sig"
+          REAMIER_VIEWER_PACKED_SDR=0 timeout 90s xvfb-run -a build/src/host/reamier_surface_tests --profile-uhd-graph "$media"
           for ahead in 0 1; do
             echo "Native Viewer REAMIER_VIEWER_READ_AHEAD=$ahead"
             REAMIER_VIEWER_READ_AHEAD=$ahead timeout 90s xvfb-run -a build/src/host/reamier_surface_tests --paced-uhd "$media"

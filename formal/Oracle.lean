@@ -475,3 +475,9 @@ def main : IO Unit := do
       for cost in [0,1,2,7,8] do
         for cap in [0,7] do
           IO.println s!"aheadReserve {n} {used} {cost} {cap} {bit (aheadReserve n used cost cap)}"
+  for playing in [false,true] do
+    for isolated in [false,true] do
+      for neutral in [false,true] do
+        for sized in [false,true] do
+          for solidAlpha in [false,true] do
+            IO.println s!"packedPreview {bit playing} {bit isolated} {bit neutral} {bit sized} {bit solidAlpha} {bit (packedPreview playing isolated neutral sized solidAlpha)}"

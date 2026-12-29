@@ -26,6 +26,10 @@ struct Swap {
     VkCommandPool pool{};
     VkCommandBuffer cmd{};
     VkImage src{};
+    VkFormat sourceFormat{};
+    static VkFormat format(const reamier::VulkanPreview& v) {
+        return v.packed_rgba8?VK_FORMAT_R8G8B8A8_UNORM:VK_FORMAT_R32G32B32A32_SFLOAT;
+    }
     VkDeviceMemory memory{};
     VkSemaphore ready{};
     VkFence transfer{};
@@ -74,7 +78,8 @@ struct Swap {
             vkGetPhysicalDeviceFormatProperties(phy,f.format,&props);
             if(props.optimalTilingFeatures&VK_FORMAT_FEATURE_BLIT_DST_BIT){sc.imageFormat=f.format;sc.imageColorSpace=f.colorSpace;break;}
         }
-        vkGetPhysicalDeviceFormatProperties(phy,VK_FORMAT_R32G32B32A32_SFLOAT,&props);
+        sourceFormat=format(v);
+        vkGetPhysicalDeviceFormatProperties(phy,sourceFormat,&props);
         if(!sc.imageFormat || !(props.optimalTilingFeatures&VK_FORMAT_FEATURE_BLIT_SRC_BIT))
             throw std::runtime_error("surface blit format");
         sc.imageExtent={uint32_t(t.w),uint32_t(t.h)};
@@ -87,7 +92,7 @@ struct Swap {
         check(vkGetSwapchainImagesKHR(d,chain,&count,nullptr));images.resize(count);
         check(vkGetSwapchainImagesKHR(d,chain,&count,images.data()));
         VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-        ic.imageType=VK_IMAGE_TYPE_2D;ic.format=VK_FORMAT_R32G32B32A32_SFLOAT;
+        ic.imageType=VK_IMAGE_TYPE_2D;ic.format=sourceFormat;
         ic.extent={uint32_t(w),uint32_t(h),1};ic.mipLevels=ic.arrayLayers=1;
         ic.samples=VK_SAMPLE_COUNT_1_BIT;ic.usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         check(vkCreateImage(d,&ic,nullptr,&src));
@@ -124,9 +129,9 @@ struct Swap {
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,0,nullptr,1,&m);
         };
         VkMemoryBarrier visible{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        visible.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        visible.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT;
         visible.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
-        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_HOST_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&visible,0,nullptr,0,nullptr);
         constexpr auto write=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         barrier(src,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -188,7 +193,7 @@ bool present(const Target& t,reamier::VulkanPreview v,int w,int h,const PresentA
     if(!v.presentation || !t.canvas || t.w<=0 || t.h<=0) return false;
     try{
         auto swap=std::static_pointer_cast<Swap>(*v.presentation);
-        if(!swap || swap->w!=w || swap->h!=h || swap->t.w!=t.w || swap->t.h!=t.h || swap->t.canvas!=t.canvas){
+        if(!swap || swap->sourceFormat!=Swap::format(v) || swap->w!=w || swap->h!=h || swap->t.w!=t.w || swap->t.h!=t.h || swap->t.canvas!=t.canvas){
             v.presentation->reset();swap.reset();
             swap=std::make_shared<Swap>();swap->init(t,v,w,h);*v.presentation=swap;
         }

@@ -54,6 +54,15 @@ their own allocations. The queue holds source pixels before compositing and
 does not mark the Timeline history bar. Set `REAMIER_VIEWER_READ_AHEAD=0`
 before starting REAPER to disable it.
 
+When one opaque SDR original covers the canvas at source resolution with
+no effects, fades, transforms, working profile or composited history, the
+native Viewer uploads the decoded RGBA8 bytes to a host-visible Vulkan
+buffer. This skips the identity composite and RGBA32F expansion during
+playback. The presentation lease carries the pixel format. A format change
+recreates the blit image, and the same transfer fence protects reuse.
+Set `REAMIER_VIEWER_PACKED_SDR=0` to force the full graph. The two settings
+are independent. The normal history path still receives float output only.
+
 To reproduce the Linux source measurement with a warm filesystem cache,
 build with renderer tests enabled and run the following commands.
 
@@ -69,7 +78,10 @@ affect several deadlines. Percentiles measure time spent obtaining a source
 frame. Late counts measure missed deadlines, not visible drops. Linux CI
 also runs the actual Viewer timer, renderer and native presentation under
 Xvfb with software Vulkan for four seconds, both with and without read-ahead.
-It counts distinct submitted frames observed on the UI thread. Monitor
+It counts distinct frames observed on the UI thread and times the worker
+and the presentation API. A separate full-graph control records late work.
+Both packed runs must advance and match the full-graph X11 RGB pixels after
+seeking and stopping. Monitor
 scan-out and playback in a desktop REAPER session require a separate test.
 
 ## Alpha and multilayer inputs

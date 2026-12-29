@@ -2572,3 +2572,20 @@ theorem ahead_zero_quota (n used cost : Nat) : aheadReserve n used cost 0 = fals
 theorem ahead_full (used cost cap : Nat) : aheadReserve 6 used cost cap = false := by
   simp [aheadReserve]
 end ReaMier
+
+namespace ReaMier
+-- The packed presentation lease is only valid for an exact, neutral,
+-- opaque playback frame without a history/capture/overlay consumer.
+def packedPreview (playback isolated neutral sized solidAlpha : Bool) : Bool :=
+  playback && isolated && neutral && sized && solidAlpha
+theorem packed_preview_guard (p i n s o : Bool)
+    (h : packedPreview p i n s o = true) :
+    p = true ∧ i = true ∧ n = true ∧ s = true ∧ o = true := by
+  simp [packedPreview] at h
+  exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+theorem packed_preview_alpha (p i n s : Bool) :
+    packedPreview p i n s false = false := by simp [packedPreview]
+-- Integer half-up quantization of the premultiplied channel over clear black.
+theorem packed_opaque_channel (c : Nat) (h : c ≤ 255) :
+    min 255 ((c * 255 + 127) / 255) = c := by omega
+end ReaMier

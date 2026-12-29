@@ -11,3 +11,8 @@ constexpr bool ahead_deliver(bool current,bool exact,bool ready,bool stopped) no
     return current && exact && ready && !stopped;
 }
 }
+namespace reamier::original {
+constexpr bool packed_preview(bool playback,bool isolated,bool neutral,bool sized,bool opaque) noexcept {
+    return playback && isolated && neutral && sized && opaque;
+}
+}
