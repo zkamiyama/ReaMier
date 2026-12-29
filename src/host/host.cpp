@@ -1979,7 +1979,9 @@ void configure_preview_quota(RendererOptions& options) {
     if(!options.heap_quota && ram_env("REAMIER_SHARED_VULKAN_BUDGET"))
         options.heap_quota=std::make_shared<gpu_memory::Pool>();
     if(options.heap_quota)options.heap_quota->configure(options.buffer_limit);
-    if(!options.preview_quota && (options.auto_preview_ram || options.heap_quota ||
+    // The enabled Viewer source queue and Bridge share the same manual cap.
+    const auto* ahead=std::getenv("REAMIER_VIEWER_READ_AHEAD");
+    if(!options.preview_quota && (!ahead || std::string_view(ahead)!="0" || options.auto_preview_ram || options.heap_quota ||
                                   ram_env("REAMIER_VIEWER_RAM_HISTORY") || ram_env("REAMIER_PREVIEW_SHARED_RAM")))
         options.preview_quota=std::make_shared<preview_ram::Quota>();
     if(options.preview_quota)options.preview_quota->configure(options.preview_bytes,options.auto_preview_ram);

@@ -140,7 +140,7 @@ const char* safe_backend(const std::string& raw) {
 struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
-    bool gpu=false, surface_attempt=false,ram_replay=false;
+    bool gpu=false, surface_attempt=false,ram_replay=false,packed=false;
     RendererDiagnostics diagnostic;
     decode_trace::Work decode;
     DisplayChips chips;
@@ -312,6 +312,10 @@ struct Engine {
             return !admission.current(ticket) || (original_cancel && original_cancel());
         };
         scene.snapshot=snap;scene.preview_history=true;scene.placebo_finish=false;
+        if(ticket.playing) {
+            scene.playback_clock=admission.clock();
+            scene.playback_epoch=ticket.epoch;
+        }
         scene.preview_coverage_epoch=history?work.coverage_epoch:0;
         scene.float_baked=snap->preview_float;scene.baked=snap->preview_bake;
         double fps=scene.frame_rate.to_double();
@@ -453,6 +457,7 @@ Done present_work(Done done,requests::Admission& admission) noexcept {
             try {
                 r.ram_replay=r.completed.replayed_from_ram();
                 r.gpu=std::move(r.completed).consume([&](VulkanPreview view,int w,int h){
+                    r.packed=view.packed_rgba8;
                     return present(done.fallback->target,view,w,h,[&]{return admission.commit(stamp,perf::ns());});
                 });
             } catch (...) { r.gpu=false; }
@@ -500,7 +505,7 @@ struct CoverageContext {
 struct Session {
     int scope_status=-1, presented=-1;
     bool last_surface_fallback=false, have_decode=false, have_gpu_decode=false, have_failure=false,last_ram_replay=false;
-    bool have_original_decode=false;
+    bool have_original_decode=false, have_playback_buffer=false, last_packed=false;
     std::string source_status;
     bool source_failed=false;
     void set_source_status(std::string status,bool failed=false) {
@@ -791,7 +796,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }
     v.trace_scope(locked?5:4);
     if(v.owner!=root){
-        v.presented=-1;v.have_decode=false;v.have_gpu_decode=false;v.have_original_decode=false;v.last_render_backend.clear();
+        v.presented=-1;v.have_decode=false;v.have_gpu_decode=false;v.have_original_decode=false;v.have_playback_buffer=false;v.last_render_backend.clear();
         v.owner=root;v.b.reset();v.image.reset();v.freeze=false;v.settings={};
         v.projectPath.clear();v.projectDisplay.clear();v.projectView.clear();
         v.dirty=true;
@@ -807,7 +812,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(v.source!=project || options.backend!=v.currentBackend) {
         v.have_decode=false;
         v.have_gpu_decode=false;
-        v.have_original_decode=false;
+        v.have_original_decode=false;v.have_playback_buffer=false;
     }
     if(v.source!=project || w.dirty || v.locked!=locked || options.backend!=v.currentBackend ||
        !v.desiredOptions || !same_options(options,*v.desiredOptions)){
@@ -1046,7 +1051,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             const int route=r.gpu?1:0;
             if(route!=v.presented || v.have_failure) clog::emit(clog::Level::info,"viewer",
                 r.gpu?"direct Vulkan surface presented":"working frame sent to display",safe_backend(r.diagnostic.active_backend));
-            v.presented=route;v.have_failure=false;
+            v.presented=route;v.have_failure=false;v.last_packed=r.gpu && r.packed;
             const bool ram=r.gpu && r.ram_replay;
             if(ram && !v.last_ram_replay)clog::emit(clog::Level::trace,"viewer","RAM replay accepted",
                                                    "Reused exact display frame; no new decode or composition");
@@ -1063,6 +1068,14 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
                 clog::emit(clog::Level::info,"viewer","MLT source frames decoded",
                     "Accepted Viewer request read count="+std::to_string(r.decode.cpu));
                 v.have_decode=true;
+            }
+            if(playing && r.diagnostic.source_worker_frames && !v.have_playback_buffer) {
+                clog::emit(clog::Level::info,"viewer","Original playback buffer",
+                    "Worker decoded="+std::to_string(r.diagnostic.source_worker_frames)+
+                    " ready hits="+std::to_string(r.diagnostic.source_ready_hits)+
+                    " joined="+std::to_string(r.diagnostic.source_joins)+
+                    " bytes="+std::to_string(r.diagnostic.source_buffer_bytes));
+                v.have_playback_buffer=true;
             }
             if(r.decode.original && !v.have_original_decode) {
                 clog::emit(clog::Level::info,"viewer","Original frames decoded",

@@ -733,9 +733,153 @@ void viewerRails(bool ram=false){
              <<" seek, viewport-scoped committed coverage, revision and asynchronous close passed\n";
 }
 
+// Drive the actual detached Viewer timer, render worker and WSI path from a
+// wall clock. A successful native submission does not prove panel scan-out.
+static std::vector<unsigned> canvasRgb(rv::Window& w) {
+    auto* display=static_cast<::Display*>(w.platform);
+    XSync(display,False);
+    auto* image=XGetImage(display,w.canvas,0,0,w.w,w.h,AllPlanes,ZPixmap);
+    if(!image)throw std::runtime_error("Missing X11 surface");
+    std::vector<unsigned> pixels;
+    pixels.reserve(std::size_t(w.w)*w.h);
+    for(int y=0;y<w.h;++y) for(int x=0;x<w.w;++x)
+        pixels.push_back(static_cast<unsigned>(XGetPixel(image,x,y)&0xffffff));
+    XDestroyImage(image);
+    return pixels;
+}
+void pacedUhd(const std::string& path,bool profileGraph) {
+    using Clock=std::chrono::steady_clock;
+    auto fixture=std::make_shared<host::PreparedProject>();
+    auto& scene=fixture->scene;
+    auto a=original::inspect(path).asset;
+    if(a.width!=3840 || a.height!=2160 || a.frame_rate!=30)throw std::runtime_error("Expected 4K 30 fps");
+    a.id="bench-media";scene.media={a};
+    scene.width=3840;scene.height=2160;scene.frame_rate=30;
+    Clip c;c.kind=LayerKind::media;c.source_id=a.id;c.id=c.take_id=c.participant_id="bench-clip";
+    c.range={0,6};
+    VideoTrack tr;tr.id="bench-track";tr.clips={c};scene.tracks={tr};
+    RendererOptions opt;opt.backend=RenderBackend::gpu;
+    opt.allow_software_vulkan=opt.software_only=true;
+    int owner=0;
+    struct Close {~Close(){rv::shutdown();}} close;
+    show();
+    const auto warm=Clock::now()+std::chrono::seconds(45);
+    while(Clock::now()<warm) {
+        tick(&owner,&owner,fixture,0,opt,false,false);
+        if(session && session->shown==fixture && session->gpu)break;
+        if(session && !session->error.empty())throw std::runtime_error(session->error);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if(!session || !session->gpu || session->shown!=fixture)
+        throw std::runtime_error("4K warmup did not use native Vulkan");
+    // First capture the ordinary full graph on the same canvas. A blank
+    // surface is not a reference image, even if submission succeeded.
+    std::vector<unsigned> reference;
+    const auto waitCanvas=Clock::now()+std::chrono::seconds(3);
+    do {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        reference=canvasRgb(session->window);
+        if(std::count_if(reference.begin(),reference.end(),[](auto pixel) {
+            return (pixel&0xff0000)>0xb00000 && (pixel&0xff)<80;
+        })>100)break;
+        reference.clear();
+    } while(Clock::now()<waitCanvas);
+    if(reference.empty() || session->last_packed)throw std::runtime_error("Invalid full-graph reference");
+    constexpr int frames=120;
+    std::array<bool,frames> delivered{},onTime{};
+    int errors=0,late=0,packed=0;
+    trace.start();
+    const auto start=Clock::now();
+    // Poll faster than the target cadence and skip clock positions already missed.
+    while(true) {
+        auto elapsed=Clock::now()-start;
+        const int i=int(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count()*30/1000000000);
+        if(i>=frames)break;
+        tick(&owner,&owner,fixture,double(i+1)/30,opt,false,false,{},nullptr,true);
+        if(!session) throw std::runtime_error("4K Viewer closed unexpectedly");
+        if(!session->error.empty()) {++errors;break;}
+        if(session->gpu && session->shown==fixture) {
+            const auto index=(session->stamp*reamier::Time(30)).floor()-1;
+            if(index>=0 && index<frames && !delivered[index]) {
+                delivered[index]=true;
+                if(session->last_packed)++packed;
+                if(Clock::now()-start<=std::chrono::nanoseconds((index+1)*1000000000LL/30))
+                    onTime[index]=true;
+                else ++late;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(7));
+    }
+    trace.stop();
+    const auto count=std::count(delivered.begin(),delivered.end(),true);
+    const auto ok=std::count(onTime.begin(),onTime.end(),true);
+    const auto seconds=std::chrono::duration<double>(Clock::now()-start).count();
+    std::vector<double> worker,transfer;
+    int stale=0,submitted=0;
+    for(std::size_t n=0;n<trace.size();++n) {
+        const auto& sample=trace[n];
+        if(sample.event==perf::Event::submitted)++submitted;
+        if(!sample.result_observed)continue;
+        if(sample.event==perf::Event::stale)++stale;
+        worker.push_back(perf::elapsed(sample.begin,sample.finished)/1e6);
+        auto api=sample.phases[unsigned(perf::Stage::direct_present_api)];
+        if(api.count)transfer.push_back(api.wall_ns/1e6);
+    }
+    const auto pct=[](std::vector<double>& data,double p){
+        if(data.empty())return -1.;
+        std::sort(data.begin(),data.end());
+        return data[std::size_t(std::ceil(p*data.size()))-1];
+    };
+    std::cout<<"UHD30 Viewer, 3840x2160 composition, Xvfb Lavapipe canvas "
+             <<session->window.w<<"x"<<session->window.h
+             <<" requested="<<frames<<" native_observed="<<count<<" on_time="<<ok
+             <<" late="<<late<<" absent="<<frames-count<<" observed_fps="<<count/seconds
+             <<" seconds="<<seconds<<" buffer_observed="<<session->have_playback_buffer<<" errors="<<errors
+             <<" packed="<<packed<<" submitted="<<submitted<<" finished="<<worker.size()<<" stale="<<stale
+             <<" worker_p50_ms="<<pct(worker,.5)<<" worker_p95_ms="<<pct(worker,.95)
+             <<" present_p95_ms="<<pct(transfer,.95)<<" trace_full="<<trace.full()<<std::endl;
+    if(errors || !submitted || worker.empty() || trace.full())throw std::runtime_error("4K Viewer probe did not complete");
+    // Control probe records the cost of running the full graph on a slow
+    // software driver. The packed playback test must advance on screen.
+    if(profileGraph) {
+        if(packed)throw std::runtime_error("Full graph control used packed output");
+        return;
+    }
+    const auto* setting=std::getenv("REAMIER_VIEWER_READ_AHEAD");
+    const bool ahead=!setting || std::string_view(setting)!="0";
+    if(!count || packed!=count || ahead!=session->have_playback_buffer)
+        throw std::runtime_error("No native 4K playback progress or wrong decode route");
+    // Seek back during playback. Compare the actual X11 RGB pixels with
+    // the first frame previously produced by the ordinary float graph.
+    const auto seekEnd=Clock::now()+std::chrono::seconds(6);
+    while(Clock::now()<seekEnd) {
+        tick(&owner,&owner,fixture,0,opt,false,false,{},nullptr,true);
+        if(!session || !session->error.empty())throw std::runtime_error("4K Viewer seek failed");
+        if(session->last_packed && session->stamp==reamier::Time(0) &&
+           session->lastAccepted==session->wanted.id && canvasRgb(session->window)==reference)break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if(Clock::now()>=seekEnd)throw std::runtime_error("Packed Viewer pixels differ from full graph");
+    // Switch formats again on stop and require a new, ordinary submission.
+    const auto stopEnd=Clock::now()+std::chrono::seconds(15);
+    while(Clock::now()<stopEnd) {
+        tick(&owner,&owner,fixture,0,opt,false,false);
+        if(!session || !session->error.empty())throw std::runtime_error("4K Viewer stop failed");
+        if(!session->last_packed && session->gpu && session->lastAccepted==session->wanted.id &&
+           canvasRgb(session->window)==reference) {
+            std::cout<<"UHD30 canvas RGB equality at seek and stop: "<<reference.size()<<" pixels"<<std::endl;
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    throw std::runtime_error("Full graph did not resume after stopping");
+}
+
 }
 int main(int argc,char** argv){try{
-    if(argc==2 && std::string_view(argv[1])=="--shared-vulkan-budget") {XInitThreads();rv::viewerHeapQuota();}
+    if(argc==3 && std::string_view(argv[1])=="--paced-uhd"){XInitThreads();rv::pacedUhd(argv[2],false);}
+    else if(argc==3 && std::string_view(argv[1])=="--profile-uhd-graph"){XInitThreads();rv::pacedUhd(argv[2],true);}
+    else if(argc==2 && std::string_view(argv[1])=="--shared-vulkan-budget") {XInitThreads();rv::viewerHeapQuota();}
     else if(argc==2 && std::string_view(argv[1])=="--shared-preview-ram") {XInitThreads();rv::viewerHistory(true,true);}
     else if(argc==2 && std::string_view(argv[1])=="--ram-history") {rv::viewerHistory(true);rv::viewerRails(true);}
     else {rv::smoke();rv::viewerHistory();rv::viewerRails();}

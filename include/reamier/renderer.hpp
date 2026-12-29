@@ -16,12 +16,14 @@
 namespace reamier {
 namespace gpu_memory { class Pool; }
 namespace native_coverage {class Mailbox;}
-// Borrowed VkDevice and VkBuffer (RGBA32F, tightly packed) after GPU completion.
+// Borrowed VkDevice and tightly packed VkBuffer after completion. RGBA32F
+// unless the native playback lease explicitly identifies opaque RGBA8.
 // Finish access during the callback. Do not reenter the renderer.
 struct VulkanPreview { void* device; void* buffer;
     void* instance=nullptr; void* physical=nullptr; void* queue=nullptr;
     unsigned family=0;
     std::shared_ptr<void>* presentation=nullptr;
+    bool packed_rgba8=false;
 };
 using PreviewSink=std::function<void(VulkanPreview texture,int width,int height)>;
 
@@ -39,14 +41,14 @@ class CompletedPreview {
     unsigned family_{};
     std::shared_ptr<void>* presentation_{};
     int width_{},height_{};
-    bool history_hit_=false,ram_hit_=false;
+    bool history_hit_=false,ram_hit_=false,packed_rgba8_=false;
     std::function<void()> offer_after_present_;
     CompletedPreview(std::shared_ptr<void> anchor,VulkanPreview handles,int w,int h,bool history_hit=false,
                      bool ram_hit=false,std::function<void()> offer={}):
         anchor_(std::move(anchor)),device_(handles.device),buffer_(handles.buffer),
         instance_(handles.instance),physical_(handles.physical),queue_(handles.queue),
         family_(handles.family),presentation_(handles.presentation),width_(w),height_(h),history_hit_(history_hit),ram_hit_(ram_hit),
-        offer_after_present_(std::move(offer)) {}
+        packed_rgba8_(handles.packed_rgba8),offer_after_present_(std::move(offer)) {}
 public:
     CompletedPreview()=default;
     CompletedPreview(CompletedPreview&&) noexcept=default;
@@ -61,7 +63,7 @@ public:
     bool consume(const std::function<bool(VulkanPreview,int,int)>& present) && {
         auto owner=std::move(anchor_);
         const bool shown=preview_ownership::consumable(bool(owner),bool(present)) &&
-            present({device_,buffer_,instance_,physical_,queue_,family_,presentation_},width_,height_);
+            present({device_,buffer_,instance_,physical_,queue_,family_,presentation_,packed_rgba8_},width_,height_);
         // Only the completed WSI owner (after its final read and present
         // acceptance) may offer this immutable frame. The anchor still pins
         // the renderer while offering a job; the job itself never owns it.
@@ -136,6 +138,9 @@ struct RendererDiagnostics {
     // Successful, validated, non-cached MLT source frame reads (CPU decoding
     // is also used by the Vulkan compositor). Generated frames are not reads.
     std::uint64_t cpu_decode_frames=0, original_decode_frames=0;
+    // Async source activity can cross request boundaries. Keep its lifetime
+    // counts separate from work attributed to a foreground draw.
+    std::uint64_t source_worker_frames=0,source_ready_hits=0,source_joins=0,source_buffer_bytes=0;
     RenderBackend requested_backend = RenderBackend::cpu;
     std::string active_backend = "cpu";
     bool gpu_available = false;

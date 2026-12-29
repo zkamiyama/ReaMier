@@ -2,6 +2,8 @@
 #include "reamier/viewer_perf.hpp"
 #include "windows_loader.hpp"
 #include "gpu_compositor.hpp"
+#include "packed_preview.hpp"
+#include <cstdlib>
 #include "vulkan_compute.hpp"
 #include "time_graph.hpp"
 #include "spatial_footprint.hpp"
@@ -607,11 +609,35 @@ public:
                      const PreviewSink& sink,Frame& result,bool defer=false){
         bridge=&callback;
         struct Reset { const Bridge*& p; ~Reset(){p=nullptr;} } reset{bridge};
+        visibleGuide=0;
+        // No working-space operations are needed for this one opaque,
+        // canvas-sized original. Keep the existing reservation, fence and
+        // admission protocol. The packed buffer is never offered to history.
+        if(sink && vk.windowed && !defer && !work.capture && !row && height==fullHeight) {
+            const auto* enabled=std::getenv("REAMIER_VIEWER_PACKED_SDR");
+            if(!enabled || std::string_view(enabled)!="0") {
+                if(auto* clip=original::packed_clip(scene,time,work.history_scope!=0)) {
+                    auto image=decode(*clip,time);
+                    if(image && original::packed_pixels(*image,width,height)) {
+                        check_current(scene);
+                        {
+                            perf::Scope upload(perf::Stage::upload_cpu);
+                            vk.allocate(201,image->rgba.size(),1);
+                            std::memcpy(vk.data(201),image->rgba.data(),image->rgba.size());
+                            vk.uploaded();
+                        }
+                        auto view=vk.preview(201);
+                        view.packed_rgba8=true;
+                        sink(view,width,height);
+                        return;
+                    }
+                }
+            }
+        }
         p.managed=!scene.working.empty();
         int visits = 0;
         graphs.begin_frame(scene);
         requestedGuide=guide_mode(bool(sink) && !work.capture,!scene.preview_overlay_id.empty(),scene.preview_overlay_mode);
-        visibleGuide=0;
         guideTime=time;
         group(scene,time,decode,scene.bake_owner,"",0,visits);
         unsigned output = textures[0], scratch = textures[4];

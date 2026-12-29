@@ -5,6 +5,7 @@
 #include "reamier/viewer_perf.hpp"
 
 #include "reamier/original_media.hpp"
+#include "original_playback.hpp"
 #include "kernel_plan.hpp"
 #include "time_graph.hpp"
 #include "slang_cpu.hpp"
@@ -370,9 +371,24 @@ public:
     std::atomic<std::uint64_t> cpu_decode_frames{0};
     detail::DemandGraph<Surface> demand;
     original::Pool original_sources;
+    std::unique_ptr<original::Playback> playback;
+    void plan_sources(const Scene& scene,Time time) {
+        if(!options.viewer_surface)return;
+        if(!playback && scene.playback_epoch) {
+            const auto* configured=std::getenv("REAMIER_VIEWER_READ_AHEAD");
+            if(configured && std::string_view(configured)=="0")return;
+            try {
+                playback=std::make_unique<original::Playback>(
+                    [this](const MediaAsset& a,Time t,original::Cancel cancel){
+                        return original_sources.sample(a,t,std::move(cancel),true);
+                    },options.preview_quota,options.preview_bytes);
+            } catch(const std::bad_alloc&) {return;}
+        }
+        if(playback)playback->plan(scene,time);
+    }
     struct Generation {
         Impl& impl;
-        explicit Generation(Impl& owner,const Scene& scene):impl(owner) {
+        explicit Generation(Impl& owner,const Scene& scene,Time time):impl(owner) {
             check_current(scene);
             const auto surface=std::uint64_t(scene.width)*scene.height*sizeof(Pixel);
             const auto headroom=trim_bytes(impl.options.parallel_bytes,RendererLimits::max_working_buffer_bytes,5*surface);
@@ -383,6 +399,7 @@ public:
             impl.decode_limit=(impl.options.backend!=RenderBackend::cpu && !impl.gpu_disabled &&
                                (!scene.animation || !scene.automation_key.empty())) ? impl.parallel_limit/2 : 0;
             impl.demand.begin(impl.worker_count,impl.parallel_limit-impl.decode_limit);
+            impl.plan_sources(scene,time);
         }
         ~Generation() {
             impl.demand.clear();
@@ -677,6 +694,7 @@ public:
     }
 
     ~Impl() {
+        playback.reset(); // Stop libav work before taking the MLT lifetime lock.
         std::lock_guard<std::mutex> guard(mlt_mutex);
 #if defined(REAMIER_BUILD_GPU)
         gpu.reset(); // Its worker releases only Vulkan resources; it never takes the MLT lock.
@@ -846,7 +864,13 @@ public:
             throw RenderError(RenderErrorCode::media_not_ready, "Media is not ready: " + asset.id);
         if(asset.direct_original) {
             try {
-                return original_sources.sample(asset,asset.is_still_image?Time(0):video_source_time(scene,clip,time),scene.cancelled);
+                const auto source=asset.is_still_image?Time(0):video_source_time(scene,clip,time);
+                if(playback && scene.playback_epoch && !asset.is_still_image) {
+                    auto ready=playback->take(scene,asset,source);
+                    check_current(scene);
+                    if(ready) return ready;
+                }
+                return original_sources.sample(asset,source,scene.cancelled);
             } catch(const RenderError& error) {
                 if(error.code()==RenderErrorCode::cancelled) throw;
                 throw SourceError(asset,error);
@@ -1328,7 +1352,7 @@ public:
         const auto canvas_pixels=std::size_t(scene.width)*scene.height;
         try { validate_scene(scene); }
         catch (const std::exception& error) { throw RenderError(RenderErrorCode::invalid_scene, error.what()); }
-        Generation frame(*this,scene);
+        Generation frame(*this,scene,time);
         if(scene.capture) {
             std::vector<float> pixels;
             auto result=compose_frame(scene,time,canvas_pixels,{},{},nullptr,&pixels);
@@ -1362,7 +1386,7 @@ public:
     bool preview_frame(const Scene& scene,Time time,const PreviewSink& sink,std::uint64_t history_scope=0) {
         const auto size=checked_canvas_pixels(scene.width,scene.height);
         validate_scene(scene);
-        Generation frame(*this,scene);
+        Generation frame(*this,scene,time);
         bool delivered=false;
         compose_frame(scene,time,size,[&](VulkanPreview texture,int w,int h) {
             sink(texture,w,h);
@@ -1695,6 +1719,13 @@ RendererDiagnostics Renderer::diagnostics() const {
 #endif
 
     result.original_decode_frames=impl_->original_sources.decoded();
+    if(impl_->playback) {
+        const auto work=impl_->playback->stats();
+        result.source_worker_frames=impl_->original_sources.playback_decoded();
+        result.source_ready_hits=work.hits;
+        result.source_joins=work.waits;
+        result.source_buffer_bytes=work.bytes;
+    }
     return result;
 }
 

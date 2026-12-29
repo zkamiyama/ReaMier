@@ -2,6 +2,7 @@
 #include "working.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -232,6 +233,10 @@ struct Scene {
     std::shared_ptr<const void> snapshot{};
     bool preview_history=false;
     std::uint64_t preview_coverage_epoch=0; // Native history metadata only; never serialized.
+    // Only the native playback worker sets these. Source workers never retain
+    // a Scene, a project pointer or a borrowed REAPER callback.
+    std::shared_ptr<const std::atomic<std::uint64_t>> playback_clock{};
+    std::uint64_t playback_epoch=0;
     // Transient display requests. Never part of serialized effect state.
     std::string preview_overlay_id{};
     int preview_overlay_mode=0;
