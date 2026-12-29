@@ -886,6 +886,7 @@ public:
         std::promise<void> initialized;
         auto ready = initialized.get_future();
         worker = std::thread([this, config=std::move(config), done = std::move(initialized)]() mutable {
+            if(config.worker_start)config.worker_start();
             std::unique_ptr<Engine> engine;
             try {
                 engine = std::make_unique<Engine>();

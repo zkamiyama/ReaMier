@@ -3,10 +3,70 @@
 #include "viewer_math.hpp"
 #include "viewer_chrome.hpp"
 #include "viewer_icons.hpp"
+#include "viewer_idle_resources.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 static void expect(bool b){if(!b) throw std::runtime_error("Viewer contract failed");}
+static void idleResources(){
+    using namespace rv::idle;
+    using namespace reamier;
+    using namespace preview_ram;
+    // Idle counter samples must progress, with >= 25% spare CPU. Missing,
+    // reset or contradictory readings never authorize speculative work.
+    expect(!cpu_room({}, {100,50}));
+    expect(!cpu_room({100,50},{100,50}) && !cpu_room({100,50},{99,55}));
+    expect(!cpu_room({100,50},{200,49}) && !cpu_room({100,50},{200,151}));
+    expect(!cpu_room({100,50},{200,74}) && cpu_room({100,50},{200,75}));
+    expect(!cpu_room({100,50},{201,75}) && cpu_room({100,50},{201,76}));
+    expect(cpu_room({1,0},{UINT64_MAX,UINT64_MAX/2}));
+    expect(!cpu_room({1,0},{UINT64_MAX,UINT64_MAX/4}));
+    expect(backoff_ns(0)==8'000'000 && backoff_ns(33'000'000)==33'000'000 &&
+           backoff_ns(UINT64_MAX)==200'000'000);
+
+    RendererOptions options;
+    Resources resources;
+    expect(!resources.probe(options,1).ram);
+    auto q=options.preview_quota=std::make_shared<Quota>();
+    q->claim_sample(UINT64_MAX); // controlled memory observations
+    q->configure(MiB,false);
+    auto held=Lease::take(q,Tier::history,MiB);
+    expect(resources.probe(options,0).ram && !resources.probe(options,1).ram);
+    q->configure(MiB-1,false);
+    expect(!resources.probe(options,0).ram);
+    held.reset();
+    q->configure(0,false);
+    expect(!resources.probe(options,0).ram);
+    q->configure(MiB,false);
+    q->observe({8*GiB,reserve-1});
+    expect(!resources.probe(options,0).ram);
+    q->observe({8*GiB,4*GiB});
+    expect(resources.probe(options,MiB).ram && !resources.probe(options,UINT64_MAX).ram);
+    q->observe({8*GiB,reserve+11*MiB});
+    expect(resources.probe(options,MiB,10*MiB).ram);
+    expect(!resources.probe(options,MiB,10*MiB+1).ram);
+    expect(!resources.probe(options,MiB,UINT64_MAX).ram);
+    expect(resources.probe(options,0).ram);
+    q->observe({8*GiB,4*GiB});
+    expect(q->used(Tier::history)==0); // probing itself cannot retain storage
+
+    options.backend=RenderBackend::gpu;
+    options.buffer_limit=GiB;
+    expect(resources.probe(options,MiB).gpu);
+    auto pool=options.heap_quota=std::make_shared<gpu_memory::Pool>();
+    gpu_memory::Identity id;id.device[0]=id.driver[0]=1;
+    gpu_memory::Layout layout;layout.count=1;layout.sizes[0]=4*GiB;
+    auto heap=pool->bind(id,layout)[0];
+    auto work=gpu_memory::Lease::take(heap,GiB, gpu_memory::Kind::working,GiB,0);
+    expect(bool(work) && !resources.probe(options,MiB).gpu);
+    options.backend=RenderBackend::cpu;
+    expect(resources.probe(options,MiB).gpu);
+    options.backend=RenderBackend::gpu;
+    work.reset();
+    expect(resources.probe(options,MiB).gpu);
+    pool->configure(0);
+    expect(!resources.probe(options,MiB).gpu);
+}
 static void chromeContract(){
     using namespace rv::chrome;
     for(int dpi:{100,125,150,175,200,250,300}) {
@@ -47,6 +107,7 @@ static void chromeContract(){
            active('r',s) && active('l',s) && label(controls[5],s)=="Alpha");
 }
 int main(){
+    idleResources();
     // Verify every generated integral DPI raster, not just scaled copies
     // of the default. In particular, inspect intermediate edge coverage.
     rv::icons::Cache masks;
