@@ -1045,6 +1045,19 @@ struct Session {
     std::shared_ptr<Transport> transport;
     TransportLog presentations;
     bool clock_failed=false;
+    // Count the entire transport, including time beyond the bounded CSV.
+    struct Cadence {
+        std::uint64_t generation=0,previous=0,skipped=0,starts=0,repeats=0;
+        std::int64_t frame=-1;
+        void add(const perf::Row& r) {
+            if(generation!=r.generation) {
+                generation=r.generation;previous=0;++starts;
+            }
+            if(r.sequence>previous)skipped+=r.sequence-previous-1;
+            if(frame==r.frame)++repeats;
+            previous=r.sequence;frame=r.frame;
+        }
+    } cadence;
     std::optional<double> stalled;
     void collect() {
         TransportLog::Record record;
@@ -1059,6 +1072,7 @@ struct Session {
                 ++idle_hits;++play_hits;
                 idle_decodes+=row.decodes;idle_composes+=row.composes;
             } else ++play_misses;
+            cadence.add(row);
             latest_original_frames=record.original;
             latest_worker_frames=record.workers;
             latest_ready_hits=record.ready;
@@ -1311,7 +1325,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(!playing && (v.play_hits || v.play_misses)) {
         clog::emit(clog::Level::info,"viewer","Ordinary playback cache",
             "idle_hits="+std::to_string(v.play_hits)+" other="+std::to_string(v.play_misses)+
-            " hit_decodes="+std::to_string(v.idle_decodes)+" hit_composes="+std::to_string(v.idle_composes));
+            " hit_decodes="+std::to_string(v.idle_decodes)+" hit_composes="+std::to_string(v.idle_composes)+
+            " clock_starts="+std::to_string(v.cadence.starts)+" skipped="+std::to_string(v.cadence.skipped)+
+            " repeats="+std::to_string(v.cadence.repeats));
+        v.cadence={};
         v.play_hits=v.play_misses=v.idle_decodes=v.idle_composes=0;
     }
     if((v.preview || v.selection) && w.keys.find(char(27))!=std::string::npos) {

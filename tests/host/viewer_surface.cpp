@@ -1047,11 +1047,17 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
     if(session->idle_hits!=stable)throw std::runtime_error("Stopped clock kept presenting");
     // Repeated zero positions occur while a device is starting. A live
     // timer alone must not keep restarting playback on a stalled position.
-    input.speed=1;
+    trace.start();input.speed=1;
+    step(0,true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(64));
     for(int i=0;i<16;++i) {
         step(0,true);
         std::this_thread::sleep_for(std::chrono::milliseconds(14));
     }
+    trace.stop();
+    for(std::size_t i=0;i<trace.size();++i)
+        if(trace[i].clocked && trace[i].direct_api_ok && (trace[i].sequence!=1 || trace[i].frame!=0))
+            throw std::runtime_error("Playback ran ahead of a stationary audio device");
     if(session->transport)throw std::runtime_error("Stalled audio restarted autonomous playback");
     step(1,true);
     if(!session->transport)throw std::runtime_error("Moving audio never rearmed playback");

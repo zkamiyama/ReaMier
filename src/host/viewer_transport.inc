@@ -18,6 +18,7 @@ struct Transport {
     // extrapolation indefinitely when the audio device is stalled.
     Ns moved;
     double last;
+    bool starting=true;
     Transport(const IdleInput& input,Time rate,Sample origin)
         :fps(rate.to_double()),speed(input.speed),left(input.loop_start),right(input.loop_end),
          loop(ram::selection(left,right,rate)),latest(origin),moved(origin.at),last(origin.position){}
@@ -27,11 +28,15 @@ struct Transport {
     bool update(const IdleInput& input,Sample next) {
         if(input.speed!=speed || left!=input.loop_start || right!=input.loop_end ||
            next.at<moved || next.at-moved>=horizon)return false;
+        if(next.position==last)return true;
         const double elapsed=double(next.at-moved)/1e9;
-        if(std::abs(difference(next.position,last+speed*elapsed))>std::max(.025,1.1/fps))
+        // Startup latency can occupy much of the first sample interval.
+        // Still reject a jump beyond the elapsed audio time.
+        const auto distance=difference(next.position,last);
+        const bool startup=starting && distance>=0 && distance<=speed*elapsed+.5/fps;
+        if(!startup && std::abs(difference(next.position,last+speed*elapsed))>std::max(.025,1.1/fps))
             return false;
-        if(next.position!=last){moved=next.at;last=next.position;}
-        else return true;
+        moved=next.at;last=next.position;starting=false;
         std::unique_lock<std::mutex> guard(mutex,std::try_to_lock);
         if(guard)latest=next;
         return true;
@@ -112,6 +117,7 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
             ++sequence;
         };
         TransportWait wait;
+        bool moving=false;
         for(;;) {
             auto sample=clock->sample();
             auto now=perf::ns();
@@ -123,9 +129,19 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
                 const double expected=double(index)/clock->fps+
                     (double(sample.at)-due)*clock->speed/1e9;
                 const double error=clock->difference(sample.position,expected);
-                if(std::abs(error)>std::max(.050,1.6/clock->fps))return result;
-                due-=std::clamp(error*1e9/clock->speed*.18,-period*.04,period*.04);
+                if(!moving) {
+                    // The first advancing audio observation sets the phase.
+                    // Do not count time spent priming the audio device.
+                    due-=error*1e9/clock->speed;
+                    moving=true;
+                } else {
+                    if(std::abs(error)>std::max(.050,1.6/clock->fps))return result;
+                    due-=std::clamp(error*1e9/clock->speed*.18,-period*.04,period*.04);
+                }
                 anchor=sample;
+            }
+            if(!transport_policy::can_issue(moving,sequence)) {
+                wait.pause(1'000'000);continue;
             }
             if(double(now)<due) {
                 wait.pause(std::max<perf::Nanoseconds>(1,perf::Nanoseconds(due-double(now))));
