@@ -1,3 +1,4 @@
+#include "reamier/idle_policy.hpp"
 #include "../src/render/playback_policy.hpp"
 #include "viewer_display_cache.hpp"
 #include "reamier/static_preview.hpp"
@@ -91,7 +92,26 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="rawRetry") {
+        if (op=="idleAdmit") {
+            int e,f,g;
+            std::cin>>a>>b>>c>>d>>e>>f>>g>>v;
+            ok=idle_policy::admit(a,b,c,d,e,f,g)==bool(v);
+        } else if (op=="idlePublish") {
+            std::cin>>a>>b>>c>>d>>w>>v;
+            ok=idle_policy::publish(a,b,c,d,w)==bool(v);
+        } else if (op=="idleHit") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=idle_policy::hit(a,b,c,d)==bool(v);
+        } else if (op=="idleTarget") {
+            std::int64_t first,after,cursor,expected;
+            std::uint64_t offset;
+            std::cin>>first>>after>>cursor>>offset>>expected;
+            ok=idle_policy::target(first,after,cursor,offset)==expected;
+        } else if (op=="idleUntouched") {
+            std::int64_t first,after,dirty_first,dirty_after;
+            std::cin>>first>>after>>dirty_first>>dirty_after>>v;
+            ok=idle_policy::untouched(first,after,dirty_first,dirty_after)==bool(v);
+        } else if (op=="rawRetry") {
             std::cin>>a>>b>>c>>v;
             ok=raw_policy::retry(bool(a),bool(b),bool(c))==bool(v);
         } else if (op=="rawRetain") {
@@ -704,5 +724,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=26045;
+    return errors || cases!=26869;
 }
