@@ -1008,6 +1008,59 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
     wait(1,true);
     if(session->idle_hits!=std::uint64_t(hits+1))
         throw std::runtime_error("Starting transport discarded the prepared manual range");
+    // Model host callbacks that are slower than 30 Hz. A tick can
+    // skip a source index while both frames still have time to present.
+    input.speed=1.;input.loop_end=input.end;
+    const auto start=perf::Clock::now();
+    trace.start();
+    auto pulse=[&] {
+        const auto elapsed=std::chrono::duration<double>(perf::Clock::now()-start).count();
+        tick(&owner,&owner,snap,std::fmod(elapsed,input.end),opt,false,false,{},nullptr,true,{},{},input);
+    };
+    for(int i=0;i<12;++i) {
+        pulse();
+        std::this_thread::sleep_for(std::chrono::milliseconds(45));
+    }
+    // No UI heartbeat: bounded coast then stop, not free running.
+    std::this_thread::sleep_for(std::chrono::milliseconds(170));
+    input.speed=0;
+    step(0,false);
+    trace.stop();
+    unsigned paced=0;
+    for(std::size_t i=0;i<trace.size();++i) {
+        const auto& row=trace[i];
+        if(!row.playing || !row.direct_api_ok)continue;
+        if(!row.resident_viewer_hit || row.decodes || row.composes)
+            throw std::runtime_error("Clocked playback recalculated a cached frame");
+        if(row.frame!=int(paced)%count || !row.clocked || row.sequence!=paced+1)
+            throw std::runtime_error("Timer jitter lost a cached presentation at slot "+std::to_string(paced));
+        if(!row.present_begin || row.present_end<row.present_begin)
+            throw std::runtime_error("Presentation timing missing");
+        if(row.present_begin>=row.ticket.tick+100000000ULL)
+            throw std::runtime_error("Playback outlived the last transport heartbeat");
+        ++paced;
+    }
+    if(paced<2u*unsigned(count))throw std::runtime_error("Native playback waited for timer ticks");
+    const auto stable=session->idle_hits;
+    wait(0,false);
+    for(int i=0;i<5;++i)step(0,false);
+    if(session->idle_hits!=stable)throw std::runtime_error("Stopped clock kept presenting");
+    // Repeated zero positions occur while a device is starting. A live
+    // timer alone must not keep restarting playback on a stalled position.
+    input.speed=1;
+    for(int i=0;i<16;++i) {
+        step(0,true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(14));
+    }
+    if(session->transport)throw std::runtime_error("Stalled audio restarted autonomous playback");
+    step(1,true);
+    if(!session->transport)throw std::runtime_error("Moving audio never rearmed playback");
+    const auto previous=session->admission.epoch();
+    step(4,true);
+    if(session->admission.epoch()==previous)throw std::runtime_error("Transport seek retained obsolete clock");
+    input.speed=0;
+    step(4,true);
+    if(session->transport)throw std::runtime_error("Recording or xrun did not disarm playback");
     // A Viewer with a closed tab cannot wait for another idle window to
     // release the range transferred from manual to ordinary playback.
     const auto release=perf::Clock::now()+std::chrono::seconds(3);

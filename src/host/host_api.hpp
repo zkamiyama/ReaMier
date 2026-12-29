@@ -75,6 +75,8 @@
 #define REAPERAPI_WANT_GetProjectLength
 #define REAPERAPI_WANT_GetPlayStateEx
 #define REAPERAPI_WANT_GetUnderrunTime
+#define REAPERAPI_WANT_Master_GetPlayRate
+#define REAPERAPI_WANT_GetSetRepeatEx
 #define REAPERAPI_WANT_GetPlayPositionEx
 #define REAPERAPI_WANT_TimeMap_curFrameRate
 #define REAPERAPI_WANT_GetProjExtState

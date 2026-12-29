@@ -8,6 +8,7 @@
 #include "video_stack.hpp"
 #include "workspace.hpp"
 #include "viewer.hpp"
+#include "reamier/viewer_perf.hpp"
 #include "studio_status.hpp"
 #include "command_log.hpp"
 #include "comp_bake.hpp"
@@ -1796,12 +1797,17 @@ void timer() {
     // continue playing or recording when the active editor is stopped.
     rv::IdleInput idle{};
     idle.busy=pending_render.has_value() || in_native_render_command || GetCurrentProjectInLoadSave();
+    bool playback_safe=!idle.busy;
     std::set<ReaProject*> live;
     for (int index = 0;; ++index) {
         auto* project = EnumProjects(index, nullptr, 0);
         if (!project) break;
         live.insert(project);
-        if(rv::active() && (GetPlayStateEx(project)&5))idle.busy=true;
+        if(rv::active()) {
+            const auto state=GetPlayStateEx(project);
+            if(state&5)idle.busy=true;
+            if(state&4)playback_safe=false;
+        }
         const int changed = GetProjectStateChangeCount(project);
         if (observed_changes.find(project) == observed_changes.end() || observed_changes[project] != changed || generation != preparation_generation) {
             capture_project(project);
@@ -1833,7 +1839,9 @@ void timer() {
         try {
             auto* root=project_root(editor);
             auto route=std::atomic_load(&preview_route);
-            double t=(GetPlayStateEx(editor)&1)?GetPlayPositionEx(editor):GetCursorPositionEx(editor);
+            const auto state=GetPlayStateEx(editor);
+            double t=(state&1)?GetPlayPositionEx(editor):GetCursorPositionEx(editor);
+            idle.sampled=reamier::perf::ns();
             bool pinned=route && route->editor==editor;
             void* id=pinned?route->viewer:editor;
             std::string response;
@@ -1847,8 +1855,14 @@ void timer() {
                 unsigned audio=0,media=0,now=0;
                 GetUnderrunTime(&audio,&media,&now);
                 // Delay speculative work after an audio or media underrun.
-                idle.busy=idle.busy || view!=snapshot || (audio && now-audio<5000u) ||
+                const bool interrupted=view!=snapshot || (audio && now-audio<5000u) ||
                     (media && now-media<5000u);
+                idle.busy=idle.busy || interrupted;
+                if(state==1 && playback_safe && !interrupted && !viewer_pick) {
+                    idle.speed=Master_GetPlayRate(editor);
+                    if(GetSetRepeatEx(editor,-1)>0)
+                        GetSet_LoopTimeRange2(editor,false,true,&idle.loop_start,&idle.loop_end,false);
+                }
             }
             const auto* rawGuide=GetExtState("ReaMier.Controls","guide");
             const std::string guide=rawGuide ? rawGuide : "";
