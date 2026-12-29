@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <memory>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -29,18 +30,19 @@ constexpr bool admissible(Stamp request,Stamp wanted,Count last,Count now) noexc
 // newer stopped frame or incompatible target becomes wanted. The worker uses
 // the same gate at the native submission boundary, not its queue's lifetime.
 class Admission {
-    std::atomic<Count> epoch_{1};
+    const std::shared_ptr<std::atomic<Count>> epoch_=std::make_shared<std::atomic<Count>>(1);
 public:
     static_assert(std::atomic<Count>::is_always_lock_free,"Viewer admission must not block");
-    Count epoch() const noexcept {return epoch_.load(std::memory_order_acquire);}
-    void invalidate() noexcept {epoch_.fetch_add(1,std::memory_order_acq_rel);}
+    std::shared_ptr<const std::atomic<Count>> clock() const noexcept {return epoch_;}
+    Count epoch() const noexcept {return epoch_->load(std::memory_order_acquire);}
+    void invalidate() noexcept {epoch_->fetch_add(1,std::memory_order_acq_rel);}
     bool current(Stamp request) const noexcept {return request.epoch==epoch();}
     // Establish the linearization point of a native queue admission. If an
     // invalidation has already won, do not issue a platform presentation.
     bool commit(Stamp request,Count now) noexcept {
         if(request.playing && now>request.deadline) return false;
         auto expected=request.epoch;
-        return epoch_.compare_exchange_strong(expected,request.epoch,std::memory_order_acq_rel);
+        return epoch_->compare_exchange_strong(expected,request.epoch,std::memory_order_acq_rel);
     }
 };
 // A single persistent worker, with one active, one replaceable queued and at

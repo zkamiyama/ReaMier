@@ -2547,3 +2547,28 @@ theorem original_hint_outside (d : Nat) (h : 250 < d) :
 theorem original_hint_disabled (s : Bool) (d : Nat) :
     originalSplitHint false false s d = false := rfl
 end ReaMier
+
+namespace ReaMier
+-- Times are exact rational source requests, abstracted by equality here.
+def aheadDeliver (current same ready stopped : Bool) : Bool :=
+  current && same && ready && !stopped
+theorem ahead_stale_rejected (same ready stopped : Bool) :
+    aheadDeliver false same ready stopped = false := rfl
+theorem ahead_wrong_time (current ready stopped : Bool) :
+    aheadDeliver current false ready stopped = false := by simp [aheadDeliver]
+theorem ahead_no_partial (current same stopped : Bool) :
+    aheadDeliver current same false stopped = false := by simp [aheadDeliver]
+theorem ahead_no_stop (current same ready : Bool) :
+    aheadDeliver current same ready true = false := by simp [aheadDeliver]
+def aheadReserve (count used cost cap : Nat) : Bool :=
+  decide (count < 6 ∧ cost > 0 ∧ used ≤ cap ∧ cost ≤ cap - used)
+theorem ahead_reserve_bound (n used cost cap : Nat) (h : aheadReserve n used cost cap = true) :
+    n+1 ≤ 6 ∧ used+cost ≤ cap := by
+  simp [aheadReserve] at h
+  omega
+theorem ahead_zero_quota (n used cost : Nat) : aheadReserve n used cost 0 = false := by
+  simp [aheadReserve]
+  omega
+theorem ahead_full (used cost cap : Nat) : aheadReserve 6 used cost cap = false := by
+  simp [aheadReserve]
+end ReaMier

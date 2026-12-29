@@ -50,7 +50,8 @@ public:
     ~Pool();
     Pool(const Pool&)=delete;
     Pool& operator=(const Pool&)=delete;
-    std::shared_ptr<const DecodedFrame> sample(const MediaAsset&,Time,Cancel={});
+    std::shared_ptr<const DecodedFrame> sample(const MediaAsset&,Time,Cancel={},bool playback=false);
+    std::uint64_t playback_decoded() const;
     std::uint64_t decoded() const;
     SourceWork work() const;
 private:

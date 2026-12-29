@@ -36,6 +36,42 @@ multi-request-generation and cancellation rules. This change does not add
 that process or claim hardware-assisted video decoding; the current Vulkan
 compositor can still upload a frame decoded by the CPU.
 
+## Native Viewer playback
+
+For forward playback, one worker asks the existing cursor pool for exact
+source times. It prepares the first eligible active root video clip, up to
+five frames ahead. The pool serializes access to each decoder and demuxer.
+Prediction ends at the cut or a non-increasing source time or a jump over
+250 ms. Remaining reads use normal demand. Only a matching immutable scene,
+epoch, file identity, stream and source time can supply pixels. A change of
+target cancels obsolete work. A late tick may finish decoding a skipped frame
+to keep the cursor moving, but cannot display that frame as the new target.
+
+Six RGBA8 slots share up to 192 MiB of the preview RAM budget. Reservations
+include in-flight slots and remain charged while consumers retain the image.
+Decoder reference pictures, conversion scratch and GPU working images use
+their own allocations. The queue holds source pixels before compositing and
+does not mark the Timeline history bar. Set `REAMIER_VIEWER_READ_AHEAD=0`
+before starting REAPER to disable it.
+
+To reproduce the Linux source measurement with a warm filesystem cache,
+build with renderer tests enabled and run the following commands.
+
+```sh
+ffmpeg -v error -f lavfi -i testsrc2=s=3840x2160:r=30 -frames:v 1801 -c:v libx264 -preset ultrafast -g 60 -bf 3 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -threads 4 -movflags +faststart /tmp/uhd30.mp4
+build/reamier_playback_bench /tmp/uhd30.mp4 direct 1801
+build/reamier_playback_bench /tmp/uhd30.mp4 ahead 1801
+```
+
+First-frame time includes inspection. The next 1,800 requests follow an
+absolute 30 Hz clock. Late requests stay in the sequence so a stall can
+affect several deadlines. Percentiles measure time spent obtaining a source
+frame. Late counts measure missed deadlines, not visible drops. Linux CI
+also runs the actual Viewer timer, renderer and native presentation under
+Xvfb with software Vulkan for four seconds, both with and without read-ahead.
+It counts distinct submitted frames observed on the UI thread. Monitor
+scan-out and playback in a desktop REAPER session require a separate test.
+
 ## Alpha and multilayer inputs
 
 An ordinary RGBA conversion cannot establish that the original decoder
@@ -155,9 +191,9 @@ available capacity. Closing contexts count until they close. Waiting for a
 busy cursor checks cancellation every five milliseconds. A blocked file
 system call inside FFmpeg may take longer.
 
-The original reader has a separate **demanded packet** step for `av_read_frame`: one packet at a time, no queued compressed bytes, speculative reads, auxiliary handles, or disk writes. The local benchmark records packet count and optional host-wall time around that call only. It does not count packet wait as decode, and does not time scan-out. Existing audio, stream selection and packet/frame alpha rejection remain unchanged.
+The original reader has a separate **demanded packet** step for `av_read_frame`: one packet per call, with no separate compressed packet queue, auxiliary handles or disk writes. The native playback worker can request future frames through this same mechanism. The local benchmark records packet count and optional host-wall time around that call only. It does not count packet wait as decode, and does not time scan-out. Existing audio, stream selection and packet/frame alpha rejection remain unchanged.
 
-### Why asynchronous read-ahead is deferred (Phase 4b)
+### Why a separate compressed packet queue is deferred (Phase 4b)
 
 Libav's format context also owns the seek and keyframe index state. A second thread must not share it concurrently with a foreground read/seek. The interrupt callback is cooperative and cannot guarantee preemption of a file protocol blocked in a filesystem syscall. Synchronously reading ahead in the foreground would add that latency to the frame we are trying to show. The tested benefit here is avoiding distant cursor thrash, not prefetching bytes.
 

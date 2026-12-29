@@ -733,9 +733,71 @@ void viewerRails(bool ram=false){
              <<" seek, viewport-scoped committed coverage, revision and asynchronous close passed\n";
 }
 
+// Drive the actual detached Viewer timer, render worker and WSI path from a
+// wall clock. A successful native submission does not prove panel scan-out.
+void pacedUhd(const std::string& path) {
+    using Clock=std::chrono::steady_clock;
+    auto fixture=std::make_shared<host::PreparedProject>();
+    auto& scene=fixture->scene;
+    auto a=original::inspect(path).asset;
+    if(a.width!=3840 || a.height!=2160 || a.frame_rate!=30)throw std::runtime_error("Expected 4K 30 fps");
+    a.id="bench-media";scene.media={a};
+    scene.width=3840;scene.height=2160;scene.frame_rate=30;
+    Clip c;c.kind=LayerKind::media;c.source_id=a.id;c.id=c.take_id=c.participant_id="bench-clip";
+    c.range={0,6};
+    VideoTrack tr;tr.id="bench-track";tr.clips={c};scene.tracks={tr};
+    RendererOptions opt;opt.backend=RenderBackend::gpu;
+    opt.allow_software_vulkan=opt.software_only=true;
+    int owner=0;
+    struct Close {~Close(){rv::shutdown();}} close;
+    show();
+    const auto warm=Clock::now()+std::chrono::seconds(45);
+    while(Clock::now()<warm) {
+        tick(&owner,&owner,fixture,0,opt,false,false);
+        if(session && session->shown==fixture && session->gpu)break;
+        if(session && !session->error.empty())throw std::runtime_error(session->error);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if(!session || !session->gpu || session->shown!=fixture)
+        throw std::runtime_error("4K warmup did not use native Vulkan");
+    constexpr int frames=120;
+    std::array<bool,frames> delivered{},onTime{};
+    int errors=0,late=0;
+    const auto start=Clock::now();
+    // Poll faster than the target cadence and skip clock positions already missed.
+    while(true) {
+        auto elapsed=Clock::now()-start;
+        const int i=int(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count()*30/1000000000);
+        if(i>=frames)break;
+        tick(&owner,&owner,fixture,double(i+1)/30,opt,false,false,{},nullptr,true);
+        if(!session) throw std::runtime_error("4K Viewer closed unexpectedly");
+        if(!session->error.empty()) {++errors;break;}
+        if(session->gpu && session->shown==fixture) {
+            const auto index=(session->stamp*reamier::Time(30)).floor()-1;
+            if(index>=0 && index<frames && !delivered[index]) {
+                delivered[index]=true;
+                if(Clock::now()-start<=std::chrono::nanoseconds((index+1)*1000000000LL/30))
+                    onTime[index]=true;
+                else ++late;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    const auto count=std::count(delivered.begin(),delivered.end(),true);
+    const auto ok=std::count(onTime.begin(),onTime.end(),true);
+    const auto seconds=std::chrono::duration<double>(Clock::now()-start).count();
+    std::cout<<"UHD30 Viewer, 3840x2160 composition, Xvfb Lavapipe canvas "
+             <<session->window.w<<"x"<<session->window.h
+             <<" requested="<<frames<<" native_observed="<<count<<" on_time="<<ok
+             <<" late="<<late<<" absent="<<frames-count<<" observed_fps="<<count/seconds
+             <<" seconds="<<seconds<<" buffer_observed="<<session->have_playback_buffer<<" errors="<<errors<<"\n";
+    if(errors)throw std::runtime_error("4K Viewer playback failed");
+}
+
 }
 int main(int argc,char** argv){try{
-    if(argc==2 && std::string_view(argv[1])=="--shared-vulkan-budget") {XInitThreads();rv::viewerHeapQuota();}
+    if(argc==3 && std::string_view(argv[1])=="--paced-uhd"){XInitThreads();rv::pacedUhd(argv[2]);}
+    else if(argc==2 && std::string_view(argv[1])=="--shared-vulkan-budget") {XInitThreads();rv::viewerHeapQuota();}
     else if(argc==2 && std::string_view(argv[1])=="--shared-preview-ram") {XInitThreads();rv::viewerHistory(true,true);}
     else if(argc==2 && std::string_view(argv[1])=="--ram-history") {rv::viewerHistory(true);rv::viewerRails(true);}
     else {rv::smoke();rv::viewerHistory();rv::viewerRails();}

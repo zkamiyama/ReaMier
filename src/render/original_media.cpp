@@ -964,7 +964,7 @@ public:
     std::mutex registry;
     std::condition_variable available;
     std::list<Cursor> readers;
-    std::atomic<std::uint64_t> decoded{0},demuxed{0},demux_ns{0},seeks{0},secondary{0},waits{0};
+    std::atomic<std::uint64_t> decoded{0},playback_decoded{0},demuxed{0},demux_ns{0},seeks{0},secondary{0},waits{0};
     std::uint64_t pixels=0,closing_pixels=0;
     std::size_t peak=0,closing=0;
 
@@ -995,6 +995,7 @@ Pool::Pool():Pool(process_cursor_options()) {}
 Pool::Pool(CursorOptions options):impl_(std::make_unique<Impl>(options)) {}
 Pool::~Pool()=default;
 std::uint64_t Pool::decoded() const { return impl_->decoded.load(std::memory_order_relaxed); }
+std::uint64_t Pool::playback_decoded() const {return impl_->playback_decoded.load(std::memory_order_relaxed);}
 SourceWork Pool::work() const {
     std::lock_guard<std::mutex> lock(impl_->registry);
     return {decoded(),impl_->demuxed.load(std::memory_order_relaxed),impl_->demux_ns.load(std::memory_order_relaxed),
@@ -1002,7 +1003,7 @@ SourceWork Pool::work() const {
         impl_->secondary.load(std::memory_order_relaxed),impl_->waits.load(std::memory_order_relaxed),
         impl_->readers.size(),impl_->peak};
 }
-std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time time,Cancel cancelled) {
+std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time time,Cancel cancelled,bool playback) {
     const auto identity=file_identity(asset.path);
     if(!identity) throw RenderError(RenderErrorCode::missing_media,"Original video is missing");
     if(!asset.original_file_identity.empty() && asset.original_file_identity!=*identity)
@@ -1120,7 +1121,7 @@ std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time ti
         auto image=cursor->reader->sample(time,cancelled);
         if(identity!=file_identity(asset.path))
             throw RenderError(RenderErrorCode::media_changed,"Original video changed during frame read");
-        impl_->decoded.fetch_add(cursor->reader->decoded()-before,std::memory_order_relaxed);
+        (playback?impl_->playback_decoded:impl_->decoded).fetch_add(cursor->reader->decoded()-before,std::memory_order_relaxed);
         impl_->demuxed.fetch_add(cursor->reader->demuxed()-packets,std::memory_order_relaxed);
         impl_->demux_ns.fetch_add(cursor->reader->demux_wall_ns()-demux_ns,std::memory_order_relaxed);
         impl_->seeks.fetch_add(cursor->reader->seeks()-seeks,std::memory_order_relaxed);

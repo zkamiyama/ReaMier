@@ -465,3 +465,13 @@ def main : IO Unit := do
       for seen in [false,true] do
         for ms in [0,1,249,250,251,2000] do
           IO.println s!"originalSplit {bit enable} {bit adaptive} {bit seen} {ms} {bit (originalSplitHint enable adaptive seen ms)}"
+  for live in [false,true] do
+    for same in [false,true] do
+      for ready in [false,true] do
+        for stop in [false,true] do
+          IO.println s!"aheadDeliver {bit live} {bit same} {bit ready} {bit stop} {bit (aheadDeliver live same ready stop)}"
+  for n in [:8] do
+    for used in [0,1,5,6,7,8] do
+      for cost in [0,1,2,7,8] do
+        for cap in [0,7] do
+          IO.println s!"aheadReserve {n} {used} {cost} {cap} {bit (aheadReserve n used cost cap)}"

@@ -1,3 +1,4 @@
+#include "../src/render/playback_policy.hpp"
 #include "../src/render/original_policy.hpp"
 #include "../src/render/cpu_rows.hpp"
 #include "../src/render/backend_retry.hpp"
@@ -93,6 +94,12 @@ int main() {
         } else if (op=="originalSplit") {
             std::cin>>a>>b>>c>>d>>v;
             ok=original::split_hint(a,b,c,d/1000.)==bool(v);
+        } else if (op=="aheadDeliver") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=original::ahead_deliver(a,b,c,d)==bool(v);
+        } else if (op=="aheadReserve") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=original::ahead_reserve(a,b,c,d)==bool(v);
         } else if (op=="originalCharge") {
             std::cin>>a>>b>>c>>v;
             ok=original::can_charge(b*1048576ULL,c*1048576ULL,original::history_limit(a))==bool(v);
@@ -572,5 +579,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=23676;
+    return errors || cases!=24172;
 }

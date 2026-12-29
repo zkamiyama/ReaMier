@@ -345,6 +345,26 @@ int main(int argc,char** argv){
         require(color(g)=='G',"Renderer sampled nominal frame ordinal instead of reverse-mapped PTS");
         require(renderer.diagnostics().original_decode_frames>0 && renderer.diagnostics().cpu_decode_frames==0,
             "Viewer/worker attribution should distinguish direct and old MLT reads");
+        // Exercise the same renderer hook used by native GPU and readback
+        // paths. A VFR clip must keep its PTS semantics through playback.
+        scene.tracks[0].clips[0].mapping={};
+        scene.snapshot=std::make_shared<int>(1);
+        scene.playback_epoch=1;
+        scene.playback_clock=std::make_shared<const std::atomic<std::uint64_t>>(1);
+        opts.viewer_surface=true;
+        Renderer buffered(opts);
+        for(int index:{0,1,2,5,15,16,17,18,19,26,33,34,44,4}) {
+            const auto time=Time(index,25);
+            const auto direct=renderer.render(scene,time);
+            const auto queued=buffered.render(scene,time);
+            require(queued.rgba==direct.rgba,"Viewer playback changed VFR output");
+        }
+        auto stats=buffered.diagnostics();
+        require(stats.source_worker_frames && stats.source_joins+stats.source_ready_hits &&
+                stats.source_buffer_bytes<=192ULL*1024*1024,"Viewer never used its bounded source worker");
+        scene.playback_epoch=0;
+        require(buffered.render(scene,Time(0)).rgba==renderer.render(scene,Time(0)).rgba,
+                "Viewer stop failed to return to exact demand");
         for(const auto& entry:fs::recursive_directory_iterator(root))
             require(entry.path().extension()!=".mkv","An automatic intermediate was created");
         std::cout<<"Direct original: exact VFR/B-frame/reverse, AAC tail, late video, rotation, errors and no intermediate passed\n";
