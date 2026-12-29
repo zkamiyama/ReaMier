@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Regression checks for ordinary playback trace analysis."""
+from io import StringIO
+from pathlib import Path
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from viewer_trace import summarize
+
+
+# A direct call finished before a seek. The UI marked it stale afterwards.
+# The next output shares its UI request ID and crosses the loop boundary.
+report = summarize(StringIO("""capture_id,request_id,event,generation,playing,direct_api_ok,frame_to_paint,presented,clocked,sequence,present_begin_ns,present_end_ns,resident_viewer_hit,decodes,composes
+1,3,submitted,5,1,0,0,0,0,0,0,0,0,0,0
+1,3,stale,5,1,1,0,1,1,8,1000000,3000000,1,0,0
+1,3,accepted,5,1,1,0,1,1,9,33000000,36000000,1,0,0
+1,4,stale,5,1,0,0,0,1,10,0,0,0,0,0
+1,5,accepted,5,1,1,0,1,1,11,95000000,102000000,0,3,1
+1,6,accepted,6,1,1,0,1,1,1,900000000,908000000,1,0,0
+1,7,accepted,7,1,0,1,1,0,0,0,0,0,1,1
+1,8,accepted,8,0,1,0,1,0,0,0,0,0,0,0
+"""))
+assert report["ui_accepted"] == 4 and report["stale_handoffs"] == 1
+assert report["handoffs"] == 5 and report["direct_api_ok"] == 4 and report["frame_to_paint"] == 1
+assert report["resident_handoffs"] == 3 and report["clocked_sequence_gaps"] == 1
+assert report["handoff_decodes"] == 4 and report["handoff_composes"] == 2
+assert report["direct_interval_ms"] == dict(n=2, p50=33, p95=66, p99=66)
+assert report["direct_duration_ms"] == dict(n=4, p50=3, p95=8, p99=8)
+
+# Legacy CSV still records direct API outcomes. Missing instrumentation
+# must not turn into a claim of zero decodes or zero frame losses.
+legacy = summarize(StringIO("""capture_id,request_id,event,generation,playing,direct_api_ok,frame_to_paint,resident_viewer_hit
+1,1,stale,1,1,1,0,1
+1,2,accepted,2,1,0,0,0
+"""))
+assert legacy["handoffs"] == legacy["stale_handoffs"] == 1
+assert legacy["handoff_decodes"] is None and legacy["clocked_sequence_gaps"] is None
+assert legacy["direct_interval_ms"] is None
+
+empty = summarize(StringIO("""capture_id,event,generation,playing,direct_api_ok,frame_to_paint
+1,submitted,5,1,0,0
+"""))
+assert empty["direct_api_ok"] == empty["frame_to_paint"] == empty["handoffs"] == 0
+print("Viewer trace: late observation, sequence gaps, shared IDs, CPU paint and legacy CSV passed")

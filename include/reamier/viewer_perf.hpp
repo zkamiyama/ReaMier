@@ -92,6 +92,12 @@ struct Row {
     bool playing=false,direct_api_ok=false,surface_attempt=false,frame_to_paint=false;
     bool newer_frame_requested=false,result_observed=false,resident_viewer_hit=false;
     Values phases{};
+    // Native presentation can complete before a later UI observation
+    // rejects the request. Preserve that interval independently of 'at'.
+    Nanoseconds present_begin=0,present_end=0;
+    std::int64_t sampled_frame=0;
+    std::uint64_t sequence=0,decodes=0,composes=0;
+    bool clocked=false;
 };
 class Capture {
 public:
