@@ -9,6 +9,11 @@ constexpr bool live(bool current,bool playing,bool unchanged,std::uint64_t now,
     return current && playing && unchanged && sampled<=now && now-sampled<horizon;
 }
 
+// The transport flag can precede the first change in the audio clock.
+constexpr bool can_issue(bool moving,std::uint64_t sequence) noexcept {
+    return sequence>=1 && (sequence==1 || moving);
+}
+
 // Keep all time inside [first,after), including a mid-loop start. Both
 // residues are below INT64_MAX, so their unsigned sum cannot overflow.
 constexpr std::int64_t advance(std::int64_t first,std::int64_t after,

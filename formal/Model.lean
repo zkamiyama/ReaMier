@@ -3263,4 +3263,18 @@ theorem transport_handoff (direct cpu : Bool) :
 
 theorem transport_direct (cpu : Bool) : transportPresented true cpu = true := rfl
 
+-- The host can report "playing" before its audio clock starts moving.
+-- Show the initial frame once and wait for motion before advancing.
+def transportCanIssue (moving : Bool) (sequence : Nat) :=
+  decide (1 ≤ sequence) && (decide (sequence = 1) || moving)
+
+theorem transport_start_first (moving : Bool) : transportCanIssue moving 1 = true := rfl
+
+theorem transport_start_wait (n : Nat) : transportCanIssue false n = true ↔ n = 1 := by
+  simp [transportCanIssue]
+  omega
+
+theorem transport_start_moving (n : Nat) : transportCanIssue true n = true ↔ 1 ≤ n := by
+  simp [transportCanIssue]
+
 end ReaMier

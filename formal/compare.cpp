@@ -94,7 +94,11 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="transportLive") {
+        if (op=="transportCanIssue") {
+            std::uint64_t sequence;
+            std::cin>>a>>sequence>>v;
+            ok=transport_policy::can_issue(a,sequence)==bool(v);
+        } else if (op=="transportLive") {
             std::uint64_t now,sampled,horizon;
             std::cin>>a>>b>>c>>now>>sampled>>horizon>>v;
             ok=transport_policy::live(a,b,c,now,sampled,horizon)==bool(v);
@@ -742,5 +746,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=27315;
+    return errors || cases!=27325;
 }

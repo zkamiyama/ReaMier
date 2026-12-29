@@ -448,6 +448,8 @@ def existingCases : IO Unit := do
 def emitTransportCases : IO Unit := do
   let last : Nat := 18446744073709551615
   for a in [false,true] do
+    for n in [0,1,2,3,last] do
+      IO.println s!"transportCanIssue {bit a} {n} {bit (transportCanIssue a n)}"
     for b in [false,true] do
       IO.println s!"transportPresented {bit a} {bit b} {bit (transportPresented a b)}"
       for c in [false,true] do
