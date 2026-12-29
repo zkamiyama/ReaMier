@@ -221,6 +221,8 @@ if(REAMIER_BUILD_TESTS AND REAMIER_BUILD_GPU AND CMAKE_SYSTEM_NAME STREQUAL "Lin
     endif()
     add_test(NAME viewer_surface COMMAND "${REAMIER_XVFB}" -a "$<TARGET_FILE:reamier_surface_tests>")
     set_tests_properties(viewer_surface PROPERTIES TIMEOUT 90 ENVIRONMENT "GALLIUM_DRIVER=llvmpipe")
+    add_test(NAME viewer_static_spans COMMAND "${REAMIER_XVFB}" -a "$<TARGET_FILE:reamier_surface_tests>" --static)
+    set_tests_properties(viewer_static_spans PROPERTIES TIMEOUT 120 ENVIRONMENT "GALLIUM_DRIVER=llvmpipe")
     add_test(NAME viewer_ram_preview COMMAND "${REAMIER_XVFB}" -a "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/host/run_viewer_preview.py" "$<TARGET_FILE:reamier_surface_tests>")
     set_tests_properties(viewer_ram_preview PROPERTIES TIMEOUT 140 ENVIRONMENT "GALLIUM_DRIVER=llvmpipe")

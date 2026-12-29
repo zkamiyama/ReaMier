@@ -1,4 +1,5 @@
 #include "runtime.hpp"
+#include "static_spans.hpp"
 #include "reamier/original_media.hpp"
 #include "command_log.hpp"
 #include "reamier/point_registry.hpp"
@@ -398,6 +399,7 @@ static bool current_sources(const Scene& scene) {
 }
 void RenderWorker::run() {
     PreviewArchive archive;
+    spans::Context static_spans;
     bool pressure=false;
     std::unique_ptr<Job> ahead;
     std::optional<Frame> predicted;
@@ -570,6 +572,16 @@ void RenderWorker::run() {
                 render_event(Level::trace,"worker-renderer-ready","configuration=%llu requested=%s",
                     static_cast<unsigned long long>(renderer_generation),requested_backend(job->options.backend));
             }
+            scene.static_prefix.reset();
+            if(on_grid && index>=0) {
+                auto plan=static_spans.plan(job->project,index,scene.width,scene.height,
+                                            job->preview,job->configuration_generation);
+                if(plan.reopen) {
+                    renderer=std::make_unique<Renderer>(job->options);
+                    predicted.reset();owner.reset();
+                }
+                scene.static_prefix=std::move(plan.raw);
+            }
             std::string warning;
             bool eligible=!scene.capture && job->offline && on_grid && permit_ahead(job->offline,on_grid,
                                       predictable(scene),current_sources(scene));
@@ -584,6 +596,7 @@ void RenderWorker::run() {
             owner.reset();
             bool paired=false;
             if(!hit && eligible && !job->speculative && prepared.automation.empty() &&
+               (!scene.static_prefix || index+1<scene.static_prefix->after) &&
                job->options.backend!=RenderBackend::cpu){
                 Frame following;
                 auto nextTime=frame_time(index+1,scene.frame_rate);
@@ -597,6 +610,10 @@ void RenderWorker::run() {
                 }
             } else if(!hit) frame=job->preview ? renderer->preview(scene,render_time,warning)
                                         : renderer->render(scene,render_time);
+            if(scene.static_prefix && !static_spans.valid(prepared)) {
+                predicted.reset();owner.reset();renderer.reset();
+                throw RenderError(RenderErrorCode::cancelled,"Static source changed during render");
+            }
             if(job->speculative){
                 if(eligible){
                     predicted=std::move(frame);

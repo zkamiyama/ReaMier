@@ -795,6 +795,71 @@ static std::vector<unsigned> canvasRgb(rv::Window& w) {
 }
 // Use the same frame grid and renderer as an ordinary stopped seek. Verify
 // every RGB pixel independently of the native trace and its hit flags.
+void staticLaps(bool gpu,bool moving,bool folder=false) {
+    auto snap=std::make_shared<host::PreparedProject>();
+    auto& scene=snap->scene;scene.width=96;scene.height=64;scene.frame_rate=30;
+    auto solid=[](std::string name,unsigned rgb){
+        Clip c;c.kind=LayerKind::solid;c.id=c.take_id=c.participant_id=name;c.range={0,1};c.rgb=rgb;
+        VideoTrack t;t.id=name+"-track";t.clips={c};return t;
+    };
+    auto back=solid("back",0x171925),middle=solid("middle",0xd0a54c);
+    middle.clips[0].opacity=.35;
+    middle.clips[0].effects={Effect{"shade","reamier.vignette",true,{},{}}};
+    scene.tracks={middle,back};
+    if(moving){
+        auto front=solid("foreground",0xff2266);
+        front.clips[0].fade_in=TimeRange{0,1};
+        if(folder) {
+            // The first root track moves. Only the independent folder in
+            // front may be cached, never the accumulator beneath it.
+            VideoTrack container;container.id="group";container.opacity=.6;
+            back.folder=middle.folder=container.id;
+            scene.tracks={container,middle,back,front};
+        } else scene.tracks.insert(scene.tracks.begin(),front);
+    }
+    constexpr int count=30;
+    Target target{nullptr,1,96,64};
+    RendererOptions opt;opt.backend=gpu?RenderBackend::gpu:RenderBackend::cpu;
+    opt.software_only=opt.allow_software_vulkan=gpu;
+    opt.preview_quota=std::make_shared<preview_ram::Quota>();
+    opt.preview_quota->configure(32*preview_ram::MiB,false);opt.preview_quota->claim_sample(UINT64_MAX);
+    opt.heap_quota=std::make_shared<gpu_memory::Pool>();
+    auto job=std::make_shared<PreviewJob>();job->range={0,ram::Bytes(count)};
+    requests::Admission admission;requests::Count seq=0;
+    int owner=0;
+    const auto draw=[&](Engine& engine,int frame,bool cache,bool replay) {
+        Work w{};w.snap=snap;w.time=reamier::Time(frame,30);w.options=opt;w.target=target;
+        w.stamp={admission.epoch(),++seq,0,false};
+        w.root=w.project=&owner;w.display_cache=cache;w.coverage_epoch=cache?7:0;
+        if(cache)w.job=job;
+        w.replay_only=replay;
+        return engine.draw(w,admission);
+    };
+    Engine engine{false,false},cold{false,false};
+    ram::Saved first;
+    for(int i=0;i<count;++i){
+        auto r=draw(engine,i,true,false);
+        if(!r.cached || !r.report)throw std::runtime_error("Incomplete static capture");
+        if(!i)first=r.cached;
+        if(!moving) {
+            if(r.cached!=first || r.report->bytes!=96*64*4 || r.report->frames!=count ||
+               r.composed!=(i==0))throw std::runtime_error("Static selection did not share one display image");
+        } else {
+            cold.resident.active=false;
+            auto ref=draw(cold,i,true,false);
+            if(ref.raw_hit)throw std::runtime_error("Uncached reference reused RAW");
+            if(!ref.cached || r.cached->gpu.rgba!=ref.cached->gpu.rgba || r.cached->canvas!=ref.cached->canvas)
+                throw std::runtime_error("Static prefix changed moving foreground");
+            if((gpu?r.diagnostic.gpu_static_prefix_hits:r.diagnostic.static_prefix_hits)!=std::uint64_t(i))
+                throw std::runtime_error("Static RAW group recomputed");
+        }
+    }
+    for(int lap=0;lap<2;++lap)for(int i=0;i<count;++i){
+        auto r=draw(engine,i,true,true);
+        if(!r.display_hit || r.composed || r.decode.cpu || r.decode.original || r.decode.gpu ||
+           (!moving && r.cached!=first))throw std::runtime_error("Static replay missed its saved image");
+    }
+}
 void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
     Target target{window.platform,window.canvas,window.w,window.h};
     auto snap=std::make_shared<host::PreparedProject>();
@@ -1116,8 +1181,14 @@ void pacedUhd(const std::string& path,bool profileGraph) {
 }
 
 }
+#include "raw_tiles.hpp"
 int main(int argc,char** argv){try{
-    if(argc==3 && std::string_view(argv[1])=="--preview") {
+    if(argc==2 && std::string_view(argv[1])=="--static") {
+        for(bool gpu:{false,true})rv::staticLaps(gpu,true,true);
+        rv::rawTiles();
+        for(bool gpu:{false,true})for(bool moving:{true,false})rv::staticLaps(gpu,moving);
+    }
+    else if(argc==3 && std::string_view(argv[1])=="--preview") {
         XInitThreads();
         rv::Window window;window.open();window.poll();
         window.resize(96,64+2*window.bar());

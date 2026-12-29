@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "reamier/renderer.hpp"
+#include "reamier/static_preview.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -48,6 +49,7 @@ struct Entry {
     std::shared_ptr<const ReservationScope> scope;
     pr::Lease charge; // release after the last image reader
     Bytes epoch=0;
+    Index first=0; // canonical sample time in resident GPU history
     reamier::Frame gpu; // exact full-resolution, display-referred RGBA8
     std::vector<unsigned> canvas; // CPU display route, 8-bit window RGB
     bool valid() const {
@@ -76,7 +78,7 @@ inline Bytes contiguous(const Inventory& inventory,Range requested) noexcept {
 // A single Viewer worker owns the images and all LRU operations. UI receives
 // a compact immutable range list, never a reference to a mutable cache.
 class Cache {
-    struct Item { std::shared_ptr<Entry> saved; Bytes use; };
+    struct Item { std::shared_ptr<Entry> saved; Bytes use; Index after; };
     std::map<Index,Item> items;
     Budget quota;
     std::shared_ptr<const ReservationScope> reservations;
@@ -92,7 +94,7 @@ class Cache {
     auto victim(Index protect,Index after) {
         auto oldest=items.end();
         for(auto i=items.begin();i!=items.end();++i) {
-            if(protect>=0 && i->first>=protect && i->first<after)continue;
+            if(protect>=0 && i->second.after>protect && i->first<after)continue;
             // The UI can still be painting a frame. Erasing the map entry
             // would create a hole without releasing any of its charge.
             if(i->second.saved.use_count()!=1)continue;
@@ -114,8 +116,10 @@ public:
     }
     Saved lookup(Index i) {
         check_limit();
-        auto it=items.find(i);
-        if(it==items.end())return {};
+        auto it=items.upper_bound(i);
+        if(it==items.begin())return {};
+        --it;
+        if(!reamier::static_preview::contains(it->first,it->second.after,i,true,true))return {};
         it->second.use=++clock;
         return it->second.saved;
     }
@@ -150,12 +154,36 @@ public:
             items.erase(oldest);
         }
     }
-    bool commit(Index i,const std::shared_ptr<Entry>& entry,bool live,bool unchanged) {
+    bool commit(Index i,const std::shared_ptr<Entry>& entry,bool live,bool unchanged,Index after=0) {
         check_limit();
         if(!entry || !quota || !reservations || entry->scope!=reservations ||
            !publish(live,unchanged,entry->epoch==epoch,entry->valid()) ||
            quota->used(tier)>quota->limit(tier) || items.size()>=max_entries)return false;
-        changed();items.insert_or_assign(i,Item{entry,++clock});return true;
+        if(i<0 || i==std::numeric_limits<Index>::max())return false;
+        if(!after)after=i+1;
+        if(after<=i)return false;
+        // Another seek may already own part of this interval. Never replace
+        // those images or leave overlapping entries with different LRU ages.
+        auto next=items.lower_bound(i);
+        if(next!=items.begin() && std::prev(next)->second.after>i)return false;
+        if(next!=items.end())after=std::min(after,next->first);
+        if(after<=i)return false;
+        entry->first=i;
+        changed();items.emplace_hint(next,i,Item{entry,++clock,after});return true;
+    }
+    // A new selection can be longer than the one that first produced a
+    // frame. Only the validated owner can extend that same physical entry.
+    void extend(Index i,Index after,const Saved& hit) {
+        check_limit();
+        if(!hit || i<hit->first)return;
+        auto it=items.find(hit->first);
+        if(it==items.end() || it->second.saved!=hit || i>=it->second.after)return;
+        auto next=std::next(it);
+        if(next!=items.end())after=std::min(after,next->first);
+        if(after>it->second.after) {
+            changed();
+            it->second.after=after;
+        }
     }
     std::pair<Index,Saved> retire(Bytes keep) {
         if(items.empty() || items.size()<=keep)return {};
@@ -169,11 +197,12 @@ public:
         check_limit();
         if(last)return last;
         auto value=std::make_shared<Inventory>();
-        value->epoch=epoch;value->serial=serial;value->frames=items.size();
+        value->epoch=epoch;value->serial=serial;
         for(const auto& [i,item]:items) {
+            value->frames+=Bytes(item.after-i);
             value->bytes+=item.saved->charge.bytes();
-            if(!value->spans.empty() && value->spans.back().second==i)++value->spans.back().second;
-            else value->spans.emplace_back(i,i+1);
+            if(!value->spans.empty() && value->spans.back().second==i)value->spans.back().second=item.after;
+            else value->spans.emplace_back(i,item.after);
         }
         return last=value;
     }

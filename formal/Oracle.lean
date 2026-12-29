@@ -524,3 +524,31 @@ def main : IO Unit := do
       for bytes in [0,1,4,33177600] do
         for remaining in [0,4,8,12,497664000,18446744073709551615] do
           IO.println s!"ram8Duplicate {used} {bytes} {limit} {remaining} {bit (ram8Duplicate used bytes limit remaining)}"
+  -- Include a long hold crossing 32-bit frame numbers. A new dependency
+  -- may shorten a run but can never extend it past the previous bound.
+  for first in [0,7,4294967294] do
+    for duration in [1,30,1000000] do
+      let after := first + duration
+      for boundary in [first + 1, first + 5, after, after + 1] do
+        for stable in [false,true] do
+          IO.println s!"staticBound {first} {after} {boundary} {bit stable} {staticBound first after boundary stable}"
+      for frame in [first - 1,first,after - 1,after,after + 1] do
+        for same in [false,true] do
+          for live in [false,true] do
+            let (charge,pixel) := staticRead first after frame 4 0 17 same live
+            IO.println s!"staticRead {first} {after} {frame} {bit same} {bit live} {charge} {pixel}"
+  -- A moving input breaks the reusable prefix even if every subsequent
+  -- track is static. Include consecutive extensions and an initial miss.
+  for position in [:5] do
+    for count in [:position + 1] do
+      for stable in [false,true] do
+        IO.println s!"staticExtend {count} {position} {bit stable} {staticExtend count position stable}"
+  for sameOwner in [false,true] do
+    for sameFolder in [false,true] do
+      for fullPull in [false,true] do
+        let accepted := staticGroup sameOwner sameFolder fullPull
+        IO.println s!"staticGroup {bit sameOwner} {bit sameFolder} {bit fullPull} {bit accepted}"
+  -- Reopening a longer selection from a resident one-frame hold.
+  for frame in [6,7,8,36,37] do
+    let (charge,pixel) := staticRead 7 37 frame 4 0 17 true true
+    IO.println s!"staticReopen 7 37 {frame} 1 1 {charge} {pixel}"

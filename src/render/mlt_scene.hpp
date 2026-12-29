@@ -63,7 +63,7 @@ struct MltTrack {
     std::function<void(const Layer&)> draw;
     std::function<void()> finish;
     std::exception_ptr* failure;
-    std::size_t cursor=0;
+    std::size_t ordinal=0,cursor=0;
     bool started=false, complete=false;
 
     static int produce(mlt_producer producer, mlt_frame_ptr out, int) noexcept {
@@ -172,23 +172,27 @@ struct Binding {
 };
 template<class Setup>
 void pull_scene(GraphPool& pool,const Scene& scene, Time time, const std::string& owner,
-                const std::string& folder, Setup setup) {
+                const std::string& folder, Setup setup,std::size_t skip=0) {
     auto entry=pool.orders.try_emplace(folder);
     if (entry.second) entry.first->second=render_stack(scene,folder);
     const auto& order=entry.first->second;
-    if (order.empty()) return;
-    auto& graph=pool.acquire(scene,order.size());
+    // Restored tracks are already in the working-space accumulator. Omit
+    // their producers entirely, including source and effect prefetch.
+    if (skip>order.size()) throw std::logic_error("Static prefix exceeds render stack");
+    if (skip==order.size()) return;
+    auto& graph=pool.acquire(scene,order.size()-skip);
     Binding binding{pool,graph};
     graph.busy=true;
     auto& tractor=graph.tractor;
     auto& failure=graph.failure;
     auto& nodes=graph.nodes;
 
-    for (std::size_t i=0;i<order.size();++i) {
+    for (std::size_t i=0;i<nodes.size();++i) {
         auto& node=*nodes[i];
+        node.ordinal=i+skip;
         node.cursor=0;
         node.started=node.complete=false;
-        node.track=&scene.tracks[order[i]];
+        node.track=&scene.tracks[order[node.ordinal]];
         node.layers=layers_at(*node.track,time,&owner);
         setup(node,pool.parents.count(node.track->id)!=0);
     }

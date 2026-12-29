@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "reamier/renderer.hpp"
+#include "reamier/static_preview.hpp"
 #include "viewer_ram_policy.hpp"
 #include "reamier/viewer_perf.hpp"
 
@@ -45,6 +46,7 @@ extern "C" {
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include "mlt_openfx_requests.h"
 #include <cstdlib>
 #include <filesystem>
@@ -370,6 +372,38 @@ public:
     std::atomic<std::uint64_t> sample_hits{0};
     std::atomic<std::uint64_t> cpu_decode_frames{0};
     detail::DemandGraph<Surface> demand;
+    // One immutable, premultiplied FP32 accumulator, before the final
+    // working-space conversion. Never feed display pixels into a RAW graph.
+    struct Background {
+        preview_ram::Lease charge;
+        std::shared_ptr<const static_preview::Prefix> key;
+        Surface image;
+    };
+    std::optional<Background> background;
+    std::size_t background_tracks(const Scene& scene,Time time) const {
+        const auto& key=scene.static_prefix;
+        if(!key || !key->covers(time,scene.frame_rate))return 0;
+        if(options.preview_quota && !options.preview_quota->limit(preview_ram::Tier::history))return 0;
+        const auto bytes=std::uint64_t(scene.width)*scene.height*sizeof(Pixel);
+        // Allow for the normal five surfaces, one more per nested folder
+        // and this retained copy. Parallel leaf work has its own reservation.
+        const auto cap=std::min(options.buffer_limit,RendererLimits::max_working_buffer_bytes);
+        if(bytes>preview_ram::scratch_limit || bytes>scene.available_bytes ||
+           (6+graphs.parents.size())*bytes>trim_bytes(cap,cap,parallel_limit))return 0;
+        return key->tracks;
+    }
+    void remember_background(const Scene& scene,const Surface& image) {
+        check_current(scene);
+        preview_ram::Lease charge;
+        if(options.preview_quota) {
+            charge=preview_ram::Lease::take(options.preview_quota,preview_ram::Tier::scratch,
+                                            image.pixels.size()*sizeof(Pixel));
+            if(!charge)return;
+        }
+        try {
+            background.emplace(Background{std::move(charge),scene.static_prefix,image});
+        } catch(const std::bad_alloc&) {} // Optional copy. Complete the foreground as usual.
+    }
     original::Pool original_sources;
     std::unique_ptr<original::Playback> playback;
     void plan_sources(const Scene& scene,Time time) {
@@ -388,7 +422,9 @@ public:
     }
     struct Generation {
         Impl& impl;
+        int failures=std::uncaught_exceptions();
         explicit Generation(Impl& owner,const Scene& scene,Time time,bool replay=false):impl(owner) {
+            if(impl.background && impl.background->key!=scene.static_prefix)impl.background.reset();
             check_current(scene);
             const auto surface=std::uint64_t(scene.width)*scene.height*sizeof(Pixel);
             const auto headroom=trim_bytes(impl.options.parallel_bytes,RendererLimits::max_working_buffer_bytes,5*surface);
@@ -402,6 +438,14 @@ public:
             if(!replay)impl.plan_sources(scene,time);
         }
         ~Generation() {
+            // frame_mutex prevents another request from seeing the copy
+            // until the complete render (including capture) has succeeded.
+            if(std::uncaught_exceptions()>failures) {
+                impl.background.reset();
+#if defined(REAMIER_BUILD_GPU)
+                if(impl.gpu)impl.gpu->clear_static_prefix();
+#endif
+            }
             impl.demand.clear();
             impl.diagnostic.scheduled=impl.demand.scheduled();
             impl.diagnostic.joined=impl.demand.joined();
@@ -1003,6 +1047,7 @@ public:
         using Key=std::tuple<std::string,Time,int,int>;
         std::map<Key,PackedChannels> frames;
         std::size_t used=0;
+        std::size_t static_tracks=0;
         // Independent precompositions cannot share mutable MLT tractor state.
         std::unique_ptr<detail::GraphPool> isolated;
         void reserve_work(std::size_t work) {
@@ -1222,7 +1267,12 @@ public:
         if (depth > 48 || ++visits > 4096 || (depth + 5ULL) * sizeof(Pixel) * scene.width * scene.height >
             RendererLimits::max_working_buffer_bytes)
             throw RenderError(RenderErrorCode::invalid_scene,"Layer graph exceeds the rendering budget");
-        Surface output(scene.width,scene.height);
+        const auto tracks=cache.static_tracks && static_preview::group_match(
+            owner==scene.bake_owner,folder==scene.static_prefix->folder,!stop && !cache.isolated)
+            ?cache.static_tracks:0;
+        const auto skip=tracks && background?tracks:0;
+        Surface output=skip?background->image:Surface(scene.width,scene.height);
+        if(skip)++diagnostic.static_prefix_hits;
         std::optional<Surface> local;
         check_current(scene);
         auto& pool=cache.isolated?*cache.isolated:graphs;
@@ -1304,8 +1354,11 @@ public:
                 else composite(*local,foreground);
             };
             if(target && stop->adjustment()) node.finish=[]{};
+            else if(!skip && node.ordinal+1==tracks) {
+                node.finish=[&,flush]{flush();remember_background(scene,output);};
+            }
             else node.finish=flush;
-        });
+        },skip);
         if (!stop && folder.empty() && !scene.working.empty())
             transfer(output,scene,scene.profile(owner).space,scene.profile(owner));
         return output;
@@ -1475,6 +1528,7 @@ public:
                 diagnostic.gpu_shared_device=gpu->info().shared;
                 diagnostic.hardware_accelerated = gpu->info().hardware;
                 diagnostic.gpu_node_hits=gpu->info().node_hits;
+                diagnostic.gpu_static_prefix_hits=gpu->info().static_prefix_hits;
                 diagnostic.gpu_uploads=gpu->info().uploads;
                 diagnostic.gpu_peak_bytes=gpu->info().peak_bytes;
                 diagnostic.gpu_spills=gpu->info().spills;
@@ -1505,6 +1559,9 @@ public:
         int visits = 0;
         graphs.begin_frame(scene);
         FrameCache cache;
+        cache.static_tracks=background_tracks(scene,time);
+        if(!cache.static_tracks || (background && (background->image.width!=scene.width ||
+                                                 background->image.height!=scene.height)))background.reset();
         auto output = [&]{
             perf::Scope compose(perf::Stage::compose_cpu);
             return group(scene,time,scene.bake_owner,"",0,visits,cache);
@@ -1672,6 +1729,7 @@ Frame Renderer::preview(Scene& scene, Time time, std::string& warning) {
                 }
             }
             if (!changed) throw;
+            scene.static_prefix.reset(); // A missing source changes the dependency graph.
             if (warning.empty()) warning = error.what();
         }
     }
@@ -1688,6 +1746,10 @@ Frame Renderer::render_frame(const Scene& scene, std::int64_t index) {
 void Renderer::clear_cache() {
     std::lock_guard<std::mutex> guard(impl_->frame_mutex);
     impl_->checkpoint.reset();
+    impl_->background.reset();
+#if defined(REAMIER_BUILD_GPU)
+    if(impl_->gpu)impl_->gpu->clear_static_prefix();
+#endif
     impl_->resident_caller=0; // invalidate, but a presenter may still hold its last-use reservation
     impl_->filters.clear();
     impl_->graphs.entries.clear();

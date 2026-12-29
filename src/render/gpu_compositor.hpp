@@ -15,7 +15,7 @@ struct GpuInfo {
     std::uint64_t fused=0, specialized=0;
     bool timeline = false;
     std::uint64_t timeline_completed=0; // last successful wait, across frames
-    std::uint64_t decode_jobs=0;
+    std::uint64_t decode_jobs=0,static_prefix_hits=0;
     std::uint64_t resident_copies=0,resident_bytes=0,resident_evictions=0;
     std::uint64_t ram_copies=0,ram_ready=0,ram_pending=0,ram_peak=0,ram_retiring=0;
     bool shared = false, available = false, hardware = false, software = false;
@@ -63,6 +63,7 @@ public:
     GpuCompositor(const GpuCompositor&) = delete;
     GpuCompositor& operator=(const GpuCompositor&) = delete;
     const GpuInfo& info() const noexcept;
+    void clear_static_prefix() noexcept;
     GpuReplay replay(std::uint64_t scope,Time,int w,int h,std::uint64_t coverage=0);
     void offer_ram(GpuRamOffer);
     Frame render(const Scene& scene, Time time, const DecodeClip& decode,const Bridge& bridge={},const PreviewSink& sink={},Time following={},Frame* next=nullptr,GpuWork work={});

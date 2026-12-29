@@ -1,5 +1,6 @@
 #include "../src/render/playback_policy.hpp"
 #include "viewer_display_cache.hpp"
+#include "reamier/static_preview.hpp"
 #include "../src/render/original_policy.hpp"
 #include "../src/render/cpu_rows.hpp"
 #include "../src/render/backend_retry.hpp"
@@ -89,7 +90,42 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="ram8Duplicate") {
+        if (op=="staticBound") {
+            std::int64_t first,after,boundary,expected;
+            std::cin>>first>>after>>boundary>>a>>expected;
+            ok=static_preview::bound(first,after,boundary,bool(a))==expected;
+        } else if (op=="staticExtend") {
+            std::size_t count,position,expected;
+            std::cin>>count>>position>>a>>expected;
+            ok=static_preview::extend(count,position,bool(a))==expected;
+        } else if (op=="staticGroup") {
+            std::cin>>a>>b>>c>>v;
+            ok=static_preview::group_match(bool(a),bool(b),bool(c))==bool(v);
+        } else if (op=="staticRead" || op=="staticReopen") {
+            const bool reopen=op=="staticReopen";
+            std::int64_t first,after,frame;
+            std::cin>>first>>after>>frame>>a>>b>>v>>w;
+            auto quota=std::make_shared<preview_ram::Quota>();
+            quota->configure(4,false);
+            rv::ram::Cache cache;
+            cache.scope(1,quota);
+            auto entry=cache.reserve(1,1);
+            if(!entry)return 5;
+            entry->canvas.push_back(17);
+            if(!cache.commit(first,entry,true,true,reopen?first+1:after))return 6;
+            if(reopen) {
+                const auto previous=cache.inventory();
+                cache.extend(first,after,cache.lookup(first));
+                if(previous->current)return 7;
+            }
+            const auto report=cache.inventory();
+            const auto count=std::uint64_t(after-first);
+            const auto hit=cache.lookup(frame);
+            ok=static_preview::contains(first,after,frame,bool(a),bool(b))==bool(w) &&
+               report->bytes==unsigned(v) && quota->used(rv::ram::tier)==unsigned(v) &&
+               rv::ram::contiguous(*report,{first,count+1})==count &&
+               (a && b && hit ? hit->canvas.at(0) : 0)==unsigned(w) && (!hit || hit==entry);
+        } else if (op=="ram8Duplicate") {
             std::uint64_t used,bytes,limit,remaining;
             std::cin>>used>>bytes>>limit>>remaining>>v;
             ok=preview_ram::can_duplicate(used,bytes,limit,remaining)==bool(v);
@@ -640,5 +676,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=25082;
+    return errors || cases!=25377;
 }

@@ -2757,3 +2757,127 @@ theorem ram8_duplicate_no_room (used bytes limit remaining : Nat)
   simp [ram8Duplicate, sharedPreviewAdmit]
   omega
 end ReaMier
+
+namespace ReaMier
+-- A stable node supplies its first possible change. Fold one dependency at
+-- a time into the end of the interval proved for the other inputs. Unknown
+-- or time-varying dependencies guarantee only the requested frame.
+def staticBound (first after boundary : Nat) (stable : Bool) :=
+  if stable then min after boundary else first + 1
+
+theorem static_bound_exact (first after boundary k : Nat) :
+    k < staticBound first after boundary true ↔ k < after ∧ k < boundary := by
+  simp [staticBound]; omega
+
+theorem static_bound_unknown (first after boundary k : Nat)
+    (later : first < k) : staticBound first after boundary false ≤ k := by
+  simp [staticBound]; omega
+
+theorem static_bound_valid (first after boundary : Nat) (stable : Bool)
+    (span : first < after) (input : first < boundary) :
+    first < staticBound first after boundary stable ∧
+    staticBound first after boundary stable ≤ after ∧
+    staticBound first after boundary stable ≤ boundary := by
+  cases stable <;> simp [staticBound] <;> omega
+
+def staticContains (first after frame : Nat) (same live : Bool) :=
+  same && live && decide (first ≤ frame) && decide (frame < after)
+
+theorem static_reuse_exact (first after frame : Nat) (same live : Bool) :
+    staticContains first after frame same live = true ↔
+    same = true ∧ live = true ∧ first ≤ frame ∧ frame < after := by
+  simp [staticContains, and_assoc]
+
+-- Extending the logical coverage of a resident image only references its
+-- original lease. A rejected lookup leaves both usage and the image intact.
+def staticRead (first after frame used prev image : Nat) (same live : Bool) :=
+  (used, if staticContains first after frame same live then image else prev)
+
+theorem static_reuse_one_charge (first after frame used prev image : Nat)
+    (start : first ≤ frame) (stop : frame < after) :
+    staticRead first after frame used prev image true true = (used, image) := by
+  simp [staticRead, staticContains, start, stop]
+
+theorem static_reuse_preserves (first after frame used prev image : Nat) (same live : Bool)
+    (reject : same = false ∨ live = false ∨ frame < first ∨ after ≤ frame) :
+    staticRead first after frame used prev image same live = (used, prev) := by
+  have h : staticContains first after frame same live ≠ true := by
+    unfold Ne
+    rw [static_reuse_exact]
+    intro ok
+    rcases reject with h | h | h | h
+    · simp [h] at ok
+    · simp [h] at ok
+    · omega
+    · omega
+  simp [staticRead, h]
+end ReaMier
+
+namespace ReaMier
+-- The unrounded background can only be extended in compositing order.
+-- After the first moving track, later static tracks cannot join the prefix.
+def staticExtend (count position : Nat) (stable : Bool) :=
+  if count = position ∧ stable then count + 1 else count
+
+theorem static_extend_next (count : Nat) :
+    staticExtend count count true = count + 1 := by simp [staticExtend]
+
+theorem static_extend_moving (count position : Nat) :
+    staticExtend count position false = count := by simp [staticExtend]
+
+theorem static_extend_blocked (count position : Nat) (stable : Bool) (gap : count < position) :
+    staticExtend count position stable = count ∧ staticExtend count position stable < position + 1 := by
+  simp [staticExtend, Nat.ne_of_lt gap]
+  omega
+
+-- Given correct upstream bounds, a deterministic combine preserves the
+-- output over the entire intersection. The foreground may be time-varying
+-- when only the lower prefix is reused.
+def constantSpan {α : Type} (node : Nat → α) (first after : Nat) :=
+  ∀ k, first ≤ k → k < after → node k = node first
+
+theorem static_combine_same {α : Type} (lower layer : Nat → α) (combine : α → α → α)
+    (first after boundary : Nat) (stable : Bool)
+    (base : constantSpan lower first after)
+    (known : stable = true → constantSpan layer first boundary) :
+    constantSpan (fun k => combine (lower k) (layer k))
+      first (staticBound first after boundary stable) := by
+  intro k fromFirst beforeEnd
+  change combine (lower k) (layer k) = combine (lower first) (layer first)
+  cases stable with
+  | false =>
+    have eq : k = first := by simp [staticBound] at beforeEnd; omega
+    rw [eq]
+  | true =>
+    obtain ⟨low, top⟩ := (static_bound_exact first after boundary k).mp beforeEnd
+    rw [base k fromFirst low, known rfl k fromFirst top]
+
+theorem static_prefix_same {α : Type} (lower layer : Nat → α) (combine : α → α → α)
+    (first after k : Nat) (base : constantSpan lower first after)
+    (fromFirst : first ≤ k) (beforeEnd : k < after) :
+    combine (lower first) (layer k) = combine (lower k) (layer k) := by
+  rw [base k fromFirst beforeEnd]
+end ReaMier
+
+namespace ReaMier
+-- Subfolder results are isolated from their parent's accumulator. A pull
+-- ending inside a track (temporal history) must not reuse its final result.
+def staticGroup (sameOwner sameFolder fullPull : Bool) :=
+  sameOwner && sameFolder && fullPull
+
+theorem static_group_exact (sameOwner sameFolder fullPull : Bool) :
+    staticGroup sameOwner sameFolder fullPull = true ↔
+    sameOwner = true ∧ sameFolder = true ∧ fullPull = true := by
+  simp [staticGroup, and_assoc]
+
+theorem static_group_stopped (sameOwner sameFolder : Bool) :
+    staticGroup sameOwner sameFolder false = false := by simp [staticGroup]
+
+-- An independent foreground folder can be reused without freezing the
+-- changing background or changing the order of floating-point operations.
+theorem static_foreground_same {α : Type} (lower layer : Nat → α) (combine : α → α → α)
+    (first after k : Nat) (fixed : constantSpan layer first after)
+    (fromFirst : first ≤ k) (beforeEnd : k < after) :
+    combine (lower k) (layer first) = combine (lower k) (layer k) := by
+  rw [fixed k fromFirst beforeEnd]
+end ReaMier
