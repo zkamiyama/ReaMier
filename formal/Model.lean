@@ -3277,4 +3277,66 @@ theorem transport_start_wait (n : Nat) : transportCanIssue false n = true ↔ n 
 theorem transport_start_moving (n : Nat) : transportCanIssue true n = true ↔ 1 ≤ n := by
   simp [transportCanIssue]
 
+-- Neighbouring refresh slots straddle the ideal audio-derived submission
+-- time. Zero asks the worker to use ordinary pacing instead of a bad grid.
+abbrev slotGrid (desired earlier refresh : Nat) :=
+  0 < earlier ∧ earlier ≤ desired ∧ desired < earlier + refresh ∧ earlier + refresh ≤ maxSignal
+
+-- A small change in the audio estimate must not flip a regular cadence
+-- across the midpoint. Keep the predicted slot within 3/4 of a refresh.
+abbrev slotStable (desired earlier refresh predicted : Nat) :=
+  (predicted = earlier ∨ predicted = earlier + refresh) ∧
+  4 * desired ≤ 4 * predicted + 3 * refresh ∧ 4 * predicted ≤ 4 * desired + 3 * refresh
+
+def chooseSlot (desired earlier refresh predicted : Nat) : Nat :=
+  if slotGrid desired earlier refresh then
+    if slotStable desired earlier refresh predicted then predicted
+    else if 2 * desired ≤ 2 * earlier + refresh then earlier else earlier + refresh
+  else 0
+
+theorem slot_invalid (d e r p : Nat) (bad : ¬slotGrid d e r) :
+    chooseSlot d e r p = 0 := by simp [chooseSlot, bad]
+
+theorem slot_inside (d e r p : Nat) (ok : slotGrid d e r) :
+    (chooseSlot d e r p = e ∨ chooseSlot d e r p = e + r) ∧
+    0 < chooseSlot d e r p ∧ chooseSlot d e r p ≤ maxSignal := by
+  simp only [chooseSlot, if_pos ok]
+  unfold slotGrid at ok
+  unfold slotStable
+  split <;> first | omega | split <;> omega
+
+theorem slot_bounded (d e r p : Nat) (ok : slotGrid d e r) :
+    4 * chooseSlot d e r p ≤ 4 * d + 3 * r ∧ 4 * d ≤ 4 * chooseSlot d e r p + 3 * r := by
+  simp only [chooseSlot, if_pos ok]
+  unfold slotGrid at ok
+  unfold slotStable
+  split <;> first | omega | split <;> omega
+
+theorem slot_keeps_phase (d e r p : Nat) (ok : slotGrid d e r) (stable : slotStable d e r p) :
+    chooseSlot d e r p = p := by simp only [chooseSlot, if_pos ok, if_pos stable]
+
+theorem slot_resync (d e r p : Nat) (ok : slotGrid d e r) (changed : ¬slotStable d e r p) :
+    chooseSlot d e r p = if d - e ≤ e + r - d then e else e + r := by
+  simp only [chooseSlot, if_pos ok, if_neg changed]
+  unfold slotGrid at ok
+  split <;> first | omega | split <;> omega
+
+-- Revalidate after waiting. A cancelled edit, a stop or an expired audio
+-- observation cannot authorize the queued image.
+def transportCanPresent (current playing : Bool) (now target deadline : Nat) :=
+  current && playing && decide (0 < target ∧ target ≤ now ∧ now ≤ deadline)
+
+theorem slot_present_exact (c p : Bool) (n t d : Nat) :
+    transportCanPresent c p n t d = true ↔
+    c = true ∧ p = true ∧ 0 < t ∧ t ≤ n ∧ n ≤ d := by
+  simp [transportCanPresent, and_assoc]
+
+theorem slot_invalidated (c p : Bool) (n t d : Nat)
+    (stop : c = false ∨ p = false ∨ d < n ∨ n < t ∨ t = 0) :
+    transportCanPresent c p n t d = false := by
+  apply Bool.eq_false_iff.mpr
+  intro yes
+  have ok := (slot_present_exact c p n t d).mp yes
+  rcases stop with h|h|h|h|h <;> simp [h] at ok <;> omega
+
 end ReaMier

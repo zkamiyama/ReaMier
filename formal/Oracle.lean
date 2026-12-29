@@ -447,10 +447,29 @@ def existingCases : IO Unit := do
 
 def emitTransportCases : IO Unit := do
   let last : Nat := 18446744073709551615
+  -- Test the midpoint, both hysteresis thresholds, stale predictions,
+  -- unavailable refresh data and grids on either side of overflow.
+  for (d,e,r) in [(0,0,8),(1,0,8),(5,5,0),(7,8,8),(16,8,8),
+                  (last-2,last-4,5),(last,last,1),(1,1,last),
+                  (last-1,last-4,4),(last-2,last-4,4),
+                  (1,1,last-1),(last/2,1,last-1),(last-1,1,last-1),
+                  (8333333,1,16666667),(8333335,1,16666667),
+                  (12500001,1,16666667),(12500002,1,16666667)] do
+    for p in [0,e,min (e+r) last,last] do
+      IO.println s!"chooseSlot {d} {e} {r} {p} {chooseSlot d e r p}"
+  for r in [1,2,3,4,5,6,7,8,9] do
+    for offset in [:r] do
+      for p in [0,100,100+r,101+r] do
+        let d := 100 + offset
+        IO.println s!"chooseSlot {d} 100 {r} {p} {chooseSlot d 100 r p}"
   for a in [false,true] do
     for n in [0,1,2,3,last] do
       IO.println s!"transportCanIssue {bit a} {n} {bit (transportCanIssue a n)}"
     for b in [false,true] do
+      for (now,target,deadline) in [(0,0,0),(1,0,1),(0,1,2),(1,1,2),(2,1,2),
+                                    (3,1,2),(2,2,1),(last-1,last,last),(last,last,last)] do
+        let result := transportCanPresent a b now target deadline
+        IO.println s!"transportCanPresent {bit a} {bit b} {now} {target} {deadline} {bit result}"
       IO.println s!"transportPresented {bit a} {bit b} {bit (transportPresented a b)}"
       for c in [false,true] do
         for (now,sample,limit) in [(0,0,0),(0,0,1),(0,1,2),(33,1,33),(34,1,33),(35,1,33),

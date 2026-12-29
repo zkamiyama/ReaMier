@@ -94,7 +94,15 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="transportCanIssue") {
+        if (op=="chooseSlot") {
+            std::uint64_t desired,earlier,refresh,predicted,expected;
+            std::cin>>desired>>earlier>>refresh>>predicted>>expected;
+            ok=transport_policy::choose_slot(desired,earlier,refresh,predicted)==expected;
+        } else if (op=="transportCanPresent") {
+            std::uint64_t now,target,deadline;
+            std::cin>>a>>b>>now>>target>>deadline>>v;
+            ok=transport_policy::can_present(a,b,now,target,deadline)==bool(v);
+        } else if (op=="transportCanIssue") {
             std::uint64_t sequence;
             std::cin>>a>>sequence>>v;
             ok=transport_policy::can_issue(a,sequence)==bool(v);
@@ -746,5 +754,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=27325;
+    return errors || cases!=27609;
 }
