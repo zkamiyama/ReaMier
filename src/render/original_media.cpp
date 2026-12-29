@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "reamier/original_media.hpp"
 #include "original_policy.hpp"
+#include "idle_threads.hpp"
 #include "original_ahead_policy.hpp"
 
 extern "C" {
@@ -1112,7 +1113,9 @@ std::shared_ptr<const DecodedFrame> Pool::sample(const MediaAsset& asset,Time ti
         while(!lease.try_lock_for(std::chrono::milliseconds(5))) check_cancelled(cancelled);
     }
     check_cancelled(cancelled);
-    if(!cursor->reader) cursor->reader=std::make_unique<Reader>(asset,cancelled,impl_->options.measure_demux);
+    if(!cursor->reader)
+        cursor->reader=std::make_unique<Reader>(asset,cancelled,impl_->options.measure_demux,
+                                                idle_policy::worker_threads(0));
     const auto before=cursor->reader->decoded();
     const auto packets=cursor->reader->demuxed();
     const auto demux_ns=cursor->reader->demux_wall_ns();

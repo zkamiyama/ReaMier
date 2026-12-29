@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "system_memory.hpp"
+#include "../render/idle_threads.hpp"
 #include "reamier/renderer.hpp"
 #include "reamier/vulkan_heap_quota.hpp"
 #ifdef __linux__
@@ -11,6 +12,7 @@ namespace rv::idle {
 // Only called by the dedicated idle thread, never the timer or an audio
 // callback. A denied priority change leaves the admission checks in place.
 inline void lower_priority() noexcept {
+    reamier::idle_policy::dedicated_worker=true;
 #ifdef _WIN32
     const auto thread=GetCurrentThread();
     if(!SetThreadPriority(thread,THREAD_MODE_BACKGROUND_BEGIN)) {

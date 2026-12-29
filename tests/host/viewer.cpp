@@ -4,6 +4,7 @@
 #include "viewer_chrome.hpp"
 #include "viewer_icons.hpp"
 #include "viewer_idle_resources.hpp"
+#include "../../src/render/cpu_rows.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -12,6 +13,23 @@ static void idleResources(){
     using namespace rv::idle;
     using namespace reamier;
     using namespace preview_ram;
+    // Starting an idle worker never takes ownership of the shared row team.
+    // Other callers still use the normal thread count (including auto).
+    const auto normal_lanes=detail::cpu_lanes();
+    auto runtime=detail::row_runtime();
+    for(unsigned n:{0u,1u,4u,8u,UINT32_MAX})
+        expect(idle_policy::threads(true,n)==1 && idle_policy::threads(false,n)==n);
+    unsigned rows=0,decoder_threads=0;
+    std::thread background([&]{
+        lower_priority();
+        decoder_threads=idle_policy::worker_threads(0);
+        detail::parallel_rows(3840,2160,[&](unsigned first,unsigned after) {
+            if(first==0)rows=after;
+        });
+    });
+    background.join();
+    expect(decoder_threads==1 && idle_policy::worker_threads(0)==0);
+    expect(rows==2160 && !runtime->team && detail::cpu_lanes()==normal_lanes);
     // Idle counter samples must progress, with >= 25% spare CPU. Missing,
     // reset or contradictory readings never authorize speculative work.
     expect(!cpu_room({}, {100,50}));

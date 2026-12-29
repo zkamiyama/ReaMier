@@ -3077,6 +3077,14 @@ namespace ReaMier
 def idleAdmit (stopped quiet foregroundFree cpu gpu budget inRange : Bool) :=
   stopped && quiet && foregroundFree && cpu && gpu && budget && inRange
 
+-- The private idle workers must not enlist foreground row or codec workers.
+-- Zero is a valid decoder setting meaning automatic thread selection.
+def idleThreads (background : Bool) (ordinary : Nat) : Nat :=
+  if background then 1 else ordinary
+
+theorem idle_threads_serial (n : Nat) : idleThreads true n = 1 := rfl
+theorem idle_threads_preserve (n : Nat) : idleThreads false n = n := rfl
+
 def idlePublish (current unchanged complete budget uninterrupted : Bool) :=
   current && unchanged && complete && budget && uninterrupted
 

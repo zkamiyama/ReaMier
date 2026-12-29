@@ -447,6 +447,8 @@ def existingCases : IO Unit := do
 
 def emitIdleCases : IO Unit := do
   for a in [false,true] do
+    for n in [0,1,4,8,4294967295] do
+      IO.println s!"idleThreads {bit a} {n} {idleThreads a n}"
     for b in [false,true] do
       for c in [false,true] do
         for d in [false,true] do
