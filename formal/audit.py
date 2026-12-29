@@ -6,7 +6,8 @@ import sys
 
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
-required = set("""static_group_exact static_group_stopped static_foreground_same
+required = set("""static_decoder_unverified static_decoder_changed static_decoder_retained static_decoder_cold
+static_group_exact static_group_stopped static_foreground_same
 static_extend_next static_extend_moving static_extend_blocked static_combine_same static_prefix_same
 static_bound_exact static_bound_unknown static_bound_valid static_reuse_exact static_reuse_one_charge static_reuse_preserves
 ram8_duplicate_preserves_prefix ram8_duplicate_no_room

@@ -176,6 +176,7 @@ struct Decoder {
     mlt_producer producer = nullptr;
     std::string asset_id;
     std::string signature;
+    original::SourceStamp identity;
     std::filesystem::file_time_type modified;
     std::uintmax_t size = 0;
     std::uint64_t source_pixels = 0;
@@ -765,13 +766,18 @@ public:
         const std::string signature = asset.path + "\n" + std::to_string(asset.width) + ":" + std::to_string(asset.height)
             + ":" + std::to_string(asset.video_stream_index) + ":" + std::to_string(asset.frame_rate.numerator())
             + "/" + std::to_string(asset.frame_rate.denominator()) + ":" + asset.content_hash + ":" + std::to_string(asset.verified_mtime.value_or(0));
+        // A fade or off-grid request may warm this decoder before a static
+        // group exists. Size and mtime alone do not identify a replacement.
+        const bool prepared=asset.verified_mtime && asset.id.rfind("prepared:",0)==0;
+        const auto identity=prepared?original::file_identity(asset.path):original::SourceStamp{};
         // Lock order is cache -> producer. Eviction waits for the producer
         // before unlinking it. A lease never reacquires the cache.
         std::unique_lock<std::mutex> cache_lock(decoder_mutex);
         auto found = std::find_if(decoders.begin(), decoders.end(), [&](const auto& value) {
             return value->asset_id == asset.id;
         });
-        if (found != decoders.end() && (*found)->signature != signature) {
+        if (found != decoders.end() && ((*found)->signature != signature ||
+            static_preview::reopen(prepared,bool(identity),(*found)->identity==identity))) {
             cached_source_pixels -= (*found)->source_pixels;
             { std::lock_guard<std::mutex> drain((*found)->use); }
             decoders.erase(found);
@@ -796,6 +802,7 @@ public:
             auto decoder = std::make_unique<Decoder>();
             decoder->asset_id = asset.id;
             decoder->signature = signature;
+            decoder->identity = identity;
             decoder->modified = modified;
             decoder->size = size;
             decoder->source_pixels = source_pixels;

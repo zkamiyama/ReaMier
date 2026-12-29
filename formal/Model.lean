@@ -2881,3 +2881,25 @@ theorem static_foreground_same {α : Type} (lower layer : Nat → α) (combine :
     combine (lower k) (layer first) = combine (lower k) (layer k) := by
   rw [fixed k fromFirst beforeEnd]
 end ReaMier
+
+namespace ReaMier
+-- A mode change may reuse a previously warm decoder only if its source
+-- identity is verified and unchanged. A rejected display transfer must not
+-- leave older decoder pixels available to the next request.
+def staticReopenDecoder (hadSources verified identical : Bool) :=
+  hadSources && (!verified || !identical)
+
+theorem static_decoder_unverified (identical : Bool) :
+    staticReopenDecoder true false identical = true := by simp [staticReopenDecoder]
+
+theorem static_decoder_changed (verified : Bool) :
+    staticReopenDecoder true verified false = true := by simp [staticReopenDecoder]
+
+theorem static_decoder_retained (verified identical : Bool)
+    (keep : staticReopenDecoder true verified identical = false) :
+    verified = true ∧ identical = true := by
+  simpa [staticReopenDecoder] using keep
+
+theorem static_decoder_cold (verified identical : Bool) :
+    staticReopenDecoder false verified identical = false := by simp [staticReopenDecoder]
+end ReaMier

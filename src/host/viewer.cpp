@@ -441,8 +441,10 @@ struct Engine {
                                 scope,scope?&resident.stamps:nullptr);
         }
         if(plan.reopen) {
-            if(display_epoch){display_frames.clear();resident.active=false;throw ViewerCancelled{};}
+            // Retire the warm decoder before a cancelled transfer can
+            // return control to the next request with the new stamps.
             init();
+            if(display_epoch){display_frames.clear();resident.active=false;throw ViewerCancelled{};}
         }
         const auto save=[&] {
             if(!display_epoch)return;

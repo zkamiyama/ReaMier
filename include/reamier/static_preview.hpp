@@ -17,6 +17,9 @@ constexpr bool contains(Index first,Index after,Index frame,bool same,bool live)
 constexpr std::size_t extend(std::size_t prefix,std::size_t position,bool stable) noexcept {
     return prefix==position && stable?prefix+1:prefix;
 }
+constexpr bool reopen(bool hadSources,bool verified,bool identical) noexcept {
+    return hadSources && (!verified || !identical);
+}
 constexpr bool group_match(bool sameOwner,bool sameFolder,bool fullPull) noexcept {
     return sameOwner && sameFolder && fullPull;
 }

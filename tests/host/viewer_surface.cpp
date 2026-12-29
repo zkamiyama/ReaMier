@@ -802,6 +802,52 @@ static std::vector<unsigned> canvasRgb(rv::Window& w) {
     XDestroyImage(image);
     return pixels;
 }
+// Prepared stand-ins can be replaced even when the file size and mtime
+// match. A warm ordinary decoder must not seed a new static preview.
+void staticReplacement(bool fading) {
+    namespace fs=std::filesystem;
+    const auto root=fs::temp_directory_path()/("rm-replace-"+std::to_string(perf::ns()));
+    if(!fs::create_directory(root))throw std::runtime_error("Static fixture directory");
+    struct Cleanup {fs::path path;~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{root};
+    auto write=[](const fs::path& path,bool red) {
+        std::ofstream file(path,std::ios::binary);
+        file<<"P6\n96 64\n255\n";
+        for(int i=0;i<96*64;++i)file.write(red?"\xff\0\0":"\0\xff\0",3);
+    };
+    auto source=root/"source.ppm",replacement=root/"new.ppm";
+    write(source,true);write(replacement,false);
+    fs::last_write_time(replacement,fs::last_write_time(source));
+    auto p=std::make_shared<host::PreparedProject>();
+    auto& scene=p->scene;scene.width=96;scene.height=64;scene.frame_rate=30;
+    MediaAsset asset;asset.id="prepared:static";asset.path=source.u8string();
+    asset.width=96;asset.height=64;asset.frame_rate=25;asset.is_still_image=true;
+    asset.content_hash=std::string(64,'a');
+    asset.verified_mtime=fs::last_write_time(source).time_since_epoch().count();
+    scene.media={asset};
+    Clip c;c.kind=LayerKind::media;c.id=c.take_id=c.source_id=c.participant_id=asset.id;c.range={0,1};
+    if(fading)c.fade_in=TimeRange{0,reamier::Time(2,30)};
+    VideoTrack tr;tr.id="track";tr.clips={c};scene.tracks={tr};
+    Engine engine{false,false};
+    int owner=0;requests::Admission gate;
+    Work w{};w.snap=p;w.target={nullptr,1,96,64};w.root=w.project=&owner;
+    w.options.backend=RenderBackend::cpu;
+    auto q=w.options.preview_quota=std::make_shared<preview_ram::Quota>();
+    q->configure(4*preview_ram::MiB,false);q->claim_sample(UINT64_MAX);
+    w.stamp={gate.epoch(),1,0,false};w.time=reamier::Time(1,30);
+    auto old=engine.draw(w,gate);
+    constexpr auto center=32*96+48;
+    if(!(old.pixels.at(center)&0xff0000))throw std::runtime_error("Old sample was not red");
+    fs::rename(replacement,source);
+    w.time=reamier::Time(2,30);w.display_cache=true;w.coverage_epoch=1;
+    w.job=std::make_shared<PreviewJob>();w.job->range={2,28};
+    w.stamp={gate.epoch(),2,0,false};
+    Result fresh;
+    try {fresh=engine.draw(w,gate);}
+    catch(const ViewerCancelled&) {w.stamp={gate.epoch(),3,0,false};fresh=engine.draw(w,gate);}
+    if(!fresh.cached || !fresh.report || fresh.report->frames!=28 ||
+       !(fresh.cached->canvas.at(center)&0xff00) || (fresh.cached->canvas.at(center)&0xf00000))
+        throw std::runtime_error("Stale source in new display span");
+}
 // Use the same frame grid and renderer as an ordinary stopped seek. Verify
 // every RGB pixel independently of the native trace and its hit flags.
 void staticLaps(bool gpu,bool moving,bool folder=false) {
@@ -1193,6 +1239,7 @@ void pacedUhd(const std::string& path,bool profileGraph) {
 #include "raw_tiles.hpp"
 int main(int argc,char** argv){try{
     if(argc==2 && std::string_view(argv[1])=="--static") {
+        rv::staticReplacement(false);rv::staticReplacement(true);
         for(bool gpu:{false,true})rv::staticLaps(gpu,true,true);
         rv::rawTiles();
         for(bool gpu:{false,true})for(bool moving:{true,false})rv::staticLaps(gpu,moving);

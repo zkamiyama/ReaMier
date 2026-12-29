@@ -98,6 +98,9 @@ int main() {
             std::size_t count,position,expected;
             std::cin>>count>>position>>a>>expected;
             ok=static_preview::extend(count,position,bool(a))==expected;
+        } else if (op=="staticDecoder") {
+            std::cin>>a>>b>>c>>v;
+            ok=static_preview::reopen(bool(a),bool(b),bool(c))==bool(v);
         } else if (op=="staticGroup") {
             std::cin>>a>>b>>c>>v;
             ok=static_preview::group_match(bool(a),bool(b),bool(c))==bool(v);
@@ -676,5 +679,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=25377;
+    return errors || cases!=25385;
 }

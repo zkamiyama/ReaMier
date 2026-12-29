@@ -552,3 +552,8 @@ def main : IO Unit := do
   for frame in [6,7,8,36,37] do
     let (charge,pixel) := staticRead 7 37 frame 4 0 17 true true
     IO.println s!"staticReopen 7 37 {frame} 1 1 {charge} {pixel}"
+  for warm in [false,true] do
+    for verified in [false,true] do
+      for identical in [false,true] do
+        let reopen := staticReopenDecoder warm verified identical
+        IO.println s!"staticDecoder {bit warm} {bit verified} {bit identical} {bit reopen}"
