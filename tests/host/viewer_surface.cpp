@@ -681,17 +681,26 @@ void viewerHeapQuota() {
             if(check.diagnostic.viewer_ram_ready_bytes)break;
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }while(std::chrono::steady_clock::now()<deadline);
-        if(charged!=2*96*64*16 || ram->used(pr::Tier::history)!=charged)
-            throw std::runtime_error("GPU history plus host capture was untracked or double charged");
+        // Two independent legacy copies are still charged to history. The
+        // static working accumulator is a third optional allocation on the
+        // same heap, charged exactly once to the shared scratch pool.
+        constexpr auto image=96*64*16;
+        const auto scratch=ram->used(pr::Tier::scratch);
+        if(scratch!=image || ram->used(pr::Tier::history)!=2*image ||
+           charged!=ram->used(pr::Tier::history)+scratch)
+            throw std::runtime_error("Incorrect separate working and history charges: heap="+
+                std::to_string(charged)+" history="+std::to_string(ram->used(pr::Tier::history))+
+                " scratch="+std::to_string(scratch));
         ram->configure(0,false);
         const auto changed=std::make_shared<host::PreparedProject>(*project);++changed->revision;
         auto fresh=draw(1,changed);show(fresh);
-        if(owned->stats().optional || ram->used(pr::Tier::history) || !ram->used(pr::Tier::gpu_working))
+        if(owned->stats().optional || ram->used(pr::Tier::history) || ram->used(pr::Tier::scratch) || !ram->used(pr::Tier::gpu_working))
             throw std::runtime_error("Manual zero should drain optional history without disabling working buffers");
         std::cout<<"Two software Vulkan contexts: one identity, "<<bridge_bytes<<" + "<<both-bridge_bytes
                  <<" B working, "<<charged<<" B optional with no double host charge, retirement and zero-cap native pixels passed\n";
     }
-    if(owned->stats().working || owned->stats().optional || ram->used(pr::Tier::gpu_working) || ram->used(pr::Tier::history))
+    if(owned->stats().working || owned->stats().optional || ram->used(pr::Tier::gpu_working) ||
+       ram->used(pr::Tier::history) || ram->used(pr::Tier::scratch))
         throw std::runtime_error("A Vulkan context destruction leaked shared charges");
 }
 
@@ -793,8 +802,119 @@ static std::vector<unsigned> canvasRgb(rv::Window& w) {
     XDestroyImage(image);
     return pixels;
 }
+// Prepared stand-ins can be replaced even when the file size and mtime
+// match. A warm ordinary decoder must not seed a new static preview.
+void staticReplacement(bool fading) {
+    namespace fs=std::filesystem;
+    const auto root=fs::temp_directory_path()/("rm-replace-"+std::to_string(perf::ns()));
+    if(!fs::create_directory(root))throw std::runtime_error("Static fixture directory");
+    struct Cleanup {fs::path path;~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{root};
+    auto write=[](const fs::path& path,bool red) {
+        std::ofstream file(path,std::ios::binary);
+        file<<"P6\n96 64\n255\n";
+        for(int i=0;i<96*64;++i)file.write(red?"\xff\0\0":"\0\xff\0",3);
+    };
+    auto source=root/"source.ppm",replacement=root/"new.ppm";
+    write(source,true);write(replacement,false);
+    fs::last_write_time(replacement,fs::last_write_time(source));
+    auto p=std::make_shared<host::PreparedProject>();
+    auto& scene=p->scene;scene.width=96;scene.height=64;scene.frame_rate=30;
+    MediaAsset asset;asset.id="prepared:static";asset.path=source.u8string();
+    asset.width=96;asset.height=64;asset.frame_rate=25;asset.is_still_image=true;
+    asset.content_hash=std::string(64,'a');
+    asset.verified_mtime=fs::last_write_time(source).time_since_epoch().count();
+    scene.media={asset};
+    Clip c;c.kind=LayerKind::media;c.id=c.take_id=c.source_id=c.participant_id=asset.id;c.range={0,1};
+    if(fading)c.fade_in=TimeRange{0,reamier::Time(2,30)};
+    VideoTrack tr;tr.id="track";tr.clips={c};scene.tracks={tr};
+    Engine engine{false,false};
+    int owner=0;requests::Admission gate;
+    Work w{};w.snap=p;w.target={nullptr,1,96,64};w.root=w.project=&owner;
+    w.options.backend=RenderBackend::cpu;
+    auto q=w.options.preview_quota=std::make_shared<preview_ram::Quota>();
+    q->configure(4*preview_ram::MiB,false);q->claim_sample(UINT64_MAX);
+    w.stamp={gate.epoch(),1,0,false};w.time=reamier::Time(1,30);
+    auto old=engine.draw(w,gate);
+    constexpr auto center=32*96+48;
+    if(!(old.pixels.at(center)&0xff0000))throw std::runtime_error("Old sample was not red");
+    fs::rename(replacement,source);
+    w.time=reamier::Time(2,30);w.display_cache=true;w.coverage_epoch=1;
+    w.job=std::make_shared<PreviewJob>();w.job->range={2,28};
+    w.stamp={gate.epoch(),2,0,false};
+    Result fresh;
+    try {fresh=engine.draw(w,gate);}
+    catch(const ViewerCancelled&) {w.stamp={gate.epoch(),3,0,false};fresh=engine.draw(w,gate);}
+    if(!fresh.cached || !fresh.report || fresh.report->frames!=28 ||
+       !(fresh.cached->canvas.at(center)&0xff00) || (fresh.cached->canvas.at(center)&0xf00000))
+        throw std::runtime_error("Stale source in new display span");
+}
 // Use the same frame grid and renderer as an ordinary stopped seek. Verify
 // every RGB pixel independently of the native trace and its hit flags.
+void staticLaps(bool gpu,bool moving,bool folder=false) {
+    auto snap=std::make_shared<host::PreparedProject>();
+    auto& scene=snap->scene;scene.width=96;scene.height=64;scene.frame_rate=30;
+    auto solid=[](std::string name,unsigned rgb){
+        Clip c;c.kind=LayerKind::solid;c.id=c.take_id=c.participant_id=name;c.range={0,1};c.rgb=rgb;
+        VideoTrack t;t.id=name+"-track";t.clips={c};return t;
+    };
+    auto back=solid("back",0x171925),middle=solid("middle",0xd0a54c);
+    middle.clips[0].opacity=.35;
+    middle.clips[0].effects={Effect{"shade","reamier.vignette",true,{},{}}};
+    scene.tracks={middle,back};
+    if(moving){
+        auto front=solid("foreground",0xff2266);
+        front.clips[0].fade_in=TimeRange{0,1};
+        if(folder) {
+            // The first root track moves. Only the independent folder in
+            // front may be cached, never the accumulator beneath it.
+            VideoTrack container;container.id="group";container.opacity=.6;
+            back.folder=middle.folder=container.id;
+            scene.tracks={container,middle,back,front};
+        } else scene.tracks.insert(scene.tracks.begin(),front);
+    }
+    constexpr int count=30;
+    Target target{nullptr,1,96,64};
+    RendererOptions opt;opt.backend=gpu?RenderBackend::gpu:RenderBackend::cpu;
+    opt.software_only=opt.allow_software_vulkan=gpu;
+    opt.preview_quota=std::make_shared<preview_ram::Quota>();
+    opt.preview_quota->configure(32*preview_ram::MiB,false);opt.preview_quota->claim_sample(UINT64_MAX);
+    opt.heap_quota=std::make_shared<gpu_memory::Pool>();
+    auto job=std::make_shared<PreviewJob>();job->range={0,ram::Bytes(count)};
+    requests::Admission admission;requests::Count seq=0;
+    int owner=0;
+    const auto draw=[&](Engine& engine,int frame,bool cache,bool replay) {
+        Work w{};w.snap=snap;w.time=reamier::Time(frame,30);w.options=opt;w.target=target;
+        w.stamp={admission.epoch(),++seq,0,false};
+        w.root=w.project=&owner;w.display_cache=cache;w.coverage_epoch=cache?7:0;
+        if(cache)w.job=job;
+        w.replay_only=replay;
+        return engine.draw(w,admission);
+    };
+    Engine engine{false,false},cold{false,false};
+    ram::Saved first;
+    for(int i=0;i<count;++i){
+        auto r=draw(engine,i,true,false);
+        if(!r.cached || !r.report)throw std::runtime_error("Incomplete static capture");
+        if(!i)first=r.cached;
+        if(!moving) {
+            if(r.cached!=first || r.report->bytes!=96*64*4 || r.report->frames!=count ||
+               r.composed!=(i==0))throw std::runtime_error("Static selection did not share one display image");
+        } else {
+            cold.resident.active=false;
+            auto ref=draw(cold,i,true,false);
+            if(ref.raw_hit)throw std::runtime_error("Uncached reference reused RAW");
+            if(!ref.cached || r.cached->gpu.rgba!=ref.cached->gpu.rgba || r.cached->canvas!=ref.cached->canvas)
+                throw std::runtime_error("Static prefix changed moving foreground");
+            if((gpu?r.diagnostic.gpu_static_prefix_hits:r.diagnostic.static_prefix_hits)!=std::uint64_t(i))
+                throw std::runtime_error("Static RAW group recomputed");
+        }
+    }
+    for(int lap=0;lap<2;++lap)for(int i=0;i<count;++i){
+        auto r=draw(engine,i,true,true);
+        if(!r.display_hit || r.composed || r.decode.cpu || r.decode.original || r.decode.gpu ||
+           (!moving && r.cached!=first))throw std::runtime_error("Static replay missed its saved image");
+    }
+}
 void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
     Target target{window.platform,window.canvas,window.w,window.h};
     auto snap=std::make_shared<host::PreparedProject>();
@@ -1116,8 +1236,15 @@ void pacedUhd(const std::string& path,bool profileGraph) {
 }
 
 }
+#include "raw_tiles.hpp"
 int main(int argc,char** argv){try{
-    if(argc==3 && std::string_view(argv[1])=="--preview") {
+    if(argc==2 && std::string_view(argv[1])=="--static") {
+        rv::staticReplacement(false);rv::staticReplacement(true);
+        for(bool gpu:{false,true})rv::staticLaps(gpu,true,true);
+        rv::rawTiles();
+        for(bool gpu:{false,true})for(bool moving:{true,false})rv::staticLaps(gpu,moving);
+    }
+    else if(argc==3 && std::string_view(argv[1])=="--preview") {
         XInitThreads();
         rv::Window window;window.open();window.poll();
         window.resize(96,64+2*window.bar());

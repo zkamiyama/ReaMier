@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "reamier/viewer_perf.hpp"
+#include "reamier/static_preview.hpp"
 #include "windows_loader.hpp"
 #include "gpu_compositor.hpp"
 #include "packed_preview.hpp"
@@ -57,6 +58,9 @@ class Engine {
 public:
 
     Compute vk;
+    std::shared_ptr<const static_preview::Prefix> saved_prefix;
+    bool save_prefix=false,reused_prefix=false;
+    int saved_rows=0;
     Constants& p=vk.p;
     unsigned mask_slot=0, victim=0;
     std::array<std::shared_ptr<const int>,2> uploaded{};
@@ -384,6 +388,14 @@ public:
         struct Restore { int& current; int previous; ~Restore(){current=previous;} } restore{depth,depth};
         depth=p.managed?work.depth:4;
         clear(output);
+        const auto cut=scene.static_prefix && static_preview::group_match(
+            owner==scene.bake_owner,folder==scene.static_prefix->folder,!stop) &&
+            scene.static_prefix->covers(time,scene.frame_rate)
+            ?scene.static_prefix->tracks:0;
+        const auto stride=VkDeviceSize(width)*pixel_bytes(depth);
+        const bool restored=cut && saved_prefix &&
+            vk.transfer_prefix(output,true,row*stride,0,height*stride);
+        reused_prefix|=restored;
         pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
             if(stop && !stop->includes(scene,node.track)) {
                 node.layers.clear(); node.begin=[]{}; node.finish=[]{}; return;
@@ -491,8 +503,21 @@ public:
                 std::swap(track,scratch);
             };
             if(targetNode && stop->clip) node.finish=[]{};
+            else if(save_prefix && node.ordinal+1==cut) node.finish=[&,flush] {
+                flush();
+                // Save only the valid interior of each strip. Subsequent
+                // frames can request different strip sizes and halo rows.
+                if(saved_rows!=outputRow || needed>halo)return;
+                if(!vk.has_prefix() && !vk.make_prefix(stride*fullHeight,depth)) {
+                    save_prefix=false;
+                    return;
+                }
+                if(vk.transfer_prefix(output,false,stride*outputRow,stride*(outputRow-row),stride*outputRows))
+                    saved_rows+=outputRows;
+                else save_prefix=false;
+            };
             else node.finish=flush;
-        });
+        },restored?cut:0);
         if (!stop && folder.empty() && !scene.working.empty()) convert(output,scratch,work.space,work);
     }
 
@@ -516,6 +541,18 @@ public:
         vk.shed_history_under_pressure();
         vk.beginFrame();
         if(vk.pressured()) width=0;
+        const int format=scene.working.empty()?4:scene.profile(scene.bake_owner).depth;
+        const bool eligible=scene.static_prefix && scene.static_prefix->tracks &&
+            VkDeviceSize(scene.width)*scene.height*pixel_bytes(format)<=scene.available_bytes &&
+            scene.static_prefix->covers(time,scene.frame_rate) && !work.display.replay &&
+            scene.preview_overlay_id.empty() && !scene.preview_overlay_mode;
+        if(!eligible || !saved_prefix || saved_prefix!=scene.static_prefix || width!=scene.width ||
+           !vk.keep_prefix(VkDeviceSize(width)*scene.height*pixel_bytes(format),format)) {
+            saved_prefix.reset();
+            vk.drop_prefix();
+        }
+        saved_rows=0;reused_prefix=false;
+        save_prefix=eligible && !saved_prefix;
         active=&scene;
         fullHeight=scene.height;
         references.clear();
@@ -589,20 +626,35 @@ public:
                 } else renderStrip(scene,time,decode,callback,sink,result);
                 if(!nodes.empty() || !timeCache.empty() || !vectors.empty() || visibleGuide) vk.releaseNodes();
                 if(needed>halo){
+                    saved_rows=outputRow;
                     halo=needed;
                     continue;
                 }
                 vk.nextTile();
                 outputRow+=outputRows;
             } catch(const GpuCapacity&){
-                step=retry_rows(outputRows,local);
-                if(!step) throw;
+                if(vk.has_prefix()) {
+                    // Optional storage must not force smaller tiles or
+                    // disable the GPU. Retry this strip without it first.
+                    saved_prefix.reset();
+                    save_prefix=false;
+                } else {
+                    step=retry_rows(outputRows,local);
+                    if(!step) throw;
+                }
                 vk.retry();
                 memo=false;
                 width=0;
                 uploaded={}; victim=0;
             }
         }
+        // The normal frame submission has retired. Only a complete,
+        // still-current image can become a source for a later request.
+        if(save_prefix && saved_rows==fullHeight) {
+            check_current(scene);
+            saved_prefix=scene.static_prefix;
+        }
+        if(reused_prefix)++stats->static_prefix_hits;
         return result;
     }
     void renderStrip(const Scene& scene,Time time,const DecodeClip& decode,const Bridge& callback,
@@ -773,6 +825,7 @@ public:
             [&,request_trace](Engine& engine) {
                 perf::Binding bind(request_trace);
                 perf::Scope render_cpu_wall(perf::Stage::compose_gpu_host);
+                if(invalidate_prefix.exchange(false))engine.saved_prefix.reset();
                 return engine.render(scene, time, decode,callback,sink,following,next,dispatch);
             });
         auto result = task->get_future();
@@ -797,6 +850,7 @@ public:
         }
         changed.notify_one();
     }
+    std::atomic<bool> invalidate_prefix{false};
     GpuInfo info;
     std::thread worker;
     std::mutex mutex;
@@ -809,6 +863,7 @@ public:
 GpuCompositor::GpuCompositor(GpuConfig config) : impl_(std::make_unique<Impl>(std::move(config))) {}
 GpuCompositor::~GpuCompositor() = default;
 const GpuInfo& GpuCompositor::info() const noexcept { return impl_->info; }
+void GpuCompositor::clear_static_prefix() noexcept {impl_->invalidate_prefix.store(true);}
 GpuReplay GpuCompositor::replay(std::uint64_t scope,Time time,int w,int h,std::uint64_t coverage) {
     return impl_->replay(scope,time,w,h,coverage);
 }

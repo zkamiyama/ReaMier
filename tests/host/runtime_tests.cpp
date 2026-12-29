@@ -3,6 +3,7 @@
 #include <chrono>
 #include "preview_archive.hpp"
 #include "runtime.hpp"
+#include "static_spans.hpp"
 #include <future>
 #include <iostream>
 #include <memory>
@@ -11,8 +12,67 @@
 using namespace reamier;
 using namespace reamier::host;
 void check(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
+static void dependency_spans() {
+    auto p=std::make_shared<PreparedProject>();
+    auto& scene=p->scene;
+    scene.width=16;scene.height=12;scene.frame_rate=30;
+    Clip c;c.id=c.participant_id=c.take_id="card";c.kind=LayerKind::solid;
+    c.rgb=0xf13214;c.range={0,1};
+    VideoTrack back;back.id="background";back.clips={c};
+    VideoTrack top;top.id="title";
+    c.id=c.take_id=c.participant_id="logo";c.rgb=0x1180ee;c.range={Time(1,4),Time(3,4)};
+    top.clips={c};scene.tracks={top,back};
+    const auto end=[&](int i) {
+        std::int64_t after;
+        spans::Analysis(*p,i,60).inspect(after);
+        return after;
+    };
+    check(end(0)==8 && end(8)==23 && end(23)==30,"Clip in/out is not half open on the frame grid");
+    auto& logo=scene.tracks[0].clips[0];
+    logo.fade_out=TimeRange{Time(1,2),Time(3,4)};
+    check(end(8)==15 && end(15)==16,"Fade boundary reused a constant image");
+    logo.fade_out.reset();
+    logo.effects={Effect{"animate","reamier.brightness",true,{{"gain",1}}, {}}};
+    p->automation={{"animate","gain",8,
+        std::make_shared<const std::vector<double>>(std::vector<double>{1,1,1,.5,1,1})}};
+    check(end(8)==11 && end(11)==12 && end(12)==14,"Skipped interior key or endpoint");
+    p->automation.clear();
+    logo.parent_keys.emplace(0,identity_affine);
+    check(end(8)==9,"Inherited key accepted");logo.parent_keys.clear();
+    logo.effects[0].service="reamier.echo";check(end(8)==9,"Temporal input accepted");
+    logo.effects[0].service="third.party";check(end(8)==9,"Unresolved dependency accepted");
+    logo.effects.clear();
+    scene.tracks[0].folder="background";
+    check(end(0)==8 && end(8)==23,"Folder dependencies missing");
+    scene.tracks[0].folder.clear();
+    scene.tracks[0].dissolves.push_back({"d","card","logo",{Time(1,3),Time(1,2)},{Time(1,3),Time(1,2)}});
+    check(end(8)==10 && end(10)==11,"Dissolve timing omitted");
+    scene.tracks[0].dissolves.clear();
+    RendererOptions opt;opt.backend=RenderBackend::cpu;
+    RenderWorker worker(opt);
+    auto before=worker.render(p,0,30);
+    auto held=worker.render(p,7./30,30);
+    check(held.rgba==before.rgba && worker.diagnostics().static_prefix_hits==1,"Worker RAW hold failed");
+    auto after=worker.render(p,8./30,30);
+    check(after.rgba!=held.rgba,"Entered layer was skipped");
+    check(worker.render(p,7./30,30).rgba==before.rgba,"New group leaked into a reverse seek before its start");
+    auto edit=std::make_shared<PreparedProject>(*p);
+    ++edit->revision;edit->scene.tracks[0].clips[0].rgb=0x123456;
+    check(worker.render(edit,9./30,30).rgba!=after.rgba,"Edit kept prior working pixels");
+    check(worker.render(p,9./30,30).rgba==after.rgba,"Undo restored wrong image");
+    // The fading layer joins the constant group at frame 8. Its new
+    // validity cannot inherit the earlier start of the background alone.
+    auto fade=std::make_shared<PreparedProject>(*p);
+    auto& moving=fade->scene.tracks[0].clips[0];
+    moving.range={0,1};moving.fade_in=TimeRange{0,Time(8,30)};
+    auto halfway=worker.render(fade,4./30,30);
+    auto done=worker.render(fade,8./30,30);
+    check(done.rgba!=halfway.rgba && worker.render(fade,4./30,30).rgba==halfway.rgba,
+          "Growing RAW group reused a future image on reverse seek");
+}
 int main() {
     try {
+        dependency_spans();
         {
             CompBake b;
             b.folder=std::filesystem::temp_directory_path()/("rm-bake-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));

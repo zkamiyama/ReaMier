@@ -184,6 +184,9 @@ class Compute {
         }
     };
     std::deque<Buffer> buffers;
+    // One transfer-only backing store for the working-space background.
+    // It never aliases recursive scratch slots or display history.
+    Buffer prefix{};
     // Only the compositor owner may mutate these allocations. #84's short
     // presentation reservation prevents a competing queue user from replay
     // or eviction until the present worker's final transfer fence.
@@ -414,6 +417,7 @@ public:
             if(ram_fence)vkDestroyFence(device,ram_fence,nullptr);
             if(ram_pool)vkDestroyCommandPool(device,ram_pool,nullptr);
             release(staging_history.data);
+            release(prefix);
             for(auto& b:buffers) release(b);
             vkDestroyFence(device,fence,nullptr);
             vkDestroyCommandPool(device,pool,nullptr);
@@ -656,12 +660,13 @@ public:
 #endif
     }
     void reset(){
+        release(prefix);
         for(auto& b:buffers) release(b);
         buffers.clear();
         viewKey.clear(); hasCube=false;
     }
     VkDeviceSize used() const {
-        VkDeviceSize total=0;
+        VkDeviceSize total=prefix.allocation;
         for(const auto& b:buffers) total+=b.allocation;
         return total;
     }
@@ -677,6 +682,7 @@ public:
         release(b);
         VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bc.size=bytes; bc.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        if(!host)bc.usage|=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         check(vkCreateBuffer(device,&bc,nullptr,&b.buffer));
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(device,b.buffer,&req);
@@ -831,6 +837,91 @@ public:
             return;
         }
     }
+private:
+    enum class CopyKind { legacy,display,background };
+    bool bind_copy(Buffer& copy,const VkMemoryRequirements& req,CopyKind kind,std::uint64_t reserve_bytes) {
+        VkPhysicalDeviceMemoryProperties mem{};
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        if(getHeaps) {
+            VkPhysicalDeviceMemoryProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+            props.pNext=&budget;
+            getHeaps(physical,&props);
+            mem=props.memoryProperties;
+        } else vkGetPhysicalDeviceMemoryProperties(physical,&mem);
+        for(std::uint32_t type=0;type<mem.memoryTypeCount;++type) {
+            const auto& mt=mem.memoryTypes[type];
+            if(!(req.memoryTypeBits&(1U<<type)) || !(mt.propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
+               (getHeaps && (!budget.heapBudget[mt.heapIndex] ||
+                   !allow_local(budget.heapUsage[mt.heapIndex],budget.heapBudget[mt.heapIndex],req.size))))continue;
+            VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocate.allocationSize=req.size;allocate.memoryTypeIndex=type;
+            Reservation reservation;
+            // A device-local buffer can still use system RAM on an integrated
+            // GPU or software backend, even without shared heap tracking.
+            if(kind!=CopyKind::legacy && heap_area(mem.memoryHeaps[mt.heapIndex])!=gpu_memory::Area::dedicated) {
+                // One RAW surface shares CPU scratch. It may outlive a seek
+                // but must not pin display RAM needed by the next selection.
+                reservation.host=kind==CopyKind::background ?
+                    preview_ram::Lease::take(preview_quota,preview_ram::Tier::scratch,req.size) :
+                    preview_ram::Lease::duplicate(preview_quota,req.size,reserve_bytes);
+                if(!reservation.host)continue;
+            }
+            if(!reserve_allocation(reservation,mem,budget,mt.heapIndex,req.size,
+                                   gpu_memory::Kind::optional,bool(reservation.host)))continue;
+            if(vkAllocateMemory(device,&allocate,nullptr,&copy.memory)==VK_SUCCESS) {
+                adopt_allocation(copy,std::move(reservation));break;
+            }
+            copy.memory={};
+        }
+        return copy.memory && vkBindBufferMemory(device,copy.buffer,copy.memory,0)==VK_SUCCESS;
+    }
+public:
+    // Called only between drained frames. Optional reuse may never crowd out
+    // foreground scratch, or a requested RAM preview on a unified heap.
+    void drop_prefix() {release(prefix);}
+    bool has_prefix() const noexcept {return prefix.buffer!=VK_NULL_HANDLE;}
+    bool prefix_allowed() const {
+        return (!preview_quota || preview_quota->limit(preview_ram::Tier::history)) && !pressured();
+    }
+    bool keep_prefix(VkDeviceSize bytes,int depth) const {
+        return has_prefix() && prefix.size==bytes && prefix.format==depth && prefix_allowed();
+    }
+    bool make_prefix(VkDeviceSize bytes,int depth) {
+        if(!bytes || bytes>history_limit() || !fits_working(used(),bytes) ||
+           (!getHeaps && !stats->software) || !prefix_allowed())return false;
+        VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        info.size=bytes;
+        info.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if(vkCreateBuffer(device,&info,nullptr,&prefix.buffer)!=VK_SUCCESS)return false;
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device,prefix.buffer,&req);
+        if(req.size>history_limit() || !fits_working(used(),req.size) ||
+           !bind_copy(prefix,req,CopyKind::background,0)) {release(prefix);return false;}
+        prefix.size=bytes;prefix.allocation=req.size;prefix.format=depth;
+        stats->peak_bytes=std::max<std::uint64_t>(stats->peak_bytes,used());
+        return true;
+    }
+    bool transfer_prefix(unsigned id,bool restore,VkDeviceSize full,VkDeviceSize tile,VkDeviceSize bytes) {
+        auto& scratch=buffers.at(id);
+        if(!count || !has_prefix() || scratch.format!=prefix.format ||
+           !can_reserve(full,bytes,prefix.size) || !can_reserve(tile,bytes,scratch.size))return false;
+        // A dispatch (clear or track blend) has opened this batch. Preserve
+        // the exact stored bits, including half and float channels. The
+        // scratch slot may be reused immediately by the next effect.
+        scratch.referenced=true;
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+        VkBufferCopy region{restore?full:tile,restore?tile:full,bytes};
+        vkCmdCopyBuffer(cmd,restore?prefix.buffer:scratch.buffer,restore?scratch.buffer:prefix.buffer,1,&region);
+        barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0,1,&barrier,0,nullptr,0,nullptr);
+        return true;
+    }
     void stage_history(unsigned source,Time at,int w,int h,std::uint64_t reserve_bytes) {
         // Only windowed dedicated queues may replay. On hardware without a
         // reliable heap-budget query, leave existing memory policy untouched.
@@ -861,36 +952,7 @@ public:
                 req.size,history_limit(),0) || !can_reserve(used()+ram_pending.retiring_source.allocation,req.size,limit))) {
             release(copy);return;
         }
-        VkPhysicalDeviceMemoryProperties mem{};
-        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
-        if(getHeaps) {
-            VkPhysicalDeviceMemoryProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
-            props.pNext=&budget;
-            getHeaps(physical,&props);
-            mem=props.memoryProperties;
-        } else vkGetPhysicalDeviceMemoryProperties(physical,&mem);
-        for(std::uint32_t type=0;type<mem.memoryTypeCount;++type) {
-            const auto& mt=mem.memoryTypes[type];
-            if(!(req.memoryTypeBits&(1U<<type)) || !(mt.propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
-               (getHeaps && (!budget.heapBudget[mt.heapIndex] ||
-                   !allow_local(budget.heapUsage[mt.heapIndex],budget.heapBudget[mt.heapIndex],req.size))))continue;
-            VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-            allocate.allocationSize=req.size;allocate.memoryTypeIndex=type;
-            Reservation reservation;
-            // A device-local buffer can still use system RAM on an integrated
-            // GPU or software backend, even without shared heap tracking.
-            if(src.format==1 && heap_area(mem.memoryHeaps[mt.heapIndex])!=gpu_memory::Area::dedicated) {
-                reservation.host=preview_ram::Lease::duplicate(preview_quota,req.size,reserve_bytes);
-                if(!reservation.host)continue;
-            }
-            if(!reserve_allocation(reservation,mem,budget,mt.heapIndex,req.size,
-                                   gpu_memory::Kind::optional,bool(reservation.host)))continue;
-            if(vkAllocateMemory(device,&allocate,nullptr,&copy.memory)==VK_SUCCESS) {
-                adopt_allocation(copy,std::move(reservation));break;
-            }
-            copy.memory={};
-        }
-        if(!copy.memory || vkBindBufferMemory(device,copy.buffer,copy.memory,0)!=VK_SUCCESS) {release(copy);return;}
+        if(!bind_copy(copy,req,src.format==1?CopyKind::display:CopyKind::legacy,reserve_bytes)) {release(copy);return;}
         if(heap_quota && !make_room()) {release(copy);return;}
         copy.allocation=req.size;copy.size=expected;copy.format=src.format;
         staging_history={std::move(copy),at,w,h};

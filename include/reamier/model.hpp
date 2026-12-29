@@ -212,6 +212,8 @@ struct VideoTrack {
     std::string folder{};
 };
 
+namespace static_preview { struct Prefix; }
+
 struct Scene {
     using Bake = std::function<std::vector<std::uint8_t>(const Clip&,Time,int&,int&)>;
     int width = 1920;
@@ -245,6 +247,8 @@ struct Scene {
     std::function<bool()> cancelled{};
     // Set by the host for immutable sampled curves. Unknown evaluators disable disk reuse.
     std::string automation_key{};
+    // Transient capability for a certified bottom-to-top working-space group.
+    std::shared_ptr<const static_preview::Prefix> static_prefix{};
     Working profile(const std::string& id) const {
         auto root=working.find("");
         auto local=working.find(id.empty() ? viewed_source : id);

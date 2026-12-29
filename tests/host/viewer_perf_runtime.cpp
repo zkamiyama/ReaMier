@@ -50,6 +50,33 @@ bool edit(Settings&,char){return false;}
 void lock(){}
 }
 namespace {
+void staticBudget() {
+    constexpr auto bytes=96*64*4;
+    auto p=std::make_shared<host::PreparedProject>();
+    auto& s=p->scene;s.width=96;s.height=64;s.frame_rate=30;
+    Clip c;c.id=c.take_id=c.participant_id="card";c.range={0,3600};c.kind=LayerKind::solid;
+    VideoTrack track;track.id="title";track.clips={c};s.tracks={track};
+    RendererOptions opts;opts.backend=RenderBackend::cpu;opts.preview_bytes=bytes;
+    auto q=opts.preview_quota=std::make_shared<preview_ram::Quota>();
+    q->configure(bytes,false);q->claim_sample(UINT64_MAX);
+    int owner=0;
+    rv::show();
+    const auto tick=[&] {rv::tick(&owner,&owner,p,0,opts,false,false);};
+    for(int duration:{1,3600}) {
+        require(rv::toggle_ram_preview(0,duration),"Static preview start");
+        ticks_until([]{return rv::ram_preview_status().find("RAM loop")!=std::string::npos;},
+                    tick,"Static preview did not loop");
+        require(rv::ram_preview_status().find("RAM loop "+std::to_string(30*duration)+" / ")==0,
+                "Static selection used more than one physical frame");
+        require(q->used(preview_ram::Tier::history)==bytes,"Static preview charged per frame");
+        require(rv::native_history_coverage(&owner,0,duration,100,"").find("r\t0\t100\n")!=std::string::npos,
+                "Held coverage incomplete");
+        require(rv::toggle_ram_preview(0,duration),"Static preview stop");
+        tick();
+    }
+    rv::shutdown();
+    require(!q->used(preview_ram::Tier::history),"Static reference leaked after close");
+}
 void cpuPreview(int capacity,const std::filesystem::path& base) {
     using namespace preview_ram;
     constexpr std::size_t bytes=96*64*4;
@@ -287,7 +314,7 @@ int main(){
         ticks_until([]{return paints==1;},other,"Tab switch failed to resume ordinary display");
         require(!wrong_paints,"Obsolete RAM frame painted over the new tab");
         rv::shutdown();previewTest=true;
-        cpuPreview(3,base);cpuPreview(2,base);
+        cpuPreview(3,base);cpuPreview(2,base);staticBudget();
         return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

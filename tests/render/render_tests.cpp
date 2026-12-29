@@ -3,9 +3,11 @@
 #include <OpenEXR/ImfRgbaFile.h>
 #endif
 #include "reamier/renderer.hpp"
+#include "reamier/static_preview.hpp"
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -81,6 +83,67 @@ void expect_error(Renderer& renderer, const Scene& scene, RenderErrorCode code, 
     try { renderer.render(scene, 0); }
     catch (const RenderError& error) { require(error.code() == code, label + " wrong error code: " + error.what()); return; }
     throw std::runtime_error(label + " unexpectedly rendered a frame");
+}
+
+void static_prefix_tests() {
+    Scene scene;
+    scene.width=scene.height=16;
+    scene.working[""]={4,2};
+    auto layer=[](std::string id,unsigned rgb) {
+        auto c=clip(id,"generated");
+        c.kind=LayerKind::solid;c.rgb=rgb;
+        VideoTrack t;t.id=id+"-track";t.clips={c};return t;
+    };
+    scene.tracks={layer("moving",0x2678be),layer("middle",0xba3c11),layer("base",0xffd3b2)};
+    scene.tracks[0].clips[0].fade_in=TimeRange{0,1};
+    scene.tracks[1].opacity=.173;
+    scene.tracks[2].effects={effect("hdr","reamier.brightness",{{"gain",4}})};
+    auto key=[] {return std::make_shared<const static_preview::Prefix>(static_preview::Prefix{0,8,2});};
+    scene.static_prefix=key();
+    RendererOptions options;
+    auto quota=options.preview_quota=std::make_shared<preview_ram::Quota>();
+    quota->configure(preview_ram::MiB,false);
+    Renderer cached(options),reference;
+    const auto scratch=[&]{return quota->used(preview_ram::Tier::scratch);};
+    const auto compare=[&](Time t,std::uint64_t hits) {
+        auto cold=scene;
+        cold.static_prefix.reset();
+        std::vector<float> raw,expected;
+        cold.capture=[&](std::vector<float> p){expected=std::move(p);};
+        auto hot=scene;
+        hot.capture=[&](std::vector<float> p){raw=std::move(p);};
+        reference.render(cold,t);
+        cached.render(hot,t);
+        require(raw.size()==16*16*4 && raw.size()==expected.size() && raw[0]>1 &&
+                !std::memcmp(raw.data(),expected.data(),raw.size()*sizeof(float)),
+                "Static group changed working-space FP32 pixels");
+        require(cached.diagnostics().static_prefix_hits==hits,"Incorrect static track reuse");
+    };
+    compare(0,0);
+    compare(Time(7,25),1);
+    compare(Time(2,25),2); // reverse seek
+    require(scratch()==16*16*4*sizeof(float),"Expected one charged working-space group");
+    compare(Time(8,25),2);
+    require(!scratch(),"Expired static group retained scratch");
+    compare(0,2);
+    compare(Time(1,50),2); // off grid
+    scene.tracks.erase(scene.tracks.begin());
+    scene.static_prefix=key();
+    compare(0,2);
+    compare(Time(1,25),3); // entire stack
+    scene.tracks[1].clips[0].rgb=0xefa4d9;
+    scene.static_prefix=key();
+    compare(0,3);
+    cached.clear_cache();
+    require(!scratch(),"clear_cache retained the static group");
+    scene.capture=[](std::vector<float>){throw RenderError(RenderErrorCode::cancelled,"capture cancelled");};
+    expect_error(cached,scene,RenderErrorCode::cancelled,"Cancelled prefix capture");
+    require(!scratch(),"Cancelled capture published a static group");
+    scene.capture={};
+    compare(0,3);
+    quota->observe({8*preview_ram::GiB,preview_ram::MiB});
+    compare(Time(1,25),3);
+    require(!scratch(),"Memory pressure retained the static group");
 }
 
 void source_decode_diagnostics_tests(const std::filesystem::path& root) {
@@ -765,6 +828,7 @@ int main(int argc, char** argv) {
         }
 #endif
         effect_tests(renderer, root);
+        static_prefix_tests();
         adjustment_tests(renderer, root);
         source_decode_diagnostics_tests(root);
         time_and_decode_tests(renderer, root);
