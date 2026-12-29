@@ -1,4 +1,5 @@
 #include "../src/render/playback_policy.hpp"
+#include "viewer_display_cache.hpp"
 #include "../src/render/original_policy.hpp"
 #include "../src/render/cpu_rows.hpp"
 #include "../src/render/backend_retry.hpp"
@@ -88,7 +89,19 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="originalWorkers") {
+        if (op=="ram8Capacity") {
+            std::cin>>a>>b>>c>>v;
+            ok=rv::ram::capacity(a,b,c)==unsigned(v);
+        } else if (op=="ram8Publish") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::ram::publish(a,b,c,d)==bool(v);
+        } else if (op=="ram8Start") {
+            std::cin>>a>>b>>c>>v;
+            ok=rv::ram::start(a,b,c)==bool(v);
+        } else if (op=="ram8Loop") {
+            std::cin>>a>>b>>c>>v;
+            ok=rv::ram::loop(a,b,c)==v;
+        } else if (op=="originalWorkers") {
             std::cin>>a>>b>>c>>v;
             ok=original::worker_count(a,b,c)==unsigned(v);
         } else if (op=="originalSplit") {
@@ -582,5 +595,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=24204;
+    return errors || cases!=24444;
 }

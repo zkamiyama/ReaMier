@@ -775,7 +775,9 @@ public:
             if(!viewer_resident::hit(history_scope==scope,entry.time==time,entry.w==w && entry.h==h,
                                     entry.data.buffer!=VK_NULL_HANDLE,true)) continue;
             std::rotate(history.begin(),history.begin()+i,history.begin()+i+1);
-            return {view_of(history.front().data.buffer),false};
+            auto view=view_of(history.front().data.buffer);
+            view.packed_rgba8=history.front().data.format==1;
+            return {view,false};
         }
         for(unsigned i=0;i<ram_count;++i) {
             const auto& entry=ram_ready[i];
@@ -797,7 +799,7 @@ public:
         for(unsigned i=0;i<ram_count;++i) if(same_ram(offer,ram_ready[i].key))return;
         for(unsigned i=0;i<history_count;++i){
             const auto& source=history[i];
-            if(source.time!=offer.time || source.w!=offer.w || source.h!=offer.h || !source.data.buffer)continue;
+            if(source.data.format!=4 || source.time!=offer.time || source.w!=offer.w || source.h!=offer.h || !source.data.buffer)continue;
             if(!viewer_ram::admit(0,source.data.size,ram_limit,viewer_ram::max_frame,0,viewer_ram::slots,
                                   true,false,false))return;
             auto entry=allocate_ram(source.data.size);
@@ -834,9 +836,9 @@ public:
         // reliable heap-budget query, leave existing memory policy untouched.
         if(!windowed || context || !history_scope || !count || staging_history.data.buffer ||
            (!getHeaps && !stats->software) || pressured()) return;
-        const auto expected=16ULL*std::uint64_t(w)*std::uint64_t(h);
         const auto& src=buffers.at(source);
-        if(!src.buffer || src.size!=expected || src.format!=4 ||
+        const auto expected=(src.format==1?4ULL:16ULL)*std::uint64_t(w)*std::uint64_t(h);
+        if(!src.buffer || src.size!=expected || (src.format!=4 && src.format!=1) ||
            !viewer_resident::room(0,0,0,expected,history_limit(),0) ||
            !can_reserve(used(),expected,limit)) return;
         Buffer copy{};
@@ -883,7 +885,7 @@ public:
         }
         if(!copy.memory || vkBindBufferMemory(device,copy.buffer,copy.memory,0)!=VK_SUCCESS) {release(copy);return;}
         if(heap_quota && !make_room()) {release(copy);return;}
-        copy.allocation=req.size;copy.size=expected;
+        copy.allocation=req.size;copy.size=expected;copy.format=src.format;
         staging_history={std::move(copy),at,w,h};
         report_history();
         VkBufferMemoryBarrier ready{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};

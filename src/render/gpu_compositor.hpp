@@ -29,6 +29,7 @@ struct GpuWork {
     std::uint64_t budget=0;
     std::vector<float>* capture=nullptr;
     std::uint64_t history_scope=0;
+    DisplayTransfer display{};
 };
 // nullptr means a transparent source-time gap. Source timing is resolved once
 // in Renderer, shared by both composition backends.

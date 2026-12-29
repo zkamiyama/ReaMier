@@ -610,13 +610,36 @@ public:
         bridge=&callback;
         struct Reset { const Bridge*& p; ~Reset(){p=nullptr;} } reset{bridge};
         visibleGuide=0;
+        const bool packed=sink && vk.windowed && work.display.packed && !work.capture &&
+            !defer && !row && height==fullHeight && scene.preview_overlay_id.empty() && !scene.preview_overlay_mode;
+        const auto length=std::size_t(width)*height*4;
+        const auto retain=[&](const void* data){
+            auto* frame=work.display.capture;
+            if(!packed || !frame)return;
+            frame->width=width;frame->height=height;
+            const auto* src=static_cast<const std::uint8_t*>(data);
+            try {frame->rgba.assign(src,src+length);}
+            catch(const std::bad_alloc&){frame->rgba.clear();}
+        };
+        if(const auto* cached=work.display.replay) {
+            if(!packed || cached->width!=width || cached->height!=height || cached->rgba.size()!=length)
+                throw RenderError(RenderErrorCode::invalid_scene,"Invalid display cache frame");
+            check_current(scene);
+            perf::Scope upload(perf::Stage::upload_cpu);
+            vk.allocate(201,length,1);
+            std::memcpy(vk.data(201),cached->rgba.data(),length);
+            vk.uploaded();
+            auto view=vk.preview(201);view.packed_rgba8=true;
+            sink(view,width,height);
+            return;
+        }
         // No working-space operations are needed for this one opaque,
         // canvas-sized original. Keep the existing reservation, fence and
         // admission protocol. The packed buffer is never offered to history.
         if(sink && vk.windowed && !defer && !work.capture && !row && height==fullHeight) {
             const auto* enabled=std::getenv("REAMIER_VIEWER_PACKED_SDR");
             if(!enabled || std::string_view(enabled)!="0") {
-                if(auto* clip=original::packed_clip(scene,time,work.history_scope!=0)) {
+                if(auto* clip=original::packed_clip(scene,time,work.history_scope!=0 && !packed)) {
                     auto image=decode(*clip,time);
                     if(image && original::packed_pixels(*image,width,height)) {
                         check_current(scene);
@@ -626,6 +649,7 @@ public:
                             std::memcpy(vk.data(201),image->rgba.data(),image->rgba.size());
                             vk.uploaded();
                         }
+                        retain(image->rgba.data());
                         auto view=vk.preview(201);
                         view.packed_rgba8=true;
                         sink(view,width,height);
@@ -665,7 +689,7 @@ public:
         p.in_space=space;
         p.parameter_span[2]=visibleGuide;
         p.parameter_span[3]=visibleGuide==6?guideId:0;
-        pass(fused?13:5,output,visibleGuide?177:0,defer?204:201,1,sink?4:1);
+        pass(fused?13:5,output,visibleGuide?177:0,defer?204:201,1,sink && !packed?4:1);
         p.parameter_span[2]=p.parameter_span[3]=0;
         if(defer){ vk.submitBatch(); return; }
         if(sink && work.history_scope && !visibleGuide && width==scene.width && height==scene.height){
@@ -680,7 +704,11 @@ public:
         }
 
         if(direct_preview(bool(sink),true,true)){
-            sink(vk.preview(201),width,height);
+            // The final pass has already quantized the display transform.
+            // Read only the coherent mapped output after the existing fence.
+            if(packed && work.display.capture)retain(vk.data(201));
+            auto view=vk.preview(201);view.packed_rgba8=packed;
+            sink(view,width,height);
             return;
         }
         if(needed>halo) return;
