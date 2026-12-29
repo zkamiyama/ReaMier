@@ -50,6 +50,166 @@ bool edit(Settings&,char){return false;}
 void lock(){}
 }
 namespace {
+template<class Done,class Tick> void waitIdle(Done done,Tick tick,const char* why) {
+    const auto end=Clock::now()+std::chrono::seconds(9);
+    while(!done() && Clock::now()<end){tick();std::this_thread::sleep_for(std::chrono::milliseconds(8));}
+    require(done(),why);
+}
+void idlePlayback() {
+    constexpr auto bytes=96*64*4;
+    auto snap=std::make_shared<host::PreparedProject>();
+    auto& s=snap->scene;s.width=96;s.height=64;s.frame_rate=10;
+    VideoTrack tr;tr.id="idle";
+    for(unsigned i=0;i<6;++i) {
+        Clip c;c.kind=LayerKind::solid;c.rgb=0xff0000u+(i+1)*13;
+        c.id=c.take_id=c.participant_id="plane-"+std::to_string(i);
+        c.range={Time(i,10),Time(i+1,10)};tr.clips.push_back(c);
+    }
+    s.tracks={tr};
+    auto renders=std::make_shared<std::atomic<unsigned>>(0);
+    s.cancelled=[renders]{++*renders;return false;};
+    RendererOptions opt;opt.backend=RenderBackend::cpu;
+    auto q=opt.preview_quota=std::make_shared<preview_ram::Quota>();
+    q->configure(3*bytes,false);q->claim_sample(UINT64_MAX);
+    int owner=0;
+    rv::IdleInput idle{.6,.2,.5,true};
+    const auto tick=[&](int frame,bool playing=false) {
+        rv::tick(&owner,&owner,snap,frame/10.,opt,false,false,{},nullptr,playing,{},{},idle);
+    };
+    const auto bar=[&]{return rv::native_history_coverage(&owner,0,.6,600,"");};
+    rv::show();
+    std::vector<std::vector<unsigned>> reference;
+    for(int i=0;i<6;++i) {
+        previewPixels.clear();
+        ticks_until([]{return !previewPixels.empty();},[&]{tick(i);},"No uncached CPU reference");
+        reference.push_back(previewPixels);
+    }
+    for(int i=0;i<6;++i)require(reference[i]!=reference[(i+1)%6],"Indistinct reference");
+    auto until=Clock::now()+std::chrono::milliseconds(900);
+    while(Clock::now()<until) {tick(5);std::this_thread::sleep_for(std::chrono::milliseconds(15));}
+    require(!q->used(preview_ram::Tier::history),"Busy host admitted a background frame");
+    idle.busy=false;
+    previewPixels.clear();
+    const auto selected=[&]{return bar().find("r\t200\t500\n")!=std::string::npos;};
+    waitIdle(selected,[&]{tick(5);},
+         "Stopped Viewer did not autonomously fill the selection");
+    require(previewPixels.empty() && rv::ram_preview_status().empty(),"Background work stole the canvas or started transport");
+    require(q->used(preview_ram::Tier::history)==3*bytes,"Idle exceeded selected memory allowance");
+    unsigned before=*renders;
+    for(int lap=0;lap<2;++lap)for(int i=2;i<5;++i) {
+        previewPixels.clear();
+        ticks_until([]{return !previewPixels.empty();},[&]{tick(i,true);},"Ordinary CPU playback missed");
+        require(previewPixels==reference[i],"Idle cache changed an ordinary playback pixel");
+    }
+    require(before==*renders,"Playing idle frames ran the compositor");
+    const auto edit=[&](int plane) {
+        auto next=std::make_shared<host::PreparedProject>(*snap);
+        ++next->revision;
+        next->scene.tracks[0].clips[plane].rgb=0x00ff00;
+        snap=std::move(next);
+        idle.busy=true;
+        previewPixels.clear();tick(5);
+        require(bar().find("r\t")==std::string::npos,"Old revision remained visible after an edit");
+        ticks_until([]{return !previewPixels.empty();},[&]{tick(5);},"Edited caret did not render");
+        require(previewPixels==reference[5],"Edit changed an unrelated foreground frame");
+        before=*renders;
+        idle.busy=false;
+        waitIdle(selected,[&]{tick(5);},"Edited selection failed to become ready");
+    };
+    edit(0); // no edit support in the selected interval
+    require(before==*renders,"Idle worker recomputed unaffected coverage after a local edit");
+    edit(3);
+    require(before<*renders,"Edited frame was incorrectly carried over");
+    before=*renders;
+    for(int i=2;i<5;++i) {
+        previewPixels.clear();
+        ticks_until([]{return !previewPixels.empty();},[&]{tick(i,true);},"Edited playback stalled");
+        require(i==3 ? previewPixels.at(32*96+48)==0x00ff00 : previewPixels==reference[i],
+                "Edited idle image differs from expected pixels");
+    }
+    require(before==*renders,"Edited idle frames missed on playback");
+    int other=0;
+    idle.busy=true;
+    const auto swap=[&]{rv::tick(&other,&other,snap,.5,opt,false,false,{},nullptr,true,{},{},idle);};
+    swap();
+    waitIdle([&]{return !q->used(preview_ram::Tier::history);},swap,
+             "Idle history still charged after switching to a playing tab");
+    idle.busy=false;
+    waitIdle(selected,[&]{tick(5);},"Failed to refill after tab switch");
+    q->observe({8*preview_ram::GiB,preview_ram::GiB});
+    require(bar()=="unavailable","Pressured history stayed visible");
+    waitIdle([&]{return !q->used(preview_ram::Tier::history);},[&]{tick(5);},"Pressure did not retire idle history");
+    q->observe({8*preview_ram::GiB,5*preview_ram::GiB});
+    waitIdle(selected,[&]{tick(5);},"Failed to resume after pressure");
+    before=*renders;
+    q->configure(0,false);
+    previewPixels.clear();
+    waitIdle([&]{return !previewPixels.empty() && !q->used(preview_ram::Tier::history);},[&]{tick(2);},"Idle storage not released at zero");
+    require(*renders>before && previewPixels==reference[2],"Zero quota did not use ordinary rendering");
+    rv::shutdown();
+    std::cout<<"Idle CPU: selection first, no unsolicited paint, full quota, ordinary two laps identical, release passed\n";
+}
+void idlePreemption() {
+    auto a=std::make_shared<host::PreparedProject>();
+    auto& scene=a->scene;scene.width=96;scene.height=64;scene.frame_rate=10;
+    VideoTrack tr;tr.id="idle";
+    for(int i=0;i<3;++i) {
+        Clip c;c.kind=LayerKind::solid;c.rgb=0xff0000u>>(8*i);
+        c.id=c.participant_id=c.take_id="plane-"+std::to_string(i);
+        c.range={Time(i,10),Time(i+1,10)};tr.clips.push_back(c);
+    }
+    scene.tracks={tr};
+    auto b=std::make_shared<host::PreparedProject>(*a);
+    auto armed=std::make_shared<std::atomic<bool>>(false);
+    auto reads=std::make_shared<std::atomic<unsigned>>(0);
+    entered=false;release=false;
+    scene.cancelled=[armed,reads] {
+        ++*reads;
+        if(armed->exchange(false)) {
+            entered=true;
+            while(!release.load())std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    RendererOptions opt;opt.backend=RenderBackend::cpu;
+    auto q=opt.preview_quota=std::make_shared<preview_ram::Quota>();
+    q->configure(3*96*64*4,false);q->claim_sample(UINT64_MAX);
+    int first=0,second=0;
+    rv::IdleInput idle{.3,.1,.2,true};
+    auto tick=[&](bool other,int frame,bool playing) {
+        auto* owner=other?&second:&first;
+        rv::tick(owner,owner,other?b:a,frame/10.,opt,false,false,{},nullptr,playing,{},{},idle);
+    };
+    auto paint=[&](bool other,int frame,bool playing,unsigned rgb) {
+        previewPixels.clear();
+        ticks_until([]{return !previewPixels.empty();},[&]{tick(other,frame,playing);},
+                    "Idle worker blocked a foreground request");
+        require(previewPixels.at(32*96+48)==rgb,"Idle work changed the foreground pixel");
+    };
+    rv::show();
+    paint(false,0,false,0xff0000);
+    *armed=true;idle.busy=false;
+    waitIdle([]{return entered.load();},[&]{tick(false,0,false);},"Idle renderer never entered");
+    require(q->used(preview_ram::Tier::history)>0 &&
+            rv::native_history_coverage(&first,0,.3,300,"").find("r\t")==std::string::npos,
+            "An unfinished idle render was published");
+    paint(false,2,true,0x0000ff);
+    idle.busy=true;
+    paint(true,0,false,0xff0000);
+    release=true;
+    previewPixels.clear();
+    ticks_until([&]{return !q->used(preview_ram::Tier::history);},[&]{tick(true,0,false);},
+                "Obsolete idle bytes remained charged");
+    tick(true,0,false);
+    require(previewPixels.empty() &&
+            rv::native_history_coverage(&second,0,.3,300,"").find("r\t")==std::string::npos,
+            "An obsolete idle result crossed tabs");
+    const auto before=reads->load();
+    paint(false,1,true,0x00ff00);
+    require(*reads>before,"A cancelled idle image was reused");
+    rv::shutdown();
+    std::cout<<"Idle CPU: ordinary playback and tab change preempt a blocked render, stale result discarded\n";
+}
 void staticBudget() {
     constexpr auto bytes=96*64*4;
     auto p=std::make_shared<host::PreparedProject>();
@@ -76,6 +236,28 @@ void staticBudget() {
     }
     rv::shutdown();
     require(!q->used(preview_ram::Tier::history),"Static reference leaked after close");
+    // No time selection. A stopped caret inside a long hold must cover
+    // both directions without requiring two physical display allocations.
+    auto calls=std::make_shared<std::atomic<unsigned>>(0);
+    s.cancelled=[calls]{++*calls;return false;};
+    const auto automatic=[&](double pos,bool playing) {
+        rv::tick(&owner,&owner,p,pos,opts,false,false,{},nullptr,playing,{},{},{3600,0,0,false});
+    };
+    rv::show();
+    previewPixels.clear();
+    ticks_until([]{return !previewPixels.empty();},[&]{automatic(1800,false);},"No initial static frame");
+    const auto reference=previewPixels;
+    waitIdle([&]{return rv::native_history_coverage(&owner,0,3600,100,"").find("r\t0\t100\n")!=std::string::npos;},
+             [&]{automatic(1800,false);},"No-selection idle hold did not cover both sides of the caret");
+    require(q->used(preview_ram::Tier::history)==bytes,"Static idle hold was not stored exactly once");
+    const auto before=calls->load();
+    for(double at:{0.,3600.-1./30}) {
+        previewPixels.clear();
+        ticks_until([]{return !previewPixels.empty();},[&]{automatic(at,true);},"Idle hold playback stalled");
+        require(previewPixels==reference && *calls==before,"Static idle range missed at a boundary");
+    }
+    rv::shutdown();
+    require(!q->used(preview_ram::Tier::history),"Idle hold leaked after close");
 }
 void cpuPreview(int capacity,const std::filesystem::path& base) {
     using namespace preview_ram;
@@ -230,15 +412,14 @@ int main(){
         b->scene.cancelled={};b->scene.tracks[0].clips[0].rgb=0x0000ff;
         int owner_a=1,owner_b=2;
         rv::show();rv::start_performance_capture();
-        rv::tick(&owner_a,&owner_a,a,0,RendererOptions{},false,false);
-        auto limit=Clock::now()+std::chrono::seconds(2);
-        while(!entered && Clock::now()<limit)std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        require(entered,"worker never entered compositor");
+        // The new worker may still own its mailbox during the first tick.
+        ticks_until([]{return entered.load();},[&]{rv::tick(&owner_a,&owner_a,a,0,RendererOptions{},false,false);},
+                    "worker never entered compositor");
         // Change the generation while the earlier render is still blocked.
         rv::tick(&owner_b,&owner_b,b,0,RendererOptions{},false,false);
         rv::tick(&owner_b,&owner_b,b,0,RendererOptions{},false,false); // B queued behind blocked A.
         release=true;
-        limit=Clock::now()+std::chrono::seconds(2);
+        auto limit=Clock::now()+std::chrono::seconds(2);
         while(!paints && Clock::now()<limit) {
             rv::tick(&owner_b,&owner_b,b,0,RendererOptions{},false,false);
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -324,7 +505,7 @@ int main(){
         ticks_until([]{return paints==1;},other,"Tab switch failed to resume ordinary display");
         require(!wrong_paints,"Obsolete RAM frame painted over the new tab");
         rv::shutdown();previewTest=true;
-        cpuPreview(3,base);cpuPreview(0,base);cpuPreview(2,base);staticBudget();
+        idlePlayback();idlePreemption();cpuPreview(3,base);cpuPreview(0,base);cpuPreview(2,base);staticBudget();
         return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

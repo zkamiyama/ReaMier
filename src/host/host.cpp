@@ -903,6 +903,7 @@ void log_media_layout(ReaProject* project,const PreparedProject& data,int mp4,in
     }
 }
 void capture_project(ReaProject* project, bool allow_conversion = true, bool refresh_media = false) {
+    rv::interrupt_idle();
     auto prepared = std::make_shared<PreparedProject>();
     prepared->revision = ++revision;
     int mp4_candidates=0,sound_items=0;
@@ -938,6 +939,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
             GetProjExtState(settings_root,"ReaMier","auto_dissolve",setting,sizeof(setting))<=0 ||
             std::strcmp(setting,"0")!=0;
         const double project_end = GetProjectLength(project);
+        prepared->timeline_end=project_end;
         std::map<std::string, PreparationResult> sources;
         std::set<std::string> added_sources;
         std::map<std::string, std::string> track_errors, clip_errors;
@@ -1790,11 +1792,16 @@ void timer() {
     },update_notice);
 #endif
     const auto generation = preparation->generation();
+    // All REAPER observations stay on this timer. Background tabs can
+    // continue playing or recording when the active editor is stopped.
+    rv::IdleInput idle{};
+    idle.busy=pending_render.has_value() || in_native_render_command || GetCurrentProjectInLoadSave();
     std::set<ReaProject*> live;
     for (int index = 0;; ++index) {
         auto* project = EnumProjects(index, nullptr, 0);
         if (!project) break;
         live.insert(project);
+        if(rv::active() && (GetPlayStateEx(project)&5))idle.busy=true;
         const int changed = GetProjectStateChangeCount(project);
         if (observed_changes.find(project) == observed_changes.end() || observed_changes[project] != changed || generation != preparation_generation) {
             capture_project(project);
@@ -1833,13 +1840,22 @@ void timer() {
             const auto* diagnostic=GetExtState("ReaMier.Controls","overlay");
             const std::string overlay=diagnostic ? diagnostic : "";
             auto snapshot=worker->snapshot(id);
-            auto view=viewer_pick ? snapshot : scrub_view(editor,id,std::move(snapshot));
+            auto view=viewer_pick ? snapshot : scrub_view(editor,id,snapshot);
+            if(editor && view && !pinned && !audio_workspace) {
+                idle.end=view->timeline_end;
+                GetSet_LoopTimeRange2(editor,false,false,&idle.left,&idle.right,false);
+                unsigned audio=0,media=0,now=0;
+                GetUnderrunTime(&audio,&media,&now);
+                // Delay speculative work after an audio or media underrun.
+                idle.busy=idle.busy || view!=snapshot || (audio && now-audio<5000u) ||
+                    (media && now-media<5000u);
+            }
             const auto* rawGuide=GetExtState("ReaMier.Controls","guide");
             const std::string guide=rawGuide ? rawGuide : "";
             if(pinned || !root || !view) finish_viewer_pick("cancel");
             rv::tick(root,id,view,pinned?t*route->scale+route->offset:t,
                      worker->configuration(),pinned,audio_workspace,guide,&response,
-                     (GetPlayStateEx(editor)&5)!=0,overlay,viewer_pick ? viewer_pick->token : "");
+                     (GetPlayStateEx(editor)&5)!=0,overlay,viewer_pick ? viewer_pick->token : "",idle);
             if(response.rfind("@pick ",0)==0) finish_viewer_pick(response.substr(6));
             else if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
             else if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
@@ -2118,6 +2134,7 @@ bool prepare_project(ReaProject* project) {
     } catch (const std::exception& error) { worker->error(project, error.what()); return false; }
 }
 bool render_frame_file(ReaProject* project, double time, const char* path) {
+    rv::interrupt_idle();
     if (!project) project = EnumProjects(-1, nullptr, 0);
     try {
         if (!path || !*path) throw std::runtime_error("Choose a frame output file");
@@ -2504,6 +2521,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
     auto cmd=action->command;
+    rv::interrupt_idle();
     clog::emit(LogLevel::info,"command","invoked",std::string_view(action->id).substr(8));
     if(cmd==Command::ram_preview) {
         try {
@@ -3098,6 +3116,7 @@ bool on_main_action(int command, int flag) {
     bool has_video = false;
     for (int i = 0; i < CountTracks(project); ++i) has_video = has_video || video_track(GetTrack(project, i));
     if (!has_video) return false;
+    rv::interrupt_idle();
     if (splitting) {
         // Capture the full native curves before REAPER clips them at the split.
         // Keep the native operation and any required FX inheritance in one Undo.

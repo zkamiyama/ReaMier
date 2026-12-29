@@ -137,6 +137,9 @@ struct RendererOptions {
     std::shared_ptr<preview_ram::Quota> preview_quota;
     std::shared_ptr<gpu_memory::Pool> heap_quota;
     std::shared_ptr<native_coverage::Mailbox> viewer_coverage{};
+    // Idle rendering can lower its private Vulkan thread's priority without
+    // modifying the caller, audio callback, or foreground presentation.
+    void (*worker_start)() noexcept=nullptr;
 };
 
 struct RendererDiagnostics {

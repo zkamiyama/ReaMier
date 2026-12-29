@@ -445,6 +445,28 @@ def existingCases : IO Unit := do
     for right in ([0,1,2,999997,999998,999999,1000000] : List Int) do
       IO.println s!"rampGap {left} {right} {bit (rampGap left right)}"
 
+def emitIdleCases : IO Unit := do
+  for a in [false,true] do
+    for n in [0,1,4,8,4294967295] do
+      IO.println s!"idleThreads {bit a} {n} {idleThreads a n}"
+    for b in [false,true] do
+      for c in [false,true] do
+        for d in [false,true] do
+          IO.println s!"idleHit {bit a} {bit b} {bit c} {bit d} {bit (idleHit a b c d)}"
+          for e in [false,true] do
+            IO.println s!"idlePublish {bit a} {bit b} {bit c} {bit d} {bit e} {bit (idlePublish a b c d e)}"
+            for f in [false,true] do
+              for g in [false,true] do
+                IO.println s!"idleAdmit {bit a} {bit b} {bit c} {bit d} {bit e} {bit f} {bit g} {bit (idleAdmit a b c d e f g)}"
+  for (first,after) in ([(-1,5),(3,3),(4,3),(0,1),(0,9),(2,8),(7,10),
+                         (0,9223372036854775807),(9223372036854775804,9223372036854775807)] : List (Int × Int)) do
+    for cursor in [-1,0,first,first+1,after-1,after] do
+      for offset in ([0,1,2,4,5,7,8,9,9223372036854775806,18446744073709551615] : List Nat) do
+        IO.println s!"idleTarget {first} {after} {cursor} {offset} {idleTarget first after cursor offset}"
+    for a in [first-1,first,after-1,after] do
+      for b in [first,first+1,after] do
+        IO.println s!"idleUntouched {first} {after} {a} {b} {bit (idleUntouched first after a b)}"
+
 def emitRawCases : IO Unit := do
   for a in [false,true] do
     for b in [false,true] do
@@ -473,6 +495,7 @@ def emitRawCases : IO Unit := do
         IO.println s!"rawCovered {top} {bottom} {first} {after} {halo} {bit (rawCovered top bottom first after halo)}"
 
 def main : IO Unit := do
+  emitIdleCases
   emitRawCases
   existingCases
   for builtin in [false,true] do

@@ -55,6 +55,7 @@ struct GpuConfig {
     std::shared_ptr<preview_ram::Quota> preview_quota;
     std::shared_ptr<gpu_memory::Pool> heap_quota;
     std::shared_ptr<native_coverage::Mailbox> coverage{};
+    void (*worker_start)() noexcept=nullptr;
 };
 
 class GpuCompositor {

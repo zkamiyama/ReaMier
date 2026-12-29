@@ -156,11 +156,17 @@ int main(int argc, char** argv) {
         test_timeline_capabilities();
         Renderer cpu;
         const RendererOptions options{RenderBackend::gpu, device == "software"};
-        gpu = std::make_unique<Renderer>(options);
+        static std::thread::id queue_owner;
+        auto isolated=options;
+        isolated.worker_start=[]() noexcept {queue_owner=std::this_thread::get_id();};
+        gpu = std::make_unique<Renderer>(isolated);
         auto value = scene(root);
         uniform(compare(cpu, *gpu, value, Time(0), "opaque source"), {255, 0, 0, 255}, "red");
         const auto initial = gpu->diagnostics();
         if (initial.gpu_frames) {
+            // Construction synchronizes with the worker's ready promise.
+            require(queue_owner!=std::thread::id{} && queue_owner!=std::this_thread::get_id(),
+                    "GPU worker initialization did not run on its dedicated thread");
             if(device=="software") {
                 detail::GpuCompositor owned(gpu_fixture(true,true));
                 auto work=scene(root);

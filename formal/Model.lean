@@ -3069,3 +3069,132 @@ theorem raw_cache_independent {Key Pixel : Type} [DecidableEq Key]
     rawResolve a = rawResolve b := by
   rw [raw_resolve_exact, raw_resolve_exact, sameCompute, sameInputs, sameContract]
 end ReaMier
+
+namespace ReaMier
+
+-- Idle work has a single admission slot. Quiet time is insufficient if
+-- transport is active, a foreground request is pending or a resource is busy.
+def idleAdmit (stopped quiet foregroundFree cpu gpu budget inRange : Bool) :=
+  stopped && quiet && foregroundFree && cpu && gpu && budget && inRange
+
+-- The private idle workers must not enlist foreground row or codec workers.
+-- Zero is a valid decoder setting meaning automatic thread selection.
+def idleThreads (background : Bool) (ordinary : Nat) : Nat :=
+  if background then 1 else ordinary
+
+theorem idle_threads_serial (n : Nat) : idleThreads true n = 1 := rfl
+theorem idle_threads_preserve (n : Nat) : idleThreads false n = n := rfl
+
+def idlePublish (current unchanged complete budget uninterrupted : Bool) :=
+  current && unchanged && complete && budget && uninterrupted
+
+def idleHit (exactTime sameDisplay complete current : Bool) :=
+  exactTime && sameDisplay && complete && current
+
+-- Each pass covers a half-open range. The caller visits the selected pass
+-- first, then the cursor neighbourhood, skipping entries already resident.
+def idleTarget (first after cursor : Int) (offset : Nat) : Int :=
+  let start := if first ≤ cursor ∧ cursor < after then cursor else first
+  if first < 0 ∨ after - first ≤ (offset : Int) then -1
+  else if (offset : Int) < after - start then start + offset
+  else first + ((offset : Int) - (after - start))
+
+def idleCommit {α : Type} (old proposed : α)
+    (current unchanged complete budget uninterrupted : Bool) : α :=
+  if idlePublish current unchanged complete budget uninterrupted then proposed else old
+
+theorem idle_admit_exact (a b c d e f g : Bool) :
+    idleAdmit a b c d e f g = true ↔
+    a = true ∧ b = true ∧ c = true ∧ d = true ∧ e = true ∧ f = true ∧ g = true := by
+  simp [idleAdmit, and_assoc]
+
+theorem idle_foreground_first (a b d e f g : Bool) :
+    idleAdmit a b false d e f g = false := by simp [idleAdmit]
+
+theorem idle_transport_first (b c d e f g : Bool) :
+    idleAdmit false b c d e f g = false := rfl
+
+theorem idle_publish_exact (a b c d e : Bool) :
+    idlePublish a b c d e = true ↔
+    a = true ∧ b = true ∧ c = true ∧ d = true ∧ e = true := by
+  simp [idlePublish, and_assoc]
+
+theorem idle_reject_preserves {α : Type} (old proposed : α) (a b c d e : Bool)
+    (h : a = false ∨ b = false ∨ c = false ∨ d = false ∨ e = false) :
+    idleCommit old proposed a b c d e = old := by
+  rcases h with h|h|h|h|h <;> simp [idleCommit, idlePublish, h]
+
+theorem idle_hit_exact (a b c d : Bool) :
+    idleHit a b c d = true ↔ a = true ∧ b = true ∧ c = true ∧ d = true := by
+  simp [idleHit, and_assoc]
+
+theorem idle_target_inside (a b c : Int) (i : Nat)
+    (h : idleTarget a b c i ≠ -1) :
+    0 ≤ a ∧ a ≤ idleTarget a b c i ∧ idleTarget a b c i < b := by
+  simp only [idleTarget] at *
+  omega
+
+theorem idle_target_end (a b c : Int) (i : Nat)
+    (h : b - a ≤ (i : Int)) : idleTarget a b c i = -1 := by
+  simp [idleTarget, h]
+
+theorem idle_target_cursor (a b c : Int) (ha : 0 ≤ a) (hc : a ≤ c) (hb : c < b) :
+    idleTarget a b c 0 = c := by
+  simp only [idleTarget]
+  omega
+
+theorem idle_target_outside (a b c : Int) (ha : 0 ≤ a) (hb : a < b)
+    (hc : c < a ∨ b ≤ c) : idleTarget a b c 0 = a := by
+  simp only [idleTarget]
+  omega
+
+theorem idle_target_unique (a b c : Int) (i j : Nat)
+    (live : idleTarget a b c i ≠ -1)
+    (same : idleTarget a b c i = idleTarget a b c j) : i = j := by
+  simp only [idleTarget] at *
+  omega
+
+-- Every requested frame is reachable in at most one pass, even when
+-- starting midway through a selection.
+theorem idle_target_coverage (a b c frame : Int)
+    (ha : 0 ≤ a) (hf : a ≤ frame) (hb : frame < b) :
+    ∃ i : Nat, (i : Int) < b - a ∧ idleTarget a b c i = frame := by
+  let start := if a ≤ c ∧ c < b then c else a
+  refine ⟨(if start ≤ frame then frame - start else b - start + (frame - a)).toNat, ?_⟩
+  simp only [idleTarget, start]
+  omega
+
+-- A stored image is lossless for its own time and display contract. A
+-- rejected read uses the foreground renderer, never the mismatching image.
+theorem idle_pixel_equivalence {Time Display Pixel : Type}
+    [DecidableEq Time] [DecidableEq Display] (draw : Time → Display → Pixel)
+    (atTime storedTime : Time) (view storedView : Display) (image : Pixel)
+    (complete current : Bool)
+    (lossless : complete = true → image = draw storedTime storedView) :
+    (if idleHit (decide (atTime = storedTime)) (decide (view = storedView)) complete current
+      then image else draw atTime view) = draw atTime view := by
+  split
+  · rename_i hit
+    obtain ⟨time, display, done, _⟩ := (idle_hit_exact _ _ _ _).mp hit
+    rw [of_decide_eq_true time, of_decide_eq_true display, lossless done]
+  · rfl
+
+-- Carry an image across a local edit only if its entire held interval
+-- is disjoint from the certified dirty interval. Empty bounds fail closed.
+def idleUntouched (first after dirtyFirst dirtyAfter : Int) :=
+  decide (0 ≤ first ∧ first < after ∧ 0 ≤ dirtyFirst ∧ dirtyFirst < dirtyAfter ∧
+    (after ≤ dirtyFirst ∨ dirtyAfter ≤ first))
+
+theorem idle_untouched_disjoint (a b c d frame : Int)
+    (kept : idleUntouched a b c d = true) (inside : a ≤ frame ∧ frame < b) :
+    frame < c ∨ d ≤ frame := by
+  simp [idleUntouched] at kept
+  omega
+
+theorem idle_untouched_invalid (a b c d : Int)
+    (bad : a < 0 ∨ b ≤ a ∨ c < 0 ∨ d ≤ c) :
+    idleUntouched a b c d = false := by
+  simp [idleUntouched]
+  omega
+
+end ReaMier

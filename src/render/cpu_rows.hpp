@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "idle_threads.hpp"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -23,7 +24,7 @@ inline unsigned cpu_lanes() {
         auto n=std::strtoul(env,&end,10);
         if(n && !*end && n<limit) limit=unsigned(n);
     }
-    return limit;
+    return idle_policy::worker_threads(limit);
 }
 
 // One shared team. Contending render jobs stay on their calling thread.

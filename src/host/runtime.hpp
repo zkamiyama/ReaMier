@@ -49,6 +49,7 @@ struct PreparedProject {
         }
         return master;
     }
+    double timeline_end=0;
     bool ready() const { return error.empty() && export_error.empty() && !pending; }
 };
 

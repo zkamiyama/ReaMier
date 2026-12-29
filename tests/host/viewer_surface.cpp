@@ -930,6 +930,95 @@ void staticLaps(bool gpu,bool moving,bool folder=false) {
            (!moving && r.cached!=first))throw std::runtime_error("Static replay missed its saved image");
     }
 }
+// A stopped timer must populate the selected interval without ever starting
+// a RAM loop. Then play through the normal request queue and actual WSI twice.
+// The references are independently drawn without RAW or display history.
+void idlePlayback(const Snapshot& snap,RendererOptions opt,
+                  const std::vector<std::vector<unsigned>>& reference) {
+    struct Close {~Close(){trace.stop();rv::shutdown();}} close;
+    const auto count=int(reference.size());
+    const int cursor=count-1;
+    int owner=0;
+    // No budget, device, decoder or pixel storage shared with the references.
+    opt.preview_quota=std::make_shared<preview_ram::Quota>();
+    opt.preview_quota->configure(32*preview_ram::MiB,false);
+    opt.preview_quota->claim_sample(UINT64_MAX);
+    opt.heap_quota=std::make_shared<gpu_memory::Pool>();
+    show();
+    auto& window=session->window;
+    window.poll();window.resize(96,64+2*window.bar());
+    IdleInput input{count/30.,0,count/30.,true};
+    const auto step=[&](int frame,bool playing) {
+        tick(&owner,&owner,snap,frame/30.,opt,false,false,{},nullptr,playing,{},{},input);
+        if(!session || !session->error.empty() || !ram_preview_status().empty())
+            throw std::runtime_error("Idle work closed the Viewer, failed or started a RAM loop");
+    };
+    const auto wait=[&](int frame,bool playing) {
+        const auto deadline=perf::Clock::now()+std::chrono::seconds(12);
+        do {
+            step(frame,playing);
+            if(session->gpu && session->shown==snap && session->stamp==reamier::Time(frame,30) &&
+               session->wanted.playing==playing && session->lastAccepted==session->wanted.id) {
+                if(!awaitCanvasPixel(window,48,32,reference[frame][32*96+48]) ||
+                   canvasRgb(window)!=reference[frame])
+                    throw std::runtime_error("Idle playback differs from uncached X11 pixels");
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        } while(perf::Clock::now()<deadline);
+        throw std::runtime_error("Ordinary Vulkan request failed to reach the native canvas");
+    };
+    wait(cursor,false);
+    const auto coverage=[&]{return native_history_coverage(&owner,0,input.end,600,"");};
+    if(coverage().find("r\t")!=std::string::npos)
+        throw std::runtime_error("Busy foreground request unexpectedly published idle RAM");
+    input.busy=false;
+    const auto deadline=perf::Clock::now()+std::chrono::seconds(20);
+    while(coverage().find("r\t0\t600\n")==std::string::npos) {
+        if(perf::Clock::now()>=deadline)
+            throw std::runtime_error("Idle Viewer did not autonomously cache the VFR selection: "+coverage());
+        step(cursor,false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if(canvasRgb(window)!=reference[cursor])
+        throw std::runtime_error("Idle rendering overwrote the stopped Viewer");
+    trace.start();
+    for(int lap=0;lap<2;++lap)for(int i=0;i<count;++i)wait(i,true);
+    trace.stop();
+    int hits=0;
+    for(std::size_t i=0;i<trace.size();++i) {
+        const auto& row=trace[i];
+        if(row.event!=perf::Event::accepted)continue;
+        if(!row.playing || !row.direct_api_ok || !row.resident_viewer_hit ||
+           row.frame!=hits%count || row.phases[unsigned(perf::Stage::original_decode)].count ||
+           row.phases[unsigned(perf::Stage::source_pull_mlt)].count)
+            throw std::runtime_error("Normal transport decoded a source or failed to replay an idle image");
+        ++hits;
+    }
+    if(hits!=2*count || session->idle_hits!=std::uint64_t(hits) || session->idle_decodes || session->idle_composes)
+        throw std::runtime_error("Incomplete idle replay or repeated decode/composition");
+    if(!toggle_ram_preview(0,input.end,&owner,snap))throw std::runtime_error("Manual preview not admitted");
+    const auto limit=perf::Clock::now()+std::chrono::seconds(18);
+    while(!session->observed) {
+        tick(&owner,&owner,snap,0,opt,false,false,{},nullptr,false,{},{},input);
+        if(perf::Clock::now()>=limit || !session->preview_error.empty())
+            throw std::runtime_error("Manual preview could not take over idle capacity");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    wait(1,true);
+    if(session->idle_hits!=std::uint64_t(hits+1))
+        throw std::runtime_error("Starting transport discarded the prepared manual range");
+    // A Viewer with a closed tab cannot wait for another idle window to
+    // release the range transferred from manual to ordinary playback.
+    const auto release=perf::Clock::now()+std::chrono::seconds(3);
+    while(opt.preview_quota->used(preview_ram::Tier::history)) {
+        tick(nullptr,nullptr,{},0,opt,false,false,{},nullptr,true,{},{},input);
+        if(perf::Clock::now()>=release)throw std::runtime_error("Closed tab retained manual playback RAM");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::cout<<"Idle X11 Lavapipe: VFR, reverse B frames across long GOP, ordinary playback, "
+             <<hits<<" native hits, RGB identical\n";
+}
 void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
     Target target{window.platform,window.canvas,window.w,window.h};
     auto snap=std::make_shared<host::PreparedProject>();
@@ -1065,6 +1154,7 @@ void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
                      <<" VRAM="<<vramHits<<" RAM="<<ramHits<<" decoded=0 composed=0 RGB identical\n";
         }
     }
+    if(gpu && count==6)idlePlayback(snap,opt,reference);
 }
 // This probe uses the production timer, queue, preview job and native WSI.
 // Service times end at queue presentation and do not measure panel scanout.

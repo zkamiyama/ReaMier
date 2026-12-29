@@ -108,10 +108,28 @@ public:
     ~Cache(){changed();}
     static constexpr Bytes max_entries=65536;
     void clear(){changed();reservations.reset();items.clear();}
+    void swap(Cache& other) noexcept {
+        items.swap(other.items);quota.swap(other.quota);reservations.swap(other.reservations);
+        std::swap(epoch,other.epoch);std::swap(serial,other.serial);std::swap(clock,other.clock);
+        last.swap(other.last);
+    }
     void scope(Bytes generation,Budget next) {
         if(epoch!=generation || quota!=next) {
             clear();epoch=generation;quota=std::move(next);
         }
+        check_limit();
+    }
+    // Only the idle writer can rebind an inventory, under its bank lock.
+    // Entries held by an outgoing display must not change under its reader.
+    template<class Keep>
+    void rebind(Bytes generation,Budget next,Keep keep) {
+        if(quota!=next || !generation){scope(generation,std::move(next));return;}
+        changed();reservations.reset();epoch=generation;
+        for(auto i=items.begin();i!=items.end();) {
+            if(i->second.saved.use_count()!=1 || !keep(i->first,i->second.after))i=items.erase(i);
+            else {i->second.saved->epoch=epoch;++i;}
+        }
+        if(!items.empty())reservations=std::make_shared<ReservationScope>();
         check_limit();
     }
     Saved lookup(Index i) {
@@ -125,7 +143,7 @@ public:
     }
     std::shared_ptr<Entry> reserve(int width,int height,Index protect=-1,
                                    Index after=std::numeric_limits<Index>::max(),
-                                   const std::function<void(Index,Saved)>& offer={}) {
+                                   const std::function<void(Index,Saved)>& offer={},Bytes headroom=0) {
         check_limit();
         if(!epoch || !quota || width<=0 || height<=0)return {};
         const auto bytes=Bytes(width)*height*4;
@@ -133,7 +151,7 @@ public:
         std::pair<Index,Saved> retiring;
         for(;;) {
             if(items.size()<max_entries) {
-                auto lease=pr::Lease::take(quota,tier,bytes);
+                auto lease=pr::Lease::duplicate(quota,bytes,headroom);
                 if(lease) {
                     if(!reservations)reservations=std::make_shared<ReservationScope>();
                     auto entry=std::make_shared<Entry>();

@@ -4,6 +4,7 @@
 #include "preview_archive.hpp"
 #include "runtime.hpp"
 #include "static_spans.hpp"
+#include "viewer_idle_reuse.hpp"
 #include <future>
 #include <iostream>
 #include <memory>
@@ -126,8 +127,72 @@ static void branch_edits() {
     worker.render(timeScene,5./30,30);
     check(worker.diagnostics().static_prefix_hits>hits,"Temporal foreground invalidated the background");
 }
+static void idle_edit_ranges() {
+    PreparedProject p;
+    Scene& s=p.scene;s.width=32;s.height=16;s.frame_rate=30;
+    Clip a;a.id=a.take_id=a.participant_id="A";a.range={0,2};a.kind=LayerKind::solid;a.rgb=0x112233;
+    Clip b=a;b.id=b.take_id=b.participant_id="B";b.range={Time(1,4),Time(3,4)};b.rgb=0xe02030;
+    b.effects={{"gain","reamier.brightness",true,{{"gain",1}}, {}}};
+    VideoTrack back,front;back.id="back";front.id="front";back.clips={a};front.clips={b};
+    s.tracks={front,back};
+    auto edit=p;
+    ++edit.revision;
+    edit.scene.tracks[0].clips[0].effects[0].parameters["gain"]=.45;
+    const auto fx=rv::idle::compare(p,edit);
+    check(fx.keep(0,8) && fx.keep(23,60),"An edit outside the alias discarded its entire history");
+    check(!fx.keep(8,9) && !fx.keep(22,23) && !fx.keep(0,60),"Edit overlapping an alias went undetected");
+    check(!fx.keep(-1,3) && !fx.keep(23,23) && !fx.keep(32,31),"Invalid alias accepted");
+    check(rv::idle::compare(edit,p).dirty==fx.dirty,"Undo invalidated different frames");
+    RendererOptions opt;opt.backend=RenderBackend::cpu;
+    Renderer cold(opt);
+    for(int i:{0,7,8,22,23,40}) {
+        const auto x=cold.render_frame(p.scene,i).rgba,y=cold.render_frame(edit.scene,i).rgba;
+        check((x==y)==fx.keep(i,i+1),"Reused interval disagreed with cold composition");
+    }
+    edit=p;edit.scene.tracks[0].clips[0].range={1,Time(5,4)};
+    const auto moved=rv::idle::compare(p,edit);
+    check(!moved.keep(8,9) && moved.keep(23,30) && !moved.keep(30,38) && moved.keep(38,60),
+          "Moving an item failed to invalidate both old and new ranges");
+    edit=p;edit.scene.tracks[0].opacity=.5;
+    auto tr=rv::idle::compare(p,edit);
+    check(tr.keep(23,60) && !tr.keep(9,10),"Track edit escaped its active frame range");
+    edit=p;edit.scene.tracks[0].clips.clear();
+    auto removed=rv::idle::compare(p,edit);
+    check(removed.keep(0,8) && !removed.keep(9,10),"Removed item still displayed");
+    edit=p;edit.scene.working[""]={4,2};
+    check(!rv::idle::compare(p,edit).keep(0,1),"Working profile revision reused prior pixels");
+    edit=p;edit.scene.tracks[0].clips[0].effects[0].service="reamier.echo";
+    check(!rv::idle::compare(p,edit).keep(0,1),"An unbounded temporal input crossed a revision");
+    edit=p;edit.scene.tracks[0].clips[0].parent="A";
+    check(!rv::idle::compare(p,edit).keep(23,60),"Unverified parenting dependency admitted");
+    edit=p;edit.automation={{"gain","gain",9,std::make_shared<const std::vector<double>>(1,.1)}};
+    edit.scene.automation_key="changed";
+    const auto keyed=rv::idle::compare(p,edit);
+    check(!keyed.keep(9,10) && keyed.keep(23,60),"Edited clip automation escaped its support");
+    auto equal=edit;
+    equal.automation[0].values=std::make_shared<const std::vector<double>>(1,.1);
+    check(rv::idle::compare(edit,equal).keep(0,60),"Identical automation lost retained pixels");
+    equal.automation[0].values=std::make_shared<const std::vector<double>>(1,.2);
+    check(!rv::idle::compare(edit,equal).keep(9,10),"Matching automation key hid a changed sample");
+    edit=p;edit.scene.tracks[0].enabled=false;
+    check(!rv::idle::compare(p,edit).keep(8,9) && rv::idle::compare(p,edit).keep(23,60),
+          "Muted foreground didn't invalidate exactly its visible range");
+    edit=p;edit.scene.tracks[0].solo=true;
+    check(!rv::idle::compare(p,edit).keep(23,60),"Solo track hid a longer background without invalidation");
+    edit=p;std::swap(edit.scene.tracks[0],edit.scene.tracks[1]);
+    check(!rv::idle::compare(p,edit).keep(8,9),"Layer reorder changed the composite");
+    s.media.emplace_back();auto& asset=s.media.front();
+    asset.id="source";asset.path="media";asset.width=32;asset.height=16;
+    auto& video=s.tracks[0].clips[0];video.kind=LayerKind::media;video.source_id=asset.id;
+    edit=p;edit.scene.tracks[0].clips[0].mapping.rate=Time(2);
+    check(!rv::idle::compare(p,edit).keep(8,9) && rv::idle::compare(p,edit).keep(0,8),
+          "Retime failed to invalidate the visible video range");
+    edit=p;edit.scene.media[0].original_rotation=1;
+    check(!rv::idle::compare(p,edit).keep(10,11),"Media definition changed without invalidation");
+}
 int main() {
     try {
+        idle_edit_ranges();
         nested_boundaries();
         branch_edits();
         dependency_spans();

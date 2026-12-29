@@ -1542,6 +1542,7 @@ public:
                     config.preview_quota=options.preview_quota;
                     config.heap_quota=options.heap_quota;
                     config.coverage=options.viewer_coverage;
+                    config.worker_start=options.worker_start;
                     if(options.viewer_surface && options.viewer_ram_history)
                         config.ram_limit=options.preview_quota ? detail::viewer_ram::max_pool :
                             detail::viewer_ram::pool_limit(options.preview_bytes);
