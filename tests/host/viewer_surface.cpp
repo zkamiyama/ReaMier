@@ -681,17 +681,26 @@ void viewerHeapQuota() {
             if(check.diagnostic.viewer_ram_ready_bytes)break;
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }while(std::chrono::steady_clock::now()<deadline);
-        if(charged!=2*96*64*16 || ram->used(pr::Tier::history)!=charged)
-            throw std::runtime_error("GPU history plus host capture was untracked or double charged");
+        // Two independent legacy copies are still charged to history. The
+        // static working accumulator is a third optional allocation on the
+        // same heap, charged exactly once to the shared scratch pool.
+        constexpr auto image=96*64*16;
+        const auto scratch=ram->used(pr::Tier::scratch);
+        if(scratch!=image || ram->used(pr::Tier::history)!=2*image ||
+           charged!=ram->used(pr::Tier::history)+scratch)
+            throw std::runtime_error("Incorrect separate working and history charges: heap="+
+                std::to_string(charged)+" history="+std::to_string(ram->used(pr::Tier::history))+
+                " scratch="+std::to_string(scratch));
         ram->configure(0,false);
         const auto changed=std::make_shared<host::PreparedProject>(*project);++changed->revision;
         auto fresh=draw(1,changed);show(fresh);
-        if(owned->stats().optional || ram->used(pr::Tier::history) || !ram->used(pr::Tier::gpu_working))
+        if(owned->stats().optional || ram->used(pr::Tier::history) || ram->used(pr::Tier::scratch) || !ram->used(pr::Tier::gpu_working))
             throw std::runtime_error("Manual zero should drain optional history without disabling working buffers");
         std::cout<<"Two software Vulkan contexts: one identity, "<<bridge_bytes<<" + "<<both-bridge_bytes
                  <<" B working, "<<charged<<" B optional with no double host charge, retirement and zero-cap native pixels passed\n";
     }
-    if(owned->stats().working || owned->stats().optional || ram->used(pr::Tier::gpu_working) || ram->used(pr::Tier::history))
+    if(owned->stats().working || owned->stats().optional || ram->used(pr::Tier::gpu_working) ||
+       ram->used(pr::Tier::history) || ram->used(pr::Tier::scratch))
         throw std::runtime_error("A Vulkan context destruction leaked shared charges");
 }
 
