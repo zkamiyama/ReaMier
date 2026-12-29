@@ -93,6 +93,15 @@ struct Frame {
     std::size_t stride() const noexcept { return static_cast<std::size_t>(width) * 4; }
 };
 
+// Viewer-only, borrowed for the duration of complete_preview. These are
+// post-display bytes, never inputs to effects, inspection or export.
+struct DisplayTransfer {
+    const Frame* replay=nullptr;
+    Frame* capture=nullptr;
+    bool packed=false;
+    bool require_copy=false;
+};
+
 // Either straight RGBA8 or linear premultiplied RGBA32F for EXR. This is a
 // different type from the premultiplied composited Frame above.
 struct DecodedFrame {
@@ -220,7 +229,7 @@ public:
     bool preview_busy() const noexcept;
     // History scope zero disables residency. Viewer supplies a stable nonzero
     // scope only for independently verified, immutable display inputs.
-    CompletedPreview complete_preview(const Scene&,Time,std::uint64_t history_scope=0,bool ram_if_shown=false);
+    CompletedPreview complete_preview(const Scene&,Time,std::uint64_t history_scope=0,bool ram_if_shown=false,DisplayTransfer transfer={});
     // A preview may omit unavailable sources. The supplied scene is a private
     // per-frame copy. Export and callers of render() remain strict.
     Frame preview(Scene& scene, Time time, std::string& warning);

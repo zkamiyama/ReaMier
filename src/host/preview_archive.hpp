@@ -154,8 +154,8 @@ public:
         }
         ram_.push_back(std::move(block)); used_+=size;
     }
-    std::shared_ptr<const Frame> load(std::uint64_t epoch,double t,preview_ram::Lease* delivery=nullptr){
-        for(auto* level:{&ram_,&disk_}) for(auto it=level->rbegin();it!=level->rend();++it){
+    std::shared_ptr<const Frame> load(std::uint64_t epoch,double t,preview_ram::Lease* delivery=nullptr,bool allow_disk=true){
+        for(auto* level:{&ram_,&disk_}) if(allow_disk || level!=&disk_) for(auto it=level->rbegin();it!=level->rend();++it){
             const auto& b=*it;
             auto n=std::size_t(b.w)*b.h*4;
             if(!archive_hit(true,epoch==epoch_,b.time==t,n<=LZ4_MAX_INPUT_SIZE && (b.compressed || n==b.length))) continue;

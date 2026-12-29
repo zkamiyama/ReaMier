@@ -388,7 +388,7 @@ public:
     }
     struct Generation {
         Impl& impl;
-        explicit Generation(Impl& owner,const Scene& scene,Time time):impl(owner) {
+        explicit Generation(Impl& owner,const Scene& scene,Time time,bool replay=false):impl(owner) {
             check_current(scene);
             const auto surface=std::uint64_t(scene.width)*scene.height*sizeof(Pixel);
             const auto headroom=trim_bytes(impl.options.parallel_bytes,RendererLimits::max_working_buffer_bytes,5*surface);
@@ -399,7 +399,7 @@ public:
             impl.decode_limit=(impl.options.backend!=RenderBackend::cpu && !impl.gpu_disabled &&
                                (!scene.animation || !scene.automation_key.empty())) ? impl.parallel_limit/2 : 0;
             impl.demand.begin(impl.worker_count,impl.parallel_limit-impl.decode_limit);
-            impl.plan_sources(scene,time);
+            if(!replay)impl.plan_sources(scene,time);
         }
         ~Generation() {
             impl.demand.clear();
@@ -1383,19 +1383,19 @@ public:
         require_preview_slot();
         return preview_frame(scene,time,sink);
     }
-    bool preview_frame(const Scene& scene,Time time,const PreviewSink& sink,std::uint64_t history_scope=0) {
+    bool preview_frame(const Scene& scene,Time time,const PreviewSink& sink,std::uint64_t history_scope=0,DisplayTransfer transfer={}) {
         const auto size=checked_canvas_pixels(scene.width,scene.height);
         validate_scene(scene);
-        Generation frame(*this,scene,time);
+        Generation frame(*this,scene,time,transfer.replay!=nullptr);
         bool delivered=false;
         compose_frame(scene,time,size,[&](VulkanPreview texture,int w,int h) {
             sink(texture,w,h);
             delivered=true;
-        },{},nullptr,nullptr,history_scope);
+        },{},nullptr,nullptr,history_scope,transfer);
         return delivered;
     }
 
-    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={},Time following={},Frame* next=nullptr,std::vector<float>* capture=nullptr,std::uint64_t history_scope=0) {
+    Frame compose_frame(const Scene& scene, Time time, std::size_t canvas_pixels,const PreviewSink& sink={},Time following={},Frame* next=nullptr,std::vector<float>* capture=nullptr,std::uint64_t history_scope=0,DisplayTransfer display={}) {
         const bool exr=std::any_of(scene.media.begin(),scene.media.end(),[](const auto& a){
             return direct_exr(true,a.state==MediaState::ready,a.is_still_image,!a.exr_path.empty());
         });
@@ -1469,7 +1469,7 @@ public:
                     }
 #endif
                     return decode_clip(scene,clip,at);
-                },bridge,sink,following,next,{worker_count,decode_limit,capture,history_scope});
+                },bridge,sink,following,next,{worker_count,decode_limit,capture,history_scope,display});
                 diagnostic.gpu_decode_jobs=gpu->info().decode_jobs;
                 diagnostic.gpu_timeline=gpu->info().timeline;
                 diagnostic.gpu_shared_device=gpu->info().shared;
@@ -1590,7 +1590,7 @@ bool Renderer::present(const Scene& scene,Time time,const PreviewSink& sink) {
 bool Renderer::preview_busy() const noexcept {
     return impl_->preview_reserved.load(std::memory_order_acquire);
 }
-CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::uint64_t history_scope,bool ram_if_shown) {
+CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::uint64_t history_scope,bool ram_if_shown,DisplayTransfer transfer) {
     auto impl=impl_;
     if(!impl->options.viewer_surface || impl->options.backend==RenderBackend::cpu) return {};
     std::lock_guard<std::mutex> guard(impl->frame_mutex);
@@ -1629,7 +1629,7 @@ CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::ui
             };
         } catch(const std::bad_alloc&) {}
     }
-    if(history_scope && impl->gpu) {
+    if(history_scope && impl->gpu && !(transfer.require_copy && transfer.capture)) {
         check_current(scene);
         detail::GpuReplay retained{};
         try {retained=impl->gpu->replay(history_scope,time,scene.width,scene.height,scene.preview_coverage_epoch);}
@@ -1648,8 +1648,8 @@ CompletedPreview Renderer::complete_preview(const Scene& scene,Time time,std::ui
     // Compute::flush has completed this exact buffer before the callback.
     // Surface configurations use a private queue, not MLT's borrowed device.
     impl->preview_frame(scene,time,[&](VulkanPreview handles,int w,int h){
-        if(handles.presentation) out=CompletedPreview(pin,handles,w,h,false,false,std::move(offer));
-    },history_scope);
+        if(handles.presentation) out=CompletedPreview(pin,handles,w,h,bool(transfer.replay),bool(transfer.replay),std::move(offer));
+    },history_scope,transfer);
     return out;
 }
 

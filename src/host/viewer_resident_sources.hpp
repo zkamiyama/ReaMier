@@ -67,14 +67,14 @@ inline std::optional<Source> current_source(const reamier::MediaAsset& asset) {
     return {};
 #endif
 }
-inline bool predictable(const reamier::host::PreparedProject& snap) {
+inline bool predictable(const reamier::host::PreparedProject& snap,bool display=false) {
     using namespace reamier;
-    if(snap.pending || !snap.proxies.empty() || snap.scene.media.size()>16 ||
+    if(snap.pending || !snap.proxies.empty() || (!display && snap.scene.media.size()>16) ||
        !snap.scene.ocio_config.empty() || snap.scene.placebo_finish)return false;
-    auto known=[](const auto& effects){
+    auto known=[display](const auto& effects){
         for(const auto& fx:effects) if(fx.enabled) {
             const auto* spec=point_effect(fx.service);
-            if(spec && detail::temporal_effect(spec->id))return false;
+            if(!display && spec && detail::temporal_effect(spec->id))return false;
             if(!spec && fx.service!="reamier.brightness" && fx.service!="reamier.opacity" &&
                fx.service!="reamier.transform" && fx.service!="reamier.time_remap" &&
                fx.service!="reamier.parent")return false;
@@ -86,7 +86,7 @@ inline bool predictable(const reamier::host::PreparedProject& snap) {
         for(const auto& c:t.clips) {
             // External proxies/bakes and nested views may read data outside
             // the immutable PreparedProject; leave them to the normal path.
-            if(c.kind==LayerKind::composition || c.boundary==display_view || !known(c.effects))return false;
+            if((!display && c.kind==LayerKind::composition) || c.boundary==display_view || !known(c.effects))return false;
         }
     }
     return true;

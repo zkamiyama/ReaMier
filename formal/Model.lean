@@ -2589,3 +2589,39 @@ theorem packed_preview_alpha (p i n s : Bool) :
 theorem packed_opaque_channel (c : Nat) (h : c ≤ 255) :
     min 255 ((c * 255 + 127) / 255) = c := by omega
 end ReaMier
+
+namespace ReaMier
+-- Half-open edit range, one immutable, post-view 8-bit frame per index.
+def ram8Capacity (frames pixels budget : Nat) : Nat :=
+  min frames (budget / (4 * pixels))
+theorem ram8_fits (frames pixels budget : Nat) :
+    ram8Capacity frames pixels budget * (4 * pixels) ≤ budget := by
+  exact Nat.le_trans (Nat.mul_le_mul_right _ (Nat.min_le_right _ _)) (Nat.div_mul_le_self _ _)
+theorem ram8_off (frames pixels : Nat) : ram8Capacity frames pixels 0 = 0 := by
+  simp [ram8Capacity]
+def ram8Publish (live unchanged exact complete : Bool) : Bool :=
+  live && unchanged && exact && complete
+theorem ram8_no_stale (unchanged exact complete : Bool) :
+    ram8Publish false unchanged exact complete = false := rfl
+theorem ram8_no_changed (live exact complete : Bool) :
+    ram8Publish live false exact complete = false := by simp [ram8Publish]
+theorem ram8_no_wrong_time (live unchanged complete : Bool) :
+    ram8Publish live unchanged false complete = false := by simp [ram8Publish]
+theorem ram8_no_partial (live unchanged exact : Bool) :
+    ram8Publish live unchanged exact false = false := by simp [ram8Publish]
+def ram8Loop (first ready elapsed : Nat) : Nat :=
+  if ready = 0 then first else first + elapsed % ready
+theorem ram8_loop_inside (first ready elapsed : Nat) (h : 0 < ready) :
+    first ≤ ram8Loop first ready elapsed ∧ ram8Loop first ready elapsed < first + ready := by
+  simp only [ram8Loop, if_neg (Nat.ne_of_gt h)]
+  have := Nat.mod_lt elapsed h
+  omega
+theorem ram8_wrap (first ready : Nat) : ram8Loop first ready ready = first := by
+  simp [ram8Loop]
+-- A finite RAM preview must never play into an unrendered gap.
+def ram8Start (wanted filled : Nat) (live : Bool) : Bool :=
+  live && decide (wanted > 0 ∧ filled = wanted)
+theorem ram8_wait (wanted filled : Nat) (live : Bool) (h : filled < wanted) :
+    ram8Start wanted filled live = false := by simp [ram8Start, Nat.ne_of_lt h]
+theorem ram8_cancel (wanted filled : Nat) : ram8Start wanted filled false = false := rfl
+end ReaMier

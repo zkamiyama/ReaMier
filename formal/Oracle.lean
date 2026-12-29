@@ -481,3 +481,19 @@ def main : IO Unit := do
         for sized in [false,true] do
           for solidAlpha in [false,true] do
             IO.println s!"packedPreview {bit playing} {bit isolated} {bit neutral} {bit sized} {bit solidAlpha} {bit (packedPreview playing isolated neutral sized solidAlpha)}"
+  for size in [0,1,9,1800] do
+    for pixels in [0,1,921600,8294400] do
+      for budget in [0,1,4,33177599,33177600,536870912] do
+        IO.println s!"ram8Capacity {size} {pixels} {budget} {ram8Capacity size pixels budget}"
+  for live in [false,true] do
+    for same in [false,true] do
+      for exact in [false,true] do
+        for complete in [false,true] do
+          IO.println s!"ram8Publish {bit live} {bit same} {bit exact} {bit complete} {bit (ram8Publish live same exact complete)}"
+    for wanted in [0,1,3,30] do
+      for ready in [0,1,2,3,29,30,31] do
+        IO.println s!"ram8Start {wanted} {ready} {bit live} {bit (ram8Start wanted ready live)}"
+  for first in [0,31] do
+    for ready in [0,1,7,30] do
+      for elapsed in [0,1,6,7,8,29,30,31,1800] do
+        IO.println s!"ram8Loop {first} {ready} {elapsed} {ram8Loop first ready elapsed}"

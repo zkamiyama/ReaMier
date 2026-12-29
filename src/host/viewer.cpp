@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer.hpp"
+#include "viewer_archive.hpp"
 #include "command_log.hpp"
 #include "viewer_decode_trace.hpp"
 #include "viewer_perf_export.hpp"
@@ -137,6 +138,31 @@ const char* safe_backend(const std::string& raw) {
     if(raw=="vulkan-software") return "software Vulkan";
     return "backend not reported";
 }
+struct Progress {
+    enum class Stage { filling,looping,finished,failed };
+    Stage stage=Stage::filling;
+    ram::Report report;
+    ram::Saved canvas;
+    std::uint64_t loaded=0,shown=0,skipped=0;
+    ram::Index index=0;
+    std::string error;
+};
+// The REAPER timer never joins a renderer or waits for the playback clock.
+struct PreviewJob {
+    ram::Range range;
+    bool idle=false;
+    std::mutex gate;
+    Progress state;
+    void send(const Progress& next) {
+        std::lock_guard<std::mutex> hold(gate);
+        state=next;
+    }
+    bool read(Progress& out) {
+        std::unique_lock<std::mutex> hold(gate,std::try_to_lock);
+        if(!hold)return false;
+        out=state;return true;
+    }
+};
 struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
@@ -145,6 +171,9 @@ struct Result {
     decode_trace::Work decode;
     DisplayChips chips;
     CompletedPreview completed;
+    ram::Report report;
+    ram::Saved cached;
+    bool display_hit=false;
 };
 struct Work {
     Snapshot snap;
@@ -161,6 +190,10 @@ struct Work {
     void* project=nullptr;
     bool locked=false;
     std::uint64_t coverage_epoch=0;
+    // Keep the new display history off until the Viewer issues scoped preview jobs.
+    bool display_cache=false;
+    std::shared_ptr<PreviewJob> job;
+    bool replay_only=false;
 };
 struct Done {
     Snapshot snap;
@@ -177,7 +210,7 @@ bool same_options(const RendererOptions& a,const RendererOptions& b) {
     return a.backend==b.backend && a.allow_software_vulkan==b.allow_software_vulkan &&
         a.software_only==b.software_only && a.tile_rows==b.tile_rows &&
         a.buffer_limit==b.buffer_limit && a.preview_bytes==b.preview_bytes && a.preview_quota==b.preview_quota && a.heap_quota==b.heap_quota &&
-        a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
+        a.disk_bytes==b.disk_bytes && a.auto_preview_ram==b.auto_preview_ram && a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
         a.workers==b.workers && a.parallel_bytes==b.parallel_bytes;
 }
 bool native_surface(const Snapshot& snap,const Settings& s,const RendererOptions& opts,bool readback=false) {
@@ -229,7 +262,7 @@ struct ResidentContext {
         if(snapshot.lock()!=w.snap || revision!=w.snap->revision) {
             snapshot=w.snap;revision=w.snap->revision;
             stamps.reset();unsafe=false;active=false;reopen=false;
-            if(!resident::predictable(*w.snap))unsafe=true;
+            if(!resident::predictable(*w.snap,w.display_cache))unsafe=true;
         }
         if(unsafe || !validate(w.snap) || epoch==std::numeric_limits<std::uint64_t>::max())return 0;
         if(!active || w.root!=root || w.project!=project || w.target.platform!=platform ||
@@ -249,6 +282,8 @@ struct Engine {
     bool enable_history=false,enable_ram_history=false;
     std::shared_ptr<native_coverage::Mailbox> coverage;
     ResidentContext resident;
+    ram::Cache display_frames;
+    ram::Archive archive;
     std::unique_ptr<Renderer> renderer;
     std::shared_ptr<Image> cache;
     Snapshot previous;
@@ -292,9 +327,53 @@ struct Engine {
             cache.reset();
         };
         if(!renderer || !same_options(opts,rendererOptions))init();
-        auto history=resident.scope(work,enable_history && surface && wsi_cacheable(work));
-        if(std::exchange(resident.reopen,false)) {init();history=0;}
+        const bool display8=work.display_cache && !work.force_readback && work.coverage_epoch &&
+            opts.preview_quota && opts.preview_quota->limit(ram::tier);
+        auto scope=resident.scope(work,(display8 || (enable_history && surface)) && wsi_cacheable(work));
+        if(std::exchange(resident.reopen,false)) {init();scope=0;}
+        auto history=surface?scope:0;
+        const auto display_epoch=display8 && scope?work.coverage_epoch:0;
+        display_frames.scope(display_epoch,opts.preview_quota);
+        archive.configure(display_epoch,opts.preview_quota,opts.disk_bytes/4,opts.compress_preview);
         if(!history)clear_coverage();
+        const auto n=display_epoch?time*snap->scene.frame_rate:Time(0);
+        const auto index=n.floor();
+        ram::Saved hit;
+        std::shared_ptr<ram::Entry> saving;
+        std::shared_ptr<const Frame> older;
+        if(display_epoch && n.denominator()==1) {
+            hit=display_frames.lookup(index);
+            if(!hit && !work.replay_only && surface)older=archive.find(index,work.job!=nullptr);
+            if(!hit && !work.replay_only) {
+                try {
+                    saving=display_frames.reserve(surface?snap->scene.width:target.w,surface?snap->scene.height:target.h,
+                        work.job?work.job->range.first:-1,index);
+                } catch(const std::bad_alloc&) {}
+            }
+        }
+        if(work.job && !hit && !saving)
+            throw std::runtime_error(!display_epoch?"RAM preview unavailable for this view":"Preview RAM full");
+        if(hit && !surface && hit->canvas.empty())hit.reset();
+        if(hit && surface && hit->gpu.rgba.empty())hit.reset();
+        if(work.replay_only && !hit)throw std::runtime_error("RAM preview evicted");
+        const auto save=[&] {
+            if(!display_epoch)return;
+            const bool live=!cancelled() && (!ticket.playing || perf::ns()<=ticket.deadline);
+            if(!live || !resident.validate(snap)) {
+                if(!resident.active){display_frames.clear();clear_coverage();}
+                throw ViewerCancelled{};
+            }
+            if(saving && saving->valid() && display_frames.commit(index,saving,live,true)) {
+                hit=saving;
+                if(!work.job && surface && archive.enabled()) {
+                    const auto keep=std::max<ram::Bytes>(1,(opts.preview_quota->limit(ram::tier)*2/3)/saving->charge.bytes());
+                    auto [key,retired]=display_frames.retire(keep);
+                    if(retired)archive.offer(key,std::move(retired));
+                }
+            }
+            result.report=display_frames.inventory();
+            result.cached=hit;
+        };
         // Establish a fresh baseline on the actual renderer selected for
         // this request. Its cached pixels and lifetime counters outlive tabs.
         result.diagnostic=renderer->diagnostics();
@@ -306,13 +385,19 @@ struct Engine {
                 decode_trace::delta(result.diagnostic.original_decode_frames,next.original_decode_frames));
             result.diagnostic=std::move(next);
         };
+        if(hit && !surface) {
+            save();
+            result.display_hit=true;
+            result.chips={std::make_shared<ColorDisplay>(s),s,snap->scene.profile(snap->scene.bake_owner).space,false};
+            return result;
+        }
         Scene scene=snap->scene;
         const auto original_cancel=scene.cancelled;
         scene.cancelled=[&admission,ticket,original_cancel]{
             return !admission.current(ticket) || (original_cancel && original_cancel());
         };
         scene.snapshot=snap;scene.preview_history=true;scene.placebo_finish=false;
-        if(ticket.playing) {
+        if(ticket.playing && !hit && !older) {
             scene.playback_clock=admission.clock();
             scene.playback_epoch=ticket.epoch;
         }
@@ -337,9 +422,21 @@ struct Engine {
             result.surface_attempt=true;
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
-            result.completed=renderer->complete_preview(scene,time,history,enable_ram_history && !ticket.playing);
+            DisplayTransfer bytes{};
+            if(display_epoch) {
+                bytes.replay=hit?&hit->gpu:older.get();
+                bytes.packed=true;
+                bytes.require_copy=bool(work.job);
+                if(saving && !older)bytes.capture=&saving->gpu;
+                if(older && saving) {
+                    try {saving->gpu.rgba=older->rgba;}catch(const std::bad_alloc&){saving.reset();}
+                }
+            }
+            result.completed=renderer->complete_preview(scene,time,history,enable_ram_history && !ticket.playing,bytes);
             if(history && !resident.validate(snap) && std::exchange(resident.reopen,false)){
                 clear_coverage();
+                display_frames.clear();hit.reset();saving.reset();
+                if(display_epoch)throw ViewerCancelled{};
                 history=0;scene.preview_coverage_epoch=0;
                 // Retire scratch/resident lease before a device/decoder
                 // change. One normal retry; the unsafe snapshot won't
@@ -353,12 +450,18 @@ struct Engine {
             }
             observe();
             if(result.completed) {
+                result.display_hit=result.completed.replayed();
+                save();
                 if(history && !resident.unsafe && coverage && !cancelled())coverage->approve(work.coverage_epoch);
                 else if(!history || resident.unsafe)clear_coverage();
                 cache.reset();previous.reset();
                 result.chips={std::make_shared<ColorDisplay>(s),s,scene.profile(scene.bake_owner).space,true};
                 return result; // No WSI calls under the renderer or compositor lock.
             }
+        }
+        if(surface) {
+            if(work.job)throw std::runtime_error("Vulkan display unavailable");
+            hit.reset();saving.reset();
         }
         clear_coverage();
         result.surface_attempt=result.surface_attempt || work.force_readback;
@@ -399,6 +502,10 @@ struct Engine {
             if(s.mode==2 && x==cut)out=0xffba45;
         }
         stop();
+        if(!surface && saving) {
+            try {saving->canvas=result.pixels;}catch(const std::bad_alloc&){saving.reset();}
+        }
+        if(!surface)save();
         target.guide.paint(view.w,view.h,[&](int left,int top,int right,int bottom){
             for(int y=top;y<bottom;++y) for(int x=left;x<right;++x)
                 result.pixels[size_t(y)*view.w+x]=0x00ffff;
