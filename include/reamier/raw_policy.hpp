@@ -4,6 +4,12 @@
 #include <cstdint>
 
 namespace reamier::raw_policy {
+inline constexpr bool retry(bool allowed,bool playing,bool current) noexcept {
+    return allowed && !playing && current;
+}
+inline constexpr bool retain(bool budget,bool pressure) noexcept {
+    return budget && !pressure;
+}
 inline constexpr bool reusable(bool certified,bool same_inputs,bool same_contract,
                                bool complete,bool live) noexcept {
     return certified && same_inputs && same_contract && complete && live;

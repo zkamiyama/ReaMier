@@ -783,7 +783,14 @@ public:
         report_ram();
     }
     void shed_history_under_pressure() {
-        if(history_count && pressured()) drop_history();
+        const bool pressure=pressured();
+        if(history_count && pressure) drop_history();
+        // Resident hits bypass begin_raw(). Both paths run between drained
+        // frames and must retire optional copies even on a display-only hit.
+        if(!raw_policy::retain(!preview_quota || preview_quota->limit(preview_ram::Tier::history),pressure)) {
+            drop_raw();
+            drop_prefix();
+        }
     }
     GpuReplay replay_history(std::uint64_t scope,Time time,int w,int h,std::uint64_t epoch) {
         select_history_scope(scope,epoch);
@@ -894,7 +901,7 @@ public:
     void drop_prefix() {release(prefix);}
     bool has_prefix() const noexcept {return prefix.buffer!=VK_NULL_HANDLE;}
     bool prefix_allowed() const {
-        return (!preview_quota || preview_quota->limit(preview_ram::Tier::history)) && !pressured();
+        return raw_policy::retain(!preview_quota || preview_quota->limit(preview_ram::Tier::history),pressured());
     }
     bool keep_prefix(VkDeviceSize bytes,int depth) const {
         return has_prefix() && prefix.size==bytes && prefix.format==depth && prefix_allowed();

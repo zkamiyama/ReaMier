@@ -7,6 +7,7 @@ import sys
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
 required = set("""raw_resolve_exact raw_graph_exact raw_cache_independent
+raw_retry_once raw_retry_current raw_retire_zero raw_retire_pressure
 raw_hit_exact raw_stable_exact raw_edit_downstream raw_temporal_unresolved raw_reject_preserves
 raw_budget_preserved raw_two_leases raw_prefix_bounded raw_halo_disjoint raw_tile_unchanged
 raw_ordered_branches raw_effect_suffix raw_child_time raw_history_order

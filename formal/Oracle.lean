@@ -448,7 +448,9 @@ def existingCases : IO Unit := do
 def emitRawCases : IO Unit := do
   for a in [false,true] do
     for b in [false,true] do
+      IO.println s!"rawRetain {bit a} {bit b} {bit (rawRetain a b)}"
       for c in [false,true] do
+        IO.println s!"rawRetry {bit a} {bit b} {bit c} {bit (rawRetry a b c)}"
         for d in [false,true] do
           IO.println s!"rawStable {bit a} {bit b} {bit c} {bit d} {bit (rawStable a b c d)}"
           for e in [false,true] do

@@ -8,6 +8,7 @@
 #include "static_spans.hpp"
 #include "system_memory.hpp"
 #include "reamier/native_coverage.hpp"
+#include "reamier/raw_policy.hpp"
 #include <cstdlib>
 #include <limits>
 #include <fstream>
@@ -254,6 +255,7 @@ bool native_surface(const Snapshot& snap,const Settings& s,const RendererOptions
     return !readback && direct(!s.channel,!s.mode,neutral,s.inspect) && opts.backend!=RenderBackend::cpu;
 }
 struct ViewerCancelled {};
+struct RawSourceChanged : ViewerCancelled {};
 struct ViewerLeaseBusy {};
 struct PreviewFull {};
 struct PreviewSurfaceUnavailable {};
@@ -546,7 +548,7 @@ struct Engine {
             const auto sample=hit?frame_time(hit->first,scene.frame_rate):time;
             result.completed=renderer->complete_preview(scene,sample,history,enable_ram_history && !ticket.playing,bytes);
             if(!scope && validate_raw && !spans.valid(*snap)) {
-                result.completed={};renderer.reset();throw ViewerCancelled{};
+                result.completed={};renderer.reset();throw RawSourceChanged{};
             }
             if(history && !resident.validate(snap) && resident.reopen){
                 clear_coverage();
@@ -596,8 +598,10 @@ struct Engine {
             a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
             scene.capture=[a](std::vector<float> pixels){a->data=std::move(pixels);};
             renderer->render(scene,time);
-            if(validate_raw && !spans.valid(*snap)) {
-                renderer.reset();cache.reset();throw ViewerCancelled{};
+            // A scoped draw must invalidate the resident epoch through
+            // save() so its stopped request can be reissued without history.
+            if(!scope && validate_raw && !spans.valid(*snap)) {
+                renderer.reset();cache.reset();throw RawSourceChanged{};
             }
             result.composed=true;
             observe();
@@ -656,7 +660,17 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
     }
     {
         perf::Binding bind(sample?&*sample:nullptr);
-        try { done.result=engine.draw(req,admission); }
+        try {
+            try {done.result=engine.draw(req,admission);}
+            catch(const RawSourceChanged&) {
+                // No display epoch owns this read. Retry only the current
+                // stopped request, with a fresh decoder and no RAW lookup.
+                if(!raw_policy::retry(req.allow_raw,req.stamp.playing,admission.current(req.stamp)))throw;
+                req.allow_raw=false;
+                req.display_cache=false;
+                done.result=engine.draw(req,admission);
+            }
+        }
         catch(const ViewerCancelled&) {
             // An external replacement can invalidate just this result while
             // the stopped caret is still current. Reissue it once through

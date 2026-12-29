@@ -91,7 +91,13 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="rawReusable") {
+        if (op=="rawRetry") {
+            std::cin>>a>>b>>c>>v;
+            ok=raw_policy::retry(bool(a),bool(b),bool(c))==bool(v);
+        } else if (op=="rawRetain") {
+            std::cin>>a>>b>>v;
+            ok=raw_policy::retain(bool(a),bool(b))==bool(v);
+        } else if (op=="rawReusable") {
             std::cin>>a>>b>>c>>d>>w>>v;
             ok=raw_policy::reusable(bool(a),bool(b),bool(c),bool(d),bool(w))==bool(v);
         } else if (op=="rawStable") {
@@ -698,5 +704,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=26033;
+    return errors || cases!=26045;
 }

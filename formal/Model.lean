@@ -2911,6 +2911,26 @@ namespace ReaMier
 def rawReusable (certified inputs contract complete live : Bool) : Bool :=
   certified && inputs && contract && complete && live
 
+-- A change after the first read invalidates that result. Only the current
+-- stopped caret may retry, once, with the RAW path disabled.
+def rawRetry (allowed playing current : Bool) := allowed && !playing && current
+
+theorem raw_retry_once (playing current : Bool) :
+    rawRetry false playing current = false := rfl
+
+theorem raw_retry_current (allowed playing current : Bool) :
+    rawRetry allowed playing current = true ↔
+      allowed = true ∧ playing = false ∧ current = true := by
+  simp [rawRetry, and_assoc]
+
+-- Even a display-only replay must retire optional storage between frames.
+def rawRetain (budget pressure : Bool) := budget && !pressure
+
+theorem raw_retire_zero (pressure : Bool) : rawRetain false pressure = false := rfl
+
+theorem raw_retire_pressure (budget : Bool) : rawRetain budget true = false := by
+  simp [rawRetain]
+
 def rawStable (known inputs controls clock : Bool) : Bool :=
   known && inputs && controls && clock
 

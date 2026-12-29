@@ -574,6 +574,9 @@ void viewerHistory(bool ram=false,bool shared=false){
         if(!quota->used(Tier::delivery) || quota->used(Tier::history))
             throw std::runtime_error("Manual zero stopped Bridge or still cached a frame");
         bridge->forget(&bridge_owner);held.reset();
+        if(quota->used(Tier::scratch))
+            throw std::runtime_error("Manual zero retained RAW after a resident replay and Bridge draw: "+
+                                     std::to_string(quota->used(Tier::scratch)));
         host::PreviewArchive archive;
         quota->configure(display_bytes,false);
         archive.reset(1,display_bytes,0,true,quota);
