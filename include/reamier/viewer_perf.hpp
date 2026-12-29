@@ -98,6 +98,7 @@ struct Row {
     std::int64_t sampled_frame=0;
     std::uint64_t sequence=0,decodes=0,composes=0;
     bool clocked=false;
+    Nanoseconds transfer_ready=0,slot=0,queue_begin=0,refresh=0;
 };
 class Capture {
 public:

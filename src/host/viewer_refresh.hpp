@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "viewer_requests.hpp"
+#include "reamier/transport_policy.hpp"
+
+namespace rv {
+// The display clock sets the phase within a refresh, never the frame
+// number. The latter remains derived from the REAPER audio timeline.
+struct RefreshGrid {
+    using Ns=std::uint64_t;
+    Ns last=0;
+    Ns select(Ns desired,Ns period,Ns vblank,Ns refresh) const noexcept {
+        if(!vblank || refresh<3'000'000 || refresh>25'000'000 ||
+           period<refresh || period>100'000'000 || desired<2*refresh ||
+           desired>UINT64_MAX-2*refresh)return 0;
+        const auto distance=desired>vblank?desired-vblank:vblank-desired;
+        if(distance>6*refresh)return 0;
+        const auto beats=(period+refresh/2)/refresh;
+        const auto stride=beats*refresh;
+        // Only near-integer cadence, e.g. 30 fps at 60 or 59.94 Hz.
+        if(beats<2 || (period>stride?period-stride:stride-period)>period/400)return 0;
+        // Queue halfway between vblanks. A small shift in either the audio
+        // sample or the vblank timestamp must not alternate 1 and 3 beats.
+        const auto phase=(vblank%refresh+refresh/2)%refresh;
+        const auto earlier=desired-(desired%refresh+refresh-phase)%refresh;
+        const auto later=earlier+refresh;
+        Ns predicted=0;
+        if(last && last<desired && UINT64_MAX-last>=stride) {
+            const auto next=last+stride;
+            auto near=[&](Ns t){return (t>next?t-next:next-t)<refresh/4;};
+            if(near(earlier))predicted=earlier;
+            if(near(later))predicted=later;
+        }
+        return reamier::transport_policy::choose_slot(desired,earlier,refresh,predicted);
+    }
+};
+
+template<class Now,class Pause>
+bool await_slot(requests::Admission& gate,requests::Stamp stamp,std::uint64_t target,
+                Now now,Pause pause) {
+    if(!target || !stamp.playing || target>stamp.deadline)return false;
+    for(;;) {
+        const auto time=now();
+        if(!gate.current(stamp))return false;
+        if(time>=target)
+            return reamier::transport_policy::can_present(gate.current(stamp),stamp.playing,time,target,stamp.deadline);
+        pause(target-time);
+    }
+}
+}
