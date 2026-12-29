@@ -751,7 +751,7 @@ public:
         if(over())drop_ram();
         // Only evict this context's own host-backed optional allocations.
         // Device-local entries don't compete with a CPU/UMA RAM ceiling.
-        if(heap_quota)while(history_count && over()){
+        while(history_count && over()){
             auto last=history.begin()+history_count;
             auto victim=last;
             for(auto i=history.begin();i!=last;++i)if(i->data.host_charge)victim=i;
@@ -831,7 +831,7 @@ public:
             return;
         }
     }
-    void stage_history(unsigned source,Time at,int w,int h) {
+    void stage_history(unsigned source,Time at,int w,int h,std::uint64_t reserve_bytes) {
         // Only windowed dedicated queues may replay. On hardware without a
         // reliable heap-budget query, leave existing memory policy untouched.
         if(!windowed || context || !history_scope || !count || staging_history.data.buffer ||
@@ -877,7 +877,14 @@ public:
             VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocate.allocationSize=req.size;allocate.memoryTypeIndex=type;
             Reservation reservation;
-            if(!reserve_allocation(reservation,mem,budget,mt.heapIndex,req.size,gpu_memory::Kind::optional))continue;
+            // A device-local buffer can still use system RAM on an integrated
+            // GPU or software backend, even without shared heap tracking.
+            if(src.format==1 && heap_area(mem.memoryHeaps[mt.heapIndex])!=gpu_memory::Area::dedicated) {
+                reservation.host=preview_ram::Lease::duplicate(preview_quota,req.size,reserve_bytes);
+                if(!reservation.host)continue;
+            }
+            if(!reserve_allocation(reservation,mem,budget,mt.heapIndex,req.size,
+                                   gpu_memory::Kind::optional,bool(reservation.host)))continue;
             if(vkAllocateMemory(device,&allocate,nullptr,&copy.memory)==VK_SUCCESS) {
                 adopt_allocation(copy,std::move(reservation));break;
             }

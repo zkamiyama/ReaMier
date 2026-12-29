@@ -48,6 +48,9 @@ struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{};};
 using PresentAdmission=std::function<bool()>;
 bool present(const Target&,reamier::VulkanPreview,int,int,const PresentAdmission& admission={});
 void toggle();
+bool toggle_ram_preview(double left,double right,void* project=nullptr,
+                        std::shared_ptr<const reamier::host::PreparedProject> source={});
+std::string ram_preview_status();
 void show(bool flip=false);
 void set_theme(reamier::appearance::Theme);
 void disposePanel(Window&);

@@ -180,6 +180,7 @@ local function loop()
   if mode~="Audio" then
     if button("+ Video Track",false) and click then action("CREATE_VIDEO_TRACK") end
     if button("Viewer",false) and click then action("VIEWER") end
+    if button("RAM Preview",false) and click then action("RAM_PREVIEW") end
     if button("Dock/Float",false) and click then action("DOCK_VIEWER") end
     if button(pinned and "Unlock: "..pinned or "Lock viewer",pinned~=nil) and click then action("LOCK_VIEWER") end
     if button("Parent",false) and click and active~=root then action("APPLY_COMPOSITION") end

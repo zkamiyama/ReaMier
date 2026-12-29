@@ -100,6 +100,7 @@ struct DisplayTransfer {
     Frame* capture=nullptr;
     bool packed=false;
     bool require_copy=false;
+    std::uint64_t reserve_bytes=0; // leave this much host RAM for the rest of the loop
 };
 
 // Either straight RGBA8 or linear premultiplied RGBA32F for EXR. This is a

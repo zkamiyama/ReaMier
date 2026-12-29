@@ -19,6 +19,39 @@ using namespace reamier::detail; // use the already-owned private loader
 inline void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 inline void checked(VkResult status){require(status==VK_SUCCESS,"Test Vulkan readback failed");}
 
+inline void packed_history_budget(Scene scene,bool shared) {
+    namespace pr=preview_ram;
+    constexpr std::uint64_t bytes=64*64*4;
+    RendererOptions opt;
+    opt.backend=RenderBackend::gpu;
+    opt.software_only=opt.allow_software_vulkan=opt.viewer_surface=true;
+    if(shared)opt.heap_quota=std::make_shared<gpu_memory::Pool>();
+    auto quota=opt.preview_quota=std::make_shared<pr::Quota>();
+    quota->configure(2*bytes,false);
+    auto hot=pr::Lease::take(quota,pr::Tier::history,bytes);
+    Renderer renderer(opt);
+    Frame frame;
+    DisplayTransfer transfer;
+    transfer.capture=&frame;
+    transfer.packed=transfer.require_copy=true;
+    const auto draw=[&](int scope){
+        frame.rgba.clear();
+        auto result=renderer.complete_preview(scene,Time(0),scope,false,transfer);
+        require(result && !result.replayed() && frame.rgba.size()==bytes,
+                "Optional history blocked the foreground RGBA8 capture");
+        return renderer.diagnostics().resident_viewer_bytes;
+    };
+    require(draw(1)==bytes && quota->used(pr::Tier::history)==2*bytes,
+            "Packed software Vulkan duplicate missing from shared RAM usage");
+    quota->configure(bytes,false);
+    require(!draw(1) && quota->used(pr::Tier::history)==bytes,
+            "Packed duplicate survived an exhausted RAM budget");
+    quota->configure(2*bytes,false);
+    transfer.reserve_bytes=bytes;
+    require(!draw(2) && quota->used(pr::Tier::history)==bytes,
+            "Optional duplicate occupied the next hot RGBA8 slot");
+}
+
 // Test only. The real RAM replay neither maps nor reads pixels on the CPU.
 inline std::vector<std::uint8_t> read_fp32(VulkanPreview v,int w,int h) {
     struct Readback {
@@ -220,6 +253,7 @@ inline void verify(bool shared=false){
         "Acknowledged stale fence colored the new timeline");
 #endif
     if(shared) std::cout<<"Shared heap/host quota: pending target and retiring source charged until its fence; no stale publication\n";
+    packed_history_budget(scene,shared);
     std::cout<<"Viewer RAM transfer: exact "<<original.size()
              <<" display-referred FP32 bytes after GPU eviction; no new decode/dispatch; pending/retiring/stale coverage passed\n";
 }

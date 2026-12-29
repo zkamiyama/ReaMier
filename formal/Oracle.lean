@@ -497,3 +497,30 @@ def main : IO Unit := do
     for ready in [0,1,7,30] do
       for elapsed in [0,1,6,7,8,29,30,31,1800] do
         IO.println s!"ram8Loop {first} {ready} {elapsed} {ram8Loop first ready elapsed}"
+  for bytes in [0,1,2,3,4,5,7,1024,536870913,4294967296,18446744073709551615] do
+    for enabled in [false,true] do
+      let (bridge, checkpoints, viewer) := ram8DiskShares bytes enabled
+      IO.println s!"ram8Disk {bytes} {bit enabled} {bridge} {checkpoints} {viewer}"
+  for first in [0,3,4,8,9,10,11] do
+    for count in [0,1,2,5,16,65536] do
+      IO.println s!"ram8Prefix {first} {count} {ram8Prefix first count 3 9}"
+  for live in [false,true] do
+    for same in [false,true] do
+      for epoch in [false,true] do
+        for quota in [false,true] do
+          for complete in [false,true] do
+            let result := ram8Commit 0 17 live same epoch quota complete
+            IO.println s!"ram8Commit {bit live} {bit same} {bit epoch} {bit quota} {bit complete} {result}"
+  for (num,den) in [(24,1),(25,1),(30,1),(24000,1001),(30000,1001)] do
+    for (left,right) in [(0,0),(0,1),(1,2),(10,9),(39,40),(40,41),(999,1000),
+                           (1000,1001),(1001,1002),(1001,2002),(2002,4004),(1,100000)] do
+      let (first,count) := ram8Range left right num den
+      IO.println s!"ram8Range {left} {right} {num} {den} {first} {count}"
+  -- Clearing the cache or observing a zero budget also replaces its scope.
+  for reset in [2,3] do
+    IO.println s!"ram8Commit 1 1 1 {reset} 1 {ram8Commit 0 17 true true true false true}"
+  for limit in [0,4,16,536870912,18446744073709551615] do
+    for used in [0,4,8,33177600] do
+      for bytes in [0,1,4,33177600] do
+        for remaining in [0,4,8,12,497664000,18446744073709551615] do
+          IO.println s!"ram8Duplicate {used} {bytes} {limit} {remaining} {bit (ram8Duplicate used bytes limit remaining)}"

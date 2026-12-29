@@ -220,6 +220,16 @@ constexpr bool archive_hit(bool live,bool epoch,bool time,bool valid) {
     return live && epoch && time && valid;
 }
 constexpr std::uint64_t cache_share(std::uint64_t n){return n/2;}
+// One configured disk ceiling per host. The three writers own separate files
+// and can run concurrently, so none may borrow another writer's allowance.
+struct DiskShares {
+    std::uint64_t bridge,checkpoints,viewer;
+};
+constexpr DiskShares disk_shares(std::uint64_t bytes,bool has_checkpoints) noexcept {
+    const auto viewer=bytes/4;
+    const auto checkpoints=has_checkpoints?cache_share(bytes):0;
+    return {bytes-viewer-checkpoints,checkpoints,viewer};
+}
 }
 namespace reamier {
 constexpr int roi_start(int row,int halo){return std::max(0,row-halo);}

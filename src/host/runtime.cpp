@@ -151,6 +151,7 @@ void RenderWorker::invalidate_preview(){
     bytes_=0;
     active_=nullptr;
     refresh_=false;
+    wake_.notify_one(); // release an idle archive on its owner, outside the host callback
 }
 std::uint64_t RenderWorker::preview_size(){
     std::lock_guard<std::mutex> lock(mutex_);
@@ -412,8 +413,18 @@ void RenderWorker::run() {
         std::unique_ptr<Job> job;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            if(!ahead) wake_.wait(lock, [this] { return stopping_ || pending_ || !jobs_.empty(); });
+            const auto stale=[&]{return archive.epoch() && archive.epoch()!=epoch_;};
+            if(!ahead) wake_.wait(lock, [&] { return stopping_ || pending_ || !jobs_.empty() || stale(); });
             if (stopping_ && jobs_.empty()) return;
+            if(stale()) {
+                // A closed project or a smaller budget may never submit
+                // another preview. Drop its RAM and spool without holding
+                // the mutex used by the REAPER video callback.
+                lock.unlock();
+                archive.reset(0,0,0,false);
+                evicted_.clear();
+                continue;
+            }
             // If the matching request arrived before we woke up, keep the
             // prediction and let the queued job consume it after validation.
             const Job* front=jobs_.empty()?nullptr:jobs_.front().get();
@@ -445,7 +456,7 @@ void RenderWorker::run() {
                 if(quota || low)job->options.preview_bytes=low?0:keep;
                 if(archive.epoch()!=job->epoch || pressure!=low)
                     archive.reset(job->epoch,cache_share(job->options.preview_bytes),
-                                  job->options.checkpoint_directory.empty()?job->options.disk_bytes:cache_share(job->options.disk_bytes),
+                                  disk_shares(job->options.disk_bytes,!job->options.checkpoint_directory.empty()).bridge,
                                   job->options.compress_preview,quota);
                 if(pressure!=low) render_event(Level::trace,"preview-cache-policy","%s",
                     low?"history-disabled-memory-pressure":"history-resumed");
