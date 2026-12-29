@@ -92,7 +92,7 @@ struct DisplayPulse {
         const double scale=1e9/double(frequency.QuadPart);
         const double age=(double(counter.QuadPart)-double(info.qpcVBlank))*scale;
         const double interval=double(info.qpcRefreshPeriod)*scale;
-        if(std::abs(age)>100'000'000 || interval<3'000'000 || interval>25'000'000 ||
+        if(std::abs(age)>2*interval || interval<3'000'000 || interval>25'000'000 ||
            double(now)<=age)return {};
         return {Ns(double(now)-age),Ns(interval+.5)};
 #else
@@ -164,9 +164,14 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
                 sampled_sequence=sequence;
                 now=perf::ns();
             }
-            const auto slot=sampled_sequence==sequence && pulse.interval && due>0 ?
+            const auto candidate=sampled_sequence==sequence && pulse.interval && due>0 ?
                 grid.select(perf::Nanoseconds(due)+pulse.interval/2,perf::Nanoseconds(period+.5),
                             pulse.vblank,pulse.interval) : 0;
+            // A late UI heartbeat may expire between the audio due time
+            // and the selected refresh. Keep observing audio until due in
+            // that case, without reserving a GPU image we cannot submit.
+            const auto deadline=sample.at+Transport::horizon-1;
+            const auto slot=transport_policy::eligible_slot(candidate,deadline);
             const auto begin=slot ? double(slot)-std::min(21'000'000.,period*.65) : due;
             if(double(now)<begin) {
                 wait.pause(std::max<perf::Nanoseconds>(1,perf::Nanoseconds(begin-double(now))));
@@ -176,7 +181,7 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
             // frame advances the sequence number, leaving a measurable gap.
             if(double(now)>=due+delta()){advance();continue;}
             work.time=frame_time(index,work.snap->scene.frame_rate);
-            work.stamp.deadline=sample.at+Transport::horizon-1;
+            work.stamp.deadline=deadline;
             auto row=work.trace;
             row.ticket=sample.ticket;row.sampled_frame=std::llround(sample.position*clock->fps);
             row.frame=index;row.sequence=sequence;row.clocked=true;row.submitted=now;

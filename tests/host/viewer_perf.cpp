@@ -28,6 +28,10 @@ int main(){
     assert(!grid.select(origin,2*refresh,0,refresh));
     assert(!grid.select(origin,2*refresh,origin,13'888'889)); // 72 Hz
     assert(!grid.select(origin,2*refresh,origin+100*refresh,refresh));
+    // 240 Hz: a fresh sample at the previous presentation is eight
+    // refreshes from the next 30 fps image, not an obsolete observation.
+    constexpr Nanoseconds fast=4'166'667;
+    assert(grid.select(origin+8*fast+fast/2,8*fast,origin,fast)==origin+8*fast+fast/2);
     rv::requests::Admission admission;
     rv::requests::Stamp ticket{admission.epoch(),1,200,true};
     Nanoseconds now=100;

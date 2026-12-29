@@ -14,7 +14,8 @@ struct RefreshGrid {
            period<refresh || period>100'000'000 || desired<2*refresh ||
            desired>UINT64_MAX-2*refresh)return 0;
         const auto distance=desired>vblank?desired-vblank:vblank-desired;
-        if(distance>6*refresh)return 0;
+        // The next frame can be many refreshes away on a fast monitor.
+        if(distance>period+3*refresh)return 0;
         const auto beats=(period+refresh/2)/refresh;
         const auto stride=beats*refresh;
         // Only near-integer cadence, e.g. 30 fps at 60 or 59.94 Hz.
