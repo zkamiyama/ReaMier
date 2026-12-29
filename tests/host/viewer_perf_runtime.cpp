@@ -92,7 +92,7 @@ void cpuPreview(int capacity,const std::filesystem::path& base) {
     }
     scene.tracks={track};
     auto replace=std::make_shared<std::atomic<bool>>(false);
-    if(capacity==2) {
+    if(capacity==2 || capacity==0) {
         // A dependency changes between validation and publication of an
         // uncached stopped seek. Never paint that result or stall the caret.
         const auto path=base/"dependency";
@@ -113,6 +113,16 @@ void cpuPreview(int capacity,const std::filesystem::path& base) {
     opt.preview_quota->configure(opt.preview_bytes,false);
     opt.preview_quota->claim_sample(UINT64_MAX);
     rv::show();
+    if(!capacity) {
+        previewPixels.clear();*replace=true;
+        ticks_until([]{return !previewPixels.empty();},[&]{
+            rv::tick(&editor,&editor,snap,.4,opt,false,false);
+        },"Stopped source replacement stalled without display history");
+        require(!*replace && previewPixels[32*96+48]==colors[4],"Wrong replacement frame without history");
+        require(!opt.preview_quota->used(Tier::scratch),"Disabled RAW held memory after replacement");
+        rv::shutdown();
+        return;
+    }
     require(rv::toggle_ram_preview(.1,.4) && rv::toggle_ram_preview(.1,.4) &&
             rv::ram_preview_status().empty(),"Repeated command left queued RAM preview active");
     require(rv::toggle_ram_preview(.1,.4),"RAM preview did not start");
@@ -314,7 +324,7 @@ int main(){
         ticks_until([]{return paints==1;},other,"Tab switch failed to resume ordinary display");
         require(!wrong_paints,"Obsolete RAM frame painted over the new tab");
         rv::shutdown();previewTest=true;
-        cpuPreview(3,base);cpuPreview(2,base);staticBudget();
+        cpuPreview(3,base);cpuPreview(0,base);cpuPreview(2,base);staticBudget();
         return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

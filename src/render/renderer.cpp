@@ -10,6 +10,7 @@
 #include "kernel_plan.hpp"
 #include "time_graph.hpp"
 #include "slang_cpu.hpp"
+#include "cpu_raw.hpp"
 #include "backend_retry.hpp"
 #include "private_mlt.hpp"
 #include "cpu_rows.hpp"
@@ -373,6 +374,7 @@ public:
     std::atomic<std::uint64_t> sample_hits{0};
     std::atomic<std::uint64_t> cpu_decode_frames{0};
     detail::DemandGraph<Surface> demand;
+    detail::CpuRaw raw_cache;
     // One immutable, premultiplied FP32 accumulator, before the final
     // working-space conversion. Never feed display pixels into a RAW graph.
     struct Background {
@@ -423,14 +425,17 @@ public:
     }
     struct Generation {
         Impl& impl;
+        std::uint64_t groups;
         int failures=std::uncaught_exceptions();
-        explicit Generation(Impl& owner,const Scene& scene,Time time,bool replay=false):impl(owner) {
+        explicit Generation(Impl& owner,const Scene& scene,Time time,bool replay=false)
+            :impl(owner),groups(owner.raw_cache.hits[detail::CpuRaw::group]) {
             if(impl.background && impl.background->key!=scene.static_prefix)impl.background.reset();
             check_current(scene);
             const auto surface=std::uint64_t(scene.width)*scene.height*sizeof(Pixel);
             const auto headroom=trim_bytes(impl.options.parallel_bytes,RendererLimits::max_working_buffer_bytes,5*surface);
             impl.worker_count=std::min({impl.options.workers,16u,std::max(1u,std::thread::hardware_concurrency())});
             impl.parallel_limit=std::min(headroom,scene.available_bytes);
+            impl.raw_cache.begin(scene,impl.options,impl.parallel_limit);
             // If the GPU path runs, its input queue shares the RAM allowance
             // with temporal effects which may reenter CPU prefix evaluation.
             impl.decode_limit=(impl.options.backend!=RenderBackend::cpu && !impl.gpu_disabled &&
@@ -441,13 +446,15 @@ public:
         ~Generation() {
             // frame_mutex prevents another request from seeing the copy
             // until the complete render (including capture) has succeeded.
+            impl.demand.clear(); // Drain independent prefix writers before revocation.
             if(std::uncaught_exceptions()>failures) {
+                impl.raw_cache.clear();
                 impl.background.reset();
 #if defined(REAMIER_BUILD_GPU)
                 if(impl.gpu)impl.gpu->clear_static_prefix();
 #endif
             }
-            impl.demand.clear();
+            if(groups!=impl.raw_cache.hits[detail::CpuRaw::group])++impl.diagnostic.static_prefix_hits;
             impl.diagnostic.scheduled=impl.demand.scheduled();
             impl.diagnostic.joined=impl.demand.joined();
             impl.diagnostic.parallel_peak=impl.demand.peak();
@@ -663,7 +670,8 @@ public:
     }
     void apply_effects(const Scene& scene,Time time,Surface& surface,
                        const std::vector<Effect>& effects,Working profile={},const Clip* input=nullptr,
-                       double alpha=1,Surface* background=nullptr,const VideoTrack* track=nullptr,const std::string& owner={}) {
+                       double alpha=1,Surface* background=nullptr,const VideoTrack* track=nullptr,const std::string& owner={},
+                       const std::vector<detail::DirtyRows>* dirty=nullptr) {
         detail::plan_effects(effects,alpha,background!=nullptr,[&](detail::Constants k) {
             k.managed=!scene.working.empty();
             if(k.operation==point_dispatch || k.operation==spatial_dispatch) k.in_space=k.managed?profile.space:1;
@@ -674,7 +682,7 @@ public:
             k.bounds[1]=surface.height;
             detail::spatial_clock(k,time.to_double(),scene.frame_rate.to_double());
             if(k.operation==6 || (k.operation&detail::terminal_over)) {
-                cpu_dispatch(k,background->pixels,surface.pixels,&background->pixels);
+                cpu_dispatch(k,background->pixels,surface.pixels,&background->pixels,nullptr,nullptr,nullptr,nullptr,dirty);
             } else if((k.operation&15)==3 || k.operation==spatial_dispatch) {
                 Surface transformed(surface.width,surface.height);
                 const auto* map=&surface.pixels;
@@ -699,7 +707,8 @@ public:
                     loadMap(index,gradient);
                     detail::bind_gradient(k);
                 }
-                cpu_dispatch(k,transformed.pixels,surface.pixels,map,gradient?&gradient->pixels:nullptr);
+                cpu_dispatch(k,transformed.pixels,surface.pixels,map,gradient?&gradient->pixels:nullptr,
+                             nullptr,nullptr,nullptr,dirty);
                 surface=std::move(transformed);
             } else cpu_dispatch(k,surface.pixels,surface.pixels);
         },[&](const Effect& effect) {
@@ -1080,7 +1089,7 @@ public:
                (spec && !detail::temporal_effect(spec->id));
     }
     bool prefetch(const Scene& scene,const Clip& clip,Time at,std::size_t count,int depth,
-                  bool temporal=false) {
+                  bool temporal=false,bool allow_stage=true) {
         if(!worker_count || !parallel_limit || clip.kind==LayerKind::adjustment ||
            clip.kind==LayerKind::controller || (scene.animation && scene.automation_key.empty())) return false;
         check_current(scene);
@@ -1121,7 +1130,7 @@ public:
         auto key=key_for(scene,clip,at,count,full);
         auto* request_trace=perf::current;
         const bool accepted=demand.prefetch(key,cost,job_priority(scene.speculative,scene.preview_history),
-            [this,&scene,&clip,key,at,stages=std::move(stages),full,depth,request_trace] {
+            [this,&scene,&clip,key,at,stages=std::move(stages),full,depth,request_trace,allow_stage] {
                 perf::Binding bind(request_trace);
                 check_current(scene);
                 return demand.pull(key,full,full,0,0,[&] {
@@ -1131,7 +1140,7 @@ public:
                         cache.isolated->begin_frame(scene);
                     }
                     int visits=0;
-                    return compute_prefix(scene,clip,at,stages,depth,visits,cache);
+                    return compute_prefix(scene,clip,at,stages,depth,visits,cache,allow_stage);
                 },clip.kind!=LayerKind::composition);
             });
         if(accepted && temporal) ++diagnostic.feedback_jobs;
@@ -1142,7 +1151,9 @@ public:
         auto profile=scene.profile(clip.owner);
         detail::Region actual{0,0,scene.width,scene.height};
         bool local=false;
-        if (!count && clip.kind==LayerKind::media) {
+        if (!count && clip.kind==LayerKind::media &&
+            !(raw_cache.enabled() && roi.x==0 && roi.y==0 && roi.right==scene.width &&
+              roi.bottom==scene.height && raw::clip(scene,clip,at,0))) {
             const auto& asset=find_media(scene,clip.source_id);
             local=!direct_exr(!scene.working.empty(),asset.state==MediaState::ready,
                               asset.is_still_image,!asset.exr_path.empty());
@@ -1172,7 +1183,28 @@ public:
             },terminal);
     }
     Surface compute_prefix(const Scene& scene,const Clip& clip,Time time,const std::vector<Effect>& stages,
-                           int depth,int& visits,FrameCache& cache) {
+                           int depth,int& visits,FrameCache& cache,bool allow_stage=true,
+                           const std::vector<detail::DirtyRows>* dirty=nullptr) {
+        auto cut=raw_cache.enabled()?raw::clip(scene,clip,time,stages.size()):raw::Node{};
+        // A heavy prefix still has value when a transform downstream is edited.
+        // Plain leaves covered by a group don't need a second allocation.
+        if(!allow_stage && (!cut.cut || cut.cut==stages.size()))cut={};
+        const auto resume=[&](Surface& surface) {
+            if(cut.cut<stages.size()) {
+                std::vector<Effect> tail(stages.begin()+cut.cut,stages.end());
+                apply_effects(scene,time,surface,tail,scene.profile(clip.owner),&clip,1,nullptr,nullptr,{},dirty);
+            }
+        };
+        if(cut) {
+            std::optional<Surface> saved;
+            if(raw_cache.visit(cut,detail::CpuRaw::stage,scene.width,scene.height,[&](const detail::Pixels& pixels) {
+                saved.emplace(scene.width,scene.height);
+                std::memcpy(saved->pixels.data(),pixels.data(),pixels.size()*sizeof(Pixel));
+            })) {
+                resume(*saved);
+                return std::move(*saved);
+            }
+        }
                 auto generate = [&]() {
                     if(clip.kind==LayerKind::media) return clip_image(scene,clip,time);
                     if (clip.kind == LayerKind::composition) {
@@ -1214,7 +1246,19 @@ public:
                     return fill;
                 };
         auto surface=generate();
-        apply_effects(scene,time,surface,stages,scene.profile(clip.owner),&clip);
+        if(cut && cut.cut<stages.size()) {
+            // The certifier only cuts at standalone passes or a real
+            // temporal boundary. Never insert rounding into a fused chain.
+            if(cut.cut) {
+                std::vector<Effect> prefix(stages.begin(),stages.begin()+cut.cut);
+                apply_effects(scene,time,surface,prefix,scene.profile(clip.owner),&clip);
+            }
+            raw_cache.save(cut,detail::CpuRaw::stage,scene.width,scene.height,surface.pixels.data());
+            resume(surface);
+        } else {
+            apply_effects(scene,time,surface,stages,scene.profile(clip.owner),&clip,1,nullptr,nullptr,{},dirty);
+            if(cut && !dirty)raw_cache.save(cut,detail::CpuRaw::stage,scene.width,scene.height,surface.pixels.data());
+        }
         return surface;
     }
 
@@ -1274,12 +1318,27 @@ public:
         if (depth > 48 || ++visits > 4096 || (depth + 5ULL) * sizeof(Pixel) * scene.width * scene.height >
             RendererLimits::max_working_buffer_bytes)
             throw RenderError(RenderErrorCode::invalid_scene,"Layer graph exceeds the rendering budget");
-        const auto tracks=cache.static_tracks && static_preview::group_match(
-            owner==scene.bake_owner,folder==scene.static_prefix->folder,!stop && !cache.isolated)
-            ?cache.static_tracks:0;
-        const auto skip=tracks && background?tracks:0;
-        Surface output=skip?background->image:Surface(scene.width,scene.height);
-        if(skip)++diagnostic.static_prefix_hits;
+        Surface output(scene.width,scene.height);
+        detail::CpuStrips strips;
+        if(!stop && !depth && owner==scene.bake_owner && folder.empty())
+            strips.restore(raw_cache,scene,time,options.tile_rows,output.pixels.data());
+        const auto* dirty=strips.ranges();
+        if(dirty && dirty->empty()) {
+            check_current(scene);
+            if(!scene.working.empty())transfer(output,scene,scene.profile(owner).space,scene.profile(owner));
+            return output;
+        }
+        const auto node_key=!stop && !dirty && raw_cache.enabled()?raw::group(scene,owner,folder,time):raw::Node{};
+        const auto legacy=!dirty && !node_key && cache.static_tracks && static_preview::group_match(
+            owner==scene.bake_owner,folder==scene.static_prefix->folder,!stop && !cache.isolated);
+        const auto tracks=node_key?node_key.cut:legacy?cache.static_tracks:0;
+        std::size_t skip=0;
+        if(node_key && raw_cache.load(node_key,detail::CpuRaw::group,scene.width,scene.height,output.pixels.data()))
+            skip=tracks;
+        if(legacy && background) {
+            output=background->image;skip=tracks;
+            ++diagnostic.static_prefix_hits;
+        }
         std::optional<Surface> local;
         check_current(scene);
         auto& pool=cache.isolated?*cache.isolated:graphs;
@@ -1291,23 +1350,25 @@ public:
             const bool target=stop && stop->track==it;
             // Setup runs before MLT asks for a single track. Queue both sides
             // of dissolves and independent layers; draw still folds in order.
-            if(!cache.isolated) for(const auto& layer:node.layers) {
+            // Don't duplicate every leaf of an already retained accumulator.
+            const bool allow_stage=node.ordinal>=tracks;
+            if(!cache.isolated && !dirty) for(const auto& layer:node.layers) {
                 for(const auto* c:{layer.outgoing,layer.incoming}) if(c) {
                     const auto count=std::count_if(c->effects.begin(),c->effects.end(),
                         [](const auto& fx){return fx.service!="reamier.time_remap";});
-                    prefetch(scene,*c,time,std::size_t(count),depth);
+                    prefetch(scene,*c,time,std::size_t(count),depth,false,allow_stage);
                 }
             }
             node.begin=[&,children,it] {
                 if (children) local=group(scene,time,owner,it->id,depth+1,visits,cache);
             };
-            const auto image = [&](const Clip& clip) {
+            const auto image = [&,allow_stage](const Clip& clip) {
                 check_current(scene);
                 auto stages=evaluated(scene,clip.effects,time);
                 const auto cut=parallel_prefix(stages,[&](const auto& fx){return independent(scene,fx);});
                 const auto key=key_for(scene,clip,time,cut,{0,0,scene.width,scene.height});
                 auto async=cache.isolated?nullptr:demand.consume(key);
-                auto surface=async?*async:compute_prefix(scene,clip,time,stages,depth,visits,cache);
+                auto surface=async?*async:compute_prefix(scene,clip,time,stages,depth,visits,cache,allow_stage,dirty);
                 if(async && cut<stages.size()) {
                     stages.erase(stages.begin(),stages.begin()+cut);
                     apply_effects(scene,time,surface,stages,scene.profile(clip.owner),&clip);
@@ -1329,7 +1390,7 @@ public:
                     stop->truncate(fx);
                     apply_effects(scene,time,*local,fx,scene.profile(owner),nullptr,1,nullptr,it,owner);
                     output=std::move(*local);
-                } else apply_effects(scene,time,*local,fx,scene.profile(owner),nullptr,it->opacity,&output,it,owner);
+                } else apply_effects(scene,time,*local,fx,scene.profile(owner),nullptr,it->opacity,&output,it,owner,dirty);
                 local.reset();
             };
             node.draw=[&,image,flush,it,target,&nodeRef=node](const Layer& layer) {
@@ -1362,10 +1423,15 @@ public:
             };
             if(target && stop->adjustment()) node.finish=[]{};
             else if(!skip && node.ordinal+1==tracks) {
-                node.finish=[&,flush]{flush();remember_background(scene,output);};
+                node.finish=[&,flush] {
+                    flush();
+                    if(node_key)raw_cache.save(node_key,detail::CpuRaw::group,scene.width,scene.height,output.pixels.data());
+                    else remember_background(scene,output);
+                };
             }
             else node.finish=flush;
         },skip);
+        strips.save(raw_cache,scene.width,output.pixels.data());
         if (!stop && folder.empty() && !scene.working.empty())
             transfer(output,scene,scene.profile(owner).space,scene.profile(owner));
         return output;
@@ -1736,6 +1802,7 @@ Frame Renderer::preview(Scene& scene, Time time, std::string& warning) {
                 }
             }
             if (!changed) throw;
+            scene.raw_graph.reset();
             scene.static_prefix.reset(); // A missing source changes the dependency graph.
             if (warning.empty()) warning = error.what();
         }
@@ -1754,6 +1821,7 @@ void Renderer::clear_cache() {
     std::lock_guard<std::mutex> guard(impl_->frame_mutex);
     impl_->checkpoint.reset();
     impl_->background.reset();
+    impl_->raw_cache.clear();
 #if defined(REAMIER_BUILD_GPU)
     if(impl_->gpu)impl_->gpu->clear_static_prefix();
 #endif
@@ -1771,11 +1839,17 @@ DecoderCacheStats Renderer::decoder_cache_stats() const {
 RendererDiagnostics Renderer::diagnostics() const {
     std::lock_guard<std::mutex> guard(impl_->frame_mutex);
     auto result=impl_->diagnostic;
+    result.raw_group_hits=impl_->raw_cache.hits[detail::CpuRaw::group];
+    result.raw_stage_hits=impl_->raw_cache.hits[detail::CpuRaw::stage];
+    result.raw_tile_hits=impl_->raw_cache.hits[detail::CpuRaw::strip];
     result.cpu_tractor_builds=impl_->graphs.builds;
     result.cpu_decode_frames=impl_->cpu_decode_frames.load(std::memory_order_relaxed);
 #if defined(REAMIER_BUILD_GPU)
     if(impl_->gpu) {
         const auto& gpu=impl_->gpu->info();
+        result.raw_group_hits+=gpu.raw_group_hits;
+        result.raw_stage_hits+=gpu.raw_stage_hits;
+        result.raw_tile_hits+=gpu.raw_tile_hits;
         result.resident_viewer_copies=gpu.resident_copies;
         result.resident_viewer_bytes=gpu.resident_bytes;
         result.resident_viewer_evictions=gpu.resident_evictions;

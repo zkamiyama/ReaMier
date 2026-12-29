@@ -4,6 +4,7 @@
 #endif
 #include "reamier/renderer.hpp"
 #include "reamier/static_preview.hpp"
+#include "reamier/raw_inputs.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -144,6 +145,152 @@ void static_prefix_tests() {
     quota->observe({8*preview_ram::GiB,preview_ram::MiB});
     compare(Time(1,25),3);
     require(!scratch(),"Memory pressure retained the static group");
+}
+
+
+void raw_graph_tests() {
+    // Compare every working channel (including HDR and hidden alpha) and the
+    // final export for the same request. A new snapshot simulates an edit.
+    RendererOptions options;
+    options.tile_rows=4;
+    auto quota=options.preview_quota=std::make_shared<preview_ram::Quota>();
+    quota->configure(16*preview_ram::MiB,false);
+    Renderer warm(options),cold;
+    Scene scene;
+    scene.width=24;scene.height=32;scene.frame_rate=30;
+    scene.working[""]={4,2};
+    const auto solid_track=[](const std::string& name,unsigned rgb) {
+        auto c=clip(name,""); c.kind=LayerKind::solid;c.rgb=rgb;
+        VideoTrack t;t.id=name+"-track";t.clips={c};return t;
+    };
+    bool hdr=false;
+    const auto compare=[&](int frame) {
+        scene.snapshot=std::make_shared<const int>(frame);
+        auto ref=scene;
+        scene.raw_graph=std::make_shared<raw::Graph>();
+        ref.raw_graph.reset();
+        std::vector<float> actual,expected;
+        ref.capture=[&](auto p){expected=std::move(p);};
+        scene.capture=[&](auto p){actual=std::move(p);};
+        cold.render_frame(ref,frame);
+        warm.render_frame(scene,frame);
+        scene.capture={};ref.capture={};
+        require(expected.size()==std::size_t(scene.width)*scene.height*4 && expected.size()==actual.size() &&
+                !std::memcmp(actual.data(),expected.data(),actual.size()*sizeof(float)),
+                "RAW dependency cache changed working pixels");
+        hdr=std::any_of(actual.begin(),actual.end(),[](float channel){return channel>1.f;});
+        const auto d=warm.diagnostics();
+        require(cold.render_frame(ref,frame).rgba==warm.render_frame(scene,frame).rgba,
+                "RAW dependency cache changed export");
+        return d;
+    };
+    auto back=solid_track("back",0xfe3510),front=solid_track("logo",0x60a052);
+    back.effects={effect("bright","reamier.brightness",{{"gain",3.6}})};
+    auto moving=solid_track("moving",0x2e2333);
+    moving.clips[0].fade_in=TimeRange{0,1};
+    VideoTrack folder;folder.id="folder";folder.opacity=.32;
+    front.folder=folder.id;
+    scene.tracks={folder,front,moving,back};
+    const auto scratch=[&] {return quota->used(preview_ram::Tier::scratch);};
+    compare(1);
+    require(scratch()>=2*24*32*4*sizeof(float),"Static background and foreground cannot coexist");
+    auto d=warm.diagnostics();
+    require(compare(6).raw_group_hits>=d.raw_group_hits+2,"Expected two independent cached groups");
+    require(hdr,"Lost HDR highlights on RAW reuse");
+    scene.tracks[1].clips[0].rgb=0xff00dd;
+    d=warm.diagnostics();
+    require(compare(9).raw_group_hits>d.raw_group_hits,"Logo edit invalidated unrelated background");
+    scene.tracks[1]=front;
+    compare(2); // Undo and reverse seek
+    warm.clear_cache();
+    require(!scratch(),"Clearing the graph left a working image charged");
+
+    moving.clips[0].effects={
+        effect("adjust","reamier.brightness",{{"gain",2}}),
+        effect("blur","reamier.gaussian_blur",{{"radius",3},{"sigma",1.5}}),
+        effect("pan","reamier.transform",{{"translate_x",1}})};
+    scene.tracks={moving,back};
+    compare(3);
+    d=warm.diagnostics();
+    scene.tracks[0].clips[0].effects.back().parameters["translate_x"]=4;
+    require(compare(5).raw_stage_hits>d.raw_stage_hits,"Animated transform recomputed the static FX prefix");
+    scene.tracks[0].clips[0].effects[0].parameters["gain"]=1.34;
+    compare(5);
+
+    // A transform edit without active animation also preserves the preceding
+    // blur, even if the earlier request could cache the entire root fold.
+    scene.tracks[0].clips[0].fade_in.reset();
+    warm.clear_cache();
+    compare(6);
+    d=warm.diagnostics();
+    scene.tracks[0].clips[0].effects.back().parameters["translate_x"]=-2;
+    require(compare(6).raw_stage_hits>d.raw_stage_hits,"Discarded the static blur beneath an edited transform");
+
+    auto nested=solid_track("nest",0);
+    auto& instance=nested.clips[0];
+    instance.kind=LayerKind::composition;instance.source_id="child";instance.fade_in=TimeRange{0,1};
+    auto member=back;member.clips[0].owner="child";member.effects.clear();
+    scene.tracks={nested,member};
+    warm.clear_cache();
+    compare(4);
+    d=warm.diagnostics();
+    require(compare(6).raw_group_hits>d.raw_group_hits,"Static child was not reused across parent instants");
+    scene.tracks[1].clips[0].rgb=0x111122;
+    compare(6);
+
+    moving.clips[0].effects.back()=effect("hold","reamier.frame_hold",{{"frame",2},{"mix",.78}});
+    scene.tracks={moving,back};
+    warm.clear_cache();
+    compare(1);
+    d=warm.diagnostics();
+    const auto reused=compare(7);
+    require(reused.raw_stage_hits>d.raw_stage_hits && reused.raw_group_hits>d.raw_group_hits,
+            "Temporal FX prevented upstream and background reuse");
+
+    auto& chain=scene.tracks[0].clips[0].effects;
+    chain.erase(chain.begin(),chain.begin()+2);
+    warm.clear_cache();
+    compare(7);
+    d=warm.diagnostics();
+    require(compare(1).raw_stage_hits>d.raw_stage_hits,"Unfiltered temporal source recomputed");
+    scene.tracks[0].clips[0].rgb=0xe00103;
+    compare(7);
+    scene.available_bytes=24*32*4*sizeof(float);
+    compare(8);
+    require(scratch()<=scene.available_bytes,"Evicted RAW input retained or exceeds the available budget");
+    scene.available_bytes=UINT64_MAX;
+
+    auto cursor=solid_track("cursor",0x7bee00);
+    cursor.clips[0].effects={effect("offset","reamier.transform",{{"translate_y",17}})};
+    scene.tracks={cursor,back};
+    warm.clear_cache();
+    compare(0);
+    d=warm.diagnostics();
+    scene.tracks[0].clips[0].effects[0].parameters["translate_y"]=19;
+    require(compare(1).raw_tile_hits>d.raw_tile_hits,"No clean output strips were reused");
+    for(int depth=1;depth<=4;++depth) {
+        scene.working[""]={depth,2};
+        scene.tracks[0].clips[0].effects[0].parameters["translate_y"]=-13;
+        compare(2);
+        scene.tracks[0].clips[0].effects[0].parameters["translate_y"]=-13.75;
+        compare(2);
+    }
+    scene.tracks[0].clips[0].effects[0].parameters["translate_y"]=32.25;
+    compare(3);
+    scene.tracks[1].clips[0].rgb=0x0000ff;
+    compare(3);
+    scene.available_bytes=0;
+    compare(3);
+    require(!scratch(),"Memory pressure pinned RAW cache");
+    scene.available_bytes=UINT64_MAX;
+    scene.capture=[](auto){throw RenderError(RenderErrorCode::cancelled,"Cancelled consumer");};
+    expect_error(warm,scene,RenderErrorCode::cancelled,"Cancelled graph capture");
+    require(!scratch(),"Published RAW nodes from cancelled capture");
+    scene.capture={};
+    compare(0);
+    quota->configure(0,false);
+    compare(1);
+    require(!scratch(),"Disabled RAW cache kept a working image");
 }
 
 void source_decode_diagnostics_tests(const std::filesystem::path& root) {
@@ -829,6 +976,7 @@ int main(int argc, char** argv) {
 #endif
         effect_tests(renderer, root);
         static_prefix_tests();
+        raw_graph_tests();
         adjustment_tests(renderer, root);
         source_decode_diagnostics_tests(root);
         time_and_decode_tests(renderer, root);

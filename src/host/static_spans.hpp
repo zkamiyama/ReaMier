@@ -2,6 +2,9 @@
 #pragma once
 #include "viewer_resident_sources.hpp"
 #include "reamier/static_preview.hpp"
+#include "reamier/raw_inputs.hpp"
+#include <cstdlib>
+#include <string_view>
 
 namespace reamier::host::spans {
 using namespace static_preview;
@@ -9,7 +12,28 @@ struct Plan {
     Index after; // exclusive bound on the root output
     std::shared_ptr<const Prefix> raw;
     bool reopen=false;
+    std::shared_ptr<const raw::Graph> graph{};
 };
+inline bool enabled() {
+    const auto* option=std::getenv("REAMIER_RAW_CACHE");
+    return !option || std::string_view(option)!="0";
+}
+inline std::shared_ptr<const raw::Graph> graph(const PreparedProject& p,
+        const std::optional<std::vector<rv::resident::Source>>& stamps) {
+    if(!enabled() || p.scene.animation || !p.scene.ocio_config.empty() || p.scene.placebo_finish)return {};
+    auto graph=std::make_shared<raw::Graph>();
+    if(stamps && p.proxies.empty() && stamps->size()==p.scene.media.size()) {
+        for(std::size_t i=0;i<stamps->size();++i) {
+            const auto& file=(*stamps)[i];
+            const std::uint64_t values[]={file.volume,file.index,file.bytes,std::uint64_t(file.changed),
+                std::uint64_t(file.subseconds),std::uint64_t(file.verified)};
+            graph->media.emplace(p.scene.media[i].id,
+                std::string(reinterpret_cast<const char*>(values),sizeof(values)));
+        }
+    }
+    for(const auto& curve:p.automation)graph->animated.insert(curve.effect_id);
+    return graph;
+}
 
 // Walk the same visible bottom-to-top stack as the MLT pull. Opacity, masks
 // and working-profile conversions are part of that fold. Never regroup
@@ -19,8 +43,9 @@ class Analysis {
     const Scene& scene;
     Index first,limit;
     Time time;
-    Index boundary(Time t) const {
-        const auto n=t*scene.frame_rate;
+    mutable unsigned visits=0;
+    Index boundary(Time t,Time offset) const {
+        const auto n=(t-offset)*scene.frame_rate;
         return n.floor()+(n.denominator()!=1);
     }
     Index effects(const std::vector<Effect>& list,Index end) const {
@@ -51,31 +76,47 @@ class Analysis {
         }
         return end;
     }
-    Index track(const VideoTrack& tr,unsigned depth) const {
-        if(depth>=48)return first+1;
+    Index track(const VideoTrack& tr,unsigned depth,const std::string& owner,Time offset) const {
+        if(depth>=48 || ++visits>4096)return first+1;
         auto end=limit;
+        const Time at=time+offset;
         for(const auto& c:tr.clips) {
-            if(!c.enabled || c.owner!=scene.bake_owner || c.kind==LayerKind::controller || c.range.end<=time)continue;
-            if(time<c.range.start) {
-                end=bound(first,end,boundary(c.range.start),true);
+            if(!c.enabled || c.owner!=owner || c.kind==LayerKind::controller || c.range.end<=at)continue;
+            if(at<c.range.start) {
+                end=bound(first,end,boundary(c.range.start,offset),true);
                 continue;
             }
-            if(!c.parent.empty() || !c.parent_keys.empty() ||
-               (c.kind!=LayerKind::solid && c.kind!=LayerKind::adjustment &&
-                (c.kind!=LayerKind::media || !find_media(scene,c.source_id).is_still_image)))return first+1;
-            end=bound(first,end,boundary(c.range.end),true);
+            if(!c.parent.empty() || !c.parent_keys.empty())return first+1;
+            const auto remap=std::any_of(c.effects.begin(),c.effects.end(),[](const Effect& fx) {
+                return fx.enabled && fx.service=="reamier.time_remap";
+            });
+            if(c.kind==LayerKind::composition) {
+                // An exact unit-rate offset maps all child boundaries back
+                // onto the parent grid. Other mappings use per-sample keys.
+                if(remap || c.reverse_composition || c.mapping.rate!=1 || c.mapping.loop_range ||
+                   !c.mapping.markers.empty() || c.source_id.empty() || !project.automation.empty() ||
+                   project.preview_bake || project.preview_float || project.export_bake || project.export_float ||
+                   scene.baked || scene.float_baked)return first+1;
+                auto start=offset+c.composition_start+c.mapping.source_origin-c.mapping.timeline_origin;
+                for(auto index:render_stack(scene,{})) {
+                    end=std::min(end,track(scene.tracks[index],depth+1,c.source_id,start));
+                    if(end<=first+1)return first+1;
+                }
+            } else if(c.kind!=LayerKind::solid && c.kind!=LayerKind::adjustment &&
+                (c.kind!=LayerKind::media || (!remap && !find_media(scene,c.source_id).is_still_image)))return first+1;
+            end=bound(first,end,boundary(c.range.end,offset),true);
             for(const auto* fade:{&c.fade_in,&c.fade_out})if(*fade) {
-                if((*fade)->contains(time))return first+1;
-                if(time<(*fade)->start)end=bound(first,end,boundary((*fade)->start),true);
+                if((*fade)->contains(at))return first+1;
+                if(at<(*fade)->start)end=bound(first,end,boundary((*fade)->start,offset),true);
             }
             end=effects(c.effects,end);
         }
-        for(const auto& d:tr.dissolves)if(d.enabled && time<d.range.end) {
-            if(d.range.contains(time))return first+1;
-            end=bound(first,end,boundary(d.range.start),true);
+        for(const auto& d:tr.dissolves)if(d.enabled && at<d.range.end) {
+            if(d.range.contains(at))return first+1;
+            end=bound(first,end,boundary(d.range.start,offset),true);
         }
         for(auto child:render_stack(scene,tr.id))
-            end=bound(first,end,track(scene.tracks[child],depth+1),true);
+            end=bound(first,end,track(scene.tracks[child],depth+1,owner,offset),true);
         return effects(tr.effects,end);
     }
 public:
@@ -91,7 +132,7 @@ public:
             // existing background has been constant for much longer.
         }
         for(std::size_t i=result.tracks;i<order.size();++i) {
-            const auto stop=track(scene.tracks[order[i]],0);
+            const auto stop=track(scene.tracks[order[i]],0,scene.bake_owner,{});
             const auto count=extend(result.tracks,i,stop>first+1);
             if(count==result.tracks)break;
             result.tracks=count;
@@ -108,7 +149,7 @@ public:
             if(children.empty() || &scene.tracks[children.front()]!=&tr)continue;
             Prefix candidate{first,limit,0,tr.folder};
             for(std::size_t i=0;i<children.size();++i) {
-                const auto stop=track(scene.tracks[children[i]],0);
+                const auto stop=track(scene.tracks[children[i]],0,scene.bake_owner,{});
                 if(stop<=first+1)break;
                 candidate.tracks=extend(candidate.tracks,i,true);
                 candidate.after=bound(first,candidate.after,stop,true);
@@ -119,7 +160,8 @@ public:
     }
 };
 
-// One renderer, one immutable snapshot and at most one retained RAW group.
+// The legacy span token certifies one whole interval. Independent RAW nodes
+// can cross snapshot boundaries only by matching every dependency byte.
 // Validate source identity on the worker; callbacks and timeline reads never
 // wait for file I/O. Display aliases additionally pass the Viewer commit gate.
 class Context {
@@ -135,18 +177,27 @@ public:
               const std::optional<std::vector<rv::resident::Source>>* checked=nullptr) noexcept {
         Plan fallback{first+1,{}};
         try {
-            if(first<0 || first>=1000000000000LL || !project ||
-               project->scene.animation || !rv::resident::predictable(*project,true))return fallback;
+            if(first<0 || first>=1000000000000LL || !project || project->scene.animation)return fallback;
+            auto current=checked?*checked:rv::resident::sources(*project);
+            fallback.graph=graph(*project,current);
             const bool known=owner.lock()==project && revision==project->revision;
+            const bool changed=known && stamps && current!=stamps;
+            fallback.reopen=changed;
+            const bool safe=rv::resident::predictable(*project,true);
+            if(!safe) {
+                token.reset();stamps=std::move(current);owner=project;revision=project->revision;
+                return fallback;
+            }
             const bool same=known && scope==generation && w==width && h==height && is_preview==preview;
             const bool held=token && contains(token->first,token->after,first,same,true);
             Index after;
             Analysis analysis(*project,first,1000000000001LL);
             auto group=analysis.inspect(after,held?token.get():nullptr);
-            if(!token && !group.tracks && after<=first+1)return fallback;
-            auto current=checked?*checked:rv::resident::sources(*project);
-            const bool changed=known && stamps && current!=stamps;
-            if(!current){token.reset();return {first+1,{},changed};}
+            if(!token && !group.tracks && after<=first+1) {
+                stamps=std::move(current);owner=project;revision=project->revision;
+                return fallback;
+            }
+            if(!current){token.reset();stamps.reset();fallback.reopen=changed;return fallback;}
             if(changed)group=analysis.inspect(after);
             if(!held || changed || token->tracks!=group.tracks || token->folder!=group.folder) {
                 token.reset();
@@ -154,8 +205,8 @@ public:
                 width=w;height=h;preview=is_preview;stamps=std::move(current);
                 if(group.tracks)token=std::make_shared<const Prefix>(std::move(group));
             }
-            return {after,token,changed};
-        } catch(...) {token.reset();return fallback;}
+            return {after,enabled()?token:nullptr,changed,std::move(fallback.graph)};
+        } catch(...) {token.reset();return {first+1,{}};}
     }
     bool valid(const PreparedProject& project) const noexcept {
         try {return stamps && stamps==rv::resident::sources(project);}

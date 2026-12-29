@@ -213,6 +213,7 @@ struct VideoTrack {
 };
 
 namespace static_preview { struct Prefix; }
+namespace raw { struct Graph; }
 
 struct Scene {
     using Bake = std::function<std::vector<std::uint8_t>(const Clip&,Time,int&,int&)>;
@@ -249,6 +250,8 @@ struct Scene {
     std::string automation_key{};
     // Transient capability for a certified bottom-to-top working-space group.
     std::shared_ptr<const static_preview::Prefix> static_prefix{};
+    // Exact input identities for optional cross-frame working-space reuse.
+    std::shared_ptr<const raw::Graph> raw_graph{};
     Working profile(const std::string& id) const {
         auto root=working.find("");
         auto local=working.find(id.empty() ? viewed_source : id);

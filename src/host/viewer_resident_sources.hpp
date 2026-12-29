@@ -71,10 +71,19 @@ inline bool predictable(const reamier::host::PreparedProject& snap,bool display=
     using namespace reamier;
     if(snap.pending || !snap.proxies.empty() || (!display && snap.scene.media.size()>16) ||
        !snap.scene.ocio_config.empty() || snap.scene.placebo_finish)return false;
-    auto known=[](const auto& effects){
+    // Per-frame display replay is safe for a closed graph. Cross-time
+    // sharing is a separate, stricter decision taken by the RAW planner.
+    const bool internal=display && !snap.preview_bake && !snap.preview_float &&
+        !snap.scene.baked && !snap.scene.float_baked && !snap.scene.animation;
+    auto known=[&](const auto& effects,const Clip* clip){
         for(const auto& fx:effects) if(fx.enabled) {
             const auto* spec=point_effect(fx.service);
-            if(spec && detail::temporal_effect(spec->id))return false;
+            if(spec && detail::temporal_effect(spec->id)) {
+                if(!internal || !clip || clip->id.empty() || clip->range.empty() ||
+                   fx.id.empty() || fx.frames || fx.caption)return false;
+                const auto it=fx.properties.find("upstream");
+                if(it!=fx.properties.end() && it->second!="@input")return false;
+            }
             if(!spec && fx.service!="reamier.brightness" && fx.service!="reamier.opacity" &&
                fx.service!="reamier.transform" && fx.service!="reamier.time_remap" &&
                fx.service!="reamier.parent")return false;
@@ -82,11 +91,17 @@ inline bool predictable(const reamier::host::PreparedProject& snap,bool display=
         return true;
     };
     for(const auto& t:snap.scene.tracks){
-        if(!known(t.effects))return false;
+        if(!known(t.effects,nullptr))return false;
         for(const auto& c:t.clips) {
-            // External proxies/bakes and nested views may read data outside
-            // the immutable PreparedProject; leave them to the normal path.
-            if(c.kind==LayerKind::composition || c.boundary==display_view || !known(c.effects))return false;
+            if(c.kind==LayerKind::composition) {
+                if(!internal || c.source_id.empty() || c.composition_length<=Time{} ||
+                   c.owner==c.source_id)return false;
+                bool resolved=false;
+                for(const auto& other:snap.scene.tracks)for(const auto& member:other.clips)
+                    if(member.owner==c.source_id)resolved=true;
+                if(!resolved)return false;
+            }
+            if(c.boundary==display_view || !known(c.effects,&c))return false;
         }
     }
     return true;

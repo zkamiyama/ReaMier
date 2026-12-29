@@ -16,6 +16,7 @@ struct GpuInfo {
     bool timeline = false;
     std::uint64_t timeline_completed=0; // last successful wait, across frames
     std::uint64_t decode_jobs=0,static_prefix_hits=0;
+    std::uint64_t raw_group_hits=0,raw_stage_hits=0,raw_tile_hits=0;
     std::uint64_t resident_copies=0,resident_bytes=0,resident_evictions=0;
     std::uint64_t ram_copies=0,ram_ready=0,ram_pending=0,ram_peak=0,ram_retiring=0;
     bool shared = false, available = false, hardware = false, software = false;

@@ -10,6 +10,7 @@
 #include "spatial_footprint.hpp"
 #include "mlt_scene.hpp"
 #include "jobs.hpp"
+#include "raw_graph.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -39,10 +40,17 @@ class Engine {
         if(scene.cancelled && scene.cancelled())
             throw RenderError(RenderErrorCode::cancelled,"GPU request superseded");
     }
-    void prepare_sources(const Scene& scene,const DecodeClip& decode,const MltTrack& node,Time at) {
+    void prepare_sources(const Scene& scene,const DecodeClip& decode,const MltTrack& node,Time at,
+                         bool stages,const TimeInput* target) {
         if(!work.workers || !work.budget || !decode || vk.pressured()) return;
         for(const auto& layer:node.layers) for(const auto* clip:{layer.outgoing,layer.incoming}) {
             if(!clip || clip->kind!=LayerKind::media) continue;
+            if(stages) {
+                auto count=target?target->cut:std::size_t(std::count_if(clip->effects.begin(),clip->effects.end(),
+                    [](const auto& fx){return fx.service!="reamier.time_remap";}));
+                auto input=raw::clip(scene,*clip,at,count);
+                if(input && vk.raw_ready(input.key,VkDeviceSize(width)*fullHeight*pixel_bytes(depth),depth))continue;
+            }
             const auto& asset=find_media(scene,clip->source_id);
             if(!asset.exr_path.empty() || asset.width<=0 || asset.height<=0) continue;
             const std::uint64_t bytes=4ULL*asset.width*asset.height;
@@ -59,7 +67,8 @@ public:
 
     Compute vk;
     std::shared_ptr<const static_preview::Prefix> saved_prefix;
-    bool save_prefix=false,reused_prefix=false;
+    bool save_prefix=false,reused_prefix=false,resetGraph=false;
+    bool assemble=false,record=true;
     int saved_rows=0;
     Constants& p=vk.p;
     unsigned mask_slot=0, victim=0;
@@ -388,13 +397,16 @@ public:
         struct Restore { int& current; int previous; ~Restore(){current=previous;} } restore{depth,depth};
         depth=p.managed?work.depth:4;
         clear(output);
-        const auto cut=scene.static_prefix && static_preview::group_match(
+        const auto branch=!stop && vk.raw_active()?raw::group(scene,owner,folder,time):raw::Node{};
+        const auto cut=branch?branch.cut:scene.static_prefix && static_preview::group_match(
             owner==scene.bake_owner,folder==scene.static_prefix->folder,!stop) &&
             scene.static_prefix->covers(time,scene.frame_rate)
             ?scene.static_prefix->tracks:0;
         const auto stride=VkDeviceSize(width)*pixel_bytes(depth);
-        const bool restored=cut && saved_prefix &&
+        const bool restored=branch?vk.restore_raw(branch.key,output,fullHeight*stride,depth,
+            row*stride,0,height*stride):cut && saved_prefix &&
             vk.transfer_prefix(output,true,row*stride,0,height*stride);
+        if(restored && branch)++stats->raw_group_hits;
         reused_prefix|=restored;
         pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
             if(stop && !stop->includes(scene,node.track)) {
@@ -402,7 +414,10 @@ public:
             }
             bool targetNode=stop && stop->track==node.track;
             if(targetNode && stop->take()) node.layers={Layer{stop->clip}};
-            prepare_sources(scene,decode,node,time);
+            const bool stages=vk.raw_active();
+            const bool covered=raw_policy::prefix(node.ordinal,cut,!stop);
+            const auto* targetCut=targetNode && stop->take()?stop:nullptr;
+            prepare_sources(scene,decode,node,time,stages,targetCut);
             const auto& item=*node.track;
             node.begin=[&,children,targetNode] {
                 if(targetNode && stop->take()) return;
@@ -418,8 +433,30 @@ public:
                 } else effects(scene,decode,time,work,track,scratch,fx,
                         nullptr,item.opacity,&output,&item,owner,base,&visits);
             };
-            const auto image = [&,targetNode](const Clip& c, std::size_t offset) {
+            const auto image = [&,targetCut,stages,covered](const Clip& c, std::size_t offset) {
                 auto& target = slot(base+offset);
+                auto fx=evaluated(scene,c.effects,time);
+                if(targetCut)targetCut->truncate(fx);
+                auto stage=stages?raw::clip(scene,c,time,fx.size()):raw::Node{};
+                // A complete branch subsumes its leaves, except for a
+                // materialized prefix with independently editable successors.
+                if(covered && (!stage.cut || stage.cut==fx.size()))stage={};
+                const auto tail=[&]() {
+                    if(targetCut)effects(scene,decode,time,work,target,scratch,fx,&c,1,nullptr,&item,owner,base,&visits);
+                    else {
+                        effects(scene,decode,time,work,target,scratch,fx,&c,clip_opacity_at(c,time),nullptr,&item,owner,base,&visits);
+                        effects(scene,decode,time,work,target,scratch,inherited(scene,c,time));
+                    }
+                };
+                if(stage && vk.raw_ready(stage.key,fullHeight*stride,depth)) {
+                    clear(target);
+                    if(vk.restore_raw(stage.key,target,fullHeight*stride,depth,row*stride,0,height*stride)) {
+                        ++stats->raw_stage_hits;
+                        fx.erase(fx.begin(),fx.begin()+stage.cut);
+                        tail();
+                        return;
+                    }
+                }
                 int input_space=1;
                 if (c.kind == LayerKind::media) {
                     check_current(scene);
@@ -446,14 +483,18 @@ public:
                     convert(target,scratch,child ? scene.profile(c.source_id).space : input_space,work,
                             child ? c.boundary : automatic_view);
                 }
-                auto fx=evaluated(scene,c.effects,time);
-                if(targetNode && stop->take()) {
-                    stop->truncate(fx);
-                    effects(scene,decode,time,work,target,scratch,fx,&c,1,nullptr,&item,owner,base,&visits);
-                    return;
+                if(stage) {
+                    // Only split at an existing materialized dispatch boundary.
+                    // Opacity, parent transforms and blending remain downstream.
+                    if(stage.cut) {
+                        std::vector<Effect> prefix(fx.begin(),fx.begin()+stage.cut);
+                        effects(scene,decode,time,work,target,scratch,prefix,&c,1,nullptr,&item,owner,base,&visits);
+                        fx.erase(fx.begin(),fx.begin()+stage.cut);
+                    }
+                    if(record && needed<=halo)vk.record_raw(stage.key,target,fullHeight*stride,depth,
+                        outputRow*stride,(outputRow-row)*stride,outputRows*stride);
                 }
-                effects(scene,decode,time,work,target,scratch,fx,&c,clip_opacity_at(c,time),nullptr,&item,owner,base,&visits);
-                effects(scene,decode,time,work,target,scratch,inherited(scene,c,time));
+                tail();
             };
             node.draw=[&,image,flush,targetNode,&nodeRef=node](const Layer& layer) {
                 auto& c = *(layer.outgoing ? layer.outgoing : layer.incoming);
@@ -472,7 +513,7 @@ public:
                     flush();
                     auto mask = inherited(scene,c,time);
                     auto fx = evaluated(scene,c.effects,time);
-                    if (c.mask_transform && fx.front().service=="reamier.transform") {
+                    if (c.mask_transform && !fx.empty() && fx.front().service=="reamier.transform") {
                         mask.insert(mask.begin(),fx.front());
                         fx.erase(fx.begin());
                     }
@@ -503,7 +544,12 @@ public:
                 std::swap(track,scratch);
             };
             if(targetNode && stop->clip) node.finish=[]{};
-            else if(save_prefix && node.ordinal+1==cut) node.finish=[&,flush] {
+            else if(record && !restored && branch && node.ordinal+1==cut) node.finish=[&,flush] {
+                flush();
+                if(needed<=halo)vk.record_raw(branch.key,output,fullHeight*stride,depth,
+                    outputRow*stride,(outputRow-row)*stride,outputRows*stride);
+            };
+            else if(record && save_prefix && !branch && node.ordinal+1==cut) node.finish=[&,flush] {
                 flush();
                 // Save only the valid interior of each strip. Subsequent
                 // frames can request different strip sizes and halo rows.
@@ -540,6 +586,9 @@ public:
         vk.select_history_scope(retain ? work.history_scope : 0,retain ? scene.preview_coverage_epoch : 0);
         vk.shed_history_under_pressure();
         vk.beginFrame();
+        if(resetGraph) {vk.drop_raw();resetGraph=false;}
+        vk.begin_raw(work.display.replay || (scene.raw_graph && scene.preview_overlay_id.empty() &&
+                     !scene.preview_overlay_mode),scene.available_bytes);
         if(vk.pressured()) width=0;
         const int format=scene.working.empty()?4:scene.profile(scene.bake_owner).depth;
         const bool eligible=scene.static_prefix && scene.static_prefix->tracks &&
@@ -561,7 +610,8 @@ public:
             for(const auto& fx:effects) if(fx.enabled && fx.service.rfind("reamier.",0)!=0) return false;
             return true;
         };
-        bool local=!sink && !scene.placebo_finish && scene.ocio_config.empty();
+        const bool bands=vk.raw_active() && !work.display.replay && raw::tiles(scene,time);
+        bool local=(!sink || bands) && !scene.placebo_finish && scene.ocio_config.empty();
         auto bounded=[](const auto& effects){
             return std::all_of(effects.begin(),effects.end(),[](const auto& fx){
                 const auto* spec=point_effect(fx.service);
@@ -585,6 +635,9 @@ public:
         if(!local && !canvas_fits(scene.width,scene.height,false))
             throw RenderError(RenderErrorCode::invalid_scene,"Large output requires strip-compatible effects");
         int step=stripe_rows(fullHeight,limit,local);
+        if(local && bands)
+            step=std::min(step,std::max(1,std::min(256,fullHeight/4)));
+        assemble=sink && step<fullHeight;
         Frame result;
         if(work.capture) {
             work.capture->resize(std::size_t(scene.width)*fullHeight*4);
@@ -598,11 +651,17 @@ public:
             needed=0;
             row=roi_start(outputRow,halo);
             const int rows=roi_end(outputRow,outputRows,halo,fullHeight)-row;
+            const auto hits=std::make_tuple(stats->raw_group_hits,stats->raw_stage_hits,
+                                            stats->raw_tile_hits,reused_prefix);
+            const auto discard_hits=[&] {
+                std::tie(stats->raw_group_hits,stats->raw_stage_hits,stats->raw_tile_hits,reused_prefix)=hits;
+            };
+            record=true;
             try {
                 nodes.clear(); timeCache.clear(); vectors.clear();
                 prepare_canvas(scene.width,rows);
                 const auto cost=std::uint64_t(width)*height*4;
-                if(pair_frames(next && !work.capture,local && memo,rows==fullHeight,
+                if(pair_frames(next && !work.capture,local && memo,outputRows==fullHeight,
                                permits_work(scene.available_bytes,0,cost,2*cost,vk.limit,vk.used()) &&
                                cost<=vk.limit/32 && !vk.pressured())){
                     // Submit A and immediately prepare B. A and B share one
@@ -611,6 +670,9 @@ public:
                     nodes.clear(); timeCache.clear(); vectors.clear();
                     try {
                         Frame other{width,height,std::vector<std::uint8_t>(cost)};
+                        // A failed speculative submission can be abandoned.
+                        // It may read committed data, but must not publish.
+                        record=false;
                         renderStrip(scene,following,decode,callback,sink,other);
                         *next=std::move(other);
                     } catch(const GpuCapacity&){
@@ -626,6 +688,8 @@ public:
                 } else renderStrip(scene,time,decode,callback,sink,result);
                 if(!nodes.empty() || !timeCache.empty() || !vectors.empty() || visibleGuide) vk.releaseNodes();
                 if(needed>halo){
+                    discard_hits();
+                    vk.retry_raw_rows(outputRow,width);
                     saved_rows=outputRow;
                     halo=needed;
                     continue;
@@ -633,16 +697,26 @@ public:
                 vk.nextTile();
                 outputRow+=outputRows;
             } catch(const GpuCapacity&){
-                if(vk.has_prefix()) {
+                discard_hits();
+                if(assemble || vk.has_prefix() || vk.has_raw()) {
                     // Optional storage must not force smaller tiles or
                     // disable the GPU. Retry this strip without it first.
                     saved_prefix.reset();
                     save_prefix=false;
+                    if(assemble) {
+                        // Allocation pressure can invalidate the already
+                        // copied bands. Restart the entire unpresented image.
+                        assemble=false;
+                        local=false;
+                        step=fullHeight;outputRow=0;halo=0;
+                    }
+                    vk.retry();
+                    vk.begin_raw(false,0);
                 } else {
                     step=retry_rows(outputRows,local);
                     if(!step) throw;
+                    vk.retry();
                 }
-                vk.retry();
                 memo=false;
                 width=0;
                 uploaded={}; victim=0;
@@ -654,6 +728,10 @@ public:
             check_current(scene);
             saved_prefix=scene.static_prefix;
         }
+        if(vk.has_raw()) {
+            check_current(scene);
+            vk.finish_raw();
+        }
         if(reused_prefix)++stats->static_prefix_hits;
         return result;
     }
@@ -663,8 +741,8 @@ public:
         struct Reset { const Bridge*& p; ~Reset(){p=nullptr;} } reset{bridge};
         visibleGuide=0;
         const bool packed=sink && vk.windowed && work.display.packed && !work.capture &&
-            !defer && !row && height==fullHeight && scene.preview_overlay_id.empty() && !scene.preview_overlay_mode;
-        const auto length=std::size_t(width)*height*4;
+            !defer && (assemble || (!row && height==fullHeight)) && scene.preview_overlay_id.empty() && !scene.preview_overlay_mode;
+        const auto length=std::size_t(width)*(assemble?fullHeight:height)*4;
         const auto retain=[&](const void* data){
             auto* frame=work.display.capture;
             if(!packed || !frame)return;
@@ -715,7 +793,23 @@ public:
         graphs.begin_frame(scene);
         requestedGuide=guide_mode(bool(sink) && !work.capture,!scene.preview_overlay_id.empty(),scene.preview_overlay_mode);
         guideTime=time;
-        group(scene,time,decode,scene.bake_owner,"",0,visits);
+        const auto tile=vk.raw_active() && outputRows<fullHeight?
+            raw::tile(scene,time,outputRow,outputRows):raw::Node{};
+        depth=p.managed?scene.profile(scene.bake_owner).depth:4;
+        const auto stride=VkDeviceSize(width)*pixel_bytes(depth);
+        const auto bytes=outputRows*stride;
+        const auto offset=(outputRow-row)*stride;
+        bool restored=false;
+        if(tile && vk.raw_ready(tile.key,bytes,depth)) {
+            clear(textures[0]);
+            restored=vk.restore_raw(tile.key,textures[0],bytes,depth,0,offset,bytes);
+            if(restored)++stats->raw_tile_hits;
+        }
+        if(!restored) {
+            group(scene,time,decode,scene.bake_owner,"",0,visits);
+            if(record && tile && needed<=halo)vk.record_raw(tile.key,textures[0],bytes,depth,0,offset,bytes);
+        }
+        depth=4;
         unsigned output = textures[0], scratch = textures[4];
         if(work.capture) {
             pass(1,output,0,200,1,4);
@@ -741,8 +835,17 @@ public:
         p.in_space=space;
         p.parameter_span[2]=visibleGuide;
         p.parameter_span[3]=visibleGuide==6?guideId:0;
-        pass(fused?13:5,output,visibleGuide?177:0,defer?204:201,1,sink && !packed?4:1);
+        const int format=sink && !packed?4:1;
+        const auto displayStride=VkDeviceSize(width)*pixel_bytes(format);
+        if(assemble)vk.allocate(201,displayStride*fullHeight,format);
+        pass(fused?13:5,output,visibleGuide?177:0,assemble?188:defer?204:201,1,format);
         p.parameter_span[2]=p.parameter_span[3]=0;
+        if(assemble) {
+            if(needed<=halo)vk.append_display(outputRow*displayStride,(outputRow-row)*displayStride,
+                                              outputRows*displayStride);
+            if(needed>halo || outputRow+outputRows<fullHeight)return;
+            height=fullHeight;
+        }
         if(defer){ vk.submitBatch(); return; }
         if(sink && work.history_scope && !visibleGuide && width==scene.width && height==scene.height){
             check_current(scene);
@@ -825,7 +928,7 @@ public:
             [&,request_trace](Engine& engine) {
                 perf::Binding bind(request_trace);
                 perf::Scope render_cpu_wall(perf::Stage::compose_gpu_host);
-                if(invalidate_prefix.exchange(false))engine.saved_prefix.reset();
+                if(invalidate_prefix.exchange(false)){engine.saved_prefix.reset();engine.resetGraph=true;}
                 return engine.render(scene, time, decode,callback,sink,following,next,dispatch);
             });
         auto result = task->get_future();

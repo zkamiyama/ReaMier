@@ -22,7 +22,8 @@ static StructuredBuffer<T> input(const std::vector<T>* values) {
 
 void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b,
                   const Pixels* mask,const std::vector<std::uint8_t>* src,
-                  std::vector<std::uint8_t>* dst,const std::vector<float>* baked) {
+                  std::vector<std::uint8_t>* dst,const std::vector<float>* baked,
+                  const std::vector<DirtyRows>* dirty) {
     const auto w=unsigned(k.canvas[0]),h=unsigned(k.canvas[1]);
     const auto n=std::size_t(w)*h, m=std::size_t(k.source_size[0])*k.source_size[1];
     const auto op=k.operation&15;
@@ -42,11 +43,18 @@ void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b
     std::memcpy(&params,static_cast<const PushConstants*>(&k),sizeof(params));
     GlobalParams_0 globals{&params,input(&a),input(b),input(mask),{out.data(),out.size()},
                             input(src),{dst?dst->data():nullptr,dst?dst->size():0},input(baked),input(&k.values)};
-    parallel_rows(w,h,[&](unsigned begin,unsigned end) {
-        ComputeVaryingInput groups{{0,begin,0},{1,end,1}};
-        auto local=globals;
-        reamierComposite(&groups,nullptr,&local);
-    });
+    // Retain absolute pixel coordinates and full-resolution sampler inputs.
+    const auto dispatch=[&](unsigned first,unsigned after) {
+        if(first>=after || after>h)throw std::invalid_argument("Invalid CPU row interval");
+        parallel_rows(w,after-first,[&](unsigned begin,unsigned end) {
+            ComputeVaryingInput groups{{0,first+begin,0},{1,first+end,1}};
+            auto local=globals;
+            reamierComposite(&groups,nullptr,&local);
+        });
+    };
+    if(dirty) {
+        for(const auto& range:*dirty)dispatch(range.begin,range.end);
+    } else dispatch(0,h);
 }
 }
 

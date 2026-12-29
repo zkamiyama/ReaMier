@@ -74,6 +74,16 @@ void previewScope() {
     child.kind=LayerKind::solid;
     child.effects={Effect{"history","reamier.echo",true,{},{}}};
     if(resident::predictable(*p,true))throw std::runtime_error("Unresolved temporal dependency admitted");
+    child.id="sample";child.range={0,1};
+    if(!resident::predictable(*p,true))throw std::runtime_error("Local temporal input rejected");
+    child.effects.front().properties["upstream"]="@node:absent";
+    if(resident::predictable(*p,true))throw std::runtime_error("Unknown temporal sibling admitted");
+    child.effects.clear();child.kind=LayerKind::composition;child.source_id="child";child.composition_length=1;
+    Clip member;member.kind=LayerKind::solid;member.owner="child";member.id="leaf";member.range={0,1};
+    p->scene.tracks.front().clips.push_back(member);
+    if(!resident::predictable(*p,true))throw std::runtime_error("Internal child denied");
+    p->preview_bake=[](const Clip&,reamier::Time,int&,int&){return std::vector<std::uint8_t>{};};
+    if(resident::predictable(*p,true))throw std::runtime_error("External child admitted");
 }
 void smoke(){
     XInitThreads();
@@ -564,6 +574,9 @@ void viewerHistory(bool ram=false,bool shared=false){
         if(!quota->used(Tier::delivery) || quota->used(Tier::history))
             throw std::runtime_error("Manual zero stopped Bridge or still cached a frame");
         bridge->forget(&bridge_owner);held.reset();
+        if(quota->used(Tier::scratch))
+            throw std::runtime_error("Manual zero retained RAW after a resident replay and Bridge draw: "+
+                                     std::to_string(quota->used(Tier::scratch)));
         host::PreviewArchive archive;
         quota->configure(display_bytes,false);
         archive.reset(1,display_bytes,0,true,quota);
@@ -882,10 +895,12 @@ void staticLaps(bool gpu,bool moving,bool folder=false) {
     auto job=std::make_shared<PreviewJob>();job->range={0,ram::Bytes(count)};
     requests::Admission admission;requests::Count seq=0;
     int owner=0;
-    const auto draw=[&](Engine& engine,int frame,bool cache,bool replay) {
+    const auto draw=[&](Engine& engine,int frame,bool cache,bool replay,bool allowRaw=true) {
         Work w{};w.snap=snap;w.time=reamier::Time(frame,30);w.options=opt;w.target=target;
         w.stamp={admission.epoch(),++seq,0,false};
         w.root=w.project=&owner;w.display_cache=cache;w.coverage_epoch=cache?7:0;
+        // New independent RAW entries survive a display namespace reset.
+        w.allow_raw=allowRaw;
         if(cache)w.job=job;
         w.replay_only=replay;
         return engine.draw(w,admission);
@@ -901,7 +916,7 @@ void staticLaps(bool gpu,bool moving,bool folder=false) {
                r.composed!=(i==0))throw std::runtime_error("Static selection did not share one display image");
         } else {
             cold.resident.active=false;
-            auto ref=draw(cold,i,true,false);
+            auto ref=draw(cold,i,true,false,false);
             if(ref.raw_hit)throw std::runtime_error("Uncached reference reused RAW");
             if(!ref.cached || r.cached->gpu.rgba!=ref.cached->gpu.rgba || r.cached->canvas!=ref.cached->canvas)
                 throw std::runtime_error("Static prefix changed moving foreground");
@@ -949,10 +964,12 @@ void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
     auto job=std::make_shared<PreviewJob>();job->range={0,ram::Bytes(count)};
     requests::Admission admission;requests::Count seq=0;
     int owner=0;
-    const auto draw=[&](Engine& engine,int frame,bool cache,bool replay) {
+    const auto draw=[&](Engine& engine,int frame,bool cache,bool replay,bool allowRaw=true) {
         Work w{};w.snap=snap;w.time=reamier::Time(frame,30);w.options=opt;w.target=target;
         w.stamp={admission.epoch(),++seq,0,false};
         w.root=w.project=&owner;w.display_cache=cache;w.coverage_epoch=cache?7:0;
+        // New independent RAW entries survive a display namespace reset.
+        w.allow_raw=allowRaw;
         if(cache)w.job=job;
         w.replay_only=replay;
         return engine.draw(w,admission);
@@ -966,7 +983,7 @@ void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
     {
         Engine cold{false,false};
         for(int i=0;i<count;++i) {
-            auto r=draw(cold,i,false,false);
+            auto r=draw(cold,i,false,false,false);
             if(!gpu) {reference.push_back(std::move(r.pixels));continue;}
             const auto prior=readCanvasPixel(window,48,32);
             submit(r,false);
