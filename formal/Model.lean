@@ -2903,3 +2903,149 @@ theorem static_decoder_retained (verified identical : Bool)
 theorem static_decoder_cold (verified identical : Bool) :
     staticReopenDecoder false verified identical = false := by simp [staticReopenDecoder]
 end ReaMier
+
+namespace ReaMier
+-- A key models the exact ordered set of upstream evaluations (including
+-- child time, requested temporal samples and history seed), stage controls,
+-- working precision and render contract. Only deterministic nodes qualify.
+def rawReusable (certified inputs contract complete live : Bool) : Bool :=
+  certified && inputs && contract && complete && live
+
+def rawStable (known inputs controls clock : Bool) : Bool :=
+  known && inputs && controls && clock
+
+def rawAdmit (used bytes limit : Nat) : Bool :=
+  decide (0 < bytes ∧ used + bytes ≤ limit)
+
+def rawPrefix (index cut : Nat) (full : Bool) : Bool :=
+  full && decide (index < cut)
+
+-- Vertical half-open intervals. An empty dirty interval affects no tiles.
+-- Invalid geometry is rejected before considering a hit.
+def rawCovered (top bottom first after halo : Int) : Bool :=
+  decide (0 ≤ top ∧ top < bottom ∧ 0 ≤ first ∧ first ≤ after ∧ 0 ≤ halo ∧
+    (first = after ∨ bottom + halo ≤ first ∨ after + halo ≤ top))
+
+theorem raw_hit_exact (certified inputs contract complete live : Bool) :
+    rawReusable certified inputs contract complete live = true ↔
+    certified = true ∧ inputs = true ∧ contract = true ∧ complete = true ∧ live = true := by
+  simp [rawReusable, and_assoc]
+
+theorem raw_stable_exact (known inputs controls clock : Bool) :
+    rawStable known inputs controls clock = true ↔
+    known = true ∧ inputs = true ∧ controls = true ∧ clock = true := by
+  simp [rawStable, and_assoc]
+
+theorem raw_edit_downstream (known controls clock : Bool) :
+    rawStable known false controls clock = false := by simp [rawStable]
+
+theorem raw_temporal_unresolved (known inputs controls : Bool) :
+    rawStable known inputs controls false = false := by simp [rawStable]
+
+def rawPublish {α : Type} (old next : α) (certified inputs contract complete live : Bool) :=
+  if rawReusable certified inputs contract complete live then next else old
+
+theorem raw_reject_preserves {α : Type} (old next : α) (a b c d e : Bool)
+    (reject : a = false ∨ b = false ∨ c = false ∨ d = false ∨ e = false) :
+    rawPublish old next a b c d e = old := by
+  rcases reject with h|h|h|h|h <;> simp [rawPublish, rawReusable, h]
+
+theorem raw_budget_preserved (used bytes limit : Nat) (ok : rawAdmit used bytes limit = true) :
+    0 < bytes ∧ used + bytes ≤ limit := by simpa [rawAdmit] using ok
+
+theorem raw_two_leases (used a b limit : Nat)
+    (first : rawAdmit used a limit = true) (second : rawAdmit (used+a) b limit = true) :
+    used + a + b ≤ limit ∧ 0 < a ∧ 0 < b :=
+  ⟨(raw_budget_preserved _ _ _ second).2, (raw_budget_preserved _ _ _ first).1,
+    (raw_budget_preserved _ _ _ second).1⟩
+
+theorem raw_prefix_bounded (index cut : Nat) (full : Bool) :
+    rawPrefix index cut full = true ↔ full = true ∧ index < cut := by simp [rawPrefix]
+
+theorem raw_halo_disjoint (top bottom first after halo x : Int)
+    (ok : rawCovered top bottom first after halo = true)
+    (row : top - halo ≤ x ∧ x < bottom + halo) :
+    ¬ (first ≤ x ∧ x < after) := by
+  simp [rawCovered] at ok
+  omega
+
+theorem raw_tile_unchanged {α : Type} (old next : Int → α)
+    (top bottom first after halo : Int) (ok : rawCovered top bottom first after halo = true)
+    (locality : ∀ x, ¬ (first ≤ x ∧ x < after) → old x = next x) :
+    ∀ x, top - halo ≤ x ∧ x < bottom + halo → old x = next x := by
+  intro x hx
+  exact locality x (raw_halo_disjoint _ _ _ _ _ _ ok hx)
+
+-- Reuse any two independent deterministic stages with a changing branch in
+-- between. This law requires no associativity or distributivity of blending.
+theorem raw_ordered_branches {α β : Type} (combine : α → α → α) (a b : β → α)
+    (x y x' y' : β) (moving : α) (sameA : x = x') (sameB : y = y') :
+    combine (combine (a x) moving) (b y) = combine (combine (a x') moving) (b y') := by
+  rw [sameA, sameB]
+
+theorem raw_effect_suffix {α : Type} (stages : List (α → α)) (old input : α)
+    (same : old = input) :
+    stages.foldl (fun v f => f v) old = stages.foldl (fun v f => f v) input := by rw [same]
+
+theorem raw_child_time {α : Type} (child : Nat → α) (parent : Nat → α → α)
+    (time saved first after : Nat) (fixed : constantSpan child first after)
+    (offset : Nat → Nat) (prev : first ≤ saved ∧ saved < after)
+    (mapped : first ≤ offset time ∧ offset time < after) :
+    parent time (child saved) = parent time (child (offset time)) := by
+  rw [fixed saved prev.1 prev.2, fixed (offset time) mapped.1 mapped.2]
+
+theorem raw_history_order {α β : Type} (step : α → β → α) (a b : List β) (x y : α)
+    (samples : a = b) (seed : x = y) :
+    a.foldl step x = b.foldl step y := by rw [samples, seed]
+end ReaMier
+
+namespace ReaMier
+-- Keys here stand for complete dependency values, not abbreviated hashes.
+-- A request can see an entry computed for an older revision. It is usable
+-- only when the branch's inputs and render contract remain identical.
+structure RawRequest (Key Pixel : Type) where
+  inputs : Key
+  storedInputs : Key
+  contract : Nat
+  storedContract : Nat
+  compute : Key → Nat → Pixel
+  stored : Pixel
+  certified : Bool
+  complete : Bool
+  live : Bool
+  -- A completed certified producer must preserve its exact working pixels.
+  lossless : certified = true → complete = true → stored = compute storedInputs storedContract
+
+def rawResolve {Key Pixel : Type} [DecidableEq Key] (r : RawRequest Key Pixel) :=
+  if rawReusable r.certified (decide (r.inputs = r.storedInputs))
+      (decide (r.contract = r.storedContract)) r.complete r.live then
+    r.stored
+  else r.compute r.inputs r.contract
+
+theorem raw_resolve_exact {Key Pixel : Type} [DecidableEq Key] (r : RawRequest Key Pixel) :
+    rawResolve r = r.compute r.inputs r.contract := by
+  unfold rawResolve
+  split
+  · rename_i hit
+    obtain ⟨cert, inputs, contract, done, _⟩ := (raw_hit_exact _ _ _ _ _).mp hit
+    rw [of_decide_eq_true inputs, of_decide_eq_true contract, r.lossless cert done]
+  · rfl
+
+-- The proof allows arbitrary mixtures of stale entries, misses, fresh
+-- branches and repeated subgraphs, in the original compositing order.
+theorem raw_graph_exact {Key Pixel : Type} [DecidableEq Key]
+    (combine : Pixel → Pixel → Pixel) (requests : List (RawRequest Key Pixel)) (base : Pixel) :
+    requests.foldl (fun acc r => combine acc (rawResolve r)) base =
+    requests.foldl (fun acc r => combine acc (r.compute r.inputs r.contract)) base := by
+  induction requests generalizing base with
+  | nil => rfl
+  | cons r rest ih =>
+    rw [List.foldl_cons, List.foldl_cons, raw_resolve_exact r]
+    exact ih _
+
+theorem raw_cache_independent {Key Pixel : Type} [DecidableEq Key]
+    (a b : RawRequest Key Pixel) (sameCompute : a.compute = b.compute)
+    (sameInputs : a.inputs = b.inputs) (sameContract : a.contract = b.contract) :
+    rawResolve a = rawResolve b := by
+  rw [raw_resolve_exact, raw_resolve_exact, sameCompute, sameInputs, sameContract]
+end ReaMier

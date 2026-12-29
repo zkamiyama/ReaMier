@@ -445,7 +445,33 @@ def existingCases : IO Unit := do
     for right in ([0,1,2,999997,999998,999999,1000000] : List Int) do
       IO.println s!"rampGap {left} {right} {bit (rampGap left right)}"
 
+def emitRawCases : IO Unit := do
+  for a in [false,true] do
+    for b in [false,true] do
+      for c in [false,true] do
+        for d in [false,true] do
+          IO.println s!"rawStable {bit a} {bit b} {bit c} {bit d} {bit (rawStable a b c d)}"
+          for e in [false,true] do
+            IO.println s!"rawReusable {bit a} {bit b} {bit c} {bit d} {bit e} {bit (rawReusable a b c d e)}"
+  for index in [0,1,2,5,32,4294967295] do
+    for cut in [0,1,2,5,32,4294967295] do
+      for full in [false,true] do
+        IO.println s!"rawPrefix {index} {cut} {bit full} {bit (rawPrefix index cut full)}"
+  -- A UHD FP32 surface, overflows and disabled scratch.
+  for used in [0,1,132710400,134217728,18446744073709551614,18446744073709551615] do
+    for bytes in [0,1,2,132710400,18446744073709551615] do
+      for limit in [0,1,134217728,265420800,18446744073709551615] do
+        IO.println s!"rawAdmit {used} {bytes} {limit} {bit (rawAdmit used bytes limit)}"
+  -- Align half-open boundaries with strip cuts, include the last short
+  -- strip, empty/invalid intervals and overflow near the signed ceiling.
+  let hi : Int := 9223372036854775807
+  for (top,bottom) in [(-1,5),(0,0),(0,5),(5,10),(15,17),(hi-2,hi)] do
+    for (first,after) in [(-1,0),(0,0),(0,5),(5,10),(6,8),(8,7),(10,15),(15,17),(hi-1,hi)] do
+      for halo in [-1,0,1,2,5,16,hi] do
+        IO.println s!"rawCovered {top} {bottom} {first} {after} {halo} {bit (rawCovered top bottom first after halo)}"
+
 def main : IO Unit := do
+  emitRawCases
   existingCases
   for builtin in [false,true] do
     for frame in [0,1,7,1000000] do

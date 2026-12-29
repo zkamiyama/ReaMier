@@ -1,6 +1,7 @@
 #include "../src/render/playback_policy.hpp"
 #include "viewer_display_cache.hpp"
 #include "reamier/static_preview.hpp"
+#include "reamier/raw_policy.hpp"
 #include "../src/render/original_policy.hpp"
 #include "../src/render/cpu_rows.hpp"
 #include "../src/render/backend_retry.hpp"
@@ -90,7 +91,25 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="staticBound") {
+        if (op=="rawReusable") {
+            std::cin>>a>>b>>c>>d>>w>>v;
+            ok=raw_policy::reusable(bool(a),bool(b),bool(c),bool(d),bool(w))==bool(v);
+        } else if (op=="rawStable") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=raw_policy::stable(bool(a),bool(b),bool(c),bool(d))==bool(v);
+        } else if (op=="rawPrefix") {
+            std::size_t index,cut;
+            std::cin>>index>>cut>>a>>v;
+            ok=raw_policy::prefix(index,cut,bool(a))==bool(v);
+        } else if (op=="rawAdmit") {
+            std::uint64_t used,bytes,limit;
+            std::cin>>used>>bytes>>limit>>v;
+            ok=raw_policy::admit(used,bytes,limit)==bool(v);
+        } else if (op=="rawCovered") {
+            std::int64_t top,bottom,first,after,halo;
+            std::cin>>top>>bottom>>first>>after>>halo>>v;
+            ok=raw_policy::covered(top,bottom,first,after,halo)==bool(v);
+        } else if (op=="staticBound") {
             std::int64_t first,after,boundary,expected;
             std::cin>>first>>after>>boundary>>a>>expected;
             ok=static_preview::bound(first,after,boundary,bool(a))==expected;
@@ -679,5 +698,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=25385;
+    return errors || cases!=26033;
 }

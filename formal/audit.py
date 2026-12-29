@@ -6,7 +6,11 @@ import sys
 
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
-required = set("""static_decoder_unverified static_decoder_changed static_decoder_retained static_decoder_cold
+required = set("""raw_resolve_exact raw_graph_exact raw_cache_independent
+raw_hit_exact raw_stable_exact raw_edit_downstream raw_temporal_unresolved raw_reject_preserves
+raw_budget_preserved raw_two_leases raw_prefix_bounded raw_halo_disjoint raw_tile_unchanged
+raw_ordered_branches raw_effect_suffix raw_child_time raw_history_order
+static_decoder_unverified static_decoder_changed static_decoder_retained static_decoder_cold
 static_group_exact static_group_stopped static_foreground_same
 static_extend_next static_extend_moving static_extend_blocked static_combine_same static_prefix_same
 static_bound_exact static_bound_unknown static_bound_valid static_reuse_exact static_reuse_one_charge static_reuse_preserves
