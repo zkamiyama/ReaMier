@@ -2,7 +2,9 @@
 #pragma once
 #include "reamier/renderer.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -39,92 +41,132 @@ inline Range selection(double left,double right,reamier::Time fps) noexcept {
     const Index first=Index(std::ceil(a-1.e-8)),after=Index(std::ceil(b-1.e-8));
     return {first,Bytes(after-first)};
 }
+// A reset or quota change can reuse the same epoch. A pending transfer
+// keeps its original scope alive, so a new scope can never alias it.
+struct ReservationScope {};
 struct Entry {
+    std::shared_ptr<const ReservationScope> scope;
     pr::Lease charge; // release after the last image reader
     Bytes epoch=0;
     reamier::Frame gpu; // exact full-resolution, display-referred RGBA8
     std::vector<unsigned> canvas; // CPU display route, 8-bit window RGB
     bool valid() const {
         const auto cost=Bytes(gpu.width)*gpu.height*4;
-        return charge && charge.bytes()==cost &&
-            ((gpu.rgba.size()==cost && gpu.rgba.capacity()<=cost && canvas.empty()) ||
-             (canvas.size()*sizeof(unsigned)==cost && canvas.capacity()*sizeof(unsigned)<=cost && gpu.rgba.empty()));
+        return charge && gpu.width>0 && gpu.height>0 && charge.bytes()==cost &&
+            ((gpu.rgba.size()==cost && gpu.rgba.capacity()==cost && !canvas.capacity()) ||
+             (canvas.size()*sizeof(unsigned)==cost && canvas.capacity()==canvas.size() && !gpu.rgba.capacity()));
     }
 };
 using Saved=std::shared_ptr<const Entry>;
 struct Inventory {
     Bytes epoch=0,serial=0,frames=0,bytes=0;
     std::vector<std::pair<Index,Index>> spans; // complete, half-open frame ranges
+    mutable std::atomic<bool> current{true}; // withdrawn before eviction
 };
 using Report=std::shared_ptr<const Inventory>;
+inline Bytes contiguous(const Inventory& inventory,Range requested) noexcept {
+    // Inventory spans are sorted and coalesced. Only the span containing
+    // the first frame can belong to the requested playable prefix.
+    const auto it=std::lower_bound(inventory.spans.begin(),inventory.spans.end(),requested.first,
+        [](const auto& span,Index first){return span.second<=first;});
+    if(!inventory.current || it==inventory.spans.end() || it->first>requested.first)return 0;
+    return std::min(requested.count,Bytes(it->second)-Bytes(requested.first));
+}
 
 // A single Viewer worker owns the images and all LRU operations. UI receives
 // a compact immutable range list, never a reference to a mutable cache.
 class Cache {
-    struct Item { Saved saved; Bytes use; };
+    struct Item { std::shared_ptr<Entry> saved; Bytes use; };
     std::map<Index,Item> items;
     Budget quota;
+    std::shared_ptr<const ReservationScope> reservations;
     Bytes epoch=0,serial=0,clock=0;
     Report last;
-    void changed(){++serial;last.reset();}
-    bool evict(Index protect,Index after) {
+    void changed(){
+        if(last)last->current=false;
+        ++serial;last.reset();
+    }
+    void check_limit() {
+        if(reservations && (!quota || !epoch || quota->used(tier)>quota->limit(tier)))clear();
+    }
+    auto victim(Index protect,Index after) {
         auto oldest=items.end();
         for(auto i=items.begin();i!=items.end();++i) {
             if(protect>=0 && i->first>=protect && i->first<after)continue;
+            // The UI can still be painting a frame. Erasing the map entry
+            // would create a hole without releasing any of its charge.
+            if(i->second.saved.use_count()!=1)continue;
             if(oldest==items.end() || i->second.use<oldest->second.use)oldest=i;
         }
-        if(oldest==items.end())return false;
-        items.erase(oldest);changed();return true;
+        return oldest;
     }
 public:
+    Cache()=default;
+    Cache(Cache&&) noexcept=default;
+    ~Cache(){changed();}
     static constexpr Bytes max_entries=65536;
-    void clear(){items.clear();changed();}
+    void clear(){changed();reservations.reset();items.clear();}
     void scope(Bytes generation,Budget next) {
         if(epoch!=generation || quota!=next) {
             clear();epoch=generation;quota=std::move(next);
         }
-        if(!quota || !epoch || quota->used(tier)>quota->limit(tier)) {
-            if(!items.empty())clear();
-        }
+        check_limit();
     }
     Saved lookup(Index i) {
+        check_limit();
         auto it=items.find(i);
         if(it==items.end())return {};
         it->second.use=++clock;
         return it->second.saved;
     }
     std::shared_ptr<Entry> reserve(int width,int height,Index protect=-1,
-                                   Index after=std::numeric_limits<Index>::max()) {
+                                   Index after=std::numeric_limits<Index>::max(),
+                                   const std::function<void(Index,Saved)>& offer={}) {
+        check_limit();
         if(!epoch || !quota || width<=0 || height<=0)return {};
         const auto bytes=Bytes(width)*height*4;
         if(bytes>quota->limit(tier))return {};
+        std::pair<Index,Saved> retiring;
         for(;;) {
             if(items.size()<max_entries) {
                 auto lease=pr::Lease::take(quota,tier,bytes);
                 if(lease) {
+                    if(!reservations)reservations=std::make_shared<ReservationScope>();
                     auto entry=std::make_shared<Entry>();
+                    entry->scope=reservations;
                     entry->charge=std::move(lease);entry->epoch=epoch;
                     entry->gpu.width=width;entry->gpu.height=height;
+                    // Claim the hot slot before letting compression compete
+                    // for the remaining history allowance.
+                    if(retiring.second)offer(retiring.first,std::move(retiring.second));
                     return entry;
                 }
             }
-            if(!evict(protect,after))return {};
+            auto oldest=victim(protect,after);
+            if(oldest==items.end())return {};
+            changed();
+            if(offer && !retiring.second && oldest->second.saved->charge.move_to(pr::Tier::scratch))
+                retiring={oldest->first,std::move(oldest->second.saved)};
+            items.erase(oldest);
         }
     }
     bool commit(Index i,const std::shared_ptr<Entry>& entry,bool live,bool unchanged) {
-        if(!entry || !quota || !publish(live,unchanged,entry->epoch==epoch,entry->valid()) ||
+        check_limit();
+        if(!entry || !quota || !reservations || entry->scope!=reservations ||
+           !publish(live,unchanged,entry->epoch==epoch,entry->valid()) ||
            quota->used(tier)>quota->limit(tier) || items.size()>=max_entries)return false;
-        items.insert_or_assign(i,Item{entry,++clock});changed();return true;
+        changed();items.insert_or_assign(i,Item{entry,++clock});return true;
     }
     std::pair<Index,Saved> retire(Bytes keep) {
         if(items.empty() || items.size()<=keep)return {};
-        auto oldest=std::min_element(items.begin(),items.end(),[](const auto& a,const auto& b){
-            return a.second.use<b.second.use;
-        });
+        auto oldest=victim(-1,0);
+        if(oldest==items.end() || !oldest->second.saved->charge.move_to(pr::Tier::scratch))return {};
+        changed();
         auto out=std::make_pair(oldest->first,std::move(oldest->second.saved));
-        items.erase(oldest);changed();return out;
+        items.erase(oldest);return out;
     }
     Report inventory() {
+        check_limit();
         if(last)return last;
         auto value=std::make_shared<Inventory>();
         value->epoch=epoch;value->serial=serial;value->frames=items.size();

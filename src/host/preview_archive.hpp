@@ -28,7 +28,7 @@ class PreviewArchive {
         std::uint64_t offset=0;
         std::size_t length=0;
         std::vector<char> bytes;
-        bool zstd=false;
+        bool zstd=false,canvas=false;
     };
     struct Close{ void operator()(FILE* f) const {std::fclose(f);} };
     std::unique_ptr<FILE,Close> file_;
@@ -108,11 +108,16 @@ public:
         ram_.clear(); disk_.clear(); file_.reset();
         used_=tail_=0; epoch_=epoch; limit_=ram; capacity_=disk; compress_=compress; quota_=std::move(quota);
     }
-    void store(double t,const Frame& f){
-        if((!limit_ && !capacity_) || f.rgba.empty() || f.rgba.size()>LZ4_MAX_INPUT_SIZE) return;
-        const auto* data=reinterpret_cast<const char*>(f.rgba.data());
-        const int n=int(f.rgba.size());
-        Block block{{},t,f.width,f.height,false,0,0,{},false};
+    void store(double t,const Frame& f,const std::vector<unsigned>* canvas=nullptr){
+        // CPU canvases are window RGB words. Never replay those bytes as
+        // display-referred GPU RGBA8, even if their dimensions match.
+        const auto size_bytes=canvas?canvas->size()*sizeof(unsigned):f.rgba.size();
+        if((!limit_ && !capacity_) || f.width<=0 || f.height<=0 || size_bytes>LZ4_MAX_INPUT_SIZE ||
+           size_bytes!=std::uint64_t(f.width)*f.height*4) return;
+        const auto* data=canvas?reinterpret_cast<const char*>(canvas->data()):
+                                reinterpret_cast<const char*>(f.rgba.data());
+        const int n=int(size_bytes);
+        Block block{{},t,f.width,f.height,false,0,0,{},false,canvas!=nullptr};
         if(quota_ && quota_->pressured())return;
         if(compress_){
             const auto bound=LZ4_compressBound(n);
@@ -154,9 +159,12 @@ public:
         }
         ram_.push_back(std::move(block)); used_+=size;
     }
-    std::shared_ptr<const Frame> load(std::uint64_t epoch,double t,preview_ram::Lease* delivery=nullptr,bool allow_disk=true){
+    std::shared_ptr<const Frame> load(std::uint64_t epoch,double t,preview_ram::Lease* delivery=nullptr,
+                                      bool allow_disk=true,bool canvas=false){
+        if(quota_ && quota_->pressured())return {};
         for(auto* level:{&ram_,&disk_}) if(allow_disk || level!=&disk_) for(auto it=level->rbegin();it!=level->rend();++it){
             const auto& b=*it;
+            if(b.canvas!=canvas)continue;
             auto n=std::size_t(b.w)*b.h*4;
             if(!archive_hit(true,epoch==epoch_,b.time==t,n<=LZ4_MAX_INPUT_SIZE && (b.compressed || n==b.length))) continue;
             auto output=scratch(n);

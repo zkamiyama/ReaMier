@@ -153,7 +153,8 @@ class CheckpointFiles {
     }
 public:
     explicit CheckpointFiles(const RendererOptions& opt):
-        dir(std::filesystem::u8path(opt.checkpoint_directory)),budget(cache_share(opt.disk_bytes)) {}
+        dir(std::filesystem::u8path(opt.checkpoint_directory)),
+        budget(disk_shares(opt.disk_bytes,!opt.checkpoint_directory.empty()).checkpoints) {}
     bool enabled(std::size_t n) const {return !dir.empty() && n && !(n%4) && can_reserve(sizeof(Header),n,budget);}
     std::int64_t read(const std::string& key,std::int64_t at,void* dst,std::size_t n) const {
         if(key.size()!=32 || !enabled(n)) return -1;

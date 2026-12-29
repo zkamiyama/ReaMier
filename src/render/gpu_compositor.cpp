@@ -694,7 +694,7 @@ public:
         if(defer){ vk.submitBatch(); return; }
         if(sink && work.history_scope && !visibleGuide && width==scene.width && height==scene.height){
             check_current(scene);
-            vk.stage_history(201,time,width,height);
+            vk.stage_history(201,time,width,height,work.display.reserve_bytes);
         }
         vk.flush();
         if(sink && work.history_scope) {

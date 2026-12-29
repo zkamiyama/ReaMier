@@ -89,7 +89,52 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="ram8Capacity") {
+        if (op=="ram8Duplicate") {
+            std::uint64_t used,bytes,limit,remaining;
+            std::cin>>used>>bytes>>limit>>remaining>>v;
+            ok=preview_ram::can_duplicate(used,bytes,limit,remaining)==bool(v);
+        } else if (op=="ram8Disk") {
+            std::uint64_t bytes,bridge,checkpoints,viewer;
+            std::cin>>bytes>>a>>bridge>>checkpoints>>viewer;
+            const auto shares=disk_shares(bytes,a);
+            ok=shares.bridge==bridge && shares.checkpoints==checkpoints && shares.viewer==viewer;
+        } else if (op=="ram8Prefix") {
+            std::cin>>a>>b>>v;
+            rv::ram::Inventory inventory;
+            inventory.spans={{3,9},{12,18}};
+            // Same shape on each side of a hole, then withdraw the report.
+            ok=rv::ram::contiguous(inventory,{a,unsigned(b)})==unsigned(v) &&
+               rv::ram::contiguous(inventory,{9+a,unsigned(b)})==unsigned(v);
+            inventory.current=false;
+            ok=ok && rv::ram::contiguous(inventory,{a,unsigned(b)})==0;
+        } else if (op=="ram8Commit") {
+            std::cin>>a>>b>>c>>d>>w>>v;
+            auto quota=std::make_shared<preview_ram::Quota>();
+            quota->configure(8,false);
+            rv::ram::Cache cache;
+            cache.scope(1,quota);
+            auto entry=cache.reserve(1,1);
+            if(!entry)return 5;
+            if(w)entry->canvas.push_back(17);
+            if(d==0) {
+                quota=std::make_shared<preview_ram::Quota>();
+                quota->configure(8,false);
+            }
+            cache.scope(c?1:2,quota);
+            if(d==2)cache.clear();
+            if(d==3) {
+                quota->configure(0,false);
+                cache.scope(1,quota);
+                quota->configure(8,false);
+            }
+            const bool committed=cache.commit(0,entry,a,b);
+            const auto saved=cache.lookup(0);
+            ok=committed==bool(v) && (saved?saved->canvas.at(0):0)==unsigned(v);
+        } else if (op=="ram8Range") {
+            std::cin>>a>>b>>c>>d>>v>>w;
+            const auto frames=rv::ram::selection(a/1000.,b/1000.,Time(c,d));
+            ok=frames.first==v && frames.count==unsigned(w);
+        } else if (op=="ram8Capacity") {
             std::cin>>a>>b>>c>>v;
             ok=rv::ram::capacity(a,b,c)==unsigned(v);
         } else if (op=="ram8Publish") {
@@ -595,5 +640,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=24444;
+    return errors || cases!=25082;
 }

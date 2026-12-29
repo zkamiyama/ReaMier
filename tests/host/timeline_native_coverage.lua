@@ -58,3 +58,13 @@ gfx.h=42;packet="N1 28:2 ready\nr\t12\t35\n"
 assert(draw(.08)==14 and contains("Viewer RAM: ready") and not has_px(dark.status_success))
 assert(nativeCalls==7)
 print("Native Timeline coverage: separate tiers, pending, eviction, viewport/pin/revision invalidation, Bridge and compact text passed")
+-- Sparse history may have one completed run every other timeline pixel.
+assert(module.parse("N1 1:2:3 ready\nr\t0\t1\n",1).token=="1:2:3")
+local parts={"N1 42:100 ready\ng\t0\t1\n"}
+for x=0,8190,2 do parts[#parts+1]="r\t"..x.."\t"..(x+1).."\n" end
+local many=module.parse(table.concat(parts,"",1,13),8192)
+assert(#many.ram==12 and #many.gpu==1,"13 complete spans must survive")
+many=module.parse(table.concat(parts),8192)
+assert(#many.ram==4096 and many.ram[4096][2]==8191 and #many.gpu==1)
+assert(module.parse(table.concat(parts).."r\t8190\t8192\n",8192).state=="unavailable")
+assert(module.parse("N1 1:1 ready\nr\t0\t1\n",8193).state=="unavailable")

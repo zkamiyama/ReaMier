@@ -16,7 +16,8 @@ using Clock=std::chrono::steady_clock;
 std::atomic<bool> entered{false},release{false};
 int paints=0,wrong_paints=0;
 unsigned expected=0x0000ff;
-bool old_error=false;
+bool old_error=false,previewTest=false,expose=false,rawKey=false,previewIssue=false;
+std::vector<unsigned> previewPixels;
 void ticks_until(const std::function<bool()>& test,const std::function<void()>& tick,const char* why) {
     const auto bound=Clock::now()+std::chrono::seconds(3);
     while(!test() && Clock::now()<bound){
@@ -30,11 +31,16 @@ namespace reamier::host {
 std::optional<double> SampledParameter::sample(double) const {return {};} // No automation in this fixture.
 }
 namespace rv {
-void Window::open(){w=96;h=64;}
-void Window::poll(){}
+void Window::open(){w=96;h=64;canvas=1;}
+void Window::poll(){
+    if(expose){dirty=true;expose=false;}
+    if(rawKey){keys+="u";rawKey=false;}
+}
 void Window::paint(const std::vector<unsigned>& frame,const std::string&,const chrome::State& ui){
     old_error=old_error || ui.status.find("Stale synthetic A error")!=std::string::npos;
+    if(ui.issue && ui.status.find("RAM")!=std::string::npos)previewIssue=true;
     if(frame.empty()) return;
+    if(previewTest){previewPixels=frame;return;}
     if(frame.size()!=96u*64u || frame[32u*96u+48u]!=expected) ++wrong_paints;
     else ++paints;
 }
@@ -42,6 +48,128 @@ Window::~Window()=default;
 bool present(const Target&,VulkanPreview,int,int,const PresentAdmission&){return false;}
 bool edit(Settings&,char){return false;}
 void lock(){}
+}
+namespace {
+void cpuPreview(int capacity,const std::filesystem::path& base) {
+    using namespace preview_ram;
+    constexpr std::size_t bytes=96*64*4;
+    auto snap=std::make_shared<host::PreparedProject>();
+    auto& scene=snap->scene;scene.width=96;scene.height=64;scene.frame_rate=10;
+    // Only the three interior frames belong to the half-open selection.
+    const unsigned colors[]={0xffffff,0xff0000,0x00ff00,0x0000ff,0xffff00};
+    VideoTrack track;track.id="preview";
+    for(int i=0;i<5;++i) {
+        Clip clip;clip.kind=LayerKind::solid;clip.rgb=colors[i];
+        clip.id=clip.take_id=clip.participant_id="color-"+std::to_string(i);
+        clip.range={Time(i,10),Time(i+1,10)};track.clips.push_back(clip);
+    }
+    scene.tracks={track};
+    auto replace=std::make_shared<std::atomic<bool>>(false);
+    if(capacity==2) {
+        // A dependency changes between validation and publication of an
+        // uncached stopped seek. Never paint that result or stall the caret.
+        const auto path=base/"dependency";
+        std::ofstream(path)<<"before";
+        MediaAsset asset;asset.path=path.u8string();asset.id="prepared:dependency";
+        asset.width=96;asset.height=64;asset.is_still_image=true;asset.content_hash=std::string(64,'a');
+        asset.verified_mtime=std::filesystem::last_write_time(path).time_since_epoch().count();
+        scene.media={asset};
+        scene.cancelled=[path,replace]{
+            if(replace->exchange(false))std::ofstream(path)<<"changed";
+            return false;
+        };
+    }
+    int editor=0;
+    RendererOptions opt;
+    opt.backend=RenderBackend::cpu;opt.preview_bytes=bytes*capacity;
+    opt.preview_quota=std::make_shared<Quota>();
+    opt.preview_quota->configure(opt.preview_bytes,false);
+    opt.preview_quota->claim_sample(UINT64_MAX);
+    rv::show();
+    require(rv::toggle_ram_preview(.1,.4) && rv::toggle_ram_preview(.1,.4) &&
+            rv::ram_preview_status().empty(),"Repeated command left queued RAM preview active");
+    require(rv::toggle_ram_preview(.1,.4),"RAM preview did not start");
+    std::vector<std::vector<unsigned>> seen;
+    const auto tick=[&] {
+        previewPixels.clear();
+        rv::tick(&editor,&editor,snap,0,opt,false,false);
+        if(rv::ram_preview_status().find("RAM loop")==std::string::npos || previewPixels.empty())return;
+        // A chrome refresh may repaint the same image while waiting for the next time slot.
+        if(seen.empty() || seen.back()!=previewPixels)seen.push_back(previewPixels);
+    };
+    ticks_until([&]{return seen.size()>=size_t(2*capacity);},tick,"CPU RAM loop did not paint two passes");
+    for(int i=0;i<capacity;++i) {
+        require(seen[i].size()==bytes/4 && seen[i][32*96+48]==colors[i+1],"Wrong CPU RAM preview frame");
+        require(seen[i]==seen[i+capacity],"CPU RAM replay changed display pixels");
+    }
+    expose=true;tick();
+    require(rv::ram_preview_status().find("RAM loop")!=std::string::npos,
+            "Same-geometry expose cancelled RAM playback");
+    require(opt.preview_quota->used(Tier::history)==bytes*capacity,"Wrong CPU preview charge");
+    const auto coverage=rv::native_history_coverage(&editor,.1,.1*(1+capacity),100,"");
+    require(coverage.find("r\t0\t100\n")!=std::string::npos && coverage.find("g\t")==std::string::npos,
+            "CPU RAM interval is missing from native timeline");
+    const auto gap=rv::native_history_coverage(&editor,(1+capacity)/10.,.5,100,"");
+    require(gap.find("r\t")==std::string::npos,"CPU RAM coverage extends past the retained prefix");
+    if(capacity==3) {
+        rv::tick(&editor,&editor,snap,0,opt,false,false,{},nullptr,true);
+        require(rv::ram_preview_status().empty(),"Transport did not preempt RAM playback");
+    } else {
+        rv::toggle_ram_preview(.1,.4);
+        require(rv::ram_preview_status().empty(),"RAM preview did not stop");
+        // Stopped seeks receive Result.cached->canvas, not a new display transform.
+        previewPixels.clear();
+        ticks_until([]{return !previewPixels.empty();},[&]{
+            rv::tick(&editor,&editor,snap,.1,opt,false,false);
+        },"Stopped CPU cache hit did not reach paint");
+        require(previewPixels==seen.front(),"Stopped CPU cache hit lost its canvas");
+        previewPixels.clear();*replace=true;
+        ticks_until([]{return !previewPixels.empty();},[&]{
+            rv::tick(&editor,&editor,snap,.4,opt,false,false);
+        },"Source change during stopped seek stalled the caret");
+        require(!*replace && previewPixels[32*96+48]==colors[4],"Replacement did not retry the selected frame");
+        require(rv::native_history_coverage(&editor,.1,.5,100,"").find("r\t")==std::string::npos,
+                "Changed dependency left an obsolete interval");
+    }
+    rv::shutdown();
+    require(!opt.preview_quota->used(Tier::history),"CPU preview retained image after close");
+    std::cout<<"CPU RAM preview: "<<capacity<<"/3 frames, two pixel-identical paint passes, exact coverage and release\n";
+    if(capacity!=3)return;
+    // Repeat on fresh sessions so pressure or a failed start cannot inherit
+    // a previous frame, footer or retained range.
+    const auto begin=[&] {
+        rv::show();previewIssue=false;previewPixels.clear();
+        require(rv::toggle_ram_preview(.1,.4,&editor),"Failed to queue cancellation fixture");
+    };
+    const auto loop=[&] {
+        begin();
+        ticks_until([]{return rv::ram_preview_status().find("RAM loop")!=std::string::npos;},
+                    tick,"Cancellation fixture failed to start");
+    };
+    const auto ordinary=[&](unsigned color) {
+        previewPixels.clear();
+        ticks_until([]{return rv::ram_preview_status().empty() && !previewPixels.empty();},
+                    tick,"Invalidated preview did not return to the stopped caret");
+        require(previewPixels.size()==bytes/4 && previewPixels[32*96+48]==color,"Invalidated frame replaced ordinary display");
+        require(rv::native_history_coverage(&editor,.1,.4,100,"").find("r\t")==std::string::npos,
+                "Invalidated frames stayed visible in timeline");
+        rv::shutdown();
+        require(!opt.preview_quota->used(Tier::history),"Invalidated preview leaked retained bytes");
+    };
+    rv::show();
+    auto stale=std::make_shared<host::PreparedProject>(*snap);
+    require(rv::toggle_ram_preview(.1,.4,&editor,stale),"Could not queue prior revision");
+    ordinary(colors[0]);
+    loop();rawKey=true;ordinary(colors[0]);
+    loop();
+    auto edited=std::make_shared<host::PreparedProject>(*snap);
+    ++edited->revision;edited->scene.tracks.front().clips.front().rgb=0x00ffff;
+    snap=std::move(edited);ordinary(0x00ffff);
+    loop();opt.preview_quota->observe({4*GiB,MiB});ordinary(0x00ffff);
+    opt.preview_quota->observe({8*GiB,6*GiB});opt.preview_quota->configure(0,false);
+    begin();ordinary(0x00ffff);
+    require(previewIssue,"Zero quota did not explain the failed preview in the Viewer footer");
+}
 }
 int main(){
     const auto base=std::filesystem::temp_directory_path()/("reamier-viewer-trace-test-"+std::to_string(perf::ns()));
@@ -141,6 +269,25 @@ int main(){
         require(wrong_paints==0,"A stale red frame or incorrect dimensions reached actual Viewer paint");
         require(!old_error,"Stale renderer error entered the Viewer footer");
         std::cout<<"Actual Viewer tick: queued, busy, stale generation, accepted CPU handoff, exact same-context scrub, stale error suppressed, repeat; CSV IDs and worker timeline matched\n";
+        rv::shutdown();
+        // Cancel while the very first preview frame is inside the compositor.
+        // The timer must still admit another tab without waiting for it.
+        entered=false;release=false;paints=0;
+        RendererOptions opt;opt.preview_quota=std::make_shared<preview_ram::Quota>();
+        opt.preview_quota->configure(preview_ram::MiB,false);opt.preview_quota->claim_sample(UINT64_MAX);
+        rv::show();require(rv::toggle_ram_preview(0,.1,&owner_a),"Could not queue blocked preview");
+        ticks_until([]{return entered.load();},[&]{rv::tick(&owner_a,&owner_a,a,0,opt,false,false);},
+                    "RAM preparation never reached compositor");
+        const auto pending=rv::native_history_coverage(&owner_a,0,.1,100,"");
+        require(pending.find("r\t")==std::string::npos && pending.find("g\t")==std::string::npos,
+                "Pending frame counted as generated");
+        const auto other=[&]{rv::tick(&owner_b,&owner_b,b,0,opt,false,false);};
+        other();release=true;
+        require(rv::ram_preview_status().empty(),"Switching tabs kept an old RAM job");
+        ticks_until([]{return paints==1;},other,"Tab switch failed to resume ordinary display");
+        require(!wrong_paints,"Obsolete RAM frame painted over the new tab");
+        rv::shutdown();previewTest=true;
+        cpuPreview(3,base);cpuPreview(2,base);
         return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

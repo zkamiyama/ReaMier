@@ -30,6 +30,51 @@ static bool awaitCanvasPixel(rv::Window& window,int x,int y,unsigned long want){
     }while(std::chrono::steady_clock::now()<until);
     return false;
 }
+// Stopped seeks change the requested index within a context. Changes to
+// either render inputs or display inputs invalidate the entire old history.
+void previewScope() {
+    auto p=std::make_shared<host::PreparedProject>();
+    p->scene.width=96;p->scene.height=64;p->scene.frame_rate=25;
+    int owner=1,other=2;
+    Work w{};w.snap=p;w.target=Target{nullptr,1,96,64};
+    w.root=w.project=&owner;w.display_cache=true;
+    CoverageContext context;
+    context.update(w,true);
+    const auto first=context.epoch;
+    w.time=reamier::Time(1,25);context.update(w,true);
+    if(!first || first!=context.epoch)throw std::runtime_error("Seek changed preview namespace");
+    const auto changed=[&](const char* field) {
+        const auto before=context.epoch;
+        context.update(w,true);
+        if(!context.epoch || before==context.epoch)
+            throw std::runtime_error(std::string("Stale preview namespace after ")+field);
+    };
+    ++p->revision;changed("edit generation");
+    p->scene.frame_rate=30;changed("frame rate");
+    p->scene.width*=2;changed("composition size");
+    ++w.target.h;changed("canvas size");
+    w.root=&other;changed("root");
+    w.project=&other;changed("composition");
+    w.settings.roi=true;changed("ROI");
+    ++w.settings.y0;changed("ROI position");
+    ++w.settings.colorRevision;changed("OCIO revision");
+    w.settings.view="Other";changed("OCIO view");
+    w.settings.exposure=1;changed("exposure");
+    w.settings.gamma=2;changed("gamma");
+    w.settings.channel=2;changed("channel");
+    w.b=std::make_shared<Image>();w.settings.mode=2;changed("A/B");
+    w.b=std::make_shared<Image>();changed("B replacement");
+    w.settings.wipe=.75;changed("wipe");
+    w.options.backend=RenderBackend::gpu;changed("backend");
+    const auto previous=context.epoch;context.reset();context.update(w,true);
+    if(!context.epoch || context.epoch==previous)throw std::runtime_error("Reset reused old namespace");
+    VideoTrack t;Clip c;c.kind=LayerKind::composition;t.clips={c};p->scene.tracks={t};
+    if(resident::predictable(*p,true))throw std::runtime_error("Unresolved precomp admitted to RAM preview");
+    auto& child=p->scene.tracks.front().clips.front();
+    child.kind=LayerKind::solid;
+    child.effects={Effect{"history","reamier.echo",true,{},{}}};
+    if(resident::predictable(*p,true))throw std::runtime_error("Unresolved temporal dependency admitted");
+}
 void smoke(){
     XInitThreads();
     rv::Window window;window.open();window.poll();
@@ -663,7 +708,6 @@ void viewerRails(bool ram=false){
     int owner=0;
     const char* variable=ram?"REAMIER_VIEWER_RAM_HISTORY":"REAMIER_VIEWER_GPU_HISTORY";
     setenv(variable,"1",1);
-    trace.start();
     show();
     const auto visible=[&](const Snapshot& snap,int frame,unsigned long rgb){
         const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(12);
@@ -685,6 +729,8 @@ void viewerRails(bool ram=false){
         throw std::runtime_error("Production Viewer did not accept the detached native presentation");
     };
     visible(fixture,0,0xff0000);
+    // Do not spend the bounded trace on software-driver shader compilation.
+    trace.start();
     const auto find_cell=[](const std::string& payload,char kind) {
         return payload.find(std::string(1,kind)+"\t0\t100\n")!=std::string::npos;
     };
@@ -747,6 +793,193 @@ static std::vector<unsigned> canvasRgb(rv::Window& w) {
     XDestroyImage(image);
     return pixels;
 }
+// Use the same frame grid and renderer as an ordinary stopped seek. Verify
+// every RGB pixel independently of the native trace and its hit flags.
+void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
+    Target target{window.platform,window.canvas,window.w,window.h};
+    auto snap=std::make_shared<host::PreparedProject>();
+    auto& scene=snap->scene;
+    auto source=original::inspect(path).asset;
+    if(!source.direct_original || source.width!=96 || source.height!=64)
+        throw std::runtime_error("Expected a real 96x64 original");
+    source.id="original";scene.media={source};
+    scene.width=96;scene.height=64;scene.frame_rate=30;
+    Clip c;c.kind=LayerKind::media;c.id=c.participant_id=c.take_id=c.source_id=source.id;
+    c.range={0,1};c.opacity=.8;
+    if(gpu) {
+        // Reverse across the 120-sample GOP boundary (PTS 125/30).
+        c.mapping.source_origin=reamier::Time(126,30);c.mapping.rate=-1;
+    } else {
+        // Trim both ends and jump nonmonotonically. PTS holds on [4,8)
+        // and [11,14) must resolve identically through display history.
+        c.range={reamier::Time(1,30),reamier::Time(7,30)};
+        c.effects={Effect{"map","reamier.time_remap",true,{{"source_time",0}}, {}}};
+        snap->automation.push_back({"map","source_time",0,
+            std::make_shared<const std::vector<double>>(std::vector<double>{
+                0.,4./30,7./30,126./30,11./30,13./30,8./30,0.})});
+    }
+    Clip base;base.kind=LayerKind::solid;base.id=base.participant_id=base.take_id="base";
+    base.range={0,1};base.rgb=0x37214d;
+    VideoTrack a,b;a.id="front";a.clips={c};b.id="back";b.clips={base};scene.tracks={a,b};
+    RendererOptions opt;opt.backend=gpu?RenderBackend::gpu:RenderBackend::cpu;
+    opt.software_only=opt.allow_software_vulkan=gpu;
+    opt.preview_quota=std::make_shared<preview_ram::Quota>();
+    opt.preview_quota->configure(32*preview_ram::MiB,false);opt.preview_quota->claim_sample(UINT64_MAX);
+    opt.heap_quota=std::make_shared<gpu_memory::Pool>();
+    auto job=std::make_shared<PreviewJob>();job->range={0,ram::Bytes(count)};
+    requests::Admission admission;requests::Count seq=0;
+    int owner=0;
+    const auto draw=[&](Engine& engine,int frame,bool cache,bool replay) {
+        Work w{};w.snap=snap;w.time=reamier::Time(frame,30);w.options=opt;w.target=target;
+        w.stamp={admission.epoch(),++seq,0,false};
+        w.root=w.project=&owner;w.display_cache=cache;w.coverage_epoch=cache?7:0;
+        if(cache)w.job=job;
+        w.replay_only=replay;
+        return engine.draw(w,admission);
+    };
+    const auto submit=[&](Result& r,bool packed) {
+        if(!r.completed || !std::move(r.completed).consume([&](VulkanPreview v,int w,int h){
+            return v.packed_rgba8==packed && present(target,v,w,h);
+        }))throw std::runtime_error("Missing native presentation or wrong display format");
+    };
+    std::vector<std::vector<unsigned>> reference;
+    {
+        Engine cold{false,false};
+        for(int i=0;i<count;++i) {
+            auto r=draw(cold,i,false,false);
+            if(!gpu) {reference.push_back(std::move(r.pixels));continue;}
+            const auto prior=readCanvasPixel(window,48,32);
+            submit(r,false);
+            // Every source sample in the reverse walk has a distinct flat color.
+            const auto limit=perf::ns()+2'000'000'000ULL;
+            while(readCanvasPixel(window,48,32)==prior) {
+                if(perf::ns()>=limit)throw std::runtime_error("Ordinary seek failed to advance on X11");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            reference.push_back(canvasRgb(window));
+        }
+    }
+    if(!gpu && (reference[0]!=reference[7] || reference[0]==reference[1] ||
+                reference[1]!=reference[2] || reference[4]!=reference[5] ||
+                reference[2]==reference[3] || reference[1]==reference[6]))
+        throw std::runtime_error("VFR hold, trim or time remap control did not select the expected samples");
+    Engine engine{false,false};
+    const auto started=perf::ns();
+    for(int i=0;i<count;++i) {
+        auto r=draw(engine,i,true,false);
+        if(r.display_hit || !r.cached || !r.cached->valid() || !r.report || r.report->frames!=ram::Bytes(i+1))
+            throw std::runtime_error("Incomplete cold display capture");
+        if(gpu && (!r.completed || !r.diagnostic.gpu_dispatches || r.cached->gpu.rgba.size()!=96*64*4))
+            throw std::runtime_error("Expected composed RGBA8 GPU capture");
+        if(!gpu && r.cached->canvas!=reference[i])throw std::runtime_error("CPU cold canvas differs from ordinary render");
+        // A precomputed native lease can be released without presenting.
+    }
+    const auto prepared=perf::ns();
+    const auto cold=engine.renderer->diagnostics();
+    if(!cold.original_decode_frames || (gpu ? cold.direct_presentations : cold.cpu_frames)!=ram::Bytes(count))
+        throw std::runtime_error("Preparation did not read originals and render the selected interval exactly once");
+    std::vector<double> times;
+    std::uint64_t first=0;
+    for(int lap=0;lap<2;++lap) {
+        int ramHits=0,vramHits=0;
+        for(int i=0;i<count;++i) {
+            const auto before=engine.renderer->diagnostics();
+            const auto begin=perf::ns();
+            auto r=draw(engine,i,true,true);
+            const auto& after=r.diagnostic;
+            if(!r.display_hit || !r.cached || r.decode.original || r.decode.cpu || r.decode.gpu ||
+               after.original_decode_frames!=cold.original_decode_frames ||
+               after.cpu_decode_frames!=cold.cpu_decode_frames || after.source_worker_frames!=cold.source_worker_frames ||
+               after.gpu_frames!=cold.gpu_frames || after.cpu_frames!=cold.cpu_frames)
+                throw std::runtime_error("Preview hit repeated an original read or render");
+            if(gpu) {
+                if(!r.completed.replayed())throw std::runtime_error("Vulkan replay used the compositor");
+                if(r.completed.replayed_from_ram()) {
+                    if(after.gpu_dispatches || after.gpu_submissions)
+                        throw std::runtime_error("RAM restore dispatched a shader");
+                    ++ramHits;
+                } else {
+                    if(after.resident_viewer_hits!=before.resident_viewer_hits+1 ||
+                       after.direct_presentations!=before.direct_presentations)
+                        throw std::runtime_error("VRAM replay ran the ordinary renderer");
+                    ++vramHits;
+                }
+                submit(r,true);
+            } else {
+                if(r.cached->canvas!=reference[i])throw std::runtime_error("CPU replay changed display pixels");
+                ++ramHits;
+            }
+            const auto submitted=perf::ns();
+            if(!first)first=submitted;
+            if(lap)times.push_back(double(submitted-begin)/1e6);
+            if(gpu && (!awaitCanvasPixel(window,48,32,reference[i][32*96+48]) ||
+                       canvasRgb(window)!=reference[i]))
+                throw std::runtime_error("Packed replay differs from ordinary X11 display pixels");
+        }
+        if(gpu && (count<=4 ? vramHits!=count : !ramHits || !cold.resident_viewer_evictions))
+            throw std::runtime_error("Expected VRAM retention or actual eviction followed by RAM replay");
+        if(lap) {
+            std::sort(times.begin(),times.end());
+            const auto pct=[&](double fraction){return times[std::size_t(std::ceil(fraction*times.size()))-1];};
+            std::cout<<(gpu?"X11 Lavapipe":"CPU canvas")
+                     <<" 96x64 source/comp/display, frames="<<count<<" cold_decodes="<<cold.original_decode_frames
+                     <<" prepare_ms="<<double(prepared-started)/1e6<<" first_handoff_ms="<<double(first-started)/1e6
+                     <<" replay_service_ms p50="<<pct(.5)<<" p95="<<pct(.95)<<" p99="<<pct(.99)
+                     <<" VRAM="<<vramHits<<" RAM="<<ramHits<<" decoded=0 composed=0 RGB identical\n";
+        }
+    }
+}
+// This probe uses the production timer, queue, preview job and native WSI.
+// Service times end at queue presentation and do not measure panel scanout.
+void pacedPreview(const std::string& path,bool twoSamples) {
+    auto snap=std::make_shared<host::PreparedProject>();
+    auto& scene=snap->scene;
+    auto asset=original::inspect(path).asset;asset.id="original";
+    if(asset.width!=3840 || asset.height!=2160 || asset.frame_rate!=30)
+        throw std::runtime_error("Expected 4K 30 fps source");
+    scene.media={asset};scene.width=asset.width;scene.height=asset.height;scene.frame_rate=30;
+    for(int layer=0;layer<2;++layer) {
+        Clip c;c.kind=LayerKind::media;c.source_id=asset.id;c.id=c.participant_id=c.take_id="clip"+std::to_string(layer);
+        c.range={0,3};c.opacity=layer?1.:.65;c.mapping.source_origin=reamier::Time(layer,2);
+        if(layer && !twoSamples){c.kind=LayerKind::solid;c.rgb=0x244876;c.source_id.clear();}
+        VideoTrack track;track.id="track"+std::to_string(layer);track.clips={c};
+        scene.tracks.push_back(track);
+    }
+    RendererOptions opt;opt.backend=RenderBackend::gpu;
+    opt.allow_software_vulkan=opt.software_only=true;
+    opt.preview_quota=std::make_shared<preview_ram::Quota>();
+    opt.preview_quota->configure(opt.preview_bytes,false);
+    opt.heap_quota=std::make_shared<gpu_memory::Pool>();
+    int owner=0;
+    struct Close {~Close(){rv::shutdown();}} close;
+    show();
+    const auto requested=perf::ns();
+    std::uint64_t firstObserved=0;
+    if(!toggle_ram_preview(0.,.3))throw std::runtime_error("Could not queue UHD preview");
+    const auto limit=perf::Clock::now()+std::chrono::seconds(120);
+    Progress state;
+    while(perf::Clock::now()<limit) {
+        tick(&owner,&owner,snap,0,opt,false,false);
+        if(!session)throw std::runtime_error("UHD preview unexpectedly closed");
+        if(!session->preview_error.empty())throw std::runtime_error(session->preview_error);
+        if(!session->preview && !session->selection)
+            throw std::runtime_error("UHD preview invalidated before playback: "+session->error);
+        if(session->observed && !firstObserved)firstObserved=perf::ns()-requested;
+        if(session->preview && session->preview->read(state) && state.second &&
+           state.shown+state.skipped>=3*state.loaded)break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    if(!state.second || !state.loaded || !state.shown)
+        throw std::runtime_error("UHD preview failed to advance through a second native loop");
+    if(state.second->decodes || state.second->composes ||
+       state.second->ram+state.second->gpu+state.second->drops!=state.loaded)
+        throw std::runtime_error("UHD preview repeated work or miscounted the second loop");
+    std::cout<<"UHD30 "<<(twoSamples?"two samples":"original over solid")<<", 3840x2160 source/comp, Xvfb "
+             <<(session->preview_cpu?"CPU fallback ":"Lavapipe ")
+             <<session->window.w<<"x"<<session->window.h<<" loaded="<<state.loaded<<"/9"
+             <<" first_observation_ns="<<firstObserved<<" missed_timer_paints="<<session->missed_paints
+             <<" "<<state.second->summary()<<std::endl;
+}
 void pacedUhd(const std::string& path,bool profileGraph) {
     using Clock=std::chrono::steady_clock;
     auto fixture=std::make_shared<host::PreparedProject>();
@@ -763,7 +996,8 @@ void pacedUhd(const std::string& path,bool profileGraph) {
     int owner=0;
     struct Close {~Close(){rv::shutdown();}} close;
     show();
-    const auto warm=Clock::now()+std::chrono::seconds(45);
+    const auto initial=Clock::now();
+    const auto warm=initial+std::chrono::seconds(45);
     while(Clock::now()<warm) {
         tick(&owner,&owner,fixture,0,opt,false,false);
         if(session && session->shown==fixture && session->gpu)break;
@@ -772,6 +1006,8 @@ void pacedUhd(const std::string& path,bool profileGraph) {
     }
     if(!session || !session->gpu || session->shown!=fixture)
         throw std::runtime_error("4K warmup did not use native Vulkan");
+    const auto firstMs=std::chrono::duration<double,std::milli>(Clock::now()-initial).count();
+    const auto warmDecoded=session->latest_original_frames;
     // First capture the ordinary full graph on the same canvas. A blank
     // surface is not a reference image, even if submission succeeded.
     std::vector<unsigned> reference;
@@ -814,7 +1050,7 @@ void pacedUhd(const std::string& path,bool profileGraph) {
     const auto count=std::count(delivered.begin(),delivered.end(),true);
     const auto ok=std::count(onTime.begin(),onTime.end(),true);
     const auto seconds=std::chrono::duration<double>(Clock::now()-start).count();
-    std::vector<double> worker,transfer;
+    std::vector<double> worker,transfer,service;
     int stale=0,submitted=0;
     for(std::size_t n=0;n<trace.size();++n) {
         const auto& sample=trace[n];
@@ -824,6 +1060,7 @@ void pacedUhd(const std::string& path,bool profileGraph) {
         worker.push_back(perf::elapsed(sample.begin,sample.finished)/1e6);
         auto api=sample.phases[unsigned(perf::Stage::direct_present_api)];
         if(api.count)transfer.push_back(api.wall_ns/1e6);
+        if(sample.direct_api_ok)service.push_back(worker.back()+api.wall_ns/1e6);
     }
     const auto pct=[](std::vector<double>& data,double p){
         if(data.empty())return -1.;
@@ -835,6 +1072,9 @@ void pacedUhd(const std::string& path,bool profileGraph) {
              <<" requested="<<frames<<" native_observed="<<count<<" on_time="<<ok
              <<" late="<<late<<" absent="<<frames-count<<" observed_fps="<<count/seconds
              <<" seconds="<<seconds<<" buffer_observed="<<session->have_playback_buffer<<" errors="<<errors
+             <<" first_handoff_ms="<<firstMs<<" demand_decodes="<<session->latest_original_frames-warmDecoded
+             <<" ahead_decodes="<<session->latest_worker_frames<<" ahead_hits="<<session->latest_ready_hits
+             <<" service_p50_ms="<<pct(service,.5)<<" service_p95_ms="<<pct(service,.95)<<" service_p99_ms="<<pct(service,.99)
              <<" packed="<<packed<<" submitted="<<submitted<<" finished="<<worker.size()<<" stale="<<stale
              <<" worker_p50_ms="<<pct(worker,.5)<<" worker_p95_ms="<<pct(worker,.95)
              <<" present_p95_ms="<<pct(transfer,.95)<<" trace_full="<<trace.full()<<std::endl;
@@ -877,10 +1117,20 @@ void pacedUhd(const std::string& path,bool profileGraph) {
 
 }
 int main(int argc,char** argv){try{
-    if(argc==3 && std::string_view(argv[1])=="--paced-uhd"){XInitThreads();rv::pacedUhd(argv[2],false);}
+    if(argc==3 && std::string_view(argv[1])=="--preview") {
+        XInitThreads();
+        rv::Window window;window.open();window.poll();
+        window.resize(96,64+2*window.bar());
+        rv::previewLaps(window,argv[2],false,8);
+        rv::previewLaps(window,argv[2],true,2);
+        rv::previewLaps(window,argv[2],true,6);
+    }
+    else if(argc==3 && std::string_view(argv[1])=="--preview-uhd"){XInitThreads();rv::pacedPreview(argv[2],false);}
+    else if(argc==3 && std::string_view(argv[1])=="--preview-uhd-two-samples"){XInitThreads();rv::pacedPreview(argv[2],true);}
+    else if(argc==3 && std::string_view(argv[1])=="--paced-uhd"){XInitThreads();rv::pacedUhd(argv[2],false);}
     else if(argc==3 && std::string_view(argv[1])=="--profile-uhd-graph"){XInitThreads();rv::pacedUhd(argv[2],true);}
     else if(argc==2 && std::string_view(argv[1])=="--shared-vulkan-budget") {XInitThreads();rv::viewerHeapQuota();}
     else if(argc==2 && std::string_view(argv[1])=="--shared-preview-ram") {XInitThreads();rv::viewerHistory(true,true);}
     else if(argc==2 && std::string_view(argv[1])=="--ram-history") {rv::viewerHistory(true);rv::viewerRails(true);}
-    else {rv::smoke();rv::viewerHistory();rv::viewerRails();}
+    else {rv::previewScope();rv::smoke();rv::viewerHistory();rv::viewerRails();}
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

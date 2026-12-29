@@ -3,9 +3,13 @@
 local known={closed=true,off=true,waiting=true,unavailable=true,locked=true}
 local function parse(raw,width)
   local empty={gpu={},ram={},state="unavailable"}
-  if type(raw)~="string" or #raw>4096 then return empty end
+  -- At most one disjoint interval per two pixels per tier, including
+  -- the endpoints. Bound the wire format independently of cache size.
+  if type(width)~="number" or width<1 or width>8192 or width%1~=0 or
+      type(raw)~="string" or #raw>128+12*(width+1) then return empty end
   if known[raw] then empty.state=raw return empty end
   local token,ram,at=raw:match("^N1 (%d+:%d+) ([a-z]+)\n()")
+  if not token then token,ram,at=raw:match("^N1 (%d+:%d+:%d+) ([a-z]+)\n()") end
   if not token or (ram~="ready" and ram~="copying" and ram~="off") then return empty end
   local result={gpu={},ram={},state="ready",token=token,ramstate=ram}
   local count=0
@@ -19,7 +23,7 @@ local function parse(raw,width)
     if #bucket>0 and a<=bucket[#bucket][2] then return empty end
     bucket[#bucket+1]={a,b}
     count=count+1; at=line+1
-    if count>12 then return empty end
+    if count>width+1 then return empty end
   end
   return result
 end

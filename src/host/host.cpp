@@ -1839,7 +1839,7 @@ void timer() {
             if(pinned || !root || !view) finish_viewer_pick("cancel");
             rv::tick(root,id,view,pinned?t*route->scale+route->offset:t,
                      worker->configuration(),pinned,audio_workspace,guide,&response,
-                     (GetPlayStateEx(editor)&1)!=0,overlay,viewer_pick ? viewer_pick->token : "");
+                     (GetPlayStateEx(editor)&5)!=0,overlay,viewer_pick ? viewer_pick->token : "");
             if(response.rfind("@pick ",0)==0) finish_viewer_pick(response.substr(6));
             else if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
             else if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
@@ -1979,12 +1979,10 @@ void configure_preview_quota(RendererOptions& options) {
     if(!options.heap_quota && ram_env("REAMIER_SHARED_VULKAN_BUDGET"))
         options.heap_quota=std::make_shared<gpu_memory::Pool>();
     if(options.heap_quota)options.heap_quota->configure(options.buffer_limit);
-    // The enabled Viewer source queue and Bridge share the same manual cap.
-    const auto* ahead=std::getenv("REAMIER_VIEWER_READ_AHEAD");
-    if(!options.preview_quota && (!ahead || std::string_view(ahead)!="0" || options.auto_preview_ram || options.heap_quota ||
-                                  ram_env("REAMIER_VIEWER_RAM_HISTORY") || ram_env("REAMIER_PREVIEW_SHARED_RAM")))
-        options.preview_quota=std::make_shared<preview_ram::Quota>();
-    if(options.preview_quota)options.preview_quota->configure(options.preview_bytes,options.auto_preview_ram);
+    // Viewer display history and Bridge always share the cap, including
+    // manual zero and sessions with source read-ahead disabled.
+    if(!options.preview_quota)options.preview_quota=std::make_shared<preview_ram::Quota>();
+    options.preview_quota->configure(options.preview_bytes,options.auto_preview_ram);
 }
 RendererOptions initial_renderer_options() {
     const char* configured = std::getenv("REAMIER_RENDERER");
@@ -2199,12 +2197,13 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { trace_start, trace_save, command_log, ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { ram_preview, trace_start, trace_save, command_log, ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
     {"REAMIER_APPEARANCE_DARK","ReaMier: Appearance: Studio Dark",Command::ui_dark},
     {"REAMIER_APPEARANCE_LIGHT","ReaMier: Appearance: Studio Light",Command::ui_light},
+    {"REAMIER_RAM_PREVIEW","ReaMier: Toggle RAM preview of time selection",Command::ram_preview},
     {"REAMIER_VIEWER_TRACE_START","ReaMier: Start Viewer performance capture",Command::trace_start},
     {"REAMIER_VIEWER_TRACE_SAVE","ReaMier: Save Viewer performance capture",Command::trace_save},
     {"REAMIER_SHOW_COMMAND_LOG","ReaMier: Show Command Log",Command::command_log},
@@ -2401,6 +2400,7 @@ void on_custom_menu(const char* name,void* native,int phase) {
         check(Command::project_panel,visible("project"));
         check(Command::command_log,visible("log"));
         check(Command::show_viewer,rv::active());
+        check(Command::ram_preview,!rv::ram_preview_status().empty());
         const auto theme=appearance::parse(appearance_state());
         check(Command::ui_dark,theme==appearance::Theme::dark);
         check(Command::ui_light,theme==appearance::Theme::light);
@@ -2432,6 +2432,7 @@ void on_custom_menu(const char* name,void* native,int phase) {
         });
         submenu("Panels",[&](HMENU sub) {
             add(sub,Command::show_viewer,"Show Viewer");
+            add(sub,Command::ram_preview,"RAM Preview of Time Selection");
             add(sub,Command::effects,"Show Effect Controls");
             add(sub,Command::project_panel,"Show Project panel");
             add(sub,Command::command_log,"Show Command Log");
@@ -2504,6 +2505,24 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     auto* project = EnumProjects(-1, nullptr, 0);
     auto cmd=action->command;
     clog::emit(LogLevel::info,"command","invoked",std::string_view(action->id).substr(8));
+    if(cmd==Command::ram_preview) {
+        try {
+            if(!rv::ram_preview_status().empty()) {
+                rv::toggle_ram_preview(0,0);
+                return true;
+            }
+            const auto pinned=std::atomic_load(&preview_route);
+            if(!project || audio_workspace || (GetPlayStateEx(project)&5) || (pinned && pinned->editor==project))
+                throw std::runtime_error("Stop playback and use the unlocked Viewer in Video or Compositing.");
+            double left=0,right=0;
+            GetSet_LoopTimeRange2(project,false,false,&left,&right,false);
+            if(!(0<=left && left<right))throw std::runtime_error("Select a time range in REAPER first.");
+            rv::show();
+            if(!rv::toggle_ram_preview(left,right,project,worker->snapshot(project)))
+                throw std::runtime_error("RAM preview could not start. Check the Viewer and time selection.");
+        } catch(const std::exception& e) {ShowMessageBox(e.what(),"ReaMier RAM preview",0);}
+        return true;
+    }
     if(cmd==Command::trace_start || cmd==Command::trace_save) {
         try {
             if(cmd==Command::trace_start) {

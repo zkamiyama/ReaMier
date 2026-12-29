@@ -95,6 +95,46 @@ int main() {
         auto first = std::make_shared<PreparedProject>();
         first->scene.width = 8; first->scene.height = 8;
         first->scene.frame_rate = {30000,1001}; first->revision = 1;
+        const auto preview=[&](RenderWorker& live,int frame){
+            live.preview_now(&project_identity,first,frame);
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+            while(!live.take_refresh()){
+                check(std::chrono::steady_clock::now()<until,"Bridge preview timed out");
+                std::this_thread::yield();
+            }
+            check(live.preview_size()==256,"Bridge must retain one hot 8x8 image");
+        };
+        // The native Viewer owns a quarter of the shared disk cap. Check
+        // the last hit and first overwrite through the real Bridge ring.
+        for(bool checkpoints:{false,true})for(int excess:{0,1}) {
+            RendererOptions cfg;
+            cfg.preview_bytes=0;cfg.disk_bytes=1024;cfg.compress_preview=false;
+            if(checkpoints)cfg.checkpoint_directory=(std::filesystem::temp_directory_path()/"reamier-feedback").u8string();
+            RenderWorker live(cfg);
+            live.publish(&project_identity,first);
+            const int disk_frames=checkpoints?1:3;
+            for(int i=0;i<=disk_frames+excess;++i)preview(live,i);
+            preview(live,0);
+            check(live.diagnostics().archive_hits==std::uint64_t(!excess),"Bridge disk share overflow or premature eviction");
+        }
+        {
+            RendererOptions cfg;
+            cfg.preview_bytes=768;cfg.compress_preview=false;
+            auto q=cfg.preview_quota=std::make_shared<preview_ram::Quota>();
+            q->configure(cfg.preview_bytes,false);
+            q->claim_sample(UINT64_MAX);
+            RenderWorker live(cfg);
+            live.publish(&project_identity,first);
+            preview(live,0);preview(live,1);
+            live.render(first,0,30); // Drain the preceding archive write.
+            const auto history=[&]{return q->used(preview_ram::Tier::history);};
+            check(history()==512,"Bridge did not retain one hot and one cold image");
+            cfg.preview_bytes=0;q->configure(0,false);
+            live.configure(cfg);
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(history() && std::chrono::steady_clock::now()<until)std::this_thread::yield();
+            check(!history(),"Disabled idle Bridge archive held Viewer RAM");
+        }
         {
             std::promise<void> entered, resume;
             auto gate=resume.get_future().share();

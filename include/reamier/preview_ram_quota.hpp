@@ -26,6 +26,10 @@ constexpr std::uint64_t estimate(HostRam host) noexcept {
 constexpr bool admit(std::uint64_t used,std::uint64_t request,std::uint64_t cap) noexcept {
     return request && used<=cap && request<=cap-used;
 }
+constexpr bool can_duplicate(std::uint64_t used,std::uint64_t bytes,std::uint64_t cap,
+                             std::uint64_t remaining) noexcept {
+    return remaining<=cap && admit(used,bytes,cap-remaining);
+}
 // Host-backed GPU working has a separate foreground allowance; optional
 // GPU history competes in the same byte pool as CPU/Archive history.
 inline constexpr std::uint64_t gpu_working_limit=2*GiB;
@@ -45,16 +49,16 @@ class Quota {
         sampled_total_{0},sampled_available_{unknown};
     std::atomic<bool> automatic_{false},pressure_{false};
     std::atomic<unsigned> delivery_slots_{0};
-    bool charge(Tier tier,std::uint64_t bytes) noexcept {
+    bool charge(Tier tier,std::uint64_t bytes,std::uint64_t remaining=0) noexcept {
         auto& used=usage_[unsigned(tier)];
         auto before=used.load(std::memory_order_relaxed);
         for(unsigned i=0;i<8;++i){
             const auto cap=limit(tier);
-            if(!admit(before,bytes,cap))return false;
+            if(!can_duplicate(before,bytes,cap,remaining))return false;
             if(used.compare_exchange_weak(before,before+bytes,std::memory_order_acq_rel)){
                 // A concurrent manual edit/pressure step cannot grant a
                 // reservation that already exceeds the newly published cap.
-                if(before+bytes<=limit(tier))return true;
+                if(can_duplicate(before,bytes,limit(tier),remaining))return true;
                 used.fetch_sub(bytes,std::memory_order_release);
                 return false;
             }
@@ -135,6 +139,9 @@ public:
     ~Lease(){reset();}
     static Lease take(const std::shared_ptr<Quota>& owner,Tier tier,std::uint64_t bytes) noexcept {
         return owner && owner->take_lease(tier,bytes)?Lease(owner,tier,bytes):Lease{};
+    }
+    static Lease duplicate(const std::shared_ptr<Quota>& owner,std::uint64_t bytes,std::uint64_t remaining) noexcept {
+        return owner && owner->charge(Tier::history,bytes,remaining)?Lease(owner,Tier::history,bytes):Lease{};
     }
     explicit operator bool() const noexcept {return bool(owner_);}
     std::uint64_t bytes() const noexcept {return bytes_;}

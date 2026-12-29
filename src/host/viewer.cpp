@@ -16,6 +16,7 @@
 #include <sstream>
 #include <iomanip>
 #include <cctype>
+#include <tuple>
 #ifdef REAMIER_VIEWER_OCIO
 #include <OpenColorIO/OpenColorIO.h>
 #endif
@@ -138,19 +139,48 @@ const char* safe_backend(const std::string& raw) {
     if(raw=="vulkan-software") return "software Vulkan";
     return "backend not reported";
 }
+// Keep one bounded measurement of the second interval. GPU timing ends at
+// native queue presentation, CPU timing at handoff to the REAPER timer.
+struct LapStats {
+    std::uint64_t fill_ns=0,first_ns=0,fill_decodes=0,fill_composes=0,decodes=0,composes=0;
+    std::uint64_t gpu=0,ram=0,drops=0;
+    std::vector<std::uint64_t> service;
+    std::string preparation() const {
+        std::ostringstream out;
+        out<<"fill_ns="<<fill_ns<<" first_handoff_ns="<<first_ns
+           <<" fill_decodes="<<fill_decodes<<" fill_composes="<<fill_composes;
+        return out.str();
+    }
+    std::string replay() const {
+        const auto pct=[&](unsigned percent) {
+            return service.empty()?0:service[(percent*service.size()+99)/100-1];
+        };
+        std::ostringstream out;
+        out<<"lap=2 service_ns p50="<<pct(50)<<" p95="<<pct(95)<<" p99="<<pct(99)
+           <<" VRAM="<<gpu<<" RAM="<<ram<<" drops="<<drops<<" decodes="<<decodes<<" composes="<<composes;
+        return out.str();
+    }
+    std::string summary() const {return preparation()+" "+replay();}
+};
 struct Progress {
-    enum class Stage { filling,looping,finished,failed };
+    enum class Stage { filling,looping,failed };
     Stage stage=Stage::filling;
     ram::Report report;
     ram::Saved canvas;
     std::uint64_t loaded=0,shown=0,skipped=0;
     ram::Index index=0;
+    std::uint64_t fill_ns=0,gpu_hits=0,ram_hits=0;
+    perf::Clock::time_point expires{};
+    bool retry_cpu=false;
+    std::shared_ptr<const LapStats> second;
     std::string error;
 };
 // The REAPER timer never joins a renderer or waits for the playback clock.
 struct PreviewJob {
     ram::Range range;
-    bool idle=false;
+    // Keep the original user action as the time origin across a CPU retry.
+    perf::Clock::time_point begin=perf::Clock::now();
+    // The selected range is immutable after submission.
     std::mutex gate;
     Progress state;
     void send(const Progress& next) {
@@ -173,7 +203,7 @@ struct Result {
     CompletedPreview completed;
     ram::Report report;
     ram::Saved cached;
-    bool display_hit=false;
+    bool display_hit=false,composed=false;
 };
 struct Work {
     Snapshot snap;
@@ -190,10 +220,11 @@ struct Work {
     void* project=nullptr;
     bool locked=false;
     std::uint64_t coverage_epoch=0;
-    // Keep the new display history off until the Viewer issues scoped preview jobs.
+    // Enabled only for an explicit preview and stopped seeks in its scope.
     bool display_cache=false;
     std::shared_ptr<PreviewJob> job;
     bool replay_only=false;
+    ram::Bytes reserve_bytes=0;
 };
 struct Done {
     Snapshot snap;
@@ -210,7 +241,7 @@ bool same_options(const RendererOptions& a,const RendererOptions& b) {
     return a.backend==b.backend && a.allow_software_vulkan==b.allow_software_vulkan &&
         a.software_only==b.software_only && a.tile_rows==b.tile_rows &&
         a.buffer_limit==b.buffer_limit && a.preview_bytes==b.preview_bytes && a.preview_quota==b.preview_quota && a.heap_quota==b.heap_quota &&
-        a.disk_bytes==b.disk_bytes && a.auto_preview_ram==b.auto_preview_ram && a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
+        a.checkpoint_directory==b.checkpoint_directory && a.disk_bytes==b.disk_bytes && a.auto_preview_ram==b.auto_preview_ram && a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
         a.workers==b.workers && a.parallel_bytes==b.parallel_bytes;
 }
 bool native_surface(const Snapshot& snap,const Settings& s,const RendererOptions& opts,bool readback=false) {
@@ -221,6 +252,8 @@ bool native_surface(const Snapshot& snap,const Settings& s,const RendererOptions
 }
 struct ViewerCancelled {};
 struct ViewerLeaseBusy {};
+struct PreviewFull {};
+struct PreviewSurfaceUnavailable {};
 bool history_enabled() {
     const auto* value=std::getenv("REAMIER_VIEWER_GPU_HISTORY");
     return value && std::string_view(value)=="1";
@@ -229,20 +262,53 @@ bool ram_history_enabled() {
     const auto* value=std::getenv("REAMIER_VIEWER_RAM_HISTORY");
     return value && std::string_view(value)=="1";
 }
-struct ResidentContext {
+// The index (exact rational composition time) varies inside one namespace.
+// Hold neither the snapshot nor the reference frame alive just for a key.
+auto display_settings(const Settings& s) {
+    return std::tie(s.overlayId,s.overlayMode,s.path,s.display,s.view,s.look,s.exposure,s.gamma,
+        s.channel,s.mode,s.colorRevision,s.wipe,s.zoom,s.overscan,s.panX,s.panY,s.roi,s.inspect,
+        s.raw,s.x0,s.y0,s.x1,s.y1);
+}
+struct DisplayContext {
     std::weak_ptr<const host::PreparedProject> snapshot;
-    std::optional<std::vector<resident::Source>> stamps;
-    bool unsafe=false,reopen=false;
-    std::uint64_t epoch=0,revision=0;
-    bool active=false;
-    void* root=nullptr;
-    void* project=nullptr;
-    void* platform=nullptr;
+    std::weak_ptr<Image> reference;
+    std::uint64_t revision=0;
+    void* root=nullptr;void* project=nullptr;void* platform=nullptr;
     uintptr_t canvas=0;
-    int width=0,height=0;
-    unsigned color=0;
-    std::uint64_t coverage_epoch=0;
-    bool locked=false;
+    int w=0,h=0,width=0,height=0;
+    bool locked=false,display_cache=false;
+    RendererOptions options;
+    Settings settings;
+    Time rate{};
+    std::string owner,viewed_source,config,view,display_name;
+    bool placebo=false;
+    bool matches(const Work& work) const {
+        const auto& scene=work.snap->scene;
+        const auto& target=work.target;
+        return snapshot.lock()==work.snap && revision==work.snap->revision &&
+            root==work.root && project==work.project && locked==work.locked &&
+            platform==target.platform && canvas==target.canvas && w==target.w && h==target.h &&
+            width==scene.width && height==scene.height && rate==scene.frame_rate && owner==scene.bake_owner &&
+            viewed_source==scene.viewed_source && config==scene.ocio_config && view==scene.ocio_view && display_name==scene.ocio_display &&
+            placebo==scene.placebo_finish &&
+            display_cache==work.display_cache && display_settings(settings)==display_settings(work.settings) &&
+            !reference.owner_before(work.b) && !work.b.owner_before(reference) && same_options(options,work.options);
+    }
+    void assign(const Work& work) {
+        snapshot=work.snap;revision=work.snap->revision;reference=work.b;
+        root=work.root;project=work.project;locked=work.locked;
+        platform=work.target.platform;canvas=work.target.canvas;w=work.target.w;h=work.target.h;
+        width=work.snap->scene.width;height=work.snap->scene.height;rate=work.snap->scene.frame_rate;
+        config=work.snap->scene.ocio_config;view=work.snap->scene.ocio_view;
+        display_name=work.snap->scene.ocio_display;placebo=work.snap->scene.placebo_finish;
+        viewed_source=work.snap->scene.viewed_source;owner=work.snap->scene.bake_owner;
+        settings=work.settings;options=work.options;display_cache=work.display_cache;
+    }
+};
+struct ResidentContext : DisplayContext {
+    std::optional<std::vector<resident::Source>> stamps;
+    bool unsafe=false,reopen=false,active=false;
+    std::uint64_t epoch=0,coverage_epoch=0;
     bool validate(const Snapshot& snap) {
         try {
             auto now=resident::sources(*snap);
@@ -251,7 +317,7 @@ struct ResidentContext {
                 // If a previously certified stand-in changed (including an
                 // inode replacement with the same mtime), drop the old
                 // decoder too before asking the normal renderer to retry.
-                reopen=bool(stamps);
+                reopen=reopen || bool(stamps);
             } else if(!stamps)stamps=std::move(now);
         } catch(...) {unsafe=true;} // optional result, not a render error
         if(unsafe)active=false;
@@ -259,18 +325,17 @@ struct ResidentContext {
     }
     std::uint64_t scope(const Work& w,bool eligible) {
         if(!eligible) {active=false;return 0;}
-        if(snapshot.lock()!=w.snap || revision!=w.snap->revision) {
-            snapshot=w.snap;revision=w.snap->revision;
-            stamps.reset();unsafe=false;active=false;reopen=false;
+        if(snapshot.lock()!=w.snap || revision!=w.snap->revision || display_cache!=w.display_cache ||
+           config!=w.snap->scene.ocio_config || placebo!=w.snap->scene.placebo_finish) {
+            // A decoder retirement from the last request survives a change
+            // of mode or snapshot until Engine::draw actually reopens it.
+            stamps.reset();unsafe=false;active=false;
             if(!resident::predictable(*w.snap,w.display_cache))unsafe=true;
         }
         if(unsafe || !validate(w.snap) || epoch==std::numeric_limits<std::uint64_t>::max())return 0;
-        if(!active || w.root!=root || w.project!=project || w.target.platform!=platform ||
-           w.target.canvas!=canvas || w.target.w!=width || w.target.h!=height ||
-           w.settings.colorRevision!=color || w.locked!=locked || w.coverage_epoch!=coverage_epoch) {
+        if(!active || coverage_epoch!=w.coverage_epoch || !matches(w)) {
             ++epoch;active=true;
-            root=w.root;project=w.project;platform=w.target.platform;canvas=w.target.canvas;
-            width=w.target.w;height=w.target.h;color=w.settings.colorRevision;locked=w.locked;coverage_epoch=w.coverage_epoch;
+            assign(w);coverage_epoch=w.coverage_epoch;
         }
         return epoch;
     }
@@ -283,6 +348,7 @@ struct Engine {
     std::shared_ptr<native_coverage::Mailbox> coverage;
     ResidentContext resident;
     ram::Cache display_frames;
+    std::uint64_t display_scope=0;
     ram::Archive archive;
     std::unique_ptr<Renderer> renderer;
     std::shared_ptr<Image> cache;
@@ -333,8 +399,13 @@ struct Engine {
         if(std::exchange(resident.reopen,false)) {init();scope=0;}
         auto history=surface?scope:0;
         const auto display_epoch=display8 && scope?work.coverage_epoch:0;
+        if(display_scope!=scope) {
+            display_frames.clear();archive.configure(0,{},0,false);
+            cache.reset();previous.reset();display_scope=scope;
+        }
         display_frames.scope(display_epoch,opts.preview_quota);
-        archive.configure(display_epoch,opts.preview_quota,opts.disk_bytes/4,opts.compress_preview);
+        const auto disk=disk_shares(opts.disk_bytes,!opts.checkpoint_directory.empty()).viewer;
+        archive.configure(display_epoch,opts.preview_quota,disk,opts.compress_preview);
         if(!history)clear_coverage();
         const auto n=display_epoch?time*snap->scene.frame_rate:Time(0);
         const auto index=n.floor();
@@ -347,25 +418,29 @@ struct Engine {
             if(!hit && !work.replay_only) {
                 try {
                     saving=display_frames.reserve(surface?snap->scene.width:target.w,surface?snap->scene.height:target.h,
-                        work.job?work.job->range.first:-1,index);
+                        work.job?work.job->range.first:-1,index,
+                        [&](ram::Index key,ram::Saved old){archive.offer(key,std::move(old));});
                 } catch(const std::bad_alloc&) {}
             }
         }
-        if(work.job && !hit && !saving)
-            throw std::runtime_error(!display_epoch?"RAM preview unavailable for this view":"Preview RAM full");
         if(hit && !surface && hit->canvas.empty())hit.reset();
         if(hit && surface && hit->gpu.rgba.empty())hit.reset();
         if(work.replay_only && !hit)throw std::runtime_error("RAM preview evicted");
+        if(work.job && !hit && !saving) {
+            if(!display_epoch || n.denominator()!=1)throw std::runtime_error("RAM preview unavailable for this view");
+            throw PreviewFull{};
+        }
         const auto save=[&] {
             if(!display_epoch)return;
             const bool live=!cancelled() && (!ticket.playing || perf::ns()<=ticket.deadline);
-            if(!live || !resident.validate(snap)) {
+            if(!live || !resident.validate(snap) || cancelled() ||
+               (ticket.playing && perf::ns()>ticket.deadline)) {
                 if(!resident.active){display_frames.clear();clear_coverage();}
                 throw ViewerCancelled{};
             }
             if(saving && saving->valid() && display_frames.commit(index,saving,live,true)) {
                 hit=saving;
-                if(!work.job && surface && archive.enabled()) {
+                if(!work.job && archive.enabled()) {
                     const auto keep=std::max<ram::Bytes>(1,(opts.preview_quota->limit(ram::tier)*2/3)/saving->charge.bytes());
                     auto [key,retired]=display_frames.retire(keep);
                     if(retired)archive.offer(key,std::move(retired));
@@ -385,10 +460,11 @@ struct Engine {
                 decode_trace::delta(result.diagnostic.original_decode_frames,next.original_decode_frames));
             result.diagnostic=std::move(next);
         };
-        if(hit && !surface) {
+        if(!surface && (hit || (saving && archive.restore_canvas(index,bool(work.job),*saving)))) {
             save();
+            if(!result.cached)throw PreviewFull{};
             result.display_hit=true;
-            result.chips={std::make_shared<ColorDisplay>(s),s,snap->scene.profile(snap->scene.bake_owner).space,false};
+            result.chips={display,s,snap->scene.profile(snap->scene.bake_owner).space,false};
             return result;
         }
         Scene scene=snap->scene;
@@ -425,19 +501,20 @@ struct Engine {
             DisplayTransfer bytes{};
             if(display_epoch) {
                 bytes.replay=hit?&hit->gpu:older.get();
-                bytes.packed=true;
+                bytes.packed=true;bytes.reserve_bytes=work.reserve_bytes;
                 bytes.require_copy=bool(work.job);
                 if(saving && !older)bytes.capture=&saving->gpu;
                 if(older && saving) {
                     try {saving->gpu.rgba=older->rgba;}catch(const std::bad_alloc&){saving.reset();}
                 }
             }
+            const auto attempts=result.diagnostic.gpu_attempts;
             result.completed=renderer->complete_preview(scene,time,history,enable_ram_history && !ticket.playing,bytes);
-            if(history && !resident.validate(snap) && std::exchange(resident.reopen,false)){
+            if(history && !resident.validate(snap) && resident.reopen){
                 clear_coverage();
                 display_frames.clear();hit.reset();saving.reset();
                 if(display_epoch)throw ViewerCancelled{};
-                history=0;scene.preview_coverage_epoch=0;
+                resident.reopen=false;history=0;scene.preview_coverage_epoch=0;
                 // Retire scratch/resident lease before a device/decoder
                 // change. One normal retry; the unsafe snapshot won't
                 // retain history again, even if the path still resolves.
@@ -449,7 +526,14 @@ struct Engine {
                 result.completed=renderer->complete_preview(scene,time);
             }
             observe();
+            if(display_epoch && attempts && (result.diagnostic.gpu_attempts!=attempts || !result.diagnostic.gpu_available)) {
+                clear_coverage();display_frames.clear();resident.active=false;
+                archive.configure(0,{},0,false);
+                if(work.job)throw PreviewSurfaceUnavailable{};
+                saving.reset();hit.reset();history=0;
+            }
             if(result.completed) {
+                result.composed=!result.completed.replayed() && result.diagnostic.gpu_dispatches!=0;
                 result.display_hit=result.completed.replayed();
                 save();
                 if(history && !resident.unsafe && coverage && !cancelled())coverage->approve(work.coverage_epoch);
@@ -460,7 +544,7 @@ struct Engine {
             }
         }
         if(surface) {
-            if(work.job)throw std::runtime_error("Vulkan display unavailable");
+            if(work.job)throw PreviewSurfaceUnavailable{};
             hit.reset();saving.reset();
         }
         clear_coverage();
@@ -473,6 +557,7 @@ struct Engine {
             a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
             scene.capture=[a](std::vector<float> pixels){a->data=std::move(pixels);};
             renderer->render(scene,time);
+            result.composed=true;
             observe();
             if(a->data.size()!=size_t(a->w)*a->h*4) throw std::runtime_error("No working-space pixels");
             previous=snap;previousTime=time;cache=std::move(a);
@@ -530,7 +615,14 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
     {
         perf::Binding bind(sample?&*sample:nullptr);
         try { done.result=engine.draw(req,admission); }
-        catch(const ViewerCancelled&) {done.cancelled=true;}
+        catch(const ViewerCancelled&) {
+            // An external replacement can invalidate just this result while
+            // the stopped caret is still current. Reissue it once through
+            // the normal renderer with the unsafe cache scope disabled.
+            done.busy=req.display_cache && !req.stamp.playing && admission.current(req.stamp) &&
+                      engine.resident.unsafe;
+            done.cancelled=!done.busy;
+        }
         catch(const ViewerLeaseBusy&) {done.busy=true;}
         catch(const RenderError& e) {done.cancelled=e.code()==RenderErrorCode::cancelled;done.error=std::current_exception();}
         catch(...) {done.error=std::current_exception();}
@@ -583,30 +675,149 @@ Done present_work(Done done,requests::Admission& admission) noexcept {
     } else done.fallback.reset();
     return done;
 }
+// Render on the existing Viewer worker. A GPU lease lasts for one transfer,
+// and only the most recent CPU image can cross the timer boundary.
+void run_preview(Engine& engine,Work& work,requests::Admission& gate) {
+    const auto& job=work.job;
+    const auto requested=job->range;
+    const auto rate=work.snap->scene.frame_rate;
+    const auto quota=work.options.preview_quota;
+    const auto live=[&]{return gate.current(work.stamp);};
+    Progress p;
+    const auto begin=job->begin;
+    host::sample_preview_ram(quota);
+    const bool surface=native_surface(work.snap,work.settings,work.options);
+    const auto pixels=surface?ram::Bytes(work.snap->scene.width)*work.snap->scene.height:
+                              ram::Bytes(work.target.w)*work.target.h;
+    const auto wanted=ram::capacity(std::min(requested.count,ram::Cache::max_entries),pixels,
+                                    quota?quota->limit(ram::tier):0);
+    LapStats stats;
+    const auto at=[&](ram::Index index) {
+        work.time=frame_time(index,rate);
+        auto result=engine.draw(work,gate);
+        if(!live())throw ViewerCancelled{};
+        if(!result.report || !result.cached)throw PreviewFull{};
+        return result;
+    };
+    while(live() && p.loaded<wanted) {
+        try {
+            // On UMA an optional duplicate in Vulkan must not displace a
+            // display frame that would otherwise fit in this selection.
+            work.reserve_bytes=(wanted-p.loaded-1)*pixels*4;
+            auto result=at(requested.first+ram::Index(p.loaded));
+            p.report=result.report;
+            stats.fill_decodes+=result.decode.original+result.decode.cpu;
+            stats.fill_composes+=result.composed;
+            ++p.loaded;
+            job->send(p);
+        } catch(const PreviewFull&) {break;}
+    }
+    if(!live())return;
+    p.report=engine.display_frames.inventory();
+    p.loaded=std::min(p.loaded,ram::contiguous(*p.report,requested));
+    if(!p.loaded)throw std::runtime_error("No complete frame fits in preview RAM");
+    auto start=perf::Clock::now();
+    stats.fill_ns=p.fill_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(start-begin).count();
+    p.stage=Progress::Stage::looping;
+    work.replay_only=true;work.reserve_bytes=0;
+    const auto fps=rate.to_double();
+    std::uint64_t next=0;
+    while(live()) {
+        const auto now=perf::Clock::now();
+        const auto slot=std::uint64_t(std::chrono::duration<double>(now-start).count()*fps);
+        if(slot<next) {
+            // Cancellation never waits for an entire (possibly very long) frame.
+            const auto due=start+std::chrono::duration_cast<perf::Clock::duration>(std::chrono::duration<double>(next/fps));
+            std::this_thread::sleep_until(std::min(due,now+std::chrono::milliseconds(2)));
+            continue;
+        }
+        if(!p.second && slot>=2*p.loaded) {
+            stats.drops=p.loaded-stats.service.size();
+            std::sort(stats.service.begin(),stats.service.end());
+            p.second=std::make_shared<LapStats>(std::move(stats));
+            job->send(p);
+        }
+        const bool second=slot>=p.loaded && slot<2*p.loaded;
+        p.skipped+=slot-next;
+        next=slot+1;
+        p.index=ram::loop(requested.first,p.loaded,slot);
+        const auto expires=start+std::chrono::duration_cast<perf::Clock::duration>(std::chrono::duration<double>(next/fps));
+        auto result=at(p.index);
+        if(second) {
+            stats.decodes+=result.decode.original+result.decode.cpu;
+            stats.composes+=result.composed;
+        }
+        if(!result.display_hit || !result.report->current || !quota->limit(ram::tier))
+            throw std::runtime_error("RAM preview invalidated");
+        p.expires=expires;
+        const bool from_ram=!result.completed || result.completed.replayed_from_ram();
+        if(result.completed) {
+            const auto allow=[&] {
+                // Prime WSI before starting the paced clock. A late but still
+                // current frame can finish, then skip missed clock positions.
+                return live() && quota->limit(ram::tier) && result.report->current &&
+                    engine.resident.validate(work.snap) && gate.commit(work.stamp,perf::ns());
+            };
+            const bool ok=std::move(result.completed).consume([&](VulkanPreview view,int w,int h) {
+                return live() && present(work.target,view,w,h,allow);
+            });
+            if(!live())return;
+            if(!engine.resident.active)throw ViewerCancelled{};
+            if(!ok)throw PreviewSurfaceUnavailable{};
+            if(from_ram)++p.ram_hits;else ++p.gpu_hits;
+        } else {
+            p.canvas=std::move(result.cached);
+            ++p.ram_hits;
+        }
+        const auto end=perf::Clock::now();
+        if(!p.shown) {
+            start=end;
+            stats.first_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(end-begin).count();
+            p.expires=end+std::chrono::duration_cast<perf::Clock::duration>(std::chrono::duration<double>(1/fps));
+        }
+        if(second) {
+            (from_ram?stats.ram:stats.gpu)++;
+            stats.service.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(end-now).count());
+        }
+        ++p.shown;
+        job->send(p);
+    }
+}
+
+Done preview_work(Engine& engine,Work& work,requests::Admission& gate) noexcept {
+    Done done;
+    done.stamp=work.stamp;done.cancelled=true;
+    Progress failure;
+    failure.stage=Progress::Stage::failed;
+    try {
+        run_preview(engine,work,gate);
+        return done;
+    } catch(const PreviewSurfaceUnavailable&) {
+        failure.error="Direct display unavailable";
+        failure.retry_cpu=true;
+    } catch(const std::exception& e) {
+        failure.error=e.what();
+    } catch(...) {
+        failure.error="RAM preview invalidated";
+    }
+    if(gate.current(work.stamp)) {
+        engine.display_frames.clear();engine.resident.active=false;engine.archive.configure(0,{},0,false);
+        if(engine.coverage)engine.coverage->clear(work.coverage_epoch,native_coverage::State::unavailable);
+        work.job->send(failure);
+    }
+    return done;
+}
 // A UI namespace, independent of the presentation ticket epoch (ordinary
 // seeks invalidate tickets but must not hide committed frames of this scope).
 std::uint64_t next_coverage_epoch=0;
-struct CoverageContext {
+struct CoverageContext : DisplayContext {
     std::uint64_t epoch=0;
-    std::weak_ptr<const host::PreparedProject> snapshot;
-    void* root=nullptr;void* project=nullptr;void* platform=nullptr;
-    uintptr_t canvas=0;
-    int w=0,h=0;
-    unsigned color=0;
-    bool locked=false;
-    RendererOptions options;
-    Time rate{};
     void reset(){epoch=0;}
     void update(const Work& work,bool eligible) {
         if(!eligible){reset();return;}
-        const auto& target=work.target;
-        if(epoch && snapshot.lock()==work.snap && root==work.root && project==work.project &&
-           locked==work.locked && platform==target.platform && canvas==target.canvas && w==target.w &&
-           h==target.h && color==work.settings.colorRevision && same_options(options,work.options))return;
+        if(epoch && matches(work))return;
         if(next_coverage_epoch==std::numeric_limits<std::uint64_t>::max()){reset();return;}
-        epoch=++next_coverage_epoch;snapshot=work.snap;root=work.root;project=work.project;locked=work.locked;
-        platform=target.platform;canvas=target.canvas;w=target.w;h=target.h;color=work.settings.colorRevision;
-        options=work.options;rate=work.snap->scene.frame_rate;
+        assign(work);epoch=++next_coverage_epoch;
     }
 };
 struct Session {
@@ -621,6 +832,7 @@ struct Session {
         source_failed=failed;
     }
     std::string last_render_backend;
+    std::uint64_t latest_original_frames=0,latest_worker_frames=0,latest_ready_hits=0;
     void trace_scope(int next) {
         if(scope_status==next) return;
         scope_status=next;
@@ -637,10 +849,24 @@ struct Session {
     requests::Admission admission;
     bool coverage_enabled=history_enabled() || ram_history_enabled();
     CoverageContext coverage_context;
-    std::shared_ptr<native_coverage::Mailbox> coverage=coverage_enabled?std::make_shared<native_coverage::Mailbox>():nullptr;
+    std::shared_ptr<native_coverage::Mailbox> coverage=std::make_shared<native_coverage::Mailbox>();
+    std::optional<std::pair<double,double>> selection;
+    void* selection_project=nullptr;
+    perf::Clock::time_point selection_begin{};
+    std::optional<Snapshot> selection_source;
+    std::shared_ptr<PreviewJob> preview;
+    ram::Report report;
+    std::string preview_status,preview_error;
+    std::uint64_t observed=0,missed_paints=0;
+    bool reported=false;
+    bool use_display=false,preview_cpu=false;
+    void stop_preview() {
+        preview.reset();observed=missed_paints=0;reported=false;preview_status.clear();window.chromeDirty=true;
+    }
     // Declared after admission and window so the renderer is stopped before
     // either disappears, including plugin unload. Engine lives on this worker.
     requests::Worker<Work,Done> worker{[engine=Engine{history_enabled(),ram_history_enabled(),coverage},&gate=admission](Work w) mutable {
+        if(w.job)return preview_work(engine,w,gate);
         auto done=render_work(engine,std::move(w),gate);
         // During playback consume the single lease immediately, outside the
         // renderer lock. present_work rechecks the epoch after the GPU copy.
@@ -665,7 +891,9 @@ struct Session {
     perf::Nanoseconds playTick=0;
     bool closing=false,reopen=false,reopenFlip=false;
     void forget() {
-        admission.invalidate();wanted={};requested.reset();playhead.reset();playTick=0;
+        admission.invalidate();
+        if(preview)stop_preview();
+        wanted={};requested.reset();playhead.reset();playTick=0;
         awaiting_present.reset();fallback.reset();
     }
     std::shared_ptr<Image> image,b;
@@ -732,6 +960,8 @@ struct Session {
         ev<<std::setprecision(3)<<s.exposure;gamma<<std::setprecision(3)<<s.gamma;
         ui.exposure=ev.str();ui.gamma=gamma.str();
         if(!error.empty()){status<<error;ui.issue=true;}
+        else if(!preview_status.empty()){status<<preview_status;ui.pin_status=true;}
+        else if(!preview_error.empty()){status<<preview_error;ui.issue=true;}
         else if(!pickToken.empty()){
             status<<(pickStatus.empty()?"Pick RGB: click the current image   Esc: cancel":pickStatus.c_str());
             ui.issue=true; // The pending action instruction takes precedence over hover help.
@@ -759,6 +989,23 @@ std::unique_ptr<Session> session;
 appearance::Theme theme=appearance::fallback;
 }
 bool active(){return bool(session);}
+std::string ram_preview_status() {
+    return session?session->preview_status:std::string{};
+}
+bool toggle_ram_preview(double left,double right,void* project,Snapshot source) {
+    if(!session || session->closing || session->window.close)return false;
+    auto& v=*session;
+    const bool stop=v.preview || v.selection;
+    v.forget();v.stop_preview();v.selection.reset();v.selection_source.reset();v.preview_error.clear();v.dirty=true;
+    if(stop)return true;
+    if(!(left>=0 && left<right && std::isfinite(right)))return false;
+    v.selection_begin=perf::Clock::now();
+    v.selection={{left,right}};v.selection_project=project;
+    if(source)v.selection_source=std::move(source);
+    v.preview_cpu=false;
+    v.preview_status="RAM preview queued";
+    return true;
+}
 void set_theme(appearance::Theme new_theme){
     if(theme==new_theme)return;
     theme=new_theme;
@@ -827,7 +1074,7 @@ void toggle(){
 void show(bool flip){
     if(!session)toggle();
     if(session->closing){session->reopen=true;session->reopenFlip=flip;return;}
-    session->forget();
+    session->forget();session->selection.reset();session->selection_source.reset();session->stop_preview();
     session->window.close=false;
     session->flip=flip;
     session->dirty=true;
@@ -842,6 +1089,27 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(!session){event(perf::Event::viewer_closed);return;}
     auto& v=*session;auto& w=v.window;
     w.poll();
+    if((v.preview || v.selection) && w.keys.find(char(27))!=std::string::npos) {
+        w.keys.erase(w.keys.find(char(27)),1);
+        toggle_ram_preview(0,0);
+    }
+    // Expose/WM_PAINT also sets dirty. Only a changed presentation target
+    // invalidates a live job; the next loop frame covers an ordinary expose.
+    const auto absorb_expose=[&] {
+        const auto& ctx=v.coverage_context;
+        if(w.dirty && v.preview && ctx.epoch && w.canvas==ctx.canvas && w.platform==ctx.platform &&
+           w.w==ctx.w && w.h==ctx.h) {
+            w.dirty=false;w.chromeDirty=true;
+        }
+    };
+    absorb_expose();
+    if(playing || hidden || w.close || !root || !snap || locked ||
+       (v.selection_source && *v.selection_source!=snap) ||
+       (v.selection && v.selection_project && v.selection_project!=project)) {
+        v.selection.reset();v.selection_source.reset();
+        if(v.preview || !v.preview_status.empty()){v.forget();v.stop_preview();}
+        v.use_display=false;v.preview_cpu=false;
+    }
     if(v.wanted.id && (hidden || w.close || w.dirty || !root || !snap ||
        v.owner!=root || v.source!=project || v.locked!=locked || v.requested!=snap ||
        v.wanted.playing!=playing || !v.desiredOptions || !same_options(options,*v.desiredOptions))) v.forget();
@@ -853,6 +1121,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         bool visible=w.arrange(hidden,true,v.flip);
         v.flip=false;
         if(!visible){v.coverage_context.reset();event(perf::Event::hidden);v.trace_scope(0);if(v.wanted.id)v.forget();v.dirty=true;return;}
+        absorb_expose();
         if(w.dirty && v.wanted.id)v.forget();
     }
 #else
@@ -889,6 +1158,11 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.coverage_context.reset();
         if(v.wanted.id)v.forget();
         event(perf::Event::invalid);v.trace_scope(3);return;
+    }
+    if(v.use_display && !v.selection &&
+       (v.source!=project || v.owner!=root || v.coverage_context.snapshot.lock()!=snap ||
+        v.coverage_context.revision!=snap->revision || !v.desiredOptions || !same_options(*v.desiredOptions,options))) {
+        v.use_display=false;v.preview_cpu=false;v.dirty=true;
     }
     const auto rate=snap->scene.frame_rate;
     const auto frame=std::llround(seconds*rate.to_double());
@@ -1070,7 +1344,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(next.points!=v.guide.points) v.dirty=true;
     v.guide=std::move(next);
     if(w.close){v.coverage_context.reset();v.forget();event(perf::Event::closing);return;}
-    if(v.dirty){v.forget();v.dirty=false;v.shown.reset();v.error.clear();}
+    if(v.dirty){
+        if(v.wanted.id || v.selection)v.preview_error.clear();
+        v.forget();v.dirty=false;v.shown.reset();v.error.clear();
+    }
     if(playing){v.playhead=seconds;v.playTick=now;}
     point.frame=frame;point.generation=v.admission.epoch();
     const auto discarded=[&](perf::Row row) noexcept {
@@ -1091,12 +1368,78 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(picking)effective.inspect=true;
     if(v.freeze){effective.inspect=true;effective.mode=0;}
     Target pane{w.platform,w.canvas,w.w,w.h,v.guide};
-    if(v.coverage_enabled){
-        Work scope{snap,time,options,pane,effective,v.b,v.wanted,{}};
-        scope.root=root;scope.project=project;scope.locked=locked;
-        const bool eligible=snap->error.empty() && !snap->pending && native_surface(snap,effective,options) &&
-            Engine::wsi_cacheable(scope);
-        v.coverage_context.update(scope,eligible);
+    Work scope{};
+    scope.snap=snap;scope.time=time;scope.options=options;scope.target=pane;
+    scope.settings=effective;scope.b=v.b;scope.stamp=v.wanted;
+    scope.root=root;scope.project=project;scope.locked=locked;
+    const bool cacheable=snap->error.empty() && !snap->pending && Engine::wsi_cacheable(scope);
+    if(v.selection) {
+        auto [left,right]=*v.selection;v.selection.reset();v.selection_source.reset();
+        const auto range=ram::selection(left,right,rate);
+        v.stop_preview();
+        if(range.count && cacheable && !effective.inspect && effective.path.empty() &&
+           options.preview_quota && resident::predictable(*snap,true)) {
+            v.preview=std::make_shared<PreviewJob>();
+            v.preview->begin=v.selection_begin;v.preview->range=range;v.use_display=true;
+            v.preview_status="RAM preparing 0 / "+std::to_string(range.count);
+        } else {
+            v.preview_error="RAM preview unavailable for this selection or view";
+            v.use_display=false;
+        }
+    }
+    if(v.preview_cpu && v.use_display)scope.options.backend=RenderBackend::cpu;
+    scope.display_cache=v.use_display && !playing && !effective.inspect && effective.path.empty() && cacheable;
+    const bool eligible=scope.display_cache || (v.coverage_enabled && cacheable && native_surface(snap,effective,options));
+    const auto prior=v.coverage_context.epoch;
+    v.coverage_context.update(scope,eligible);
+    if(prior!=v.coverage_context.epoch) {
+        v.report.reset();
+        if(v.preview && v.submittedId==v.wanted.id) {
+            v.forget();v.dirty=true;return;
+        }
+    }
+    if(v.preview) {
+        Progress p;
+        if(v.preview->read(p)) {
+            if(p.stage==Progress::Stage::failed) {
+                const auto range=v.preview->range;
+                v.forget();v.coverage_context.reset();v.report.reset();
+                if(p.retry_cpu && !v.preview_cpu) {
+                    v.preview_cpu=true;v.selection_project=project;v.selection_source=snap;
+                    v.preview_status="RAM preview retrying on CPU";
+                    v.selection={{frame_time(range.first,rate).to_double(),
+                                  frame_time(range.first+ram::Index(range.count),rate).to_double()}};
+                } else {
+                    v.use_display=false;v.preview_cpu=false;
+                    v.preview_error=p.error;v.paint();
+                }
+                return;
+            }
+            v.report=p.report;
+            if(p.second && !v.reported) {
+                v.reported=true;
+                clog::emit(clog::Level::info,"viewer","RAM preview preparation",p.second->preparation());
+                clog::emit(clog::Level::info,"viewer",p.canvas?"CPU RAM preview handoff":"Vulkan RAM preview submission",p.second->replay());
+            }
+            const bool looping=p.stage==Progress::Stage::looping;
+            const auto range=v.preview->range;
+            std::ostringstream label;
+            label<<(looping?"RAM loop ":"RAM preparing ")<<p.loaded<<" / "<<range.count;
+            if(p.loaded)label<<"  ["<<range.first<<", "<<range.first+ram::Index(p.loaded)<<")";
+            if(v.preview_cpu)label<<"  CPU fallback";
+            if(looping)label<<"  "<<p.fill_ns/1000000<<" ms  dropped "<<p.skipped+v.missed_paints;
+            if(label.str()!=v.preview_status){v.preview_status=label.str();w.chromeDirty=true;}
+            if(looping && p.shown!=v.observed && p.report && p.report->current &&
+               p.report->epoch==v.coverage_context.epoch && v.admission.current(v.wanted) &&
+               options.preview_quota->limit(ram::tier)) {
+                if(p.canvas) {
+                    v.missed_paints+=p.shown-v.observed-1;
+                    if(perf::Clock::now()<p.expires)v.paint(p.canvas->canvas);
+                    else ++v.missed_paints;
+                }
+                v.observed=p.shown;
+            }
+        }
     }
     using namespace reamier::host::source_loading;
     if(const auto loading=at(snap->viewer_sources,time,Clock::now())) {
@@ -1154,6 +1497,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             v.paint();finish(perf::Event::failed);
         } else {
             v.lastAccepted=done->stamp.id;
+            v.report=r.report;
+            v.latest_original_frames=r.diagnostic.original_decode_frames;
+            v.latest_worker_frames=r.diagnostic.source_worker_frames;
+            v.latest_ready_hits=r.diagnostic.source_ready_hits;
             v.shown=done->snap;v.stamp=done->time;
             const int route=r.gpu?1:0;
             if(route!=v.presented || v.have_failure) clog::emit(clog::Level::info,"viewer",
@@ -1196,10 +1543,11 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             }
             v.error.clear();v.image=std::move(r.image);v.gpu=r.gpu;v.chips=std::move(r.chips);
             if(v.freeze && v.image){v.b=v.image;v.freeze=false;v.settings.mode=1;v.dirty=true;}
-            completed.frame_to_paint=!r.pixels.empty();
+            const auto& pixels=r.cached && !r.cached->canvas.empty()?r.cached->canvas:r.pixels;
+            completed.frame_to_paint=!pixels.empty();
             std::optional<perf::Sample> painted;
             if(completed.ticket.id) painted.emplace();
-            {perf::Scope paint_call(perf::Stage::native_paint_api,painted?&*painted:nullptr);v.paint(r.pixels);}
+            {perf::Scope paint_call(perf::Stage::native_paint_api,painted?&*painted:nullptr);v.paint(pixels);}
             if(painted) completed.phases[unsigned(perf::Stage::native_paint_api)]=
                 painted->read()[unsigned(perf::Stage::native_paint_api)];
             finish(perf::Event::accepted);
@@ -1218,8 +1566,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(!v.presenting && !v.awaiting_present && v.submittedId!=v.wanted.id){
         auto row=v.desiredTrace;
         if(row.ticket.id) row.submitted=perf::ns();
-        Work ordinary{snap,time,options,std::move(pane),std::move(effective),v.b,v.wanted,row};
-        ordinary.root=root;ordinary.project=project;ordinary.locked=locked;
+        Work ordinary=std::move(scope);
+        ordinary.stamp=v.wanted;ordinary.trace=row;
+        ordinary.job=v.preview;
+        ordinary.display_cache=ordinary.display_cache && v.coverage_context.epoch;
         ordinary.coverage_epoch=v.coverage_context.epoch;
         const bool retry=v.fallback && v.fallback->stamp.id==v.wanted.id;
         if(!retry)v.fallback.reset();
@@ -1236,7 +1586,7 @@ std::string native_history_coverage(void* project,double left,double right,int p
     namespace coverage=native_coverage;
     if(!session || session->closing || session->window.close)return "closed";
     const auto& v=*session;
-    if(!v.coverage_enabled || !v.coverage)return "off";
+    if(!v.coverage_enabled && !v.use_display)return "off";
     const auto& key=v.coverage_context;
     if(!key.epoch || key.project!=project || !project || key.snapshot.expired() ||
        v.window.dirty || v.window.canvas!=key.canvas || v.window.w!=key.w || v.window.h!=key.h)
@@ -1244,27 +1594,52 @@ std::string native_history_coverage(void* project,double left,double right,int p
     if(!std::isfinite(left) || !std::isfinite(right-left) || !(left<right) ||
        pixels<1 || pixels>coverage::max_width)return "unavailable";
     const auto live=v.coverage->read(key.epoch);
-    if(!live || live->state==coverage::State::waiting)return "waiting";
-    if(live->state!=coverage::State::ready)return "unavailable";
-    const auto token=std::to_string(live->epoch)+":"+std::to_string(live->serial);
+    const auto& report=v.report;
+    if(key.display_cache) {
+        const auto& quota=key.options.preview_quota;
+        if(!quota || !quota->limit(ram::tier) || quota->used(ram::tier)>quota->limit(ram::tier))
+            return "unavailable";
+        if(!report || report->epoch!=key.epoch || !report->current)return "waiting";
+    } else {
+        if(!live || live->state==coverage::State::waiting)return "waiting";
+        if(live->state!=coverage::State::ready)return "unavailable";
+    }
+    const bool gpu=live && live->state==coverage::State::ready;
+    auto token=std::to_string(key.epoch)+":"+std::to_string(gpu?live->serial:0);
+    if(key.display_cache)token+=":"+std::to_string(report->serial);
     if(known && token==known)return "same";
-    std::string result="N1 "+token+" "+(live->ramPending?"copying":live->ramEnabled?"ready":"off")+"\n";
-    auto tier=[&](const auto& frames,char discriminator) {
+    std::string result="N1 "+token+" "+(key.display_cache?"ready":live->ramPending?"copying":live->ramEnabled?"ready":"off")+"\n";
+    // Each producer owns sorted disjoint ranges. Merge them again after
+    // projection, since two frames can cover the same timeline pixel.
+    auto tier=[&](char discriminator,const auto& visit) {
         std::optional<coverage::Span> pending;
         const auto output=[&] {
             result+=discriminator;
             result+='\t';result+=std::to_string(pending->a);
             result+='\t';result+=std::to_string(pending->b);result+='\n';
         };
-        for(unsigned i=0;i<frames.count;++i){
-            auto cell=coverage::project(frames.time[i],key.rate,left,right,pixels);
-            if(!cell)continue;
-            if(pending && cell->a<=pending->b)pending->b=std::max(pending->b,cell->b);
+        visit([&](coverage::Span cell) {
+            if(pending && cell.a<=pending->b)pending->b=std::max(pending->b,cell.b);
             else {if(pending)output();pending=cell;}
-        }
+        });
         if(pending)output();
     };
-    tier(live->gpu,'g');tier(live->ram,'r');
+    auto frames=[&](const auto& list,char name){
+        tier(name,[&](const auto& emit){
+            for(unsigned i=0;i<list.count;++i)
+                if(auto cell=coverage::project(list.time[i],key.rate,left,right,pixels))emit(*cell);
+        });
+    };
+    if(gpu)frames(live->gpu,'g');
+    if(!key.display_cache)frames(live->ram,'r');
+    else tier('r',[&](const auto& emit){
+        for(const auto& span:report->spans) {
+            const double a=std::max(left,frame_time(span.first,key.rate).to_double());
+            const double b=std::min(right,frame_time(span.second,key.rate).to_double());
+            if(a<b)emit({int(std::floor((a-left)/(right-left)*pixels)),int(std::ceil((b-left)/(right-left)*pixels))});
+        }
+    });
+    if(key.display_cache && !report->current)return "waiting";
     return result;
 }
 void start_performance_capture(){trace.start();}

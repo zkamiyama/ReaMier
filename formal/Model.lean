@@ -2625,3 +2625,135 @@ theorem ram8_wait (wanted filled : Nat) (live : Bool) (h : filled < wanted) :
     ram8Start wanted filled live = false := by simp [ram8Start, Nat.ne_of_lt h]
 theorem ram8_cancel (wanted filled : Nat) : ram8Start wanted filled false = false := rfl
 end ReaMier
+
+namespace ReaMier
+-- A committed span [lo, hi) containing the selection start. Later spans cannot
+-- extend this prefix past a hole, even when the total frame count would fit.
+def ram8Prefix (first count lo hi : Nat) : Nat :=
+  if lo ≤ first then min count (hi - first) else 0
+
+theorem ram8_prefix_inside (first count lo hi offset : Nat)
+    (h : offset < ram8Prefix first count lo hi) :
+    offset < count ∧ lo ≤ first + offset ∧ first + offset < hi := by
+  unfold ram8Prefix at h
+  split at h <;> omega
+
+theorem ram8_prefix_missing (first count lo hi : Nat) (h : first < lo ∨ hi ≤ first) :
+    ram8Prefix first count lo hi = 0 := by
+  unfold ram8Prefix
+  split <;> omega
+
+-- Only the ready generation can advance the display. A missing lease or a
+-- cancelled job leaves the previous display untouched. The image is an opaque
+-- value here. Equality of actual GPU/CPU pixels belongs to integration tests.
+structure Ram8Display where
+  image : Nat
+  decodes : Nat
+  composites : Nat
+
+def ram8Replay (before : Ram8Display) (saved : Nat → Option Nat)
+    (first ready elapsed : Nat) (current : Bool) : Ram8Display :=
+  if current && ready != 0 then
+    match saved (ram8Loop first ready elapsed) with
+    | some image => {before with image}
+    | none => before
+  else before
+
+theorem ram8_replay_no_work (s : Ram8Display) (saved : Nat → Option Nat)
+    (first ready elapsed : Nat) (current : Bool) :
+    let after := ram8Replay s saved first ready elapsed current
+    after.decodes = s.decodes ∧ after.composites = s.composites := by
+  dsimp only [ram8Replay]
+  split
+  · split <;> exact ⟨rfl, rfl⟩
+  · exact ⟨rfl, rfl⟩
+
+theorem ram8_replay_cancelled (s : Ram8Display) (saved : Nat → Option Nat)
+    (first ready elapsed : Nat) :
+    ram8Replay s saved first ready elapsed false = s := by simp [ram8Replay]
+
+theorem ram8_replay_missing (s : Ram8Display) (saved : Nat → Option Nat)
+    (first ready elapsed : Nat) (h : saved (ram8Loop first ready elapsed) = none) :
+    ram8Replay s saved first ready elapsed true = s := by simp [ram8Replay, h]
+
+theorem ram8_two_laps (s : Ram8Display) (saved : Nat → Option Nat)
+    (first ready offset image : Nat) (inside : offset < ready)
+    (retained : saved (first + offset) = some image) :
+    let lap1 := ram8Replay s saved first ready offset true
+    lap1.image = image ∧ ram8Replay lap1 saved first ready (offset + ready) true = lap1 := by
+  have nonempty : ready ≠ 0 := by omega
+  simp [ram8Replay, ram8Loop, nonempty, Nat.add_mod_right, Nat.mod_eq_of_lt inside, retained]
+end ReaMier
+
+namespace ReaMier
+-- Viewer reserves one quarter for its temporary spool. The Bridge takes the
+-- remainder after the optional checkpoint allocation, including odd bytes.
+def ram8DiskShares (bytes : Nat) (enabled : Bool) : Nat × Nat × Nat :=
+  let viewer := bytes / 4
+  let checkpoints := if enabled then bytes / 2 else 0
+  (bytes - viewer - checkpoints, checkpoints, viewer)
+
+theorem ram8_disk_bounded (bytes : Nat) (enabled : Bool) :
+    let shares := ram8DiskShares bytes enabled
+    shares.1 + shares.2.1 + shares.2.2 = bytes := by
+  cases enabled <;> simp [ram8DiskShares] <;> omega
+
+theorem ram8_disk_off (enabled : Bool) : ram8DiskShares 0 enabled = (0, 0, 0) := by
+  cases enabled <;> rfl
+end ReaMier
+
+namespace ReaMier
+-- Swapping the shared accounting object invalidates in-flight reservations,
+-- even if an epoch number is reused. A rejected transfer preserves prior pixels.
+def ram8Commit (previous image : Nat) (live unchanged sameEpoch sameQuota complete : Bool) :=
+  if ram8Publish live unchanged (sameEpoch && sameQuota) complete then image else previous
+
+theorem ram8_transfer_old_quota (prev image : Nat) (live same epoch complete : Bool) :
+    ram8Commit prev image live same epoch false complete = prev := by
+  simp [ram8Commit, ram8Publish]
+
+theorem ram8_transfer_preserves (prev image : Nat) (live same epoch quota complete : Bool)
+    (h : ram8Commit prev image live same epoch quota complete ≠ prev) :
+    live = true ∧ same = true ∧ epoch = true ∧ quota = true ∧ complete = true := by
+  unfold ram8Commit at h
+  split at h
+  · rename_i accepted
+    simpa [ram8Publish, and_assoc] using accepted
+  · contradiction
+
+-- Exact host milliseconds on a positive rational composition frame rate.
+def ram8CeilFrame (ms num den : Nat) : Nat := (ms*num + 1000*den - 1) / (1000*den)
+def ram8Range (left right num den : Nat) : Nat × Nat :=
+  if left < right then
+    let first := ram8CeilFrame left num den
+    (first, ram8CeilFrame right num den - first)
+  else (0, 0)
+
+theorem ram8_range_invalid (left right num den : Nat) (h : right ≤ left) :
+    ram8Range left right num den = (0, 0) := by simp [ram8Range, Nat.not_lt.mpr h]
+
+theorem ram8_range_exclusive (left right num den k : Nat)
+    (h : k < (ram8Range left right num den).2) :
+    (ram8Range left right num den).1 + k < ram8CeilFrame right num den := by
+  unfold ram8Range at *
+  split <;> simp_all <;> omega
+end ReaMier
+
+namespace ReaMier
+-- On unified memory a GPU duplicate must leave the next display frames
+-- enough room. A host-backed copy is optional, the RAM prefix has priority.
+def ram8Duplicate (used bytes limit remaining : Nat) : Bool :=
+  decide (remaining ≤ limit) && sharedPreviewAdmit used bytes (limit - remaining)
+
+theorem ram8_duplicate_preserves_prefix (used bytes limit remaining : Nat)
+    (h : ram8Duplicate used bytes limit remaining = true) :
+    bytes > 0 ∧ used + bytes + remaining ≤ limit := by
+  simp [ram8Duplicate, sharedPreviewAdmit] at h
+  omega
+
+theorem ram8_duplicate_no_room (used bytes limit remaining : Nat)
+    (h : limit ≤ used + remaining) :
+    ram8Duplicate used bytes limit remaining = false := by
+  simp [ram8Duplicate, sharedPreviewAdmit]
+  omega
+end ReaMier
