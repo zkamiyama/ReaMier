@@ -6,7 +6,8 @@ import sys
 
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
-required = set("""slot_invalid slot_inside slot_bounded slot_keeps_phase slot_resync slot_present_exact slot_invalidated
+required = set("""slot_fallback slot_keeps_authorized slot_within_deadline
+slot_invalid slot_inside slot_bounded slot_keeps_phase slot_resync slot_present_exact slot_invalidated
 transport_start_first transport_start_wait transport_start_moving
 transport_live_exact transport_interrupted transport_expired transport_invalid
 transport_inside transport_consecutive transport_wrap transport_period transport_handoff transport_direct

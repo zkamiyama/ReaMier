@@ -94,7 +94,11 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="chooseSlot") {
+        if (op=="eligibleSlot") {
+            std::uint64_t slot,deadline,expected;
+            std::cin>>slot>>deadline>>expected;
+            ok=transport_policy::eligible_slot(slot,deadline)==expected;
+        } else if (op=="chooseSlot") {
             std::uint64_t desired,earlier,refresh,predicted,expected;
             std::cin>>desired>>earlier>>refresh>>predicted>>expected;
             ok=transport_policy::choose_slot(desired,earlier,refresh,predicted)==expected;
@@ -754,5 +758,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=27609;
+    return errors || cases!=27619;
 }

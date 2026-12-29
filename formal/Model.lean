@@ -3321,6 +3321,23 @@ theorem slot_resync (d e r p : Nat) (ok : slotGrid d e r) (changed : ¬slotStabl
   unfold slotGrid at ok
   split <;> first | omega | split <;> omega
 
+-- The last audio observation authorizes only slots up to its deadline.
+-- Zero requests the ordinary, unsnapped due time before preparing the frame.
+def eligibleSlot (slot deadline : Nat) : Nat :=
+  if slot ≤ deadline then slot else 0
+
+theorem slot_fallback (s d : Nat) :
+    eligibleSlot s d = 0 ↔ s = 0 ∨ d < s := by
+  unfold eligibleSlot
+  split <;> omega
+
+theorem slot_keeps_authorized (s d : Nat) (ok : s ≤ d) :
+    eligibleSlot s d = s := by simp [eligibleSlot, ok]
+
+theorem slot_within_deadline (s d : Nat) : eligibleSlot s d ≤ d := by
+  unfold eligibleSlot
+  split <;> omega
+
 -- Revalidate after waiting. A cancelled edit, a stop or an expired audio
 -- observation cannot authorize the queued image.
 def transportCanPresent (current playing : Bool) (now target deadline : Nat) :=

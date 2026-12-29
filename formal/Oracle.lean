@@ -447,6 +447,10 @@ def existingCases : IO Unit := do
 
 def emitTransportCases : IO Unit := do
   let last : Nat := 18446744073709551615
+  for (slot,deadline) in [(0,0),(0,last),(1,0),(1,1),(84999998,84999999),
+                          (84999999,84999999),(85000000,84999999),
+                          (last-1,last),(last,last),(last,last-1)] do
+    IO.println s!"eligibleSlot {slot} {deadline} {eligibleSlot slot deadline}"
   -- Test the midpoint, both hysteresis thresholds, stale predictions,
   -- unavailable refresh data and grids on either side of overflow.
   for (d,e,r) in [(0,0,8),(1,0,8),(5,5,0),(7,8,8),(16,8,8),

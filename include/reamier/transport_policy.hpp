@@ -30,6 +30,11 @@ constexpr std::uint64_t choose_slot(std::uint64_t desired,std::uint64_t earlier,
     return left<=right?earlier:later;
 }
 
+// Use ordinary pacing if the next refresh would outlive the audio sample.
+constexpr std::uint64_t eligible_slot(std::uint64_t slot,std::uint64_t deadline) noexcept {
+    return slot<=deadline?slot:0;
+}
+
 // A wait does not extend the lease granted by the last audio observation.
 constexpr bool can_present(bool current,bool playing,std::uint64_t now,
                            std::uint64_t target,std::uint64_t deadline) noexcept {
