@@ -140,6 +140,7 @@ struct RendererOptions {
 };
 
 struct RendererDiagnostics {
+    std::uint64_t raw_group_hits=0, raw_stage_hits=0, raw_tile_hits=0;
     std::uint64_t static_prefix_hits=0, gpu_static_prefix_hits=0;
     std::size_t cpu_tractor_builds = 0;
     std::uint64_t scheduled=0, joined=0, cancelled_jobs=0, parallel_peak=0;

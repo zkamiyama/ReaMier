@@ -143,12 +143,13 @@ const char* safe_backend(const std::string& raw) {
 // native queue presentation, CPU timing at handoff to the REAPER timer.
 struct LapStats {
     std::uint64_t fill_ns=0,first_ns=0,fill_decodes=0,fill_composes=0,decodes=0,composes=0;
-    std::uint64_t gpu=0,ram=0,drops=0,raw_hits=0,held=0;
+    std::uint64_t gpu=0,ram=0,drops=0,raw_hits=0,held=0,groups=0,stages=0,strips=0;
     std::vector<std::uint64_t> service;
     std::string preparation() const {
         std::ostringstream out;
         out<<"fill_ns="<<fill_ns<<" first_handoff_ns="<<first_ns
-           <<" fill_decodes="<<fill_decodes<<" fill_composes="<<fill_composes<<" static_frames="<<held<<" raw_hits="<<raw_hits;
+           <<" fill_decodes="<<fill_decodes<<" fill_composes="<<fill_composes<<" static_frames="<<held<<" raw_hits="<<raw_hits
+           <<" groups="<<groups<<" stages="<<stages<<" strips="<<strips;
         return out.str();
     }
     std::string replay() const {
@@ -203,6 +204,7 @@ struct Result {
     CompletedPreview completed;
     ram::Report report;
     ram::Saved cached;
+    std::uint64_t groups=0,stages=0,strips=0;
     bool display_hit=false,composed=false,raw_hit=false;
 };
 struct Work {
@@ -225,6 +227,7 @@ struct Work {
     std::shared_ptr<PreviewJob> job;
     bool replay_only=false;
     ram::Bytes reserve_bytes=0;
+    bool allow_raw=true;
 };
 struct Done {
     Snapshot snap;
@@ -434,7 +437,7 @@ struct Engine {
         // A logical span may have a single display image. RAW working-space
         // reuse also applies to ordinary playback and inspected frames.
         host::spans::Plan plan{};
-        if(!work.replay_only && (!hit || work.job) && !s.overlayMode && s.overlayId.empty() && !resident.unsafe) {
+        if(!work.replay_only && (!hit || work.job) && !s.overlayMode && s.overlayId.empty()) {
             const auto frame=time*snap->scene.frame_rate;
             if(frame.denominator()==1 && frame>=0 && frame<1000000000000LL)
                 plan=spans.plan(snap,frame.floor(),snap->scene.width,snap->scene.height,true,
@@ -477,8 +480,12 @@ struct Engine {
                               result.diagnostic.gpu_decode_jobs,next.gpu_decode_jobs);
             result.decode.original=decode_trace::sum(result.decode.original,
                 decode_trace::delta(result.diagnostic.original_decode_frames,next.original_decode_frames));
+            result.groups=decode_trace::delta(result.diagnostic.raw_group_hits,next.raw_group_hits);
+            result.stages=decode_trace::delta(result.diagnostic.raw_stage_hits,next.raw_stage_hits);
+            result.strips=decode_trace::delta(result.diagnostic.raw_tile_hits,next.raw_tile_hits);
             result.raw_hit=next.static_prefix_hits>result.diagnostic.static_prefix_hits ||
-                next.gpu_static_prefix_hits>result.diagnostic.gpu_static_prefix_hits;
+                next.gpu_static_prefix_hits>result.diagnostic.gpu_static_prefix_hits ||
+                result.groups || result.stages || result.strips;
             result.diagnostic=std::move(next);
         };
         if(!surface && (hit || (saving && archive.restore_canvas(index,bool(work.job),*saving)))) {
@@ -496,7 +503,10 @@ struct Engine {
         scene.snapshot=snap;scene.preview_history=true;scene.placebo_finish=false;
         // A whole output captured for the loop already skips the subsequent
         // frames, so don't duplicate it in a much larger RAW scratch buffer.
-        scene.static_prefix=work.job && plan.after>index+1 ? nullptr : plan.raw;
+        const bool reuse=work.allow_raw && !(work.job && plan.after>index+1);
+        scene.static_prefix=reuse?plan.raw:nullptr;
+        scene.raw_graph=reuse?plan.graph:nullptr;
+        const bool validate_raw=scene.static_prefix || (scene.raw_graph && !scene.raw_graph->media.empty());
         if(ticket.playing && !hit && !older) {
             scene.playback_clock=admission.clock();
             scene.playback_epoch=ticket.epoch;
@@ -535,7 +545,7 @@ struct Engine {
             const auto attempts=result.diagnostic.gpu_attempts;
             const auto sample=hit?frame_time(hit->first,scene.frame_rate):time;
             result.completed=renderer->complete_preview(scene,sample,history,enable_ram_history && !ticket.playing,bytes);
-            if(!scope && scene.static_prefix && !spans.valid(*snap)) {
+            if(!scope && validate_raw && !spans.valid(*snap)) {
                 result.completed={};renderer.reset();throw ViewerCancelled{};
             }
             if(history && !resident.validate(snap) && resident.reopen){
@@ -551,7 +561,7 @@ struct Engine {
                 observe();
                 init();
                 result.diagnostic=renderer->diagnostics();
-                scene.static_prefix.reset();
+                scene.static_prefix.reset();scene.raw_graph.reset();
                 result.completed=renderer->complete_preview(scene,time);
             }
             observe();
@@ -586,7 +596,7 @@ struct Engine {
             a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
             scene.capture=[a](std::vector<float> pixels){a->data=std::move(pixels);};
             renderer->render(scene,time);
-            if(scene.static_prefix && !spans.valid(*snap)) {
+            if(validate_raw && !spans.valid(*snap)) {
                 renderer.reset();cache.reset();throw ViewerCancelled{};
             }
             result.composed=true;
@@ -742,6 +752,7 @@ void run_preview(Engine& engine,Work& work,requests::Admission& gate) {
             stats.fill_decodes+=result.decode.original+result.decode.cpu;
             stats.fill_composes+=result.composed;
             stats.raw_hits+=result.raw_hit;
+            stats.groups+=result.groups;stats.stages+=result.stages;stats.strips+=result.strips;
             const auto ready=ram::contiguous(*p.report,requested);
             if(ready<=p.loaded)throw PreviewFull{};
             stats.held+=ready-p.loaded-1;

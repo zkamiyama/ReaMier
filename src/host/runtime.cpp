@@ -572,7 +572,7 @@ void RenderWorker::run() {
                 render_event(Level::trace,"worker-renderer-ready","configuration=%llu requested=%s",
                     static_cast<unsigned long long>(renderer_generation),requested_backend(job->options.backend));
             }
-            scene.static_prefix.reset();
+            scene.static_prefix.reset();scene.raw_graph.reset();
             if(on_grid && index>=0) {
                 auto plan=static_spans.plan(job->project,index,scene.width,scene.height,
                                             job->preview,job->configuration_generation);
@@ -581,6 +581,7 @@ void RenderWorker::run() {
                     predicted.reset();owner.reset();
                 }
                 scene.static_prefix=std::move(plan.raw);
+                scene.raw_graph=std::move(plan.graph);
             }
             std::string warning;
             bool eligible=!scene.capture && job->offline && on_grid && permit_ahead(job->offline,on_grid,
@@ -610,7 +611,7 @@ void RenderWorker::run() {
                 }
             } else if(!hit) frame=job->preview ? renderer->preview(scene,render_time,warning)
                                         : renderer->render(scene,render_time);
-            if(scene.static_prefix && !static_spans.valid(prepared)) {
+            if((scene.static_prefix || (scene.raw_graph && !scene.raw_graph->media.empty())) && !static_spans.valid(prepared)) {
                 predicted.reset();owner.reset();renderer.reset();
                 throw RenderError(RenderErrorCode::cancelled,"Static source changed during render");
             }

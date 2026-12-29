@@ -70,8 +70,66 @@ static void dependency_spans() {
     check(done.rgba!=halfway.rgba && worker.render(fade,4./30,30).rgba==halfway.rgba,
           "Growing RAW group reused a future image on reverse seek");
 }
+static void nested_boundaries() {
+    host::PreparedProject p;auto& s=p.scene;
+    s.width=s.height=16;s.frame_rate=30;
+    Clip instance;instance.id=instance.participant_id="instance";
+    instance.kind=LayerKind::composition;instance.source_id="inner";
+    instance.composition_start=Time(1,10);instance.composition_length=1;instance.range={0,1};
+    Clip child;child.id=child.participant_id="inside";child.owner="inner";
+    child.kind=LayerKind::solid;child.range={Time(1,10),Time(9,20)};
+    VideoTrack t;t.id="stack";t.clips={instance,child};s.tracks={t};
+    std::int64_t after;
+    host::spans::Analysis(p,0,30).inspect(after);
+    check(after==11,"Fractional precomp edge was not projected back to the parent");
+    auto& c=s.tracks[0].clips[0];c.reverse_composition=true;
+    host::spans::Analysis(p,0,30).inspect(after);
+    check(after==1,"Reverse instance shared a forward span");
+    c.reverse_composition=false;
+    c.effects={{"remap","reamier.time_remap",true,{{"source_time",.2}}, {}}};
+    host::spans::Analysis(p,0,30).inspect(after);
+    check(after==1,"Remap skipped a potential change in child time");
+}
+static void branch_edits() {
+    auto snap=std::make_shared<PreparedProject>();
+    Scene& s=snap->scene;
+    s.width=32;s.height=24;s.frame_rate=30;
+    auto solid=[](const std::string& id,unsigned rgb) {
+        Clip c;c.id=c.take_id=c.participant_id=id;c.range={0,2};
+        c.kind=LayerKind::solid;c.rgb=rgb;
+        VideoTrack t;t.id=id+"-track";t.clips={c};return t;
+    };
+    s.tracks={solid("moving",0x12ef46),solid("base",0x476eba)};
+    auto& top=s.tracks.front().clips.front();
+    top.fade_in=TimeRange{0,1};
+    RendererOptions opt;opt.backend=RenderBackend::cpu;
+    RenderWorker worker(opt);
+    auto initial=worker.render(snap,5./30,30);
+    auto next=std::make_shared<PreparedProject>(*snap);
+    ++next->revision;
+    next->scene.tracks[0].clips[0].rgb=0xe67222;
+    auto frame=worker.render(next,6./30,30);
+    check(frame.rgba!=initial.rgba,"Foreground edit did not change output");
+    check(worker.diagnostics().static_prefix_hits>0,"Independent RAW background lost after foreground edit");
+    check(worker.render(snap,5./30,30).rgba==initial.rgba,"Undo changed the original pixels");
+    auto changed=std::make_shared<PreparedProject>(*next);
+    ++changed->revision;
+    changed->scene.tracks[1].clips[0].rgb=0x660000;
+    auto changedFrame=worker.render(changed,6./30,30);
+    check(changedFrame.rgba!=frame.rgba,"Backdrop edit reused stale pixels");
+    Renderer reference(opt);
+    check(changedFrame.rgba==reference.render_frame(changed->scene,6).rgba,"Export differed from cold render");
+    auto timeScene=std::make_shared<PreparedProject>(*snap);
+    timeScene->scene.tracks[0].clips[0].effects={{"temporal","reamier.echo",true,{},{}}};
+    const auto hits=worker.diagnostics().static_prefix_hits;
+    worker.render(timeScene,4./30,30);
+    worker.render(timeScene,5./30,30);
+    check(worker.diagnostics().static_prefix_hits>hits,"Temporal foreground invalidated the background");
+}
 int main() {
     try {
+        nested_boundaries();
+        branch_edits();
         dependency_spans();
         {
             CompBake b;

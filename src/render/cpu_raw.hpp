@@ -117,7 +117,7 @@ class CpuStrips {
     bool planned=false;
 public:
     void restore(CpuRaw& cache,const Scene& scene,Time at,int step,Pixel* to) {
-        if(!cache.enabled() || !raw::tiles(scene))return;
+        if(!cache.enabled() || !raw::tiles(scene,at))return;
         if(step<=0)step=128;
         step=std::max(step,(scene.height+255)/256);
         std::size_t metadata=0;

@@ -235,6 +235,8 @@ jobs:
           ./build/reamier_windows_auto.exe installed
           if ($LASTEXITCODE) { throw 'Auto failed' }
           ./build/reamier_point_tests.exe --software-vulkan
+          if ($LASTEXITCODE) { throw 'Point effects failed' }
+          ./build/reamier_raw_pixels.exe --software
       - name: Build and exercise Windows resource installer from the tested package
         shell: pwsh
         timeout-minutes: 25
@@ -263,6 +265,7 @@ jobs:
           name: test-results-windows-full
           path: |
             build/test-results.xml
+            build/reamier_raw_pixels.exe
             ${{ runner.temp }}/reamier-deps/mlt-build/CMakeFiles/CMakeConfigureLog.yaml
             ${{ runner.temp }}/reamier-deps/mlt-runtime/dependency-manifest.json
 

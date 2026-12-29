@@ -587,8 +587,8 @@ public:
         vk.shed_history_under_pressure();
         vk.beginFrame();
         if(resetGraph) {vk.drop_raw();resetGraph=false;}
-        vk.begin_raw(scene.raw_graph && !work.display.replay && scene.preview_overlay_id.empty() &&
-                     !scene.preview_overlay_mode,scene.available_bytes);
+        vk.begin_raw(work.display.replay || (scene.raw_graph && scene.preview_overlay_id.empty() &&
+                     !scene.preview_overlay_mode),scene.available_bytes);
         if(vk.pressured()) width=0;
         const int format=scene.working.empty()?4:scene.profile(scene.bake_owner).depth;
         const bool eligible=scene.static_prefix && scene.static_prefix->tracks &&
@@ -610,7 +610,7 @@ public:
             for(const auto& fx:effects) if(fx.enabled && fx.service.rfind("reamier.",0)!=0) return false;
             return true;
         };
-        const bool bands=vk.raw_active() && raw::tiles(scene);
+        const bool bands=vk.raw_active() && !work.display.replay && raw::tiles(scene,time);
         bool local=(!sink || bands) && !scene.placebo_finish && scene.ocio_config.empty();
         auto bounded=[](const auto& effects){
             return std::all_of(effects.begin(),effects.end(),[](const auto& fx){
