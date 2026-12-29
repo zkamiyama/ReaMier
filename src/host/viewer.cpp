@@ -10,6 +10,7 @@
 #include "viewer_idle_resources.hpp"
 #include "viewer_idle_reuse.hpp"
 #include "reamier/idle_policy.hpp"
+#include "reamier/transport_policy.hpp"
 #include "reamier/native_coverage.hpp"
 #include "reamier/raw_policy.hpp"
 #include <cstdlib>
@@ -214,6 +215,7 @@ struct Result {
     ram::Index stable_after=0;
     std::shared_ptr<const std::vector<resident::Source>> idle_sources{};
 };
+struct Transport;
 struct Work {
     Snapshot snap;
     Time time;
@@ -238,6 +240,7 @@ struct Work {
     std::shared_ptr<IdleBank> bank{};
     std::shared_ptr<ram::Entry> filling{};
     bool idle_cpu=false;
+    std::shared_ptr<Transport> transport{};
 };
 struct Done {
     Snapshot snap;
@@ -247,6 +250,7 @@ struct Done {
     Result result;
     std::exception_ptr error;
     bool cancelled=false,busy=false,readback_retry=false;
+    bool clock_end=false,clock_failed=false;
     std::optional<Work> fallback;
 };
 // Ignore offline paths; these already do not drive Viewer presentation.
@@ -777,6 +781,9 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
     }
     if(measured){
         done.trace.finished=perf::ns();
+        const auto& r=done.result;
+        done.trace.decodes=r.decode.original+r.decode.cpu+r.decode.gpu;
+        done.trace.composes=r.composed;
         done.trace.resident_viewer_hit=done.result.completed.replayed() || done.result.idle_hit;
         add_phases(done.trace,sample->read());
     }
@@ -798,6 +805,7 @@ Done present_work(Done done,requests::Admission& admission) noexcept {
     {
         perf::Binding bind(sample?&*sample:nullptr);
         if(!expired()){
+            if(sample)done.trace.present_begin=perf::ns();
             perf::Scope display_call(perf::Stage::direct_present_api);
             // The lease releases immediately after transfer completion, even
             // if swapchain presentation fails. It does not escape this worker.
@@ -816,7 +824,11 @@ Done present_work(Done done,requests::Admission& admission) noexcept {
         }
         r.completed={};
     }
-    if(sample)add_phases(done.trace,sample->read());
+    done.trace.direct_api_ok=r.gpu;
+    if(sample) {
+        if(done.trace.present_begin)done.trace.present_end=perf::ns();
+        add_phases(done.trace,sample->read());
+    }
     done.cancelled=!r.gpu && expired();
     done.readback_retry=!r.gpu && !done.cancelled;
     if(done.readback_retry){
@@ -981,6 +993,7 @@ struct CoverageContext : DisplayContext {
     }
 };
 #include "viewer_idle.inc"
+#include "viewer_transport.inc"
 struct Session {
     IdleController idle;
     ram::Report idle_report;
@@ -1029,9 +1042,49 @@ struct Session {
     void stop_preview() {
         preview.reset();observed=missed_paints=0;reported=false;preview_status.clear();window.chromeDirty=true;
     }
+    std::shared_ptr<Transport> transport;
+    TransportLog presentations;
+    bool clock_failed=false;
+    // Count the entire transport, including time beyond the bounded CSV.
+    struct Cadence {
+        std::uint64_t generation=0,previous=0,skipped=0,starts=0,repeats=0;
+        std::int64_t frame=-1;
+        void add(const perf::Row& r) {
+            if(generation!=r.generation) {
+                generation=r.generation;previous=0;++starts;
+            }
+            if(r.sequence>previous)skipped+=r.sequence-previous-1;
+            if(frame==r.frame)++repeats;
+            previous=r.sequence;frame=r.frame;
+        }
+    } cadence;
+    std::optional<double> stalled;
+    void collect() {
+        TransportLog::Record record;
+        while(presentations.pop(record)) {
+            auto& row=record.row;
+            const bool current=transport && row.generation==admission.epoch();
+            row.result_observed=true;row.at=perf::ns();
+            row.event=current?perf::Event::accepted:perf::Event::stale;
+            if(row.ticket.id)trace.append(row);
+            if(!current)continue;
+            if(record.hit) {
+                ++idle_hits;++play_hits;
+                idle_decodes+=row.decodes;idle_composes+=row.composes;
+            } else ++play_misses;
+            cadence.add(row);
+            latest_original_frames=record.original;
+            latest_worker_frames=record.workers;
+            latest_ready_hits=record.ready;
+            lastAccepted=wanted.id;shown=requested;
+            stamp=frame_time(row.frame,shown->scene.frame_rate);
+            gpu=true;last_packed=record.packed;last_ram_replay=record.ram;
+        }
+    }
     // Declared after admission and window so the renderer is stopped before
     // either disappears, including plugin unload. Engine lives on this worker.
-    requests::Worker<Work,Done> worker{[engine=Engine{history_enabled(),ram_history_enabled(),coverage},&gate=admission](Work w) mutable {
+    requests::Worker<Work,Done> worker{[engine=Engine{history_enabled(),ram_history_enabled(),coverage},&gate=admission,&log=presentations](Work w) mutable {
+        if(w.transport)return run_transport(engine,w,gate,log);
         if(w.job)return preview_work(engine,w,gate);
         auto done=render_work(engine,std::move(w),gate);
         // During playback consume the single lease immediately, outside the
@@ -1058,7 +1111,7 @@ struct Session {
     bool closing=false,reopen=false,reopenFlip=false;
     void forget() {
         idle.interrupt();
-        admission.invalidate();
+        admission.invalidate();transport.reset();
         if(preview)stop_preview();
         wanted={};requested.reset();playhead.reset();playTick=0;
         awaiting_present.reset();fallback.reset();
@@ -1230,7 +1283,11 @@ std::string hdr_color_chips(void* project,const std::array<double,6>& working) {
         return result.str();
     }catch(const std::exception&) { return "error"; }
 }
-void interrupt_idle(){if(session)session->idle.interrupt();}
+void interrupt_idle(){
+    if(!session)return;
+    if(session->transport)session->forget();
+    else session->idle.interrupt();
+}
 void shutdown(){interrupt_idle();if(session) session->admission.invalidate();session.reset();}
 void toggle(){
     if(session){session->forget();session->window.close=true;return;}
@@ -1256,15 +1313,22 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     };
     if(!session){event(perf::Event::viewer_closed);return;}
     auto& v=*session;auto& w=v.window;
+    v.collect();
     w.poll();
     const bool interaction=w.buttons || w.leftPress || !w.keys.empty() || v.dragging ||
         !request.empty() || !pick.empty() || !overlay.empty();
     if(playing || interaction || background.busy || hidden || w.close || !snap || !root)
         v.idle.interrupt();
+    if(!playing)v.clock_failed=false;
+    if(!playing || v.stalled!=seconds)v.stalled.reset();
+    if(v.transport && (!playing || interaction || background.speed<=0))v.forget();
     if(!playing && (v.play_hits || v.play_misses)) {
         clog::emit(clog::Level::info,"viewer","Ordinary playback cache",
             "idle_hits="+std::to_string(v.play_hits)+" other="+std::to_string(v.play_misses)+
-            " hit_decodes="+std::to_string(v.idle_decodes)+" hit_composes="+std::to_string(v.idle_composes));
+            " hit_decodes="+std::to_string(v.idle_decodes)+" hit_composes="+std::to_string(v.idle_composes)+
+            " clock_starts="+std::to_string(v.cadence.starts)+" skipped="+std::to_string(v.cadence.skipped)+
+            " repeats="+std::to_string(v.cadence.repeats));
+        v.cadence={};
         v.play_hits=v.play_misses=v.idle_decodes=v.idle_composes=0;
     }
     if((v.preview || v.selection) && w.keys.find(char(27))!=std::string::npos) {
@@ -1275,7 +1339,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     // invalidates a live job; the next loop frame covers an ordinary expose.
     const auto absorb_expose=[&] {
         const auto& ctx=v.coverage_context;
-        if(w.dirty && v.preview && ctx.epoch && w.canvas==ctx.canvas && w.platform==ctx.platform &&
+        if(w.dirty && (v.preview || v.transport) && ctx.epoch && w.canvas==ctx.canvas && w.platform==ctx.platform &&
            w.w==ctx.w && w.h==ctx.h) {
             w.dirty=false;w.chromeDirty=true;
         }
@@ -1351,7 +1415,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     const auto time=frame_time(frame,rate);
     const auto now=perf::ns();
     if(v.wanted.id && !playing && v.desiredTime!=time) v.forget();
-    if(playing && v.playhead) {
+    if(playing && !v.transport && v.playhead) {
         // REAPER provides clock position rather than a seek serial. Treat a
         // transport discontinuity larger than clock + frame jitter as new.
         const auto wall=double(perf::elapsed(v.playTick,now))/1e9;
@@ -1530,8 +1594,28 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         if(v.wanted.id || v.selection)v.preview_error.clear();
         v.forget();v.dirty=false;v.shown.reset();v.error.clear();
     }
+    // Host time is sampled on the UI thread. Once a working Vulkan
+    // surface is established, send clock updates instead of frame jobs.
+    const Transport::Sample beat{background.sampled?background.sampled:now,seconds,ticket};
+    const auto loop=ram::selection(background.loop_start,background.loop_end,rate);
+    const bool inRange=background.loop_end<=background.loop_start ||
+        (loop.count && seconds>=background.loop_start && seconds<background.loop_end &&
+         (background.loop_end-background.loop_start)*rate.to_double()>double(loop.count)-.75);
+    const bool pace=playing && !interaction && !locked && !picking && !v.freeze && !v.clock_failed &&
+        v.gpu && !v.last_surface_fallback && v.error.empty() && !snap->pending && snap->error.empty() &&
+        background.speed>0 && background.speed<=4 && rate.to_double()*background.speed<=120 &&
+        rate.to_double()*background.speed>=1 && seconds>=0 && seconds*rate.to_double()<1.e12 && inRange &&
+        v.guide.points.empty() && !v.settings.overlayMode && native_surface(snap,v.settings,options);
+    if(v.transport && (!pace || !v.transport->update(background,beat))) {
+        if(pace && seconds==v.playhead)v.stalled=seconds;
+        v.forget();
+    }
+    if(pace && !v.transport && !v.stalled) {
+        if(v.wanted.id)v.forget();
+        v.transport=std::make_shared<Transport>(background,rate,beat);
+    }
     if(playing){v.playhead=seconds;v.playTick=now;}
-    point.frame=frame;point.generation=v.admission.epoch();
+    point.sampled_frame=point.frame=frame;point.generation=v.admission.epoch();
     const auto discarded=[&](perf::Row row) noexcept {
         if(!row.ticket.id)return;
         row.event=perf::Event::stale;row.at=perf::ns();row.newer_frame_requested=true;trace.append(row);
@@ -1543,7 +1627,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.requested=snap;v.desiredTime=time;point.generation=v.wanted.epoch;
         v.desiredTrace=point;
     };
-    if(!v.wanted.id || v.requested!=snap || v.desiredTime!=time) request_frame();
+    if(!v.wanted.id || v.requested!=snap || (!v.transport && v.desiredTime!=time)) request_frame();
     // Invalidate synchronously before the next timeline read; there is no
     // wait for the worker with the previous target to finish.
     auto effective=v.settings;
@@ -1586,7 +1670,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         }
     }
     scope.coverage_epoch=v.coverage_context.epoch;
-    scope.job=v.preview;
+    scope.job=v.preview;scope.transport=v.transport;
     v.idle.poll(scope,background,automatic && scope.coverage_epoch,
         playing || interaction || v.lastAccepted!=v.wanted.id || v.shown!=snap || v.stamp!=time ||
         v.presenting || v.awaiting_present || !v.error.empty(),v.idle_report);
@@ -1650,6 +1734,15 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     auto observed=v.presenter.try_take();
     if(observed)v.presenting=false;
     else observed=v.worker.try_take();
+    if(observed && observed->clock_end) {
+        v.collect();
+        if(v.admission.current(observed->stamp)) {
+            v.clock_failed=observed->clock_failed;
+            if(v.transport && v.transport->last==seconds)v.stalled=seconds;
+            v.forget();return;
+        }
+        observed.reset();
+    }
     if(auto& done=observed;done){
         auto& completed=done->trace;
         auto& r=done->result;
@@ -1763,7 +1856,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }
     // A slow transport can hold one time longer than the deadline. Renew
     // only after observing any successful presentation for this tick.
-    if(requests::needs_renewal(v.wanted,v.lastAccepted,now)) request_frame();
+    if(!v.transport && requests::needs_renewal(v.wanted,v.lastAccepted,now)) request_frame();
     if(!v.presenting && !v.awaiting_present && v.submittedId!=v.wanted.id){
         auto row=v.desiredTrace;
         if(row.ticket.id) row.submitted=perf::ns();
@@ -1846,6 +1939,7 @@ std::string native_history_coverage(void* project,double left,double right,int p
 }
 void start_performance_capture(){trace.start();}
 std::string save_performance_capture(const char* resource) {
+    if(session)session->collect();
     trace.stop();
     if(!trace.size()) return "No Viewer trace captured. Use Start Viewer performance capture first.";
     const auto dir=std::filesystem::u8path(resource)/"ReaMier"/"ViewerTraces";

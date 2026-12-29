@@ -3197,4 +3197,84 @@ theorem idle_untouched_invalid (a b c d : Int)
   simp [idleUntouched]
   omega
 
+-- A transport sample is a short permission to advance the display clock.
+-- Reject future samples as well as an expired or cancelled permission.
+def transportLive (current playing unchanged : Bool) (now sampled horizon : Nat) :=
+  current && playing && unchanged && decide (sampled ≤ now ∧ now - sampled < horizon)
+
+theorem transport_live_exact (c p u : Bool) (t s h : Nat) :
+    transportLive c p u t s h = true ↔
+      c = true ∧ p = true ∧ u = true ∧ s ≤ t ∧ t < s + h := by
+  simp [transportLive, and_assoc]
+  omega
+
+theorem transport_interrupted (c p u : Bool) (t s h : Nat)
+    (stop : c = false ∨ p = false ∨ u = false) :
+    transportLive c p u t s h = false := by
+  rcases stop with stop|stop|stop <;> simp [transportLive, stop]
+
+theorem transport_expired (c p u : Bool) (t s h : Nat) (expired : s + h ≤ t) :
+    transportLive c p u t s h = false := by
+  have late : ¬ (s ≤ t ∧ t - s < h) := by omega
+  simp [transportLive, late]
+
+-- Ordinary transport can resume at any frame of a half-open interval.
+-- Derive the next sample from elapsed slots even when UI polls are irregular.
+def transportAdvance (first after frame : Int) (steps : Nat) : Int :=
+  if 0 ≤ first ∧ first ≤ frame ∧ frame < after then
+    first + ↑(((frame - first).toNat + steps) % (after - first).toNat)
+  else -1
+
+theorem transport_invalid (a b f : Int) (n : Nat)
+    (bad : a < 0 ∨ f < a ∨ b ≤ f) :
+    transportAdvance a b f n = -1 := by
+  unfold transportAdvance
+  split <;> omega
+
+theorem transport_inside (a b f : Int) (n : Nat) (ok : 0 ≤ a ∧ a ≤ f ∧ f < b) :
+    a ≤ transportAdvance a b f n ∧ transportAdvance a b f n < b := by
+  simp only [transportAdvance, if_pos ok]
+  have := Nat.mod_lt ((f - a).toNat + n) (show 0 < (b - a).toNat by omega)
+  omega
+
+theorem transport_consecutive (a b f : Int) (n : Nat)
+    (ok : 0 ≤ a ∧ a ≤ f ∧ f + ↑n < b) :
+    transportAdvance a b f n = f + ↑n := by
+  rw [transportAdvance, if_pos (by omega), Nat.mod_eq_of_lt (by omega)]
+  omega
+
+theorem transport_wrap (a b : Int) (ok : 0 ≤ a ∧ a < b) :
+    transportAdvance a b (b - 1) 1 = a := by
+  rw [transportAdvance, if_pos (by omega),
+      show (b - 1 - a).toNat + 1 = (b - a).toNat by omega, Nat.mod_self]
+  simp
+
+theorem transport_period (a b f : Int) (n : Nat) :
+    transportAdvance a b f (n + (b - a).toNat) = transportAdvance a b f n := by
+  simp only [transportAdvance, ← Nat.add_assoc, Nat.add_mod_right]
+
+-- The UI may observe a submission only after a wrap or seek. A successful
+-- API handoff and a display scanout are separate observations.
+def transportPresented (direct cpu : Bool) := direct || cpu
+
+theorem transport_handoff (direct cpu : Bool) :
+    transportPresented direct cpu = true ↔ direct = true ∨ cpu = true := by
+  simp [transportPresented]
+
+theorem transport_direct (cpu : Bool) : transportPresented true cpu = true := rfl
+
+-- The host can report "playing" before its audio clock starts moving.
+-- Show the initial frame once and wait for motion before advancing.
+def transportCanIssue (moving : Bool) (sequence : Nat) :=
+  decide (1 ≤ sequence) && (decide (sequence = 1) || moving)
+
+theorem transport_start_first (moving : Bool) : transportCanIssue moving 1 = true := rfl
+
+theorem transport_start_wait (n : Nat) : transportCanIssue false n = true ↔ n = 1 := by
+  simp [transportCanIssue]
+  omega
+
+theorem transport_start_moving (n : Nat) : transportCanIssue true n = true ↔ 1 ≤ n := by
+  simp [transportCanIssue]
+
 end ReaMier

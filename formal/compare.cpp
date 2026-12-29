@@ -1,4 +1,5 @@
 #include "reamier/idle_policy.hpp"
+#include "reamier/transport_policy.hpp"
 #include "../src/render/playback_policy.hpp"
 #include "viewer_display_cache.hpp"
 #include "reamier/static_preview.hpp"
@@ -93,7 +94,23 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="idleThreads") {
+        if (op=="transportCanIssue") {
+            std::uint64_t sequence;
+            std::cin>>a>>sequence>>v;
+            ok=transport_policy::can_issue(a,sequence)==bool(v);
+        } else if (op=="transportLive") {
+            std::uint64_t now,sampled,horizon;
+            std::cin>>a>>b>>c>>now>>sampled>>horizon>>v;
+            ok=transport_policy::live(a,b,c,now,sampled,horizon)==bool(v);
+        } else if (op=="transportAdvance") {
+            std::int64_t first,after,frame,expected;
+            std::uint64_t steps;
+            std::cin>>first>>after>>frame>>steps>>expected;
+            ok=transport_policy::advance(first,after,frame,steps)==expected;
+        } else if (op=="transportPresented") {
+            std::cin>>a>>b>>v;
+            ok=transport_policy::presented(a,b)==bool(v);
+        } else if (op=="idleThreads") {
             unsigned ordinary,expected;
             std::cin>>a>>ordinary>>expected;
             ok=idle_policy::threads(a,ordinary)==expected;
@@ -729,5 +746,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=26879;
+    return errors || cases!=27325;
 }

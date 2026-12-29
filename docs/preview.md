@@ -54,6 +54,18 @@ ViewerはSDRの表示変換後の画像を保存します。Vulkanではコン�
 
 素材の準備時はH.264、HEVC、AV1、VP9、MPEG-2のデコードにFFmpegのハードウェア自動選択を使います。失敗した場合はCPUで再試行します。環境変数 `REAMIER_HWACCEL=none` で無効にできます。再生用のFFV1派生素材はCPUでデコードします。
 
+### 通常再生のフレーム間隔を確認する
+
+ネイティブViewerがVulkanで直接表示しているときは、REAPERから届く音声の再生位置に合わせて、描画スレッドが次のフレームを表示します。再生開始時は、音声の再生位置が動くまで最初の画像を保持します。UIの更新間隔が一時的に長くなっても、コンポのフレームレートと再生速度に合わせて進みます。リピート時はREAPERのループ範囲を使い、終了点から始まるフレームは表示しません。
+
+編集、録音、音声やメディアのバッファ不足を検知すると、描画スレッドが独自に時刻を進める処理を中断します。音声の再生位置が85 ms以上更新されない場合も中断の対象です。
+
+計測するには、REAPERのアクションで `ReaMier: Start Viewer performance capture` を実行し、再生後に `ReaMier: Save Viewer performance capture` でCSVを保存します。リポジトリ直下から `python3 tools/viewer_trace.py trace.csv` を実行すると、表示APIの成功回数、UIが結果を受け取った回数、連番の欠けを確認できます。
+
+長時間の再生では、停止後にコマンドログの `Ordinary playback cache` を確認してください。CSVの記録時間を超えても、描画スレッドで再生を開始した回数（`clock_starts`）、各再生中の連番の欠け（`skipped`）、同じフレーム番号が続いた回数（`repeats`）を集計します。
+
+たとえばループの折り返しでは、表示APIが成功した後にUIが前の周の結果を破棄することがあります。CSVの `presented` は表示処理への引き渡しを示します。モニターに映った時刻や画素を確認するには、別途画面を計測してください。
+
 ## 診断と再試行
 
 実際の処理経路は`ReaMier_GetRenderDiagnostics()`で確認できます。`gpu_shared_device` と `gpu_timeline` が両方とも `true` なら、MLT と共有する Vulkan デバイスで ReaMier 専用の Timeline Semaphore を使っています。機能の有効化を確認できない場合やセマフォを作成できない場合は、フェンスで同期します。

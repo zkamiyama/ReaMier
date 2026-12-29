@@ -6,7 +6,10 @@ import sys
 
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
-required = set("""idle_admit_exact idle_foreground_first idle_transport_first idle_publish_exact
+required = set("""transport_start_first transport_start_wait transport_start_moving
+transport_live_exact transport_interrupted transport_expired transport_invalid
+transport_inside transport_consecutive transport_wrap transport_period transport_handoff transport_direct
+idle_admit_exact idle_foreground_first idle_transport_first idle_publish_exact
 idle_reject_preserves idle_hit_exact idle_target_inside idle_target_end idle_target_cursor
 idle_target_outside idle_target_unique idle_target_coverage idle_pixel_equivalence
 idle_untouched_disjoint idle_untouched_invalid idle_threads_serial idle_threads_preserve

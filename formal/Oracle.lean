@@ -445,6 +445,25 @@ def existingCases : IO Unit := do
     for right in ([0,1,2,999997,999998,999999,1000000] : List Int) do
       IO.println s!"rampGap {left} {right} {bit (rampGap left right)}"
 
+def emitTransportCases : IO Unit := do
+  let last : Nat := 18446744073709551615
+  for a in [false,true] do
+    for n in [0,1,2,3,last] do
+      IO.println s!"transportCanIssue {bit a} {n} {bit (transportCanIssue a n)}"
+    for b in [false,true] do
+      IO.println s!"transportPresented {bit a} {bit b} {bit (transportPresented a b)}"
+      for c in [false,true] do
+        for (now,sample,limit) in [(0,0,0),(0,0,1),(0,1,2),(33,1,33),(34,1,33),(35,1,33),
+                                   (last,last-1,2),(last,0,last),(0,last,1)] do
+          let result := transportLive a b c now sample limit
+          IO.println s!"transportLive {bit a} {bit b} {bit c} {now} {sample} {limit} {bit result}"
+  for (first,after) in ([(-1,5),(3,3),(4,3),(0,1),(0,9),(12,42),
+                         (0,9223372036854775807),(9223372036854775804,9223372036854775807)] : List (Int × Int)) do
+    for frame in [first-1,first,first+1,after-1,after] do
+      for steps in [0,1,2,8,9,29,30,9223372036854775807,last] do
+        let result := transportAdvance first after frame steps
+        IO.println s!"transportAdvance {first} {after} {frame} {steps} {result}"
+
 def emitIdleCases : IO Unit := do
   for a in [false,true] do
     for n in [0,1,4,8,4294967295] do
@@ -495,6 +514,7 @@ def emitRawCases : IO Unit := do
         IO.println s!"rawCovered {top} {bottom} {first} {after} {halo} {bit (rawCovered top bottom first after halo)}"
 
 def main : IO Unit := do
+  emitTransportCases
   emitIdleCases
   emitRawCases
   existingCases
