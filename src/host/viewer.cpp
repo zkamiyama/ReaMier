@@ -5,6 +5,7 @@
 #include "viewer_decode_trace.hpp"
 #include "viewer_perf_export.hpp"
 #include "viewer_requests.hpp"
+#include "viewer_refresh.hpp"
 #include "static_spans.hpp"
 #include "system_memory.hpp"
 #include "viewer_idle_resources.hpp"
@@ -24,6 +25,9 @@
 #include <tuple>
 #ifdef REAMIER_VIEWER_OCIO
 #include <OpenColorIO/OpenColorIO.h>
+#endif
+#if defined(_WIN32) && defined(REAMIER_VIEWER_VK)
+#include <dwmapi.h>
 #endif
 namespace rv {
 using namespace reamier;
@@ -796,7 +800,27 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
         done.fallback.emplace(std::move(req));
     return done;
 }
-Done present_work(Done done,requests::Admission& admission) noexcept {
+// A private high resolution wait on Windows avoids changing system timer
+// resolution. Never busy-wait. Short slices bound cancellation latency.
+struct TransportWait {
+#ifdef _WIN32
+    HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,0x2,TIMER_MODIFY_STATE|SYNCHRONIZE);
+    ~TransportWait(){if(timer)CloseHandle(timer);}
+#endif
+    void pause(perf::Nanoseconds remaining) {
+        const auto ns=std::min<perf::Nanoseconds>(remaining,4'000'000);
+#ifdef _WIN32
+        LARGE_INTEGER interval;
+        interval.QuadPart=-LONGLONG((ns+99)/100);
+        if(timer && SetWaitableTimer(timer,&interval,0,nullptr,nullptr,FALSE)) {
+            WaitForSingleObject(timer,8);return;
+        }
+#endif
+        std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+    }
+};
+
+Done present_work(Done done,requests::Admission& admission,TransportWait* wait=nullptr) noexcept {
     auto& r=done.result;
     const auto stamp=done.stamp;
     const auto expired=[&]{return !admission.current(stamp) || (stamp.playing && perf::ns()>stamp.deadline);};
@@ -814,10 +838,20 @@ Done present_work(Done done,requests::Admission& admission) noexcept {
                 r.gpu=std::move(r.completed).consume([&](VulkanPreview view,int w,int h){
                     r.packed=view.packed_rgba8;
                     return present(done.fallback->target,view,w,h,[&]{
+                        // This callback runs after the Vulkan transfer fence.
+                        // Wait only on the renderer worker. Recheck sources
+                        // and epoch after waiting, immediately before queuing.
+                        if(sample)done.trace.transfer_ready=perf::ns();
+                        if(wait && done.trace.slot &&
+                           !await_slot(admission,stamp,done.trace.slot,perf::ns,
+                                       [&](auto ns){wait->pause(ns);}))return false;
                         // A stopped native lease may have waited for a UI tick.
                         if(r.idle_sources && !r.idle_sources->empty() &&
                            resident::sources(*done.snap)!=*r.idle_sources)return false;
-                        return admission.commit(stamp,perf::ns());
+                        const auto queued=perf::ns();
+                        if(!admission.commit(stamp,queued))return false;
+                        if(sample)done.trace.queue_begin=queued;
+                        return true;
                     });
                 });
             } catch (...) { r.gpu=false; }

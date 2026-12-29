@@ -71,23 +71,34 @@ struct TransportLog {
         return true;
     }
 };
-// A private high resolution wait on Windows avoids changing system timer
-// resolution. Never busy-wait. Short slices bound cancellation latency.
-struct TransportWait {
-#ifdef _WIN32
-    HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,0x2,TIMER_MODIFY_STATE|SYNCHRONIZE);
-    ~TransportWait(){if(timer)CloseHandle(timer);}
+// Query composition timestamps on the worker. DWM reports timings for
+// the primary display, so never phase-lock a window on a different one.
+struct DisplayPulse {
+    using Ns=perf::Nanoseconds;
+    Ns vblank=0,interval=0;
+    static DisplayPulse read(const Target& target) {
+#if defined(_WIN32) && defined(REAMIER_VIEWER_VK)
+        MONITORINFO monitor{};
+        monitor.cbSize=sizeof(monitor);
+        auto screen=MonitorFromWindow(HWND(target.canvas),MONITOR_DEFAULTTONULL);
+        if(!screen || !GetMonitorInfoW(screen,&monitor) || !(monitor.dwFlags&MONITORINFOF_PRIMARY))return {};
+        DWM_TIMING_INFO info{};
+        info.cbSize=sizeof(info);
+        LARGE_INTEGER frequency{},counter{};
+        if(FAILED(DwmGetCompositionTimingInfo(nullptr,&info)) || !info.qpcVBlank ||
+           !info.qpcRefreshPeriod || !QueryPerformanceFrequency(&frequency) || frequency.QuadPart<=0 ||
+           !QueryPerformanceCounter(&counter))return {};
+        const auto now=perf::ns();
+        const double scale=1e9/double(frequency.QuadPart);
+        const double age=(double(counter.QuadPart)-double(info.qpcVBlank))*scale;
+        const double interval=double(info.qpcRefreshPeriod)*scale;
+        if(std::abs(age)>2*interval || interval<3'000'000 || interval>25'000'000 ||
+           double(now)<=age)return {};
+        return {Ns(double(now)-age),Ns(interval+.5)};
+#else
+        (void)target;
+        return {};
 #endif
-    void pause(perf::Nanoseconds remaining) {
-        const auto ns=std::min<perf::Nanoseconds>(remaining,4'000'000);
-#ifdef _WIN32
-        LARGE_INTEGER interval;
-        interval.QuadPart=-LONGLONG((ns+99)/100);
-        if(timer && SetWaitableTimer(timer,&interval,0,nullptr,nullptr,FALSE)) {
-            WaitForSingleObject(timer,8);return;
-        }
-#endif
-        std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
     }
 };
 
@@ -118,6 +129,9 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
         };
         TransportWait wait;
         bool moving=false;
+        RefreshGrid grid;
+        DisplayPulse pulse;
+        std::uint64_t sampled_sequence=0;
         for(;;) {
             auto sample=clock->sample();
             auto now=perf::ns();
@@ -143,21 +157,38 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
             if(!transport_policy::can_issue(moving,sequence)) {
                 wait.pause(1'000'000);continue;
             }
-            if(double(now)<due) {
-                wait.pause(std::max<perf::Nanoseconds>(1,perf::Nanoseconds(due-double(now))));
+            // Prepare one image ahead of the handoff. Query once per
+            // sequence, but continue observing edits and audio while waiting.
+            if(moving && sampled_sequence!=sequence && double(now)+period>=due) {
+                pulse=DisplayPulse::read(work.target);
+                sampled_sequence=sequence;
+                now=perf::ns();
+            }
+            const auto candidate=sampled_sequence==sequence && pulse.interval && due>0 ?
+                grid.select(perf::Nanoseconds(due)+pulse.interval/2,perf::Nanoseconds(period+.5),
+                            pulse.vblank,pulse.interval) : 0;
+            // A late UI heartbeat may expire between the audio due time
+            // and the selected refresh. Keep observing audio until due in
+            // that case, without reserving a GPU image we cannot submit.
+            const auto deadline=sample.at+Transport::horizon-1;
+            const auto slot=transport_policy::eligible_slot(candidate,deadline);
+            const auto begin=slot ? double(slot)-std::min(21'000'000.,period*.65) : due;
+            if(double(now)<begin) {
+                wait.pause(std::max<perf::Nanoseconds>(1,perf::Nanoseconds(begin-double(now))));
                 continue;
             }
             // Never replay a backlog at the cost of live audio. A slow
             // frame advances the sequence number, leaving a measurable gap.
             if(double(now)>=due+delta()){advance();continue;}
             work.time=frame_time(index,work.snap->scene.frame_rate);
-            work.stamp.deadline=sample.at+Transport::horizon-1;
+            work.stamp.deadline=deadline;
             auto row=work.trace;
             row.ticket=sample.ticket;row.sampled_frame=std::llround(sample.position*clock->fps);
             row.frame=index;row.sequence=sequence;row.clocked=true;row.submitted=now;
+            row.slot=slot;row.refresh=pulse.interval;
             work.trace=row;
             auto done=render_work(engine,work,gate);
-            if(done.result.completed)done=present_work(std::move(done),gate);
+            if(done.result.completed)done=present_work(std::move(done),gate,&wait);
             auto& r=done.result;
             if(!r.gpu) {
                 // A cache miss can take longer than a clock heartbeat.
@@ -165,6 +196,7 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
                 result.clock_failed=gate.current(work.stamp);
                 return result;
             }
+            grid.last=slot;
             const auto& d=r.diagnostic;
             done.trace.route=d.active_backend=="vulkan-software"?perf::Route::vulkan_software:perf::Route::vulkan_hardware;
             done.trace.direct_api_ok=true;done.trace.surface_attempt=true;

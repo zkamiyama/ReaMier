@@ -14,6 +14,33 @@ constexpr bool can_issue(bool moving,std::uint64_t sequence) noexcept {
     return sequence>=1 && (sequence==1 || moving);
 }
 
+// Prefer the predicted refresh across midpoint jitter. If the audio clock
+// drifts farther than 3/4 of a refresh, return to the nearest slot.
+// Zero requests ordinary pacing when the grid is invalid.
+constexpr std::uint64_t choose_slot(std::uint64_t desired,std::uint64_t earlier,
+                                    std::uint64_t refresh,std::uint64_t predicted) noexcept {
+    if(!earlier || desired<earlier || desired-earlier>=refresh ||
+       refresh>UINT64_MAX-earlier)return 0;
+    const auto later=earlier+refresh;
+    const auto left=desired-earlier,right=later-desired;
+    // floor(3 * refresh / 4) without overflowing at UINT64_MAX.
+    const auto limit=(refresh/4)*3+(refresh%4)*3/4;
+    if(predicted==earlier && left<=limit)return earlier;
+    if(predicted==later && right<=limit)return later;
+    return left<=right?earlier:later;
+}
+
+// Use ordinary pacing if the next refresh would outlive the audio sample.
+constexpr std::uint64_t eligible_slot(std::uint64_t slot,std::uint64_t deadline) noexcept {
+    return slot<=deadline?slot:0;
+}
+
+// A wait does not extend the lease granted by the last audio observation.
+constexpr bool can_present(bool current,bool playing,std::uint64_t now,
+                           std::uint64_t target,std::uint64_t deadline) noexcept {
+    return current && playing && target && now>=target && now<=deadline;
+}
+
 // Keep all time inside [first,after), including a mid-loop start. Both
 // residues are below INT64_MAX, so their unsigned sum cannot overflow.
 constexpr std::int64_t advance(std::int64_t first,std::int64_t after,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer_perf_export.hpp"
+#include "viewer_refresh.hpp"
 #include <cassert>
 #include <iostream>
 #include <sstream>
@@ -8,6 +9,39 @@
 
 using namespace reamier::perf;
 int main(){
+    // Alternating +/- 1 ms audio errors straddle the nearest-slot
+    // midpoint. A 30 fps image should stay on every other 60 Hz refresh.
+    constexpr Nanoseconds refresh=16'666'667,origin=1'000'000'000;
+    rv::RefreshGrid grid;
+    Nanoseconds previous=0;
+    for(unsigned i=0;i<1800;++i) {
+        const auto desired=origin+(2*i+1)*refresh+(i%2 ? 1'000'000 : -1'000'000);
+        const auto target=grid.select(desired,2*refresh,origin+2*i*refresh,refresh);
+        assert(target && (!i || target-previous==2*refresh));
+        previous=target;
+        grid.last=target;
+    }
+    // A real change in the audio position must break the prior phase.
+    assert(grid.select(origin+refresh/2,2*refresh,origin,refresh)==origin+refresh/2);
+    assert(!grid.select(origin,2*refresh,origin,0));
+    assert(!grid.select(origin,refresh,origin,refresh));
+    assert(!grid.select(origin,2*refresh,0,refresh));
+    assert(!grid.select(origin,2*refresh,origin,13'888'889)); // 72 Hz
+    assert(!grid.select(origin,2*refresh,origin+100*refresh,refresh));
+    // 240 Hz: a fresh sample at the previous presentation is eight
+    // refreshes from the next 30 fps image, not an obsolete observation.
+    constexpr Nanoseconds fast=4'166'667;
+    assert(grid.select(origin+8*fast+fast/2,8*fast,origin,fast)==origin+8*fast+fast/2);
+    rv::requests::Admission admission;
+    rv::requests::Stamp ticket{admission.epoch(),1,200,true};
+    Nanoseconds now=100;
+    auto timer=[&]{return now;};
+    assert(rv::await_slot(admission,ticket,150,timer,[&](auto n){now+=n;}));
+    assert(now==150);
+    assert(!rv::await_slot(admission,ticket,190,timer,[&](auto n){now+=n;admission.invalidate();}));
+    ticket.epoch=admission.epoch();
+    assert(!rv::await_slot(admission,ticket,200,timer,[&](auto){now=201;}));
+    assert(!rv::await_slot(admission,ticket,220,timer,[&](auto){assert(false);}));
     Capture trace;
     assert(!trace.tick(1).id);
     trace.start(100);
@@ -31,6 +65,7 @@ int main(){
     row.sampled_frame=-2;
     row.sequence=4294967297ULL;
     row.clocked=true;
+    row.transfer_ready=111;row.slot=111;row.queue_begin=112;row.refresh=17;
     row.at=117;
     assert(trace.append(row));
     row.event=Event::accepted;
@@ -47,10 +82,10 @@ int main(){
         assert(std::getline(lines,line));
         assert(line.size()>=expected.size() && line.substr(line.size()-expected.size())==expected);
     };
-    check_tail(",resident_viewer_hit,presented,present_begin_ns,present_end_ns,sampled_frame,sequence,decodes,composes,clocked");
-    for(int handoff:{0,0,1,0,1}) check_tail(",0,"+std::to_string(handoff)+",0,0,0,0,0,0,0");
-    check_tail(",1,1,10,12,-2,4294967297,0,0,1");
-    check_tail(",0,1,10,12,-2,4294967297,4,1,1");
+    check_tail(",resident_viewer_hit,presented,present_begin_ns,present_end_ns,sampled_frame,sequence,decodes,composes,clocked,transfer_ready_ns,slot_ns,queue_begin_ns,refresh_ns");
+    for(int handoff:{0,0,1,0,1}) check_tail(",0,"+std::to_string(handoff)+",0,0,0,0,0,0,0,0,0,0,0");
+    check_tail(",1,1,10,12,-2,4294967297,0,0,1,11,11,12,17");
+    check_tail(",0,1,10,12,-2,4294967297,4,1,1,11,11,12,17");
     assert(!trace.tick(100+Capture::duration).id && !trace.append(row));
     trace.start(400);
     assert(!trace.append(row));
