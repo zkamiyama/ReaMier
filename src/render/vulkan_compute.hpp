@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "reamier/viewer_perf.hpp"
+#include "reamier/raw_policy.hpp"
+#include <map>
 #include "reamier/vulkan_heap_quota.hpp"
 #include <cassert>
 #include "gpu_compositor.hpp"
@@ -187,6 +189,17 @@ class Compute {
     // One transfer-only backing store for the working-space background.
     // It never aliases recursive scratch slots or display history.
     Buffer prefix{};
+    // Only complete images from a drained submission are published. A
+    // growing prefix has an ordered, gap-free set of valid interior rows.
+    struct RawEntry {
+        Buffer image;
+        VkDeviceSize written{};
+        std::uint64_t use{};
+        bool ready=false;
+    };
+    std::map<std::string,RawEntry> raw;
+    std::uint64_t raw_epoch=0,raw_limit=0,raw_bytes=0;
+    bool raw_enabled=false;
     // Only the compositor owner may mutate these allocations. #84's short
     // presentation reservation prevents a competing queue user from replay
     // or eviction until the present worker's final transfer fence.
@@ -417,7 +430,7 @@ public:
             if(ram_fence)vkDestroyFence(device,ram_fence,nullptr);
             if(ram_pool)vkDestroyCommandPool(device,ram_pool,nullptr);
             release(staging_history.data);
-            release(prefix);
+            release(prefix);drop_raw();
             for(auto& b:buffers) release(b);
             vkDestroyFence(device,fence,nullptr);
             vkDestroyCommandPool(device,pool,nullptr);
@@ -660,13 +673,13 @@ public:
 #endif
     }
     void reset(){
-        release(prefix);
+        release(prefix);drop_raw();
         for(auto& b:buffers) release(b);
         buffers.clear();
         viewKey.clear(); hasCube=false;
     }
     VkDeviceSize used() const {
-        VkDeviceSize total=prefix.allocation;
+        VkDeviceSize total=prefix.allocation+raw_bytes;
         for(const auto& b:buffers) total+=b.allocation;
         return total;
     }
@@ -682,7 +695,7 @@ public:
         release(b);
         VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bc.size=bytes; bc.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        if(!host)bc.usage|=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if(!host || id==201)bc.usage|=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         check(vkCreateBuffer(device,&bc,nullptr,&b.buffer));
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(device,b.buffer,&req);
@@ -887,24 +900,124 @@ public:
         return has_prefix() && prefix.size==bytes && prefix.format==depth && prefix_allowed();
     }
     bool make_prefix(VkDeviceSize bytes,int depth) {
-        if(!bytes || bytes>history_limit() || !fits_working(used(),bytes) ||
+        return allocate_copy(prefix,bytes,depth,history_limit(),false);
+    }
+    bool transfer_prefix(unsigned id,bool restore,VkDeviceSize full,VkDeviceSize tile,VkDeviceSize bytes) {
+        return transfer_copy(prefix,id,restore,full,tile,bytes);
+    }
+
+    // Only the final band is offered to the Viewer. The existing full-sized
+    // display allocation is also the destination of the ordered band copies.
+    void append_display(VkDeviceSize destination,VkDeviceSize source,VkDeviceSize bytes) {
+        if(!transfer_copy(buffers.at(201),188,false,destination,source,bytes))
+            throw GpuCapacity("Cannot assemble native Viewer strips");
+    }
+    // Releases happen between submissions, or for entries which have not
+    // been touched since the previous frame drained. Never wait for an
+    // optional allocation on the queue just to admit another candidate.
+    void drop_raw() noexcept {
+        for(auto& item:raw)release(item.second.image);
+        raw.clear();raw_bytes=0;
+    }
+    bool has_raw() const noexcept {return !raw.empty();}
+    bool raw_active() const noexcept {return raw_enabled;}
+    void begin_raw(bool enabled,std::uint64_t available) {
+        ++raw_epoch;
+        raw_limit=std::min(limit/3,available);
+        // A second 4K float surface won't fit the shared UMA allowance.
+        // Evict a stale owner instead of retrying that reservation forever.
+        if(caps.deviceType!=VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+            raw_limit=std::min(raw_limit,preview_ram::scratch_limit);
+        raw_enabled=enabled && raw_limit && prefix_allowed();
+        if(!raw_enabled || raw_bytes>raw_limit) {drop_raw();return;}
+        for(auto it=raw.begin();it!=raw.end();) {
+            if(!it->second.ready)it=erase_raw(it);else ++it;
+        }
+    }
+    void finish_raw() noexcept {
+        for(auto& item:raw) {
+            auto& e=item.second;
+            if(e.written==e.image.size)e.ready=true;
+        }
+    }
+    void retry_raw_rows(VkDeviceSize rows,int width) noexcept {
+        for(auto& item:raw) {
+            auto& e=item.second;
+            if(!e.ready)e.written=std::min(e.written,rows*width*pixel_bytes(e.image.format));
+        }
+    }
+    bool raw_ready(const std::string& key,VkDeviceSize bytes,int format) const {
+        if(!raw_enabled || key.empty())return false;
+        auto it=raw.find(key);
+        if(it==raw.end())return false;
+        const auto& e=it->second;
+        return raw_policy::reusable(true,it->first==key,e.image.size==bytes && e.image.format==format,
+                                    e.ready,!preview_quota || preview_quota->limit(preview_ram::Tier::history));
+    }
+    bool restore_raw(const std::string& key,unsigned id,VkDeviceSize size,int format,
+                     VkDeviceSize full,VkDeviceSize tile,VkDeviceSize bytes) {
+        if(!raw_ready(key,size,format))return false;
+        auto& e=raw.at(key);
+        if(!transfer_copy(e.image,id,true,full,tile,bytes))return false;
+        e.use=raw_epoch;
+        return true;
+    }
+    void record_raw(const std::string& key,unsigned id,VkDeviceSize size,int format,
+                    VkDeviceSize full,VkDeviceSize tile,VkDeviceSize bytes) {
+        if(!raw_enabled || key.empty() || key.size()>(64u<<10) || size>raw_limit)return;
+        auto it=raw.find(key);
+        if(it==raw.end()) {
+            if(full)return;
+            try {it=raw.try_emplace(key).first;}
+            catch(const std::bad_alloc&) {return;}
+            it->second.use=raw_epoch;
+            if(!allocate_copy(it->second.image,size,format,raw_limit,true)) {
+                raw.erase(it);
+                return;
+            }
+            raw_bytes+=it->second.image.allocation;
+            stats->peak_bytes=std::max<std::uint64_t>(stats->peak_bytes,used());
+        }
+        auto& e=it->second;
+        if(e.ready || e.written!=full || e.image.size!=size || e.image.format!=format)return;
+        if(transfer_copy(e.image,id,false,full,tile,bytes))e.written+=bytes;
+    }
+private:
+    std::map<std::string,RawEntry>::iterator erase_raw(std::map<std::string,RawEntry>::iterator it) {
+        raw_bytes-=it->second.image.allocation;
+        release(it->second.image);
+        return raw.erase(it);
+    }
+    bool raw_room(VkDeviceSize bytes) {
+        if(bytes>raw_limit)return false;
+        while(raw.size()>64 || !raw_policy::admit(raw_bytes,bytes,raw_limit) || !fits_working(used(),bytes)) {
+            auto victim=raw.end();
+            for(auto it=raw.begin();it!=raw.end();++it)
+                if(it->second.use!=raw_epoch && (victim==raw.end() || it->second.use<victim->second.use))victim=it;
+            if(victim==raw.end())return false;
+            erase_raw(victim);
+        }
+        return true;
+    }
+    bool allocate_copy(Buffer& destination,VkDeviceSize bytes,int depth,VkDeviceSize cap,bool graph) {
+        if(!bytes || bytes>cap || (!graph && !fits_working(used(),bytes)) ||
            (!getHeaps && !stats->software) || !prefix_allowed())return false;
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         info.size=bytes;
         info.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if(vkCreateBuffer(device,&info,nullptr,&prefix.buffer)!=VK_SUCCESS)return false;
+        if(vkCreateBuffer(device,&info,nullptr,&destination.buffer)!=VK_SUCCESS)return false;
         VkMemoryRequirements req{};
-        vkGetBufferMemoryRequirements(device,prefix.buffer,&req);
-        if(req.size>history_limit() || !fits_working(used(),req.size) ||
-           !bind_copy(prefix,req,CopyKind::background,0)) {release(prefix);return false;}
-        prefix.size=bytes;prefix.allocation=req.size;prefix.format=depth;
+        vkGetBufferMemoryRequirements(device,destination.buffer,&req);
+        if(req.size>cap || (graph?!raw_room(req.size):!fits_working(used(),req.size)) ||
+           !bind_copy(destination,req,CopyKind::background,0)) {release(destination);return false;}
+        destination.size=bytes;destination.allocation=req.size;destination.format=depth;
         stats->peak_bytes=std::max<std::uint64_t>(stats->peak_bytes,used());
         return true;
     }
-    bool transfer_prefix(unsigned id,bool restore,VkDeviceSize full,VkDeviceSize tile,VkDeviceSize bytes) {
+    bool transfer_copy(Buffer& destination,unsigned id,bool restore,VkDeviceSize full,VkDeviceSize tile,VkDeviceSize bytes) {
         auto& scratch=buffers.at(id);
-        if(!count || !has_prefix() || scratch.format!=prefix.format ||
-           !can_reserve(full,bytes,prefix.size) || !can_reserve(tile,bytes,scratch.size))return false;
+        if(!count || !destination.buffer || scratch.format!=destination.format ||
+           !can_reserve(full,bytes,destination.size) || !can_reserve(tile,bytes,scratch.size))return false;
         // A dispatch (clear or track blend) has opened this batch. Preserve
         // the exact stored bits, including half and float channels. The
         // scratch slot may be reused immediately by the next effect.
@@ -915,13 +1028,14 @@ public:
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
         VkBufferCopy region{restore?full:tile,restore?tile:full,bytes};
-        vkCmdCopyBuffer(cmd,restore?prefix.buffer:scratch.buffer,restore?scratch.buffer:prefix.buffer,1,&region);
+        vkCmdCopyBuffer(cmd,restore?destination.buffer:scratch.buffer,restore?scratch.buffer:destination.buffer,1,&region);
         barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
         barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0,1,&barrier,0,nullptr,0,nullptr);
         return true;
     }
+public:
     void stage_history(unsigned source,Time at,int w,int h,std::uint64_t reserve_bytes) {
         // Only windowed dedicated queues may replay. On hardware without a
         // reliable heap-budget query, leave existing memory policy untouched.
@@ -958,11 +1072,12 @@ public:
         staging_history={std::move(copy),at,w,h};
         report_history();
         VkBufferMemoryBarrier ready{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-        ready.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;ready.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+        ready.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        ready.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
         ready.srcQueueFamilyIndex=ready.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         ready.buffer=src.buffer;ready.size=expected;
-        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             0,0,nullptr,1,&ready,0,nullptr);
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,1,&ready,0,nullptr);
         VkBufferCopy region{0,0,expected};
         vkCmdCopyBuffer(cmd,src.buffer,staging_history.data.buffer,1,&region);
         // Same private queue. The existing submission fence completes this
@@ -1144,9 +1259,10 @@ public:
     // previous one. Works on a borrowed device without timeline features.
     void submitBatch(){
         VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
         barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
-        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,nullptr,0,nullptr);
         check(vkEndCommandBuffer(cmd));
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount=1; submit.pCommandBuffers=&cmd;
