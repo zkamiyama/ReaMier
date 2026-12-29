@@ -56,13 +56,15 @@ void set_theme(reamier::appearance::Theme);
 void disposePanel(Window&);
 bool active();
 std::string hdr_color_chips(void* project,const std::array<double,6>& working);
+void interrupt_idle();
 void shutdown();
 std::string native_history_coverage(void* project,double left,double right,int pixels,const char* known);
 void start_performance_capture();
 std::string save_performance_capture(const char* resource);
+struct IdleInput {double end=0,left=0,right=0;bool busy=false;};
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,
-          std::string request={},std::string* response=nullptr,bool playing=false,std::string overlay={},std::string pick={});
+          std::string request={},std::string* response=nullptr,bool playing=false,std::string overlay={},std::string pick={},IdleInput background={});
 }
 namespace rv {
 bool edit(Settings&,char);

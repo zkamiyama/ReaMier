@@ -7,6 +7,9 @@
 #include "viewer_requests.hpp"
 #include "static_spans.hpp"
 #include "system_memory.hpp"
+#include "viewer_idle_resources.hpp"
+#include "viewer_idle_reuse.hpp"
+#include "reamier/idle_policy.hpp"
 #include "reamier/native_coverage.hpp"
 #include "reamier/raw_policy.hpp"
 #include <cstdlib>
@@ -195,6 +198,7 @@ struct PreviewJob {
         out=state;return true;
     }
 };
+struct IdleBank;
 struct Result {
     std::vector<unsigned> pixels;
     std::shared_ptr<Image> image;
@@ -206,7 +210,9 @@ struct Result {
     ram::Report report;
     ram::Saved cached;
     std::uint64_t groups=0,stages=0,strips=0;
-    bool display_hit=false,composed=false,raw_hit=false;
+    bool display_hit=false,composed=false,raw_hit=false,idle_hit=false;
+    ram::Index stable_after=0;
+    std::shared_ptr<const std::vector<resident::Source>> idle_sources{};
 };
 struct Work {
     Snapshot snap;
@@ -229,6 +235,9 @@ struct Work {
     bool replay_only=false;
     ram::Bytes reserve_bytes=0;
     bool allow_raw=true;
+    std::shared_ptr<IdleBank> bank{};
+    std::shared_ptr<ram::Entry> filling{};
+    bool idle_cpu=false;
 };
 struct Done {
     Snapshot snap;
@@ -281,22 +290,22 @@ struct DisplayContext {
     void* root=nullptr;void* project=nullptr;void* platform=nullptr;
     uintptr_t canvas=0;
     int w=0,h=0,width=0,height=0;
-    bool locked=false,display_cache=false;
+    bool locked=false,display_cache=false,idle_cpu=false;
     RendererOptions options;
     Settings settings;
     Time rate{};
     std::string owner,viewed_source,config,view,display_name;
     bool placebo=false;
-    bool matches(const Work& work) const {
+    bool matches(const Work& work,bool same_snapshot=true,bool same_mode=true) const {
         const auto& scene=work.snap->scene;
         const auto& target=work.target;
-        return snapshot.lock()==work.snap && revision==work.snap->revision &&
+        return (!same_snapshot || (snapshot.lock()==work.snap && revision==work.snap->revision)) &&
             root==work.root && project==work.project && locked==work.locked &&
             platform==target.platform && canvas==target.canvas && w==target.w && h==target.h &&
             width==scene.width && height==scene.height && rate==scene.frame_rate && owner==scene.bake_owner &&
             viewed_source==scene.viewed_source && config==scene.ocio_config && view==scene.ocio_view && display_name==scene.ocio_display &&
             placebo==scene.placebo_finish &&
-            display_cache==work.display_cache && display_settings(settings)==display_settings(work.settings) &&
+            (!same_mode || display_cache==work.display_cache) && idle_cpu==work.idle_cpu && display_settings(settings)==display_settings(work.settings) &&
             !reference.owner_before(work.b) && !work.b.owner_before(reference) && same_options(options,work.options);
     }
     void assign(const Work& work) {
@@ -307,7 +316,39 @@ struct DisplayContext {
         config=work.snap->scene.ocio_config;view=work.snap->scene.ocio_view;
         display_name=work.snap->scene.ocio_display;placebo=work.snap->scene.placebo_finish;
         viewed_source=work.snap->scene.viewed_source;owner=work.snap->scene.bake_owner;
-        settings=work.settings;options=work.options;display_cache=work.display_cache;
+        settings=work.settings;options=work.options;display_cache=work.display_cache;idle_cpu=work.idle_cpu;
+    }
+};
+// The background renderer never takes the foreground device, presentation
+// lease or queue. Only completed, quota-charged display bytes cross threads.
+// UI reads immutable intervals. Foreground misses instead of waiting.
+struct IdleBank {
+    using Sources=std::vector<resident::Source>;
+    std::mutex lock;
+    ram::Cache frames;
+    DisplayContext key;
+    Snapshot previous;
+    std::shared_ptr<const Sources> stamps;
+    std::uint64_t epoch=0;
+    void reset() {
+        frames.clear();previous.reset();stamps.reset();epoch=0;
+    }
+    void release() {
+        std::lock_guard<std::mutex> hold(lock);
+        reset();
+    }
+    struct Read {
+        ram::Saved entry;
+        std::shared_ptr<const Sources> sources;
+        bool valid(const Snapshot& snap) const {
+            return sources && (sources->empty() ? snap->scene.media.empty() :
+                resident::sources(*snap)==*sources);
+        }
+    };
+    Read find(const Work& w,ram::Index frame) {
+        std::unique_lock<std::mutex> hold(lock,std::try_to_lock);
+        if(!hold || !epoch || epoch!=w.coverage_epoch || !key.matches(w))return {};
+        return {frames.lookup(frame),stamps};
     }
 };
 struct ResidentContext : DisplayContext {
@@ -383,7 +424,7 @@ struct Engine {
         if(!snap->error.empty()) throw std::runtime_error(snap->error);
         host::sample_preview_ram(opts.preview_quota);
         stop();
-        const bool surface=native_surface(snap,s,opts,work.force_readback);
+        bool surface=native_surface(snap,s,opts,work.force_readback);
         const auto clear_coverage=[&](native_coverage::State state=native_coverage::State::unavailable){
             if(coverage && work.coverage_epoch)coverage->clear(work.coverage_epoch,state);
         };
@@ -399,6 +440,28 @@ struct Engine {
             cache.reset();
         };
         if(!renderer || !same_options(opts,rendererOptions))init();
+        const auto grid=time*snap->scene.frame_rate;
+        IdleBank::Read idle;
+        if(work.bank && !work.display_cache && !work.force_readback && !work.filling &&
+           grid.denominator()==1 && work.coverage_epoch && opts.preview_quota && opts.preview_quota->limit(ram::tier)) {
+            // The first ordinary request after a manual loop may inherit
+            // that loop's finished images. No duplicate pixel allocation.
+            if(display_scope && resident.display_cache && resident.stamps && resident.active &&
+               resident.matches(work,true,false) && resident.validate(snap)) {
+                auto& bank=*work.bank;
+                std::lock_guard<std::mutex> guard(bank.lock);
+                bank.reset();bank.frames.swap(display_frames);
+                bank.frames.rebind(work.coverage_epoch,opts.preview_quota,[](auto,auto){return true;});
+                bank.key.assign(work);bank.previous=snap;bank.epoch=work.coverage_epoch;
+                bank.stamps=std::make_shared<const IdleBank::Sources>(*resident.stamps);
+                result.report=bank.frames.inventory();
+            }
+            idle=work.bank->find(work,grid.floor());
+            if(idle.entry && work.idle_cpu)surface=false;
+            if(idle.entry && !idle.valid(snap)) {
+                work.bank->release();idle={};init();
+            }
+        }
         const bool display8=work.display_cache && !work.force_readback && work.coverage_epoch &&
             opts.preview_quota && opts.preview_quota->limit(ram::tier);
         auto scope=resident.scope(work,(display8 || (enable_history && surface)) && wsi_cacheable(work));
@@ -410,6 +473,16 @@ struct Engine {
             cache.reset();previous.reset();display_scope=scope;
         }
         display_frames.scope(display_epoch,opts.preview_quota);
+        if(work.job && work.bank && !work.replay_only && display_epoch) {
+            auto& bank=*work.bank;
+            std::lock_guard<std::mutex> guard(bank.lock);
+            if(bank.epoch && bank.key.matches(work,true,false) && bank.stamps && resident.stamps &&
+               *bank.stamps==*resident.stamps) {
+                display_frames.swap(bank.frames);
+                display_frames.rebind(display_epoch,opts.preview_quota,[](auto,auto){return true;});
+            }
+            if(bank.epoch)bank.reset();
+        }
         const auto disk=disk_shares(opts.disk_bytes,!opts.checkpoint_directory.empty()).viewer;
         archive.configure(display_epoch,opts.preview_quota,disk,opts.compress_preview);
         if(!history)clear_coverage();
@@ -429,6 +502,8 @@ struct Engine {
                 } catch(const std::bad_alloc&) {}
             }
         }
+        if(idle.entry && idle_policy::hit(grid.denominator()==1,idle.entry->epoch==work.coverage_epoch,
+                idle.entry->valid(),!cancelled()))hit=idle.entry;
         if(hit && !surface && hit->canvas.empty())hit.reset();
         if(hit && surface && hit->gpu.rgba.empty())hit.reset();
         if(work.replay_only && !hit)throw std::runtime_error("RAM preview evicted");
@@ -451,7 +526,17 @@ struct Engine {
             init();
             if(display_epoch){display_frames.clear();resident.active=false;throw ViewerCancelled{};}
         }
+        result.stable_after=plan.after;
         const auto save=[&] {
+            if(hit && hit==idle.entry) {
+                stop();
+                if(!idle.valid(snap)) {
+                    result.completed={};work.bank->release();renderer.reset();cache.reset();
+                    throw RawSourceChanged{};
+                }
+                result.cached=hit;result.idle_hit=true;result.idle_sources=idle.sources;
+                result.surface_attempt=surface || work.idle_cpu;
+            }
             if(!display_epoch)return;
             const bool live=!cancelled() && (!ticket.playing || perf::ns()<=ticket.deadline);
             if(!live || !resident.validate(snap) || cancelled() ||
@@ -502,6 +587,7 @@ struct Engine {
         scene.cancelled=[&admission,ticket,original_cancel]{
             return !admission.current(ticket) || (original_cancel && original_cancel());
         };
+        if(work.filling)scene.speculative=true;
         scene.snapshot=snap;scene.preview_history=true;scene.placebo_finish=false;
         // A whole output captured for the loop already skips the subsequent
         // frames, so don't duplicate it in a much larger RAW scratch buffer.
@@ -544,6 +630,11 @@ struct Engine {
                     try {saving->gpu.rgba=older->rgba;}catch(const std::bad_alloc&){saving.reset();}
                 }
             }
+            if(work.filling) {
+                bytes.capture=&work.filling->gpu;bytes.packed=true;bytes.require_copy=true;
+            } else if(idle.entry && hit) {
+                bytes.replay=&hit->gpu;bytes.packed=true;
+            }
             const auto attempts=result.diagnostic.gpu_attempts;
             const auto sample=hit?frame_time(hit->first,scene.frame_rate):time;
             result.completed=renderer->complete_preview(scene,sample,history,enable_ram_history && !ticket.playing,bytes);
@@ -585,7 +676,7 @@ struct Engine {
             }
         }
         if(surface) {
-            if(work.job)throw PreviewSurfaceUnavailable{};
+            if(work.job || work.filling)throw PreviewSurfaceUnavailable{};
             hit.reset();saving.reset();
         }
         clear_coverage();
@@ -633,6 +724,7 @@ struct Engine {
             if(s.mode==2 && x==cut)out=0xffba45;
         }
         stop();
+        if(work.filling)work.filling->canvas=std::move(result.pixels);
         if(!surface && saving) {
             try {saving->canvas=result.pixels;}catch(const std::bad_alloc&){saving.reset();}
         }
@@ -685,7 +777,7 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
     }
     if(measured){
         done.trace.finished=perf::ns();
-        done.trace.resident_viewer_hit=done.result.completed.replayed();
+        done.trace.resident_viewer_hit=done.result.completed.replayed() || done.result.idle_hit;
         add_phases(done.trace,sample->read());
     }
     if(req.force_readback && !done.busy){
@@ -713,7 +805,12 @@ Done present_work(Done done,requests::Admission& admission) noexcept {
                 r.ram_replay=r.completed.replayed_from_ram();
                 r.gpu=std::move(r.completed).consume([&](VulkanPreview view,int w,int h){
                     r.packed=view.packed_rgba8;
-                    return present(done.fallback->target,view,w,h,[&]{return admission.commit(stamp,perf::ns());});
+                    return present(done.fallback->target,view,w,h,[&]{
+                        // A stopped native lease may have waited for a UI tick.
+                        if(r.idle_sources && !r.idle_sources->empty() &&
+                           resident::sources(*done.snap)!=*r.idle_sources)return false;
+                        return admission.commit(stamp,perf::ns());
+                    });
                 });
             } catch (...) { r.gpu=false; }
         }
@@ -883,7 +980,13 @@ struct CoverageContext : DisplayContext {
         assign(work);epoch=++next_coverage_epoch;
     }
 };
+#include "viewer_idle.inc"
 struct Session {
+    IdleController idle;
+    ram::Report idle_report;
+    std::uint64_t idle_hits=0,idle_decodes=0,idle_composes=0;
+    std::uint64_t play_hits=0,play_misses=0;
+
     int scope_status=-1, presented=-1;
     bool last_surface_fallback=false, have_decode=false, have_gpu_decode=false, have_failure=false,last_ram_replay=false;
     bool have_original_decode=false, have_playback_buffer=false, last_packed=false;
@@ -954,6 +1057,7 @@ struct Session {
     perf::Nanoseconds playTick=0;
     bool closing=false,reopen=false,reopenFlip=false;
     void forget() {
+        idle.interrupt();
         admission.invalidate();
         if(preview)stop_preview();
         wanted={};requested.reset();playhead.reset();playTick=0;
@@ -1126,7 +1230,8 @@ std::string hdr_color_chips(void* project,const std::array<double,6>& working) {
         return result.str();
     }catch(const std::exception&) { return "error"; }
 }
-void shutdown(){if(session) session->admission.invalidate();session.reset();}
+void interrupt_idle(){if(session)session->idle.interrupt();}
+void shutdown(){interrupt_idle();if(session) session->admission.invalidate();session.reset();}
 void toggle(){
     if(session){session->forget();session->window.close=true;return;}
     auto v=std::make_unique<Session>();
@@ -1142,7 +1247,7 @@ void show(bool flip){
     session->flip=flip;
     session->dirty=true;
 }
-void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing,std::string overlay,std::string pick){
+void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions options,bool locked,bool hidden,std::string request,std::string* response,bool playing,std::string overlay,std::string pick,IdleInput background){
     const auto ticket=trace.tick();
     perf::Row point;point.ticket=ticket;point.playing=playing;
     const auto event=[&](perf::Event kind) noexcept {
@@ -1152,6 +1257,16 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(!session){event(perf::Event::viewer_closed);return;}
     auto& v=*session;auto& w=v.window;
     w.poll();
+    const bool interaction=w.buttons || w.leftPress || !w.keys.empty() || v.dragging ||
+        !request.empty() || !pick.empty() || !overlay.empty();
+    if(playing || interaction || background.busy || hidden || w.close || !snap || !root)
+        v.idle.interrupt();
+    if(!playing && (v.play_hits || v.play_misses)) {
+        clog::emit(clog::Level::info,"viewer","Ordinary playback cache",
+            "idle_hits="+std::to_string(v.play_hits)+" other="+std::to_string(v.play_misses)+
+            " hit_decodes="+std::to_string(v.idle_decodes)+" hit_composes="+std::to_string(v.idle_composes));
+        v.play_hits=v.play_misses=v.idle_decodes=v.idle_composes=0;
+    }
     if((v.preview || v.selection) && w.keys.find(char(27))!=std::string::npos) {
         w.keys.erase(w.keys.find(char(27)),1);
         toggle_ram_preview(0,0);
@@ -1183,7 +1298,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(!w.close){
         bool visible=w.arrange(hidden,true,v.flip);
         v.flip=false;
-        if(!visible){v.coverage_context.reset();event(perf::Event::hidden);v.trace_scope(0);if(v.wanted.id)v.forget();v.dirty=true;return;}
+        if(!visible){v.idle.discard();v.coverage_context.reset();event(perf::Event::hidden);v.trace_scope(0);if(v.wanted.id)v.forget();v.dirty=true;return;}
         absorb_expose();
         if(w.dirty && v.wanted.id)v.forget();
     }
@@ -1199,9 +1314,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             discarded->trace.event=perf::Event::discarded_on_close;
             discarded->trace.at=perf::ns();trace.append(discarded->trace);
         }
+        v.idle.worker.try_close();
         v.presenter.try_close();
         if(v.presenter.exited())v.worker.try_close(); // retire WSI before its renderer owner
-        if(v.worker.exited()){
+        if(v.worker.exited() && v.idle.worker.exited()){
             const bool reopen=v.reopen,flip=v.reopenFlip;
             shutdown();
             if(reopen) show(flip);
@@ -1209,7 +1325,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         return;
     }
     if(!root || !snap){
-        v.coverage_context.reset();
+        v.idle.discard();v.coverage_context.reset();
         event(perf::Event::no_snapshot);
         v.trace_scope(2);
         v.set_source_status({});
@@ -1218,9 +1334,12 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         return;
     }
     if(w.w<=0 || w.h<=0 || size_t(w.w)*w.h>33554432 || !std::isfinite(seconds)){
-        v.coverage_context.reset();
+        v.idle.discard();v.coverage_context.reset();
         if(v.wanted.id)v.forget();
         event(perf::Event::invalid);v.trace_scope(3);return;
+    }
+    if(v.idle.enabled && background.end>0 && !v.preview && !v.selection && v.use_display) {
+        v.use_display=false;v.preview_cpu=false;
     }
     if(v.use_display && !v.selection &&
        (v.source!=project || v.owner!=root || v.coverage_context.snapshot.lock()!=snap ||
@@ -1452,7 +1571,12 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }
     if(v.preview_cpu && v.use_display)scope.options.backend=RenderBackend::cpu;
     scope.display_cache=v.use_display && !playing && !effective.inspect && effective.path.empty() && cacheable;
-    const bool eligible=scope.display_cache || (v.coverage_enabled && cacheable && native_surface(snap,effective,options));
+    const bool automatic=v.idle.enabled && !v.use_display && !v.preview && cacheable && !locked &&
+        !effective.inspect && effective.path.empty() && !effective.mode && !picking && !v.freeze &&
+        (background.end>0 || background.right>background.left) &&
+        options.preview_quota && (options.preview_quota->automatic() || options.preview_quota->configured_history());
+    scope.idle_cpu=automatic && v.last_surface_fallback;
+    const bool eligible=automatic || scope.display_cache || (v.coverage_enabled && cacheable && native_surface(snap,effective,options));
     const auto prior=v.coverage_context.epoch;
     v.coverage_context.update(scope,eligible);
     if(prior!=v.coverage_context.epoch) {
@@ -1461,6 +1585,12 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             v.forget();v.dirty=true;return;
         }
     }
+    scope.coverage_epoch=v.coverage_context.epoch;
+    scope.job=v.preview;
+    v.idle.poll(scope,background,automatic && scope.coverage_epoch,
+        playing || interaction || v.lastAccepted!=v.wanted.id || v.shown!=snap || v.stamp!=time ||
+        v.presenting || v.awaiting_present || !v.error.empty(),v.idle_report);
+    if(v.idle.active || v.preview)scope.bank=v.idle.bank;
     if(v.preview) {
         Progress p;
         if(v.preview->read(p)) {
@@ -1560,7 +1690,15 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             v.paint();finish(perf::Event::failed);
         } else {
             v.lastAccepted=done->stamp.id;
-            v.report=r.report;
+            if(r.report && v.idle.active)v.idle_report=r.report;
+            else v.report=r.report;
+            if(playing) {
+                if(r.idle_hit) {
+                    ++v.idle_hits;++v.play_hits;
+                    v.idle_decodes+=r.decode.cpu+r.decode.original+r.decode.gpu;
+                    v.idle_composes+=r.composed;
+                } else ++v.play_misses;
+            }
             v.latest_original_frames=r.diagnostic.original_decode_frames;
             v.latest_worker_frames=r.diagnostic.source_worker_frames;
             v.latest_ready_hits=r.diagnostic.source_ready_hits;
@@ -1649,7 +1787,7 @@ std::string native_history_coverage(void* project,double left,double right,int p
     namespace coverage=native_coverage;
     if(!session || session->closing || session->window.close)return "closed";
     const auto& v=*session;
-    if(!v.coverage_enabled && !v.use_display)return "off";
+    if(!v.coverage_enabled && !v.use_display && !v.idle.active)return "off";
     const auto& key=v.coverage_context;
     if(!key.epoch || key.project!=project || !project || key.snapshot.expired() ||
        v.window.dirty || v.window.canvas!=key.canvas || v.window.w!=key.w || v.window.h!=key.h)
@@ -1657,8 +1795,9 @@ std::string native_history_coverage(void* project,double left,double right,int p
     if(!std::isfinite(left) || !std::isfinite(right-left) || !(left<right) ||
        pixels<1 || pixels>coverage::max_width)return "unavailable";
     const auto live=v.coverage->read(key.epoch);
-    const auto& report=v.report;
-    if(key.display_cache) {
+    const auto& report=key.display_cache?v.report:v.idle_report;
+    const bool display=key.display_cache || (v.idle.active && (!v.coverage_enabled || report));
+    if(display) {
         const auto& quota=key.options.preview_quota;
         if(!quota || !quota->limit(ram::tier) || quota->used(ram::tier)>quota->limit(ram::tier))
             return "unavailable";
@@ -1669,9 +1808,9 @@ std::string native_history_coverage(void* project,double left,double right,int p
     }
     const bool gpu=live && live->state==coverage::State::ready;
     auto token=std::to_string(key.epoch)+":"+std::to_string(gpu?live->serial:0);
-    if(key.display_cache)token+=":"+std::to_string(report->serial);
+    if(display)token+=":"+std::to_string(report->serial);
     if(known && token==known)return "same";
-    std::string result="N1 "+token+" "+(key.display_cache?"ready":live->ramPending?"copying":live->ramEnabled?"ready":"off")+"\n";
+    std::string result="N1 "+token+" "+(display?"ready":live->ramPending?"copying":live->ramEnabled?"ready":"off")+"\n";
     // Each producer owns sorted disjoint ranges. Merge them again after
     // projection, since two frames can cover the same timeline pixel.
     auto tier=[&](char discriminator,const auto& visit) {
@@ -1694,7 +1833,7 @@ std::string native_history_coverage(void* project,double left,double right,int p
         });
     };
     if(gpu)frames(live->gpu,'g');
-    if(!key.display_cache)frames(live->ram,'r');
+    if(!display)frames(live->ram,'r');
     else tier('r',[&](const auto& emit){
         for(const auto& span:report->spans) {
             const double a=std::max(left,frame_time(span.first,key.rate).to_double());
@@ -1702,7 +1841,7 @@ std::string native_history_coverage(void* project,double left,double right,int p
             if(a<b)emit({int(std::floor((a-left)/(right-left)*pixels)),int(std::ceil((b-left)/(right-left)*pixels))});
         }
     });
-    if(key.display_cache && !report->current)return "waiting";
+    if(display && !report->current)return "waiting";
     return result;
 }
 void start_performance_capture(){trace.start();}

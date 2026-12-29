@@ -128,6 +128,20 @@ void idlePlayback() {
                 "Edited idle image differs from expected pixels");
     }
     require(before==*renders,"Edited idle frames missed on playback");
+    int other=0;
+    idle.busy=true;
+    const auto swap=[&]{rv::tick(&other,&other,snap,.5,opt,false,false,{},nullptr,true,{},{},idle);};
+    swap();
+    waitIdle([&]{return !q->used(preview_ram::Tier::history);},swap,
+             "Idle history still charged after switching to a playing tab");
+    idle.busy=false;
+    waitIdle(selected,[&]{tick(5);},"Failed to refill after tab switch");
+    q->observe({8*preview_ram::GiB,preview_ram::GiB});
+    require(bar()=="unavailable","Pressured history stayed visible");
+    waitIdle([&]{return !q->used(preview_ram::Tier::history);},[&]{tick(5);},"Pressure did not retire idle history");
+    q->observe({8*preview_ram::GiB,5*preview_ram::GiB});
+    waitIdle(selected,[&]{tick(5);},"Failed to resume after pressure");
+    before=*renders;
     q->configure(0,false);
     previewPixels.clear();
     waitIdle([&]{return !previewPixels.empty() && !q->used(preview_ram::Tier::history);},[&]{tick(2);},"Idle storage not released at zero");
@@ -398,15 +412,14 @@ int main(){
         b->scene.cancelled={};b->scene.tracks[0].clips[0].rgb=0x0000ff;
         int owner_a=1,owner_b=2;
         rv::show();rv::start_performance_capture();
-        rv::tick(&owner_a,&owner_a,a,0,RendererOptions{},false,false);
-        auto limit=Clock::now()+std::chrono::seconds(2);
-        while(!entered && Clock::now()<limit)std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        require(entered,"worker never entered compositor");
+        // The new worker may still own its mailbox during the first tick.
+        ticks_until([]{return entered.load();},[&]{rv::tick(&owner_a,&owner_a,a,0,RendererOptions{},false,false);},
+                    "worker never entered compositor");
         // Change the generation while the earlier render is still blocked.
         rv::tick(&owner_b,&owner_b,b,0,RendererOptions{},false,false);
         rv::tick(&owner_b,&owner_b,b,0,RendererOptions{},false,false); // B queued behind blocked A.
         release=true;
-        limit=Clock::now()+std::chrono::seconds(2);
+        auto limit=Clock::now()+std::chrono::seconds(2);
         while(!paints && Clock::now()<limit) {
             rv::tick(&owner_b,&owner_b,b,0,RendererOptions{},false,false);
             std::this_thread::sleep_for(std::chrono::milliseconds(4));

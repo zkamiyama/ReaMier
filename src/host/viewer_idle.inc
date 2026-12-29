@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Included inside the native Viewer implementation. The timer gives out
+// permits for a single image, never a queue of future rendering requests.
+struct IdleRequest {
+    Work work;
+    ram::Range selection;
+    ram::Index end=0,cursor=0;
+    bool drop=false;
+};
+struct IdleResult {
+    ram::Report report;
+    std::uint64_t delay_ms=100,rendered=0,shared=0,raw=0;
+};
+struct IdleRenderer {
+    idle::Resources resources;
+    std::unique_ptr<Engine> engine;
+    // Use the contiguous span index to skip arbitrarily long holds in one
+    // step. A time selection is visited first, then the rest of the scene.
+    static ram::Index missing(const ram::Inventory& have,ram::Range range,ram::Index cursor) {
+        const auto first=range.first,after=first+ram::Index(range.count);
+        ram::Bytes offset=0;
+        while(offset<range.count) {
+            const auto i=idle_policy::target(first,after,cursor,offset);
+            if(i<0)break;
+            const auto n=ram::contiguous(have,{i,ram::Bytes(after-i)});
+            if(!n)return i;
+            offset+=n;
+        }
+        return -1;
+    }
+    IdleResult step(IdleRequest& request,requests::Admission& permission) {
+        auto& w=request.work;
+        auto& bank=*w.bank;
+        const auto current=[&]{return permission.current(w.stamp);};
+        if(request.drop) {
+            bank.release();engine.reset();return {};
+        }
+        IdleResult result;
+        if(!current())return result;
+        auto& opt=w.options;
+        const auto q=opt.preview_quota;
+        const auto& scene=w.snap->scene;
+        const bool surface=native_surface(w.snap,w.settings,opt,w.idle_cpu);
+        const int width=surface?scene.width:w.target.w,height=surface?scene.height:w.target.h;
+        const auto bytes=ram::Bytes(width)*height*4;
+        const auto working=ram::Bytes(scene.width)*scene.height*16*5;
+        auto room=resources.probe(opt,0);
+        if(!room.ram || !q || bytes>q->limit(ram::tier)) {
+            bank.release();engine.reset();result.delay_ms=800;return result;
+        }
+        room=resources.probe(opt,0,working+bytes);
+        if(!room.gpu || !room.ram || !idle::gpu_room(opt,bytes)) {
+            engine.reset();result.delay_ms=600;return result;
+        }
+        if(!idle_policy::admit(!w.stamp.playing,current(),!w.job,room.cpu,room.gpu,room.ram,request.end>0))return result;
+        const auto start=perf::ns();
+        if(!resident::predictable(*w.snap,true)) {
+            bank.release();engine.reset();result.delay_ms=1500;return result;
+        }
+        auto sources=resident::sources(*w.snap);
+        if(!sources || !current()) {
+            if(!sources){bank.release();engine.reset();}
+            result.delay_ms=800;return result;
+        }
+        ram::Index index;
+        std::unique_ptr<Engine> retired;
+        {
+            std::lock_guard<std::mutex> guard(bank.lock);
+            if(!current())return result;
+            const bool same=bank.stamps && *sources==*bank.stamps;
+            if(bank.epoch==w.coverage_epoch && !same) {
+                bank.reset();retired=std::move(engine);return result;
+            }
+            if(bank.epoch!=w.coverage_epoch) {
+                // Never carry entries across a tab, backend or viewing change.
+                idle::Reuse reuse;
+                if(same && bank.previous && bank.key.matches(w,false))
+                    reuse=idle::compare(*bank.previous,*w.snap);
+                if(!current())return result;
+                if(reuse.valid)bank.frames.rebind(w.coverage_epoch,q,[&](auto a,auto b){return reuse.keep(a,b);});
+                else bank.frames.scope(w.coverage_epoch,q);
+                if(!same)retired=std::move(engine);
+                bank.key.assign(w);bank.epoch=w.coverage_epoch;bank.previous=w.snap;
+                bank.stamps=std::make_shared<const IdleBank::Sources>(*sources);
+            }
+            result.report=bank.frames.inventory();
+            index=missing(*result.report,request.selection,request.cursor);
+            const bool selected=index>=0;
+            if(!selected)index=missing(*result.report,{0,ram::Bytes(request.end)},request.cursor);
+            if(index<0){result.delay_ms=750;return result;}
+            // A static interval beginning before the caret needs just one
+            // physical entry even if the user stopped in the middle of it.
+            if(index && !result.report->frames) {
+                ram::Index after=0;
+                host::spans::Analysis(*w.snap,0,request.end).inspect(after);
+                if(after>index)index=0;
+            }
+            // Reprioritize on selection or cursor changes. Do not evict the
+            // beginning of a full range just to keep chasing its moving end.
+            const auto left=selected?request.selection.first:request.cursor;
+            const auto right=selected?left+ram::Index(request.selection.count):request.end;
+            const bool promote=selected || (!request.selection.count && index>=left);
+            if(!current())return result;
+            // Preserve source read-ahead for a long uncached tail, without
+            // reducing a user's explicit selection or a one-image budget.
+            const auto cap=q->limit(ram::tier);
+            const auto sourceBytes=ram::Bytes(scene.width)*scene.height*4;
+            const auto headroom=!selected && cap>=bytes+sourceBytes &&
+                std::any_of(scene.media.begin(),scene.media.end(),[](const auto& m) {
+                    return m.direct_original && !m.is_still_image;
+                }) ? std::min(cap/4,sourceBytes*2):0;
+            w.filling=bank.frames.reserve(width,height,promote?left:0,promote?right:request.end,{},headroom);
+            if(!w.filling) {
+                result.report=bank.frames.inventory();result.delay_ms=600;return result;
+            }
+        }
+        retired.reset();
+        if(!current())return result;
+        // No native presentation from this thread. The foreground renderer
+        // alone owns its swapchain and uses the existing packed upload path.
+        if(!engine)engine=std::make_unique<Engine>(false,false);
+        opt.workers=0;opt.parallel_bytes=0;opt.worker_start=idle::lower_priority;
+        opt.disk_bytes=0;opt.checkpoint_directory.clear();
+        w.force_readback=w.idle_cpu;
+        w.time=frame_time(index,scene.frame_rate);
+        auto image=engine->draw(w,permission);
+        image.completed={};
+        const auto end=std::clamp(image.stable_after,index+1,request.end);
+        const bool unchanged=current() && resident::sources(*w.snap)==sources;
+        resources.finish(perf::elapsed(start,perf::ns()));
+        std::lock_guard<std::mutex> guard(bank.lock);
+        if(!unchanged && current()) {bank.reset();retired=std::move(engine);return {};}
+        if(!idle_policy::publish(bank.epoch==w.coverage_epoch,unchanged,w.filling->valid(),
+                q->limit(ram::tier) && q->used(ram::tier)<=q->limit(ram::tier),current()))return {};
+        if(bank.frames.commit(index,w.filling,true,true,end)) {
+            result.report=bank.frames.inventory();
+            const auto length=ram::contiguous(*result.report,{index,ram::Bytes(end-index)});
+            result.shared=length?length-1:0;
+            result.rendered=1;result.raw=image.raw_hit;result.delay_ms=10;
+        }
+        return result;
+    }
+    IdleResult run(IdleRequest request,requests::Admission& permission) noexcept {
+        try {
+            auto result=step(request,permission);
+            if(result.delay_ms>=600 || !permission.current(request.work.stamp))engine.reset();
+            return result;
+        }
+        catch(...) {
+            engine.reset();
+            IdleResult failed;failed.delay_ms=permission.current(request.work.stamp)?1500:100;
+            return failed; // An optional error never replaces the foreground.
+        }
+    }
+};
+// Timer-side state. No rendering, file identity checks, waits, blocking
+// mailbox operations or mutable cache traversal on the host thread.
+struct IdleController {
+    bool enabled=[] {
+        const auto* value=std::getenv("REAMIER_VIEWER_IDLE_CACHE");
+        return !value || std::string_view(value)!="0";
+    }();
+    bool active=false,outstanding=false,owns=false;
+    void* project=nullptr;
+    void* root=nullptr;
+    requests::Admission admission;
+    std::shared_ptr<IdleBank> bank=std::make_shared<IdleBank>();
+    requests::Worker<IdleRequest,IdleResult> worker{
+        [&gate=admission,renderer=IdleRenderer{},started=false](IdleRequest w) mutable {
+            if(!started){idle::lower_priority();started=true;}
+            return renderer.run(std::move(w),gate);
+        }};
+    std::uint64_t next=0,epoch=0;
+    ram::Range selection;
+    ram::Index end=0;
+    void interrupt() {
+        admission.invalidate();
+        next=perf::ns()+800'000'000ULL;
+    }
+    ~IdleController(){interrupt();}
+    void discard() {
+        interrupt();active=false;
+        if(worker.try_take())outstanding=false;
+        if(!owns || outstanding)return;
+        IdleRequest drop;drop.drop=true;drop.work.bank=bank;
+        std::optional<IdleRequest> old;
+        if(worker.try_submit(std::move(drop),old)){outstanding=true;owns=false;}
+    }
+    void poll(const Work& w,IdleInput input,bool eligible,bool foreground,ram::Report& report) {
+        const auto now=perf::ns();
+        if(auto result=worker.try_take()) {
+            outstanding=false;
+            if(result->report && result->report->epoch==w.coverage_epoch && result->report->current) {
+                report=result->report;
+                if(result->rendered && (report->bytes==ram::Bytes(w.snap->scene.width)*w.snap->scene.height*4 ||
+                   result->shared || (selection.count && ram::contiguous(*report,selection)==selection.count &&
+                   ram::contiguous(*report,{0,ram::Bytes(end)})==ram::Bytes(end)))) {
+                    clog::emit(clog::Level::trace,"viewer","Idle cache ready",
+                        "frames="+std::to_string(report->frames)+" bytes="+std::to_string(report->bytes)+
+                        " shared="+std::to_string(result->shared)+" raw_hit="+std::to_string(result->raw));
+                }
+            }
+            next=std::max(next,now+result->delay_ms*std::uint64_t(1'000'000));
+        }
+        const auto rate=w.snap->scene.frame_rate;
+        const auto range=ram::selection(input.left,input.right,rate);
+        const auto extent=ram::selection(0,input.end,rate);
+        const auto length=std::max(ram::Index(extent.count),range.first+ram::Index(range.count));
+        active=eligible && length>0;
+        if(epoch!=w.coverage_epoch || !active)report.reset();
+        if(foreground || input.busy || !active || epoch!=w.coverage_epoch || !(range==selection) || end!=length)
+            interrupt();
+        epoch=w.coverage_epoch;selection=range;end=length;
+        if(owns && (w.project!=project || w.root!=root || (w.options.preview_quota && w.options.preview_quota->pressured()))) {
+            discard();return;
+        }
+        if(w.job){owns=false;return;} // foreground takes the bank on its worker
+        // The ordinary renderer may take a completed manual cache on
+        // its next request, before we see any reply or get an idle turn.
+        // Arrange cleanup even if that reply is superseded by a tab close.
+        if(active && foreground && w.options.preview_quota->limit(ram::tier)) {
+            owns=true;project=w.project;root=w.root;
+        }
+        if(outstanding || (active && now<next) || (!active && !owns))return;
+        IdleRequest task;
+        task.drop=!active;
+        if(active) {
+            task.work=w;task.selection=selection;task.end=end;
+            task.cursor=std::clamp<ram::Index>((w.time*rate).floor(),0,end-1);
+        }
+        task.work.bank=bank;task.work.stamp={admission.epoch(),1,0,false};
+        std::optional<IdleRequest> replaced;
+        if(worker.try_submit(std::move(task),replaced)) {
+            outstanding=true;owns=active;project=w.project;root=w.root;
+        }
+    }
+};

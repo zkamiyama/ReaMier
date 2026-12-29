@@ -995,7 +995,27 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
             throw std::runtime_error("Normal transport decoded a source or failed to replay an idle image");
         ++hits;
     }
-    if(hits!=2*count)throw std::runtime_error("Incomplete idle replay trace");
+    if(hits!=2*count || session->idle_hits!=std::uint64_t(hits) || session->idle_decodes || session->idle_composes)
+        throw std::runtime_error("Incomplete idle replay or repeated decode/composition");
+    if(!toggle_ram_preview(0,input.end,&owner,snap))throw std::runtime_error("Manual preview not admitted");
+    const auto limit=perf::Clock::now()+std::chrono::seconds(18);
+    while(!session->observed) {
+        tick(&owner,&owner,snap,0,opt,false,false,{},nullptr,false,{},{},input);
+        if(perf::Clock::now()>=limit || !session->preview_error.empty())
+            throw std::runtime_error("Manual preview could not take over idle capacity");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    wait(1,true);
+    if(session->idle_hits!=std::uint64_t(hits+1))
+        throw std::runtime_error("Starting transport discarded the prepared manual range");
+    // A Viewer with a closed tab cannot wait for another idle window to
+    // release the range transferred from manual to ordinary playback.
+    const auto release=perf::Clock::now()+std::chrono::seconds(3);
+    while(opt.preview_quota->used(preview_ram::Tier::history)) {
+        tick(nullptr,nullptr,{},0,opt,false,false,{},nullptr,true,{},{},input);
+        if(perf::Clock::now()>=release)throw std::runtime_error("Closed tab retained manual playback RAM");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     std::cout<<"Idle X11 Lavapipe: VFR, reverse B frames across long GOP, ordinary playback, "
              <<hits<<" native hits, RGB identical\n";
 }
