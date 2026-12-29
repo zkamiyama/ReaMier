@@ -5,6 +5,7 @@
 #include "runtime.hpp"
 #include <future>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 
 using namespace reamier;
@@ -95,7 +96,7 @@ int main() {
         auto first = std::make_shared<PreparedProject>();
         first->scene.width = 8; first->scene.height = 8;
         first->scene.frame_rate = {30000,1001}; first->revision = 1;
-        const auto preview=[&](RenderWorker& live,int frame){
+        const auto preview=[&](RenderWorker& live,int frame,std::weak_ptr<const Frame>& previous){
             live.preview_now(&project_identity,first,frame);
             const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(4);
             while(!live.take_refresh()){
@@ -103,6 +104,15 @@ int main() {
                 std::this_thread::yield();
             }
             check(live.preview_size()==256,"Bridge must retain one hot 8x8 image");
+            // Refresh announces the new hot frame before the optional spill.
+            // A queued request can preempt that spill. The worker releases
+            // the evicted frame after storing it, so wait without pinning it.
+            while(!previous.expired()){
+                check(std::chrono::steady_clock::now()<until,"Bridge eviction timed out");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            previous=live.preview_now(&project_identity,first,frame);
+            check(!previous.expired(),"Bridge did not publish the requested hot frame");
         };
         // The native Viewer owns a quarter of the shared disk cap. Check
         // the last hit and first overwrite through the real Bridge ring.
@@ -113,8 +123,9 @@ int main() {
             RenderWorker live(cfg);
             live.publish(&project_identity,first);
             const int disk_frames=checkpoints?1:3;
-            for(int i=0;i<=disk_frames+excess;++i)preview(live,i);
-            preview(live,0);
+            std::weak_ptr<const Frame> previous;
+            for(int i=0;i<=disk_frames+excess;++i)preview(live,i,previous);
+            preview(live,0,previous);
             check(live.diagnostics().archive_hits==std::uint64_t(!excess),"Bridge disk share overflow or premature eviction");
         }
         {
@@ -125,8 +136,9 @@ int main() {
             q->claim_sample(UINT64_MAX);
             RenderWorker live(cfg);
             live.publish(&project_identity,first);
-            preview(live,0);preview(live,1);
-            live.render(first,0,30); // Drain the preceding archive write.
+            std::weak_ptr<const Frame> previous;
+            preview(live,0,previous);preview(live,1,previous);
+            live.render(first,0,30); // Wait for the last frame destructor on the worker.
             const auto history=[&]{return q->used(preview_ram::Tier::history);};
             check(history()==512,"Bridge did not retain one hot and one cold image");
             cfg.preview_bytes=0;q->configure(0,false);
