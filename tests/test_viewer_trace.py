@@ -42,4 +42,44 @@ empty = summarize(StringIO("""capture_id,event,generation,playing,direct_api_ok,
 1,submitted,5,1,0,0
 """))
 assert empty["direct_api_ok"] == empty["frame_to_paint"] == empty["handoffs"] == 0
-print("Viewer trace: late observation, sequence gaps, shared IDs, CPU paint and legacy CSV passed")
+# Times are relative to capture start. UI observation order can differ
+# from queue order. A stale handoff is still an actual queue entry.
+paced = summarize(StringIO("""capture_id,event,generation,playing,direct_api_ok,frame_to_paint,worker_begin_ns,present_begin_ns,transfer_ready_ns,slot_ns,queue_begin_ns,present_end_ns,refresh_ns
+1,accepted,5,1,1,0,35000000,42000000,54000000,50000000,55000000,61000000,16000000
+1,stale,5,1,1,0,3000000,10000000,12000000,18000000,19000000,20000000,16000000
+1,accepted,5,1,1,0,66000000,70000000,82000000,82000000,82000000,84000000,16000000
+1,stale,5,1,0,0,90000000,96000000,115000000,114000000,0,116000000,16000000
+1,accepted,5,0,1,0,90000000,96000000,115000000,114000000,116000000,117000000,16000000
+1,accepted,6,1,1,0,0,0,0,0,120000000,0,0
+2,accepted,5,1,1,0,0,0,0,0,400000000,0,0
+"""))
+assert paced["worker_to_ready_ms"] == dict(n=3, p50=16, p95=19, p99=19)
+assert paced["transfer_ms"] == dict(n=3, p50=12, p95=12, p99=12)
+assert paced["planned_wait_ms"] == dict(n=3, p50=0, p95=6, p99=6)
+assert paced["ready_to_queue_ms"] == dict(n=3, p50=1, p95=7, p99=7)
+assert paced["late_transfers"] == 1 and paced["timed_transfers"] == 3
+assert paced["queue_interval_ms"] == dict(n=2, p50=27, p95=36, p99=36)
+assert paced["slot_interval_ms"] == dict(n=2, p50=32, p95=32, p99=32)
+assert paced["queue_phase_error_ms"] == dict(n=3, p50=1, p95=5, p99=5)
+assert paced["refresh_ms"] == dict(n=3, p50=16, p95=16, p99=16)
+assert paced["queue_to_return_ms"] == dict(n=3, p50=2, p95=6, p99=6)
+
+# Missing timestamps and zero sentinels are not observations. A transfer
+# exactly on time counts in the denominator but is not late.
+partial = summarize(StringIO("""capture_id,event,generation,playing,direct_api_ok,frame_to_paint,transfer_ready_ns,slot_ns
+1,accepted,1,1,1,0,0,1
+1,accepted,1,1,1,0,10,0
+1,accepted,1,1,1,0,20,20
+"""))
+assert partial["late_transfers"] == 0 and partial["timed_transfers"] == 1
+assert partial["queue_phase_error_ms"] is None and partial["ready_to_queue_ms"] is None
+# A full refresh of delay must not wrap into a small signed phase error.
+delayed = summarize(StringIO("""capture_id,event,generation,playing,direct_api_ok,frame_to_paint,queue_begin_ns,slot_ns,refresh_ns
+1,accepted,1,1,1,0,46000000,29000000,16666667
+"""))
+assert delayed["queue_phase_error_ms"]["p99"] == 17
+assert delayed["timed_transfers"] is None
+for older in (legacy, report, empty):
+    assert older["late_transfers"] is None and older["timed_transfers"] is None
+    assert older["queue_interval_ms"] is None and older["planned_wait_ms"] is None
+print("Viewer trace handoffs, late observation, sequence gaps, pacing, CPU paint and legacy CSV passed")
