@@ -38,6 +38,7 @@ constexpr bool may_label(bool horizontal,bool room,bool clean,bool named) {
 constexpr int row_height(int dpi,int native=0) {
     return native>=14 && native<=96 ? native : (16*std::clamp(dpi,100,400)+50)/100;
 }
+constexpr int lock_radius(int height) {return (height+2)/4;}
 constexpr unsigned tab_color(int rgb,unsigned fallback) {
     return rgb>=0 && rgb<=0xffffff ? unsigned(rgb) : fallback;
 }
@@ -186,30 +187,27 @@ private:
     // Use paths in device pixels. No symbol-font availability or emoji fallback.
     enum class Glyph {locked,unlock,close,left,right};
     void glyph(HDC dc,int x,Glyph kind,unsigned color) const {
-        const int y=height/2,u=(std::max)(1,(height+12)/24),r=(height+1)/6;
+        const bool lock=kind==Glyph::locked || kind==Glyph::unlock;
+        const int y=height/2,u=(std::max)(1,(height+8)/20);
+        const int r=lock?strip::lock_radius(height):(height+2)/5;
         auto pen=CreatePen(PS_SOLID,u,rgb(color));
         if(!pen)return;
         auto previous=SelectObject(dc,pen);
-        if(kind==Glyph::locked || kind==Glyph::unlock) {
-            const int cx=x+(kind==Glyph::unlock?r:0);
-            const int a=3*r/4;
-            const int shoulder=y-r/2;
-#ifdef _WIN32
-            Arc(dc,cx-a,shoulder-a,cx+a+1,shoulder+a+1,cx+a,shoulder,cx-a,shoulder);
-#else
+        if(lock) {
+            // Keep the arch hollow even on the smallest native tab. The
+            // open shackle pivots out to the right inside the same hit box.
+            const int cx=x+(kind==Glyph::unlock?r:0),a=r/2;
+            const int shoulder=y-u,top=shoulder-r;
             MoveToEx(dc,cx-a,shoulder,nullptr);
-            LineTo(dc,cx-a,shoulder-a/2);LineTo(dc,cx-a/2,shoulder-a);
-            LineTo(dc,cx+a/2,shoulder-a);LineTo(dc,cx+a,shoulder-a/2);
-            LineTo(dc,cx+a,shoulder);
-#endif
-            if(kind==Glyph::unlock) {
-                MoveToEx(dc,cx-a,shoulder,nullptr);
-                LineTo(dc,cx-a,y+u);
-            }
+            LineTo(dc,cx-a,top+u);
+            LineTo(dc,cx-a+u,top);
+            LineTo(dc,cx+a-u,top);
+            LineTo(dc,cx+a,top+u);
+            LineTo(dc,cx+a,kind==Glyph::unlock?shoulder-u:shoulder);
             auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
             Rectangle(dc,x-r,shoulder,x+r+1,y+r+1);
             SelectObject(dc,brush);
-            fill(dc,x-u/2,y,x+(u+1)/2,y+r/2+u,color);
+            fill(dc,x-u/2,y+u,x+(u+1)/2,y+r-u,color);
         } else if(kind==Glyph::close) {
             MoveToEx(dc,x-r,y-r,nullptr);LineTo(dc,x+r+1,y+r+1);
             MoveToEx(dc,x-r,y+r,nullptr);LineTo(dc,x+r+1,y-r-1);

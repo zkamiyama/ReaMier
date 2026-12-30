@@ -3924,6 +3924,13 @@ theorem scope_row_bounds (p h : Nat) : 14 ≤ scopeRow p h ∧ scopeRow p h ≤ 
 theorem scope_row_native (p h : Nat) (ok : 14 ≤ h ∧ h ≤ 96) : scopeRow p h = h := by
   simp [scopeRow,ok]
 
+-- Leave room for the keyhole and a distinct shackle at compact heights.
+def lockRadius (h : Nat) := (h + 2) / 4
+theorem lock_clearance (h : Nat) (ok : 14 ≤ h ∧ h ≤ 96) :
+    4 ≤ lockRadius h ∧ lockRadius h + lockRadius h / 2 < h / 2 := by
+  unfold lockRadius
+  omega
+
 -- A failed host query is distinct from valid black.
 def tabColor (rgb : Int) (fallback : Nat) :=
   if 0 ≤ rgb ∧ rgb ≤ 16777215 then rgb.toNat else fallback

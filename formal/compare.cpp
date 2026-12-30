@@ -592,6 +592,9 @@ int main() {
         } else if(op=="scopeRow") {
             std::cin>>a>>b>>v;
             ok=rm_workspace::strip::row_height(a,b)==v;
+        } else if(op=="lockRadius") {
+            std::cin>>a>>v;
+            ok=rm_workspace::strip::lock_radius(a)==v;
         } else if(op=="tabColor") {
             int rgb;
             std::cin>>rgb>>v;
@@ -933,5 +936,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=29269;
+    return errors || cases!=29352;
 }

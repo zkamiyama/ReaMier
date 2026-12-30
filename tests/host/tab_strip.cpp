@@ -68,6 +68,24 @@ static void test_native_ruler() {
         assert(ScreenToClient(ruler,&bottom));
         assert(bottom.x==100 && bottom.y==after.bottom-after.top-1);
         UpdateWindow(bar);
+        if(h==16) {
+            // Inspect the actual glyph. Shrinking the old icon left only a
+            // single lit pixel above its body, losing the hole in the shackle.
+            auto dc=GetDC(bar);
+            auto mem=CreateCompatibleDC(dc);
+            auto bitmap=CreateCompatibleBitmap(dc,8*h,h);
+            assert(dc && mem && bitmap);
+            auto old=SelectObject(mem,bitmap);
+            SendMessageW(bar,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(mem),PRF_CLIENT);
+            const int x=3*h+h/2;
+            auto ink=[&](int dx,int y){return GetPixel(mem,x+dx,y)==RGB(0xb2,0xba,0xc6);};
+            assert(ink(-2,5) && !ink(0,5) && ink(2,5));
+            assert(ink(-4,9) && ink(0,9) && ink(4,9));
+            SelectObject(mem,old);
+            DeleteObject(bitmap);
+            DeleteDC(mem);
+            ReleaseDC(bar,dc);
+        }
         auto press=[&](int x,bool middle=false) {
             auto where=MAKELPARAM(x,h/2);
             SendMessageW(bar,middle?WM_MBUTTONDOWN:WM_LBUTTONDOWN,0,where);
