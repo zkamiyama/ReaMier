@@ -19,9 +19,11 @@ Sound側の映像と最終的な書き出しにはREAPER標準の動画機能を
 
 ## Windowsインストーラー
 
-配布ページに `ReaMier-windows-x64-setup.exe` のある版では、これを実行してインストール・更新できます。REAPERを一度起動しておき、保存して終了してからセットアップを進めてください。通常はユーザーの `%APPDATA%\REAPER` が選ばれます。ポータブル版は REAPER の Options → Show REAPER resource path in explorer/finder に出るフォルダーを指定します（`reaper.ini` が必要です）。管理者権限を要求せず、実行中の REAPER を閉じたり、WindowsにVulkanやPythonを導入したりしません。
+Windows では [最新のセットアップ](https://github.com/zkamiyama/ReaMier/releases/latest/download/ReaMier-windows-x64-setup.exe) でインストール・更新できます。REAPERを一度起動しておき、保存して終了してからセットアップを進めてください。通常はユーザーの `%APPDATA%\REAPER` が選ばれます。ポータブル版は REAPER の Options → Show REAPER resource path in explorer/finder に出るフォルダーを指定します（`reaper.ini` が必要です）。管理者権限を要求せず、実行中の REAPER を閉じたり、WindowsにVulkanやPythonを導入したりしません。
 
-拡張、専用ランタイム、JSFXを一緒に更新します。REAPERの設定やプロジェクトは変更せず、配布ライセンスと対応ソースはリソースフォルダー内の `ReaMier/Distribution` に置きます。ZIPでの手動導入も引き続き可能です。
+セットアップは拡張、Bridge、専用ランタイム、JSFX を一緒に更新し、ライセンス文書と配布資料を `ReaMier/Distribution` に置きます。REAPER の設定やプロジェクトは変更しません。通常のインストールには EXE だけを使います。
+
+依存ライブラリのソースが必要な場合は、インストール先の `ReaMier/Distribution/docs/release-notes.md` から同じ版の `ReaMier-windows-x64.zip` を取得してください。ZIP 内の `DependencySources/README.txt` にビルド手順があります。旧版が展開した `ReaMier/Distribution/DependencySources` は更新時に削除しません。
 
 Windows のインストーラーは初回に搭載 RAM の 50% を Viewer のディスクキャッシュ上限として計算し、MiB 単位で `ReaMier/viewer-cache-mib.txt` に記録します。再インストール時も記録を保持します。以前に上限を手動で指定した場合や無効にした場合は、その設定が優先されます。[上限と保存先の変更方法](preview.md#再起動後もプレビューを再利用する)を参照してください。
 
@@ -37,7 +39,7 @@ REAPER の Options → Show REAPER resource path in explorer/finder でリソー
 | `UserPlugins/ReaMier/normalize_media.py` | 素材準備ツール |
 | `UserPlugins/ReaMier/runtime/` | Windows用のMLT・FFmpegランタイム |
 
-`CLAP_PATH`の設定は不要です。再起動後、Actionsで`ReaMier:`を検索します。Windowsのパッケージに含まれる`DependencySources`とライセンス文書も保管してください。
+`CLAP_PATH`の設定は不要です。再起動後、Actionsで`ReaMier:`を検索します。Windows ZIP の `DependencySources` はビルド用です。REAPER のフォルダーにコピーする必要はありません。
 
 WindowsのMLT module loaderにはパス文字列の制約が残っています。ASCIIの短縮パスを取得できない非ASCIIのインストール先では、読込時に明示的なエラーになります。その場合はASCIIのパスへ配置したportable REAPERを使用してください。
 

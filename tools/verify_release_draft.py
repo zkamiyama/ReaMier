@@ -17,6 +17,14 @@ def verify(draft, packet, tag, target=None):
             or (target is not None and (draft.get("target_commitish") != target
                                         or draft.get("prerelease") is not False))):
         raise ValueError("Wrong draft tag or target")
+    # The installer points users to these same-release downloads. Reject stale
+    # directions even if the draft contains the correct bytes.
+    body = draft.get("body") or ""
+    base = f"https://github.com/zkamiyama/ReaMier/releases/download/{tag}/"
+    if ("DependencySources/README.txt" not in body or
+            any(f"]({base}{name})" not in body for name in
+                ("ReaMier-windows-x64.zip", "ReaMier-source.tar.gz"))):
+        raise ValueError("Missing or mismatched corresponding-source links")
     assets = draft.get("assets", [])
     if (len(assets) != len(ASSETS) or {a["name"] for a in assets} != ASSETS
             or {f.name for f in packet.iterdir()} != ASSETS):
