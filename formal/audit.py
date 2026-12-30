@@ -7,7 +7,7 @@ import sys
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
 required = set("""toolbar_skips_occupied toolbar_full native_tab_select native_tab_preserved tab_link_valid tab_reload_clears_pin
-tab_label_safe tab_label_occupied tab_handoff_exact tab_handoff_loading native_toolbar_guard native_toolbar_custom
+tab_alias_first tab_take_current tab_take_fallback tab_label_safe tab_label_occupied tab_handoff_exact tab_handoff_loading native_toolbar_guard native_toolbar_custom
 pipeline_cache_stable pipeline_cache_fusion pipeline_cache_separate pipeline_cache_distinct
 pipeline_show_exact pipeline_show_stale pipeline_permit_exact pipeline_permit_transport
 pipeline_reuse_exact pipeline_publish_exact pipeline_install_ready pipeline_keep_foreground pipeline_keep_rejected

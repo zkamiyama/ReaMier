@@ -19,6 +19,10 @@ constexpr double parent_time(double start,double origin,double rate,double at) {
 constexpr int panel_mode(bool audio,bool enabled,bool floating,bool supported){
     return audio || !enabled ? 0 : floating || !supported ? 1 : 2;
 }
+inline std::string tab_name(const std::string& alias,const std::string& take,const std::string& fallback) {
+    if(!alias.empty())return alias;
+    return take.empty() || take=="Composition" ? fallback : take;
+}
 // A menu item denotes a particular live document, not its tab position.
 template<class T> constexpr T destination(T current,T chosen,bool sameDoc,bool sameFamily,bool live,bool synced) {
     return sameDoc && sameFamily && live && synced ? chosen : current;

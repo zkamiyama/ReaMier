@@ -125,6 +125,19 @@ local function test()
   owned[editor]=""
   guard(editor)
   pass("precompose + two references + native editor")
+  local before=tabs()[id].name
+  local reference
+  for i=0,r.CountMediaItems(root)-1 do
+    local take=r.GetActiveTake(r.GetMediaItem(root,i))
+    local _,layer=r.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.layer","",false)
+    if layer:find(id,1,true) then reference=take break end
+  end
+  assert(reference and before~="Native Intro")
+  assert(r.GetSetMediaItemTakeInfo_String(reference,"P_NAME","Native Intro",true))
+  r.MarkProjectDirty(root)
+  assert(command("list"):find("Native Intro",1,true),"catalog rename")
+  assert(tabs()[id].name=="Native Intro","stale native take name")
+  pass("renaming the first REAPER take updates an open tab")
   local name="煙 | Intro"
   local entry="C\t\t5\t"..name
   r.SetProjExtState(root,"ReaMier.Project",id,entry)

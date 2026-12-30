@@ -3852,3 +3852,17 @@ theorem tab_label_safe (h r c n : Bool) : mayLabelTab h r c n = true ↔ h ∧ r
 theorem tab_label_occupied (h r n : Bool) : mayLabelTab h r false n = false := by
   simp [mayLabelTab]
 end ReaMier
+
+namespace ReaMier
+-- The Project panel alias overrides the first native reference. Generic
+-- and empty take names use the same stable short identifier as Project.
+def tabName (aliasName takeName fallback : String) :=
+  if aliasName != "" then aliasName else
+    if takeName == "" || takeName == "Composition" then fallback else takeName
+theorem tab_alias_first (a t f : String) (named : a ≠ "") : tabName a t f = a := by
+  simp [tabName, named]
+theorem tab_take_current (t f : String) (named : t ≠ "") (specific : t ≠ "Composition") :
+    tabName "" t f = t := by simp [tabName, named, specific]
+theorem tab_take_fallback (f : String) :
+    tabName "" "" f = f ∧ tabName "" "Composition" f = f := ⟨rfl,rfl⟩
+end ReaMier

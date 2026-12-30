@@ -7,7 +7,7 @@ struct CompositionEdit {
     Fingerprint originals, synced;
     int observed = -1;
     std::string instance{},display{};
-
+    int name_revision=-1;
 };
 std::map<ReaProject*,CompositionEdit> editing;
 bool project_open(ReaProject* project);

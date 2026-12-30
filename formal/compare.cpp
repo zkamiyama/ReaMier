@@ -587,6 +587,10 @@ int main() {
         } else if (op=="viewtime") {
             int tick,expected; std::cin>>tick>>expected;
             ok=rm_workspace::parent_time(10,3,1,tick)==expected;
+        } else if(op=="tabName") {
+            std::string alias,take,expected;
+            std::cin>>alias>>take>>expected;
+            ok=rm_workspace::tab_name(alias=="-" ? "" : alias,take=="-" ? "" : take,"Comp123")==expected;
         } else if(op=="freeToolbar") {
             std::uint32_t mask=0;
             std::cin>>mask>>v;
@@ -898,5 +902,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=29030;
+    return errors || cases!=29038;
 }

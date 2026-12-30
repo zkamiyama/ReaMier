@@ -1651,12 +1651,6 @@ void open_source(ReaProject* caller,const std::string& source,const std::string&
     capture_project(project);
     CompositionEdit edit{project,caller,source,fingerprint(members),{},-1};
     edit.instance=instance;
-    Catalog names;
-    names.scan(project);
-    edit.display=names.definitions.at(source).name;
-    for(auto& ch:edit.display) if(ch=='\r' || ch=='\n' || ch=='\t')ch=' ';
-    if(edit.display.empty() || edit.display=="Composition")
-        edit.display="Comp "+source.substr(source.empty()?0:1,6);
     auto parent_snapshot = worker->snapshot(project);
     if (!parent_snapshot) throw std::runtime_error("Prepare the parent before opening its composition");
     Main_OnCommandEx(41929,0,project); // Empty native tab, ignoring user templates.
@@ -2523,8 +2517,7 @@ void on_custom_menu(const char* name,void* native,int phase) {
         check(Command::ui_light,theme==appearance::Theme::light);
         check(Command::ruler_cache,show_ruler_bar);
         for(const auto command:backend_commands)check(command,studio_backend_choice(command)==backend);
-        const auto it=workspaces.find(project_root(EnumProjects(-1,nullptr,0)));
-        check(Command::lock_viewer,it!=workspaces.end() && it->second.viewer);
+        check(Command::lock_viewer,native_toolbar::state(Command::lock_viewer)==1);
         return;
     }
     if(phase!=0) return;

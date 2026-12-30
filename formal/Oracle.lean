@@ -205,6 +205,12 @@ def emitCoreCases : IO Unit := do
       IO.println s!"bits {d} {s} {proxyBits d s}"
 
 def emitWorkspaceCases : IO Unit := do
+  for aliasName in ["", "煙"] do
+    for takeName in ["", "Composition", "Intro", "変更"] do
+      let a := if aliasName.isEmpty then "-" else aliasName
+      let t := if takeName.isEmpty then "-" else takeName
+      let name := tabName aliasName takeName "Comp123"
+      IO.println s!"tabName {a} {t} {name}"
   let slots := (List.range 32).map (· + 1)
   for i in [:33] do
     let mask := 2 ^ i - 1

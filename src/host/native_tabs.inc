@@ -12,11 +12,30 @@ std::uint64_t serial=0;
 ReaProject* previous=nullptr;
 rm_workspace::TabStrip strip;
 
+// Match Project's first-reference rule, including inactive takes. A native
+// name edit can precede the next timer, so refresh the menu on demand too.
+void refresh_names(ReaProject* root,bool force) {
+    const auto revision=GetProjectStateChangeCount(root);
+    if(std::none_of(editing.begin(),editing.end(),[&](const auto& pair){
+        return pair.second.root==root && (force || pair.second.name_revision!=revision);
+    }))return;
+    Catalog catalog;
+    try { catalog.scan(root); }
+    catch(const std::exception&) { return; } // Keep the last good names on malformed input.
+    for(auto& [tab,edit]:editing) if(edit.root==root) {
+        const auto found=catalog.definitions.find(edit.source);
+        edit.display=found==catalog.definitions.end() ? "" : found->second.name;
+        for(auto& ch:edit.display)if(ch=='\r' || ch=='\n' || ch=='\t')ch=' ';
+        edit.name_revision=revision;
+    }
+}
+
 // Project panel aliases live in Root, separate from take names and file names.
 std::string label(ReaProject* p) {
     const auto entry=editing.find(p);
     if(entry==editing.end()) return "Root";
     const auto& edit=entry->second;
+    std::string alias;
     char raw[4096]{};
     if(GetProjExtState(edit.root,"ReaMier.Project",edit.source.c_str(),raw,sizeof(raw))>0) {
         std::string_view row=raw;
@@ -29,11 +48,11 @@ std::string label(ReaProject* p) {
                 const auto res=std::from_chars(raw+parent+1,raw+color,n);
                 if(res.ec==std::errc{} && res.ptr==raw+color && n>=0 && n<=16 &&
                    name.size()<=512 && name.find_first_not_of(' ')!=name.npos &&
-                   std::none_of(name.begin(),name.end(),[](unsigned char ch){return ch<32 || ch==127;})) return std::string(name);
+                   std::none_of(name.begin(),name.end(),[](unsigned char ch){return ch<32 || ch==127;})) alias=name;
             }
         }
     }
-    return edit.display;
+    return rm_workspace::tab_name(alias,edit.display,"Comp "+edit.source.substr(edit.source.empty()?0:1,6));
 }
 
 void invalidate(ReaProject* project) {
@@ -48,13 +67,14 @@ void invalidate(ReaProject* project) {
 
 std::string choices(ReaProject* tab,ReaProject* root) {
     popup.clear();
+    refresh_names(root,true);
     std::string text;
     const auto state=workspaces.find(root);
     for(int i=0;;++i) {
         auto* p=EnumProjects(i,nullptr,0);
         if(!p)break;
         if(project_root(p)!=root)continue;
-        const bool locked=state!=workspaces.end() && state->second.viewer==p;
+        const bool locked=!audio_workspace && state!=workspaces.end() && state->second.viewer==p;
         const auto token=std::to_string(++serial);
         popup.emplace(token,Choice{tab,root,p});
         text+=std::to_string(i)+"\t"+(locked?"1":"0")+"\t"+
@@ -121,6 +141,7 @@ void refresh() {
         caption.clear();
     } else if(caption.empty() || editor!=lastEditor || pinned!=lastPinned || Clock::now()>=next) {
         next=Clock::now()+std::chrono::milliseconds(250);
+        refresh_names(root,false);
         lastEditor=editor;
         lastPinned=pinned;
         caption=pinned ? "Viewer: "+label(pinned)+" [locked]" : "";
