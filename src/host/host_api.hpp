@@ -102,6 +102,7 @@
 #define REAPERAPI_WANT_GetUserFileNameForRead
 #define REAPERAPI_WANT_GetUserInputs
 #define REAPERAPI_WANT_GR_SelectColor
+#define REAPERAPI_WANT_GetThemeColor
 #define REAPERAPI_WANT_ColorFromNative
 #define REAPERAPI_WANT_ShowConsoleMsg
 #define REAPERAPI_WANT_TrackFX_AddByName

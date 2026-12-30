@@ -3915,8 +3915,56 @@ def viewerScopeDecision (present root sameSnapshot sameOwner : Bool) : Nat :=
   if !present || root then 0 else if sameSnapshot && sameOwner then 1 else 2
 theorem scope_cache_pair (a b c d : Bool) : viewerScopeDecision a b c d = 1 ↔ a ∧ b = false ∧ c ∧ d := by
   cases a <;> cases b <;> cases c <;> cases d <;> decide
-def scopeRow (percent : Nat) := (24 * min 400 (max 75 percent) + 50) / 100
-theorem scope_row_bounds (p : Nat) : 18 ≤ scopeRow p ∧ scopeRow p ≤ 96 := by unfold scopeRow; omega
+-- REAPER sizes its project tabs independently of ReaMier panel zoom.
+def scopeRow (dpi h : Nat) :=
+  if 14 ≤ h ∧ h ≤ 96 then h else (16 * min 400 (max 100 dpi) + 50) / 100
+theorem scope_row_bounds (p h : Nat) : 14 ≤ scopeRow p h ∧ scopeRow p h ≤ 96 := by
+  unfold scopeRow
+  split <;> omega
+theorem scope_row_native (p h : Nat) (ok : 14 ≤ h ∧ h ≤ 96) : scopeRow p h = h := by
+  simp [scopeRow,ok]
+
+-- Leave room for the keyhole and a distinct shackle at compact heights.
+def lockRadius (h : Nat) := (h + 2) / 4
+theorem lock_clearance (h : Nat) (ok : 14 ≤ h ∧ h ≤ 96) :
+    4 ≤ lockRadius h ∧ lockRadius h + lockRadius h / 2 < h / 2 := by
+  unfold lockRadius
+  omega
+
+-- A failed host query is distinct from valid black.
+def tabColor (rgb : Int) (fallback : Nat) :=
+  if 0 ≤ rgb ∧ rgb ≤ 16777215 then rgb.toNat else fallback
+theorem tab_color_host (rgb : Int) (fallback : Nat) (ok : 0 ≤ rgb ∧ rgb ≤ 16777215) :
+    tabColor rgb fallback = rgb.toNat := by simp [tabColor,ok]
+theorem tab_color_missing (fallback : Nat) : tabColor (-1) fallback = fallback := by
+  simp [tabColor]
+
+-- Index zero denotes Root. The remaining indices address stable IDs in
+-- the current project. Removing the moved ID leaves all other IDs in order.
+def moveComp (xs : List Nat) (i j : Nat) : List Nat :=
+  if ok : i < xs.length ∧ j < xs.length then (xs.eraseIdx i).insertIdx j xs[i] else xs
+def moveRow (xs : List Nat) : Nat → Nat → List Nat
+  | i+1, j+1 => 0 :: moveComp xs i j
+  | _, _ => 0 :: xs
+theorem move_root_fixed (xs : List Nat) (i j : Nat) : (moveRow xs i j).head? = some 0 := by
+  cases i <;> cases j <;> rfl
+theorem move_root_refused (xs : List Nat) (i : Nat) :
+    moveRow xs i 0 = 0 :: xs ∧ moveRow xs 0 i = 0 :: xs := by
+  cases i <;> exact ⟨rfl,rfl⟩
+theorem move_missing (xs : List Nat) (i j : Nat) (bad : xs.length ≤ i ∨ xs.length ≤ j) :
+    moveComp xs i j = xs := by
+  unfold moveComp
+  split <;> first | rfl | omega
+theorem move_others_ordered (xs : List Nat) (i j : Nat) (ok : i < xs.length ∧ j < xs.length) :
+    (moveComp xs i j).eraseIdx j = xs.eraseIdx i := by
+  simp only [moveComp,dif_pos ok,List.eraseIdx_insertIdx]
+theorem move_id_at_target (xs : List Nat) (i j : Nat) (ok : i < xs.length ∧ j < xs.length) :
+    (moveComp xs i j)[j]? = xs[i]? := by
+  simp only [moveComp,dif_pos ok]
+  have h : j ≤ (xs.eraseIdx i).length := by rw [List.length_eraseIdx, if_pos ok.1]; omega
+  have k : j < ((xs.eraseIdx i).insertIdx j xs[i]).length := by
+    rw [List.length_insertIdx_of_le_length h]; omega
+  rw [List.getElem?_eq_getElem k, List.getElem_insertIdx_self, List.getElem?_eq_getElem ok.1]
 
 def scopeVisible (root same mixed visible : Bool) :=
   if root then visible && (same || mixed) else same || mixed
