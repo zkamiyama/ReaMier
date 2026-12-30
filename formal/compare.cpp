@@ -100,7 +100,11 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="pipelineShow") {
+        if (op=="pipelineCacheId") {
+            std::cin>>a>>b>>c>>d>>v;
+            const auto first=pipeline::cache_id(a), second=pipeline::cache_id(b);
+            ok=first==c && second==d && (first==second)==bool(v);
+        } else if (op=="pipelineShow") {
             std::uint64_t elapsed;
             std::cin>>a>>b>>elapsed>>v;
             ok=pipeline::show(a,b,elapsed)==bool(v);
@@ -879,5 +883,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=28786;
+    return errors || cases!=28930;
 }

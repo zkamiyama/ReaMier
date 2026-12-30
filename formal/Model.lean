@@ -3722,6 +3722,22 @@ theorem scrub_cursor_valid (panel cursor : Int) (b : Nat) (even : b % 2 = 0) :
 end ReaMier
 
 namespace ReaMier
+-- Before hashing, the stable effect ID distinguishes spatial cache keys.
+-- Fusion keeps its original identity. A nonpositive ID cannot select an effect.
+def pipelineCacheId (id : Int) := if 0 < id then id else 0
+theorem pipeline_cache_stable (i : Int) (pos : 0 < i) : pipelineCacheId i = i := by
+  simp [pipelineCacheId, pos]
+theorem pipeline_cache_fusion (i : Int) (nonpos : i ≤ 0) : pipelineCacheId i = 0 := by
+  simp [pipelineCacheId, Int.not_lt.mpr nonpos]
+theorem pipeline_cache_separate (i : Int) (pos : 0 < i) :
+    pipelineCacheId i ≠ pipelineCacheId 0 := by
+  rw [pipeline_cache_stable i pos, pipeline_cache_fusion 0 (by decide)]
+  omega
+theorem pipeline_cache_distinct (i j : Int) (pi : 0 < i) (pj : 0 < j) (different : i ≠ j) :
+    pipelineCacheId i ≠ pipelineCacheId j := by
+  rw [pipeline_cache_stable i pi, pipeline_cache_stable j pj]
+  exact different
+
 -- Only the current request may announce a slow, identified effect.
 def pipelineShow (current : Bool) (id : Int) (elapsedMs : Nat) :=
   current && decide (0 < id ∧ 100 ≤ elapsedMs)

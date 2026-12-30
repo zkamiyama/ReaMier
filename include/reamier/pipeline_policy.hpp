@@ -3,6 +3,10 @@
 #include <cstdint>
 
 namespace reamier::pipeline {
+// Preserve the full effect ID before hashing. Zero selects the fusion cache.
+inline constexpr int cache_id(int id) noexcept {
+    return id>0 ? id : 0;
+}
 inline constexpr bool show(bool current,int id,std::uint64_t elapsed_ms) noexcept {
     return current && id>0 && elapsed_ms>=100;
 }

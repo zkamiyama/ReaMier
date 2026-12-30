@@ -199,6 +199,14 @@ void test_effect_pipelines(const std::filesystem::path& root,RendererOptions opt
         require(activity->demanded==2 && renderer.diagnostics().gpu_frames==2,
                 "foreground failed to reuse the prepared Box Blur");
     }
+    if(isolated) {
+        // Driver payloads may be megabytes per specialization. The two
+        // blur IDs must persist independently even on a header-only driver.
+        unsigned files=0;
+        for(const auto& entry:std::filesystem::directory_iterator(dir))
+            if(entry.path().extension()==".fxcache" && entry.is_regular_file())++files;
+        require(files>=2,"Gaussian Blur and Box Blur shared one pipeline cache file");
+    }
     // Simulate a driver call already running when the Viewer closes. A
     // completely unrelated renderer must still be able to acquire MLT.
     {
@@ -210,6 +218,7 @@ void test_effect_pipelines(const std::filesystem::path& root,RendererOptions opt
         pending->spare=[&]{entered.set_value();gate.wait();return false;};
         auto held=std::make_unique<Renderer>(options);
         point_fixture::capture(*held,work);
+        require(!isolated || pending->restored==1,"fresh Box Blur request did not import exactly its own cache");
         const auto limit=steady_clock::now()+seconds(5);
         while(steady_clock::now()<limit) {
             pending->allow(true);

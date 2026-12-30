@@ -6,7 +6,8 @@ import sys
 
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
-required = set("""pipeline_show_exact pipeline_show_stale pipeline_permit_exact pipeline_permit_transport
+required = set("""pipeline_cache_stable pipeline_cache_fusion pipeline_cache_separate pipeline_cache_distinct
+pipeline_show_exact pipeline_show_stale pipeline_permit_exact pipeline_permit_transport
 pipeline_reuse_exact pipeline_publish_exact pipeline_install_ready pipeline_keep_foreground pipeline_keep_rejected
 scrub_stable_exact scrub_sample_exact scrub_cursor_invalid scrub_cursor_valid
 scrub_mailbox_exact scrub_fifo_playback scrub_origin_reduced scrub_grid_aligned scrub_grid_bound scrub_phase_exact scrub_phase_valid scrub_phase_fallback

@@ -30,13 +30,19 @@ class PipelineFile {
         return {};
     }
 public:
-    explicit PipelineFile(const VkPhysicalDeviceProperties& info,bool spatial=false):caps(info) {
+    explicit PipelineFile(const VkPhysicalDeviceProperties& info,int effect=0):caps(info) {
         auto dir=directory();
         if(!dir.is_absolute()) return;
         HistoryKey id;
         id.fields(std::string(kernel_hash),caps.vendorID,caps.deviceID,caps.driverVersion,sizeof(void*));
         id.bytes(caps.pipelineCacheUUID,VK_UUID_SIZE);
-        if(spatial) seed=id; // detect a file copied from a different driver or shader
+        // One large spatial snapshot can exceed the bound after only a
+        // handful of effects. Keep the existing fusion key for ID zero.
+        const int spatial=pipeline::cache_id(effect);
+        if(spatial) {
+            id.fields(spatial);
+            seed=id; // also reject a valid file copied from another effect
+        }
         path=dir/(id.str()+(spatial?".fxcache":".vkcache"));
     }
     std::vector<char> read() const {

@@ -591,6 +591,11 @@ def emitRawCases : IO Unit := do
         IO.println s!"rawCovered {top} {bottom} {first} {after} {halo} {bit (rawCovered top bottom first after halo)}"
 
 def emitPipelineCases : IO Unit := do
+  let ids : List Int := [-2147483648,-1,0,1,12,13,168,1024,65535,65536,2147483646,2147483647]
+  for i in ids do
+    for j in ids do
+      let same := pipelineCacheId i == pipelineCacheId j
+      IO.println s!"pipelineCacheId {i} {j} {pipelineCacheId i} {pipelineCacheId j} {bit same}"
   for current in [false,true] do
     for id in [(-2147483648 : Int),-1,0,1,13,2147483647] do
       for elapsed in [0,99,100,101,18446744073709551615] do
