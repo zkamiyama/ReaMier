@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "reamier/renderer.hpp"
+#include "reamier/raw_inputs.hpp"
 #include "point_effects.hpp"
 #include "reamier/point_registry.hpp"
 #include "spatial_effects.hpp"
@@ -7,7 +8,9 @@
 #include "vulkan_timeline.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
 #ifdef REAMIER_EXR
 #include <OpenEXR/ImfRgbaFile.h>
@@ -144,6 +147,100 @@ void uniform(const Frame& frame, std::array<int, 4> expected, const std::string&
     for (std::size_t i = 0; i < frame.rgba.size(); ++i)
         require(std::abs(static_cast<int>(frame.rgba[i]) - expected[i % 4]) <= 1, label + ": independently expected color differs");
 }
+void test_paused_inputs(const std::filesystem::path& root,bool software,detail::GpuCompositor& reference) {
+    auto cfg=gpu_fixture(software);
+    cfg.preview_quota=std::make_shared<preview_ram::Quota>();
+    cfg.preview_quota->configure(64u<<20,false);
+    detail::GpuCompositor warm(cfg);
+    auto s=scene(root);
+    auto graph=std::make_shared<raw::Graph>();
+    graph->interactive=true;
+    graph->animated={"reamier.transform"};
+    graph->media={{"sequence","original"},{"red","red"},{"blue","blue"}};
+    s.raw_graph=graph;
+    s.tracks.clear();
+    for(const auto name:{"sequence","red","blue"}) {
+        VideoTrack tr;tr.id=name;tr.clips={clip(name,std::string(name)+"-clip")};
+        s.tracks.push_back(tr);
+    }
+    s.tracks[1].opacity=.5;
+    auto& top=s.tracks[0];
+    auto& c=top.clips[0];
+    c.effects={effect("reamier.transform",{{"translate_x",.5}})};
+    std::atomic<int> reads{0};
+    const auto decode=[&](const Clip& layer,Time t) {
+        ++reads;
+        auto f=std::make_shared<DecodedFrame>();
+        f->width=f->height=16;
+        const auto seed=(video_source_time(s,layer,t)*25).floor()*13+
+            (layer.source_id=="sequence"?(graph->media.at("sequence")=="original"?19:52):
+             layer.source_id=="red"?97:193);
+        for(int i=0;i<16*16*4;++i)f->rgba.push_back(static_cast<std::uint8_t>(i*31+seed));
+        return f;
+    };
+    detail::GpuWork work;work.workers=2;work.budget=1u<<20;
+    const auto check=[&](Time t,int expectedReads,const char* label) {
+        Scene cold=s;cold.raw_graph.reset();
+        const auto expected=reference.render(cold,t,decode);
+        reads=0;
+        const auto result=warm.render(s,t,decode,{},{},{},nullptr,work);
+        require(result.rgba==expected.rgba,std::string(label)+" changed pixels");
+        require(reads==expectedReads,std::string(label)+" unexpected source reads "+std::to_string(reads));
+        if(!expectedReads)require(!warm.info().uploads,std::string(label)+" repeated upload");
+    };
+    for(int depth:{1,2,3,4}) {
+        s.working[""]={depth,2};
+        check(0,3,"paused warm-up");
+        const auto before=warm.info();
+        c.effects[0].parameters["translate_x"]+=.75;
+        check(0,0,"opaque clip drag");
+        require(warm.info().raw_group_hits==before.raw_group_hits+1 &&
+                warm.info().raw_stage_hits==before.raw_stage_hits+1,"paused group and source were not reused");
+        // Clear the track, transform, blend twice, convert and output. The
+        // two RAW inputs must not need their own scratch clear dispatches.
+        require(warm.info().dispatches<=6,"paused inputs were copied into scratch");
+        c.opacity=.65;
+        c.effects[0].parameters["translate_x"]-=1.5;
+        check(0,0,"translucent clip drag");
+        Scene cold=s;cold.raw_graph.reset();
+        std::vector<float> expected,actual;
+        work.capture=&expected;
+        reference.render(cold,0,decode,{},{},{},nullptr,work);
+        reads=0;
+        work.capture=&actual;
+        warm.render(s,0,decode,{},{},{},nullptr,work);
+        work.capture=nullptr;
+        require(!reads && expected.size()==16*16*4 && actual.size()==expected.size() &&
+                !std::memcmp(actual.data(),expected.data(),expected.size()*sizeof(float)),
+                "paused edit changed RAW working channels");
+        c.opacity=1;
+    }
+    top.effects.swap(c.effects);
+    top.effects[0].parameters["scale_x"]=1.125;
+    check(0,0,"track drag");
+    check(Time(1,25),3,"seek");
+    c.mapping.source_origin=Time(1,25);
+    check(Time(1,25),1,"trim");
+    graph->media["sequence"]="replacement";
+    check(Time(1,25),1,"replace");
+    check(Time(1,25),0,"replaced hit");
+    graph->interactive=false;
+    check(Time(1,25),3,"resume playback");
+    graph->interactive=true;
+    cfg.preview_quota->configure(0,false);
+    check(Time(1,25),3,"history disabled");
+    cfg.preview_quota->configure(64u<<20,false);
+    for(auto& m:s.media)m.is_still_image=true;
+    top.effects.swap(c.effects);
+    c.effects[0].parameters={{"translate_y",.5}};
+    auto sink=[](VulkanPreview,int,int) {};
+    warm.render(s,0,decode,{},sink);
+    c.effects[0].parameters["translate_y"]=1.25;
+    reads=0;
+    warm.render(s,0,decode,{},sink);
+    require(!reads && warm.info().tiles==1 && warm.info().dispatches<=6,
+            "vertical still drag lost its full-plane reads");
+}
 }
 
 int main(int argc, char** argv) {
@@ -178,6 +275,7 @@ int main(int argc, char** argv) {
                 require(owned.info().timeline && owned.info().submissions>=3,"standalone timeline execution");
             }
             detail::GpuCompositor mixed(gpu_fixture(device=="software"));
+            test_paused_inputs(root,device=="software",mixed);
             if(std::getenv("REAMIER_REQUIRE_MLT_VULKAN")) {
                 require(mixed.info().shared,"Missing shared MLT Vulkan device");
                 require(mixed.info().timeline && initial.gpu_shared_device && initial.gpu_timeline,

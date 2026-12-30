@@ -10,5 +10,8 @@ namespace reamier::raw {
 struct Graph {
     std::map<std::string,std::string> media;
     std::set<std::string> animated;
+    // A paused parameter edit may reuse the same certified video sample.
+    // The changing effect belongs in animated, even without keyframes.
+    bool interactive=false;
 };
 }

@@ -198,6 +198,13 @@ class Compute {
         bool ready=false;
     };
     std::map<std::string,RawEntry> raw;
+    // Only recursive compositor slots 1..155 can borrow an immutable plane.
+    // The map owns its storage, pinned by RawEntry::use for this whole frame.
+    std::array<Buffer*,156> raw_inputs{};
+    Buffer& input(unsigned id) {
+        if(id<raw_inputs.size() && raw_inputs[id])return *raw_inputs[id];
+        return buffers.at(id);
+    }
     std::uint64_t raw_epoch=0,raw_limit=0,raw_bytes=0;
     bool raw_enabled=false;
     // Only the compositor owner may mutate these allocations. #84's short
@@ -684,6 +691,9 @@ public:
         return total;
     }
     void allocate(unsigned id,VkDeviceSize bytes,int format=4,bool host=true){
+        // Every dispatch allocates its destination, even when reusing a
+        // scratch allocation. A slot can never write through a RAW binding.
+        if(id<raw_inputs.size())raw_inputs[id]=nullptr;
         if(!bytes||bytes>caps.limits.maxStorageBufferRange) throw GpuCapacity("Vulkan storage range exceeded");
         if(id>=buffers.size()) buffers.resize(id+1);
         auto& b=buffers[id];
@@ -923,12 +933,14 @@ public:
     // been touched since the previous frame drained. Never wait for an
     // optional allocation on the queue just to admit another candidate.
     void drop_raw() noexcept {
+        raw_inputs.fill(nullptr);
         for(auto& item:raw)release(item.second.image);
         raw.clear();raw_bytes=0;
     }
     bool has_raw() const noexcept {return !raw.empty();}
     bool raw_active() const noexcept {return raw_enabled;}
     void begin_raw(bool enabled,std::uint64_t available) {
+        raw_inputs.fill(nullptr);
         ++raw_epoch;
         raw_limit=std::min(limit/3,available);
         // A second 4K float surface won't fit the shared UMA allowance.
@@ -960,6 +972,15 @@ public:
         const auto& e=it->second;
         return raw_policy::reusable(true,it->first==key,e.image.size==bytes && e.image.format==format,
                                     e.ready,!preview_quota || preview_quota->limit(preview_ram::Tier::history));
+    }
+    bool bind_raw(const std::string& key,unsigned id,VkDeviceSize size,int format,bool interactive,bool full) {
+        const bool writable=!id || id>=raw_inputs.size();
+        if(!raw_policy::direct_input(interactive,raw_ready(key,size,format),full,
+                                     size<=caps.limits.maxStorageBufferRange,writable))return false;
+        auto& e=raw.at(key);
+        e.use=raw_epoch;
+        raw_inputs[id]=&e.image;
+        return true;
     }
     bool restore_raw(const std::string& key,unsigned id,VkDeviceSize size,int format,
                      VkDeviceSize full,VkDeviceSize tile,VkDeviceSize bytes) {
@@ -1012,6 +1033,7 @@ private:
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         info.size=bytes;
         info.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if(graph)info.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         if(vkCreateBuffer(device,&info,nullptr,&destination.buffer)!=VK_SUCCESS)return false;
         VkMemoryRequirements req{};
         vkGetBufferMemoryRequirements(device,destination.buffer,&req);
@@ -1022,7 +1044,7 @@ private:
         return true;
     }
     bool transfer_copy(Buffer& destination,unsigned id,bool restore,VkDeviceSize full,VkDeviceSize tile,VkDeviceSize bytes) {
-        auto& scratch=buffers.at(id);
+        auto& scratch=restore?buffers.at(id):input(id);
         if(!count || !destination.buffer || scratch.format!=destination.format ||
            !can_reserve(full,bytes,destination.size) || !can_reserve(tile,bytes,scratch.size))return false;
         // A dispatch (clear or track blend) has opened this batch. Preserve
@@ -1213,7 +1235,7 @@ public:
         unsigned ids[]={a,(p.operation==11 && hasCube)?202u:b,mask,target};
         VkDescriptorBufferInfo bi[4]{};
         for(int i=0;i<4;i++){
-            auto& buf=buffers.at(ids[i]?ids[i]:target);
+            auto& buf=ids[i] && i!=3 ? input(ids[i]) : buffers.at(target);
             buf.referenced=true;
             p.formats[i]=buf.format;
             bi[i]={buf.buffer,0,buf.size};

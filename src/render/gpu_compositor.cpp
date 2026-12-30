@@ -396,16 +396,22 @@ public:
         const auto work=scene.profile(owner);
         struct Restore { int& current; int previous; ~Restore(){current=previous;} } restore{depth,depth};
         depth=p.managed?work.depth:4;
-        clear(output);
         const auto branch=!stop && vk.raw_active()?raw::group(scene,owner,folder,time):raw::Node{};
         const auto cut=branch?branch.cut:scene.static_prefix && static_preview::group_match(
             owner==scene.bake_owner,folder==scene.static_prefix->folder,!stop) &&
             scene.static_prefix->covers(time,scene.frame_rate)
             ?scene.static_prefix->tracks:0;
         const auto stride=VkDeviceSize(width)*pixel_bytes(depth);
-        const bool restored=branch?vk.restore_raw(branch.key,output,fullHeight*stride,depth,
-            row*stride,0,height*stride):cut && saved_prefix &&
-            vk.transfer_prefix(output,true,row*stride,0,height*stride);
+        // At UHD the group and source can each be 126.6 MiB. A full-plane
+        // hit can be read in place, avoiding both the clear and the copy.
+        const auto restore_plane=[&](const raw::Node& node,unsigned id) {
+            if(node && vk.bind_raw(node.key,id,fullHeight*stride,depth,
+                                    scene.raw_graph->interactive,!row && height==fullHeight))return true;
+            clear(id);
+            return node && vk.restore_raw(node.key,id,fullHeight*stride,depth,row*stride,0,height*stride);
+        };
+        const bool restored=restore_plane(branch,output) || (!branch && cut && saved_prefix &&
+            vk.transfer_prefix(output,true,row*stride,0,height*stride));
         if(restored && branch)++stats->raw_group_hits;
         reused_prefix|=restored;
         pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
@@ -448,14 +454,11 @@ public:
                         effects(scene,decode,time,work,target,scratch,inherited(scene,c,time));
                     }
                 };
-                if(stage && vk.raw_ready(stage.key,fullHeight*stride,depth)) {
-                    clear(target);
-                    if(vk.restore_raw(stage.key,target,fullHeight*stride,depth,row*stride,0,height*stride)) {
-                        ++stats->raw_stage_hits;
-                        fx.erase(fx.begin(),fx.begin()+stage.cut);
-                        tail();
-                        return;
-                    }
+                if(stage && vk.raw_ready(stage.key,fullHeight*stride,depth) && restore_plane(stage,target)) {
+                    ++stats->raw_stage_hits;
+                    fx.erase(fx.begin(),fx.begin()+stage.cut);
+                    tail();
+                    return;
                 }
                 int input_space=1;
                 if (c.kind == LayerKind::media) {
@@ -610,7 +613,11 @@ public:
             for(const auto& fx:effects) if(fx.enabled && fx.service.rfind("reamier.",0)!=0) return false;
             return true;
         };
-        const bool bands=vk.raw_active() && !work.display.replay && raw::tiles(scene,time);
+        // A vertical still-image pan otherwise forces overlapping dirty
+        // strips, making both full-plane RAW bindings unusable.
+        const bool fullEdit=sink && !rowLimit && scene.raw_graph && scene.raw_graph->interactive &&
+                            canvas_fits(scene.width,scene.height,false);
+        const bool bands=!fullEdit && vk.raw_active() && !work.display.replay && raw::tiles(scene,time);
         bool local=(!sink || bands) && !scene.placebo_finish && scene.ocio_config.empty();
         auto bounded=[](const auto& effects){
             return std::all_of(effects.begin(),effects.end(),[](const auto& fx){
