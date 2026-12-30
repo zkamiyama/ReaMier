@@ -41,4 +41,18 @@ constexpr std::uint64_t advance(std::uint64_t now,std::uint64_t due,
     const auto wait=period-(now-due)%period;
     return wait>UINT64_MAX-now ? 0 : now+wait;
 }
+
+constexpr bool mailbox(bool interactive,bool supported) noexcept {
+    return interactive && supported;
+}
+
+// Align to a recent refresh only when the prediction is trustworthy.
+// A missing or expired sample must not delay the first rendered frame.
+constexpr std::uint64_t phase(std::uint64_t now,std::uint64_t vblank,
+                              std::uint64_t period) noexcept {
+    if(!vblank || vblank>now || period<8'333'333 || period>25'000'000 ||
+       now-vblank>2*period) return now;
+    const auto next=advance(now,vblank,period);
+    return next ? next : now;
+}
 }

@@ -447,8 +447,18 @@ def existingCases : IO Unit := do
 
 def emitTransportCases : IO Unit := do
   let last : Nat := 18446744073709551615
+  -- Fallback to now on absent, future, stale, out-of-range or overflowing
+  -- clocks. Both refresh bounds and exactly two periods old remain valid.
+  let step := 16666667
+  for (n,v,p) in [(0,0,step),(1,0,step),(1,2,step),(1,1,0),
+                  (1,1,8333332),(1,1,8333333),(1,1,25000000),(1,1,25000001),
+                  (1,1,step),(step,1,step),(step+1,1,step),(2*step,1,step),
+                  (2*step+1,1,step),(2*step+2,1,step),(last,last,step),
+                  (last-1,last-step,step),(last-1,last-step+1,step),(last,1,last)] do
+    IO.println s!"scrubPhase {n} {v} {p} {scrubPhase n v p}"
   for a in [false,true] do
     for b in [false,true] do
+      IO.println s!"scrubMailbox {bit a} {bit b} {bit (scrubMailbox a b)}"
       for (v,origin,x,k,l,h) in ([(0,100,90,1,-100,100),(2,100,101,1,-10,10),
                               (0,0,0,1,0,1),(0,1,-30,2,0,10),(9,11,33,2,0,10),
                               (1,32767,-32768,1,-16384,16384)] : List (Int × Int × Int × Int × Int × Int)) do

@@ -99,7 +99,14 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="scrubTenths") {
+        if (op=="scrubPhase") {
+            std::uint64_t now,vblank,period,expected;
+            std::cin>>now>>vblank>>period>>expected;
+            ok=scrub_policy::phase(now,vblank,period)==expected;
+        } else if (op=="scrubMailbox") {
+            std::cin>>a>>b>>v;
+            ok=scrub_policy::mailbox(a,b)==bool(v);
+        } else if (op=="scrubTenths") {
             int value,anchor,x,step,low,high;
             std::cin>>value>>anchor>>x>>step>>low>>high>>a>>b>>v;
             const auto result=scrub_policy::adjust(value,anchor,x,step,low,high,a,b);
@@ -841,5 +848,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=28394;
+    return errors || cases!=28416;
 }
