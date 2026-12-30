@@ -20,6 +20,7 @@ The UI records at most 768 rows or eight seconds. It never waits for an extra re
 | GPU staging, submit, wait, readback | Upload staging memory operations, existing submission API calls and semaphore/fence/WSI waits, and host buffer copies. No GPU timestamp queries, waits or readbacks are added. |
 | CPU display transform | Existing viewport transforms and pixel conversion, including CPU OCIO when active; not an isolated OCIO duration. |
 | Direct native presentation and CPU native paint | Time in the respective API helpers. Does not measure actual scan-out or window-compositor visibility. |
+| Effect pipeline | `effect_pipeline_wall_ns` and `effect_pipeline_count` measure foreground Vulkan spatial pipeline creation within GPU host composition. A timed call may use cached data. Background warmup and any deferred work on first submission are excluded. |
 | Checkpoint I/O | Attempted feedback checkpoint read/write; the current Viewer normally disables it. |
 | Original reader | Separate demux, seek/preroll, decode and conversion fields are reserved for Phase 2 and unobtainable here. |
 

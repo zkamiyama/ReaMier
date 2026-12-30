@@ -13,7 +13,7 @@
 #include "viewer_ram_policy.hpp"
 #include "compute_spv.h"
 #include "kernel_layout.hpp"
-#include "kernel_variants.hpp"
+#include "effect_pipelines.hpp"
 #include "spatial_footprint.hpp"
 #include "reamier/point_registry.hpp"
 #ifdef REAMIER_OCIO_GPU
@@ -113,28 +113,7 @@ class Compute {
     VkPipelineLayout pipelineLayout{};
     VkPipeline pipeline{};
     KernelVariants variants;
-    std::array<VkPipeline,sizeof(point_effects)/sizeof(point_effects[0])> catalog{};
-    VkPipeline effectPipeline(int key) {
-        auto& cached=catalog[catalog_slot(p.depth_code)];
-        if(cached) return cached;
-        VkSpecializationMapEntry slot{0,0,sizeof(key)};
-        VkSpecializationInfo params{1,&slot,sizeof(key),&key};
-        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        cp.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
-        cp.stage.module=shader;
-        cp.stage.pName="main";
-        cp.stage.pSpecializationInfo=&params;
-        cp.layout=pipelineLayout;
-        VkPipeline handle{};
-        auto result=vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&handle);
-        if(result!=VK_SUCCESS) {
-            if(handle) vkDestroyPipeline(device,handle,nullptr);
-            check(result);
-        }
-        cached=handle;
-        return cached;
-    }
+    EffectPipelines effects;
     VkPipeline viewPipeline{};
     std::string viewKey;
     bool hasCube=false;
@@ -442,7 +421,7 @@ public:
             vkDestroyFence(device,fence,nullptr);
             vkDestroyCommandPool(device,pool,nullptr);
             variants.close();
-            for(auto handle:catalog) if(handle) vkDestroyPipeline(device,handle,nullptr);
+            effects.close();
             vkDestroyPipeline(device,pipeline,nullptr);
             vkDestroyPipeline(device,viewPipeline,nullptr);
             vkDestroyShaderModule(device,shader,nullptr);
@@ -459,10 +438,12 @@ public:
         preview_quota=std::move(owner);heap_quota=std::move(heaps);
     }
     void configure_coverage(std::shared_ptr<native_coverage::Mailbox> sink) noexcept {coverage=std::move(sink);}
-    void initialize(GpuInfo& info,bool software,bool force,bool surface=false){
+    bool warm_all() noexcept {return effects.warm_all();}
+    void initialize(GpuInfo& info,bool software,bool force,bool surface=false,
+                    std::shared_ptr<pipeline::Activity> activity={},bool standalone=false){
         windowed=surface;
         stats=&info;
-        if(surface || force || !borrow()){
+        if(standalone || surface || force || !borrow()){
             VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
             VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
             auto enumerate=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
@@ -575,6 +556,7 @@ public:
         cp.layout=pipelineLayout;
         check(vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&pipeline));
         variants.initialize(device,cp,caps);
+        effects.initialize(device,cp,caps,std::move(activity));
         // The device may be shared. The semaphore and its counter never are.
         if(waitTimeline) timeline=create_timeline(device,vkCreateSemaphore);
         info.timeline=timeline!=VK_NULL_HANDLE;
@@ -1195,8 +1177,8 @@ private:
 public:
     void dispatch(unsigned a,unsigned b,unsigned mask,unsigned target,int depth){
         const int key=catalog_key(p.operation,p.depth_code);
-        const bool cold=key && !catalog[catalog_slot(p.depth_code)];
-        auto selected=key ? effectPipeline(key) : (p.operation==11 ? viewPipeline : pipeline);
+        bool cold=false;
+        auto selected=key ? effects.demand(p.depth_code,key,cold) : (p.operation==11 ? viewPipeline : pipeline);
         if(flush_batch(count,capacity,false)) submitBatch();
         // Target reallocation can flush and change the recording bank.
         allocate(target,VkDeviceSize(p.canvas[0])*VkDeviceSize(p.canvas[1])*pixel_bytes(depth),depth,target>=200);

@@ -2,6 +2,7 @@
 """Run shader parity tests and distinguish hardware, software GL, and CPU fallback."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -33,7 +34,8 @@ def main():
                        check=True, timeout=30)
         diagnostics = args.diagnostics.resolve() if args.diagnostics else root / "diagnostics.json"
         diagnostics.parent.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run([str(args.executable.resolve()), str(root), args.device, str(diagnostics)], timeout=120)
+        result = subprocess.run([str(args.executable.resolve()), str(root), args.device, str(diagnostics)], timeout=120,
+                                env={**os.environ, "REAMIER_KERNEL_CACHE": str(root / "kernels")})
         if diagnostics.is_file():
             data = json.loads(diagnostics.read_text(encoding="utf-8"))
             print(json.dumps(data, indent=2))

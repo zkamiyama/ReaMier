@@ -22,6 +22,7 @@ AppPublisher=ReaMier project
 AppPublisherURL=https://github.com/zkamiyama/ReaMier
 DefaultDirName={userappdata}\REAPER
 UsePreviousAppDir=no
+UsePreviousTasks=no
 DisableDirPage=no
 DisableProgramGroupPage=yes
 AppendDefaultDirName=no
@@ -42,6 +43,9 @@ OutputBaseFilename=ReaMier-windows-x64-setup
 [Messages]
 SelectDirDesc=Choose the REAPER resource folder.
 SelectDirLabel3=Setup will install ReaMier into the folder below. Use Options > Show REAPER resource path in REAPER to find your standard or portable resource folder.
+
+[Tasks]
+Name: "warmfx"; Description: "Prepare the Vulkan cache for Slang effects (adds time to setup)"; Flags: unchecked
 
 [Files]
 ; Update the extension, support runtime and effect markers together. No project
@@ -135,12 +139,11 @@ end;
 function GetPhysicallyInstalledSystemMemory(var TotalKiB: Int64): Integer;
   external 'GetPhysicallyInstalledSystemMemory@kernel32.dll stdcall';
 
-procedure CurStepChanged(CurStep: TSetupStep);
+procedure SaveViewerDefault;
 var
   Snapshot: String;
   TotalKiB: Int64;
 begin
-  if CurStep <> ssPostInstall then Exit;
   { Persist only the Auto default, never REAPER's profile or a user's limit.
     If unavailable the extension measures total memory at startup. }
   Snapshot := ExpandConstant('{app}\ReaMier\viewer-cache-mib.txt');
@@ -151,4 +154,30 @@ begin
       Log('Could not save Viewer cache default. Will use startup memory detection.');
   end else
     Log('Installed RAM unavailable. Will use startup memory detection.');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+  Folder: String;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  SaveViewerDefault;
+  if not WizardIsTaskSelected('warmfx') then Exit;
+  if ReaperProcessState <> 0 then begin
+    Log('Skipping effect warmup because REAPER may be running.');
+    Exit;
+  end;
+  WizardForm.StatusLabel.Caption := 'Preparing the Vulkan cache for Slang effects...';
+  Folder := ExpandConstant('{app}\UserPlugins\ReaMier');
+  { Driver availability and cache permissions must never block installation. }
+  try
+    if ExecAsOriginalUser(AddBackslash(Folder) + 'reamier_warmup.exe', '', Folder,
+                          SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Log('ReaMier effect warmup result: ' + IntToStr(ResultCode))
+    else
+      Log('Could not start effect warmup: ' + SysErrorMessage(ResultCode));
+  except
+    Log('Optional effect warmup failed: ' + GetExceptionMessage);
+  end;
 end;

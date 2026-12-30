@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "reamier/renderer.hpp"
 #include "reamier/raw_inputs.hpp"
+#include "reamier/pipeline_activity.hpp"
+#include "reamier/viewer_perf.hpp"
 #include "point_effects.hpp"
 #include "reamier/point_registry.hpp"
 #include "spatial_effects.hpp"
@@ -147,6 +149,69 @@ void uniform(const Frame& frame, std::array<int, 4> expected, const std::string&
     for (std::size_t i = 0; i < frame.rgba.size(); ++i)
         require(std::abs(static_cast<int>(frame.rgba[i]) - expected[i % 4]) <= 1, label + ": independently expected color differs");
 }
+void test_effect_pipelines(const std::filesystem::path& root,RendererOptions options) {
+    using namespace std::chrono;
+    // Only exercise persistence in the isolated directory created by the test driver.
+    const auto* cachePath=std::getenv("REAMIER_KERNEL_CACHE");
+    const auto dir=root/"kernels";
+    const bool isolated=cachePath && std::filesystem::u8path(cachePath)==dir;
+    auto activity=std::make_shared<pipeline::Activity>();
+    options.pipeline_activity=activity;
+    auto work=spatial_fixture::source(spatial_fixture::pattern());
+    auto& effects=work.tracks.front().effects;
+    effects={effect("reamier.gaussian_blur",{{"radius",2},{"sigma",1.35},{"edges",1}})};
+    std::vector<float> expected;
+    {
+        Renderer renderer(options);
+        perf::Sample sample;
+        perf::Binding bind(&sample);
+        expected=point_fixture::capture(renderer,work);
+        require(activity->demanded==1 && !activity->effect && !activity->prepared,
+                "one cold pipeline for both blur passes, no speculative work without permission");
+        effects.front().parameters["radius"]=3;
+        require(point_fixture::capture(renderer,work)!=expected && activity->demanded==1,
+                "slider values must not change the pipeline key");
+        require(sample.read()[unsigned(perf::Stage::effect_pipeline)].count==1,
+                "missing or duplicated cold pipeline measurement");
+        effects.front().parameters["radius"]=2;
+        require(renderer.diagnostics().gpu_frames==2,"spatial cache test fell back to CPU");
+    }
+    std::atomic<bool> spare{false};
+    activity->spare=[&]{return spare.load();};
+    {
+        Renderer renderer(options);
+        require(point_fixture::capture(renderer,work)==expected,"warm cache changed blur pixels");
+        require((!isolated || activity->restored) && activity->demanded==2,"new renderer did not import the spatial cache");
+        activity->allow(true);
+        std::this_thread::sleep_for(milliseconds(310));
+        require(!activity->prepared && !activity->allowed(),"CPU gate or expiring permit ignored");
+        spare=true;
+        const auto deadline=steady_clock::now()+seconds(10);
+        while(!activity->prepared && steady_clock::now()<deadline) {
+            activity->allow(true);
+            std::this_thread::sleep_for(milliseconds(15));
+        }
+        activity->allow(false);
+        require(activity->prepared && !activity->effect,"no idle warmup or idle job announced as foreground");
+        effects={effect("reamier.box_blur",{{"radius_x",1},{"radius_y",2}})};
+        point_fixture::capture(renderer,work);
+        require(activity->demanded==2 && renderer.diagnostics().gpu_frames==2,
+                "foreground failed to reuse the prepared Box Blur");
+    }
+    if(!isolated)return;
+    bool corrupted=false;
+    for(const auto& entry:std::filesystem::directory_iterator(dir)) {
+        if(entry.path().extension()!=".fxcache")continue;
+        std::ofstream(entry.path(),std::ios::binary|std::ios::trunc)<<"truncated";
+        corrupted=true;
+    }
+    require(corrupted,"no spatial cache persisted");
+    options.pipeline_activity=std::make_shared<pipeline::Activity>();
+    Renderer fresh(options);
+    effects={effect("reamier.gaussian_blur",{{"radius",2},{"sigma",1.35},{"edges",1}})};
+    require(point_fixture::capture(fresh,work)==expected && !options.pipeline_activity->restored &&
+            fresh.diagnostics().gpu_frames==1,"corrupt pipeline cache was trusted or broke GPU rendering");
+}
 void test_paused_inputs(const std::filesystem::path& root,bool software,detail::GpuCompositor& reference) {
     auto cfg=gpu_fixture(software);
     cfg.preview_quota=std::make_shared<preview_ram::Quota>();
@@ -284,6 +349,7 @@ int main(int argc, char** argv) {
         uniform(compare(cpu, *gpu, value, Time(0), "opaque source"), {255, 0, 0, 255}, "red");
         const auto initial = gpu->diagnostics();
         if (initial.gpu_frames) {
+            test_effect_pipelines(root,options);
             // Construction synchronizes with the worker's ready promise.
             require(queue_owner!=std::thread::id{} && queue_owner!=std::this_thread::get_id(),
                     "GPU worker initialization did not run on its dedicated thread");

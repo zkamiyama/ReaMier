@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "checkpoints.hpp"
+#include "reamier/pipeline_policy.hpp"
 #include "compute_spv.h"
 #include "fusion.hpp"
 #include <vulkan/vulkan.h>
@@ -9,12 +10,13 @@
 #include <thread>
 
 namespace reamier::detail {
-// The cache is private to the compiler thread. Its contents are optional and
+// Separate snapshots for fusion and spatial effects. Data is optional and
 // specific to the device, driver, shader and process ABI.
 class PipelineFile {
     static constexpr std::size_t limit=16u<<20;
     std::filesystem::path path;
     VkPhysicalDeviceProperties caps;
+    HistoryKey seed;
     static std::filesystem::path directory() {
         if(auto dir=std::getenv("REAMIER_KERNEL_CACHE")) return std::filesystem::u8path(dir);
 #ifdef _WIN32
@@ -28,13 +30,14 @@ class PipelineFile {
         return {};
     }
 public:
-    explicit PipelineFile(const VkPhysicalDeviceProperties& info):caps(info) {
+    explicit PipelineFile(const VkPhysicalDeviceProperties& info,bool spatial=false):caps(info) {
         auto dir=directory();
         if(!dir.is_absolute()) return;
         HistoryKey id;
         id.fields(std::string(kernel_hash),caps.vendorID,caps.deviceID,caps.driverVersion,sizeof(void*));
         id.bytes(caps.pipelineCacheUUID,VK_UUID_SIZE);
-        path=dir/(id.str()+".vkcache");
+        if(spatial) seed=id; // detect a file copied from a different driver or shader
+        path=dir/(id.str()+(spatial?".fxcache":".vkcache"));
     }
     std::vector<char> read() const {
         if(path.empty()) return {};
@@ -46,35 +49,37 @@ public:
         std::string expected(32,' ');
         std::vector<char> data(static_cast<std::size_t>(size-32));
         if(!in.read(expected.data(),32) || !in.read(data.data(),size-32)) return {};
-        HistoryKey key; key.bytes(data.data(),data.size());
-        if(key.str()!=expected) return {};
+        auto key=seed; key.bytes(data.data(),data.size());
         std::memcpy(&header,data.data(),sizeof(header));
-        if(header.headerSize!=sizeof(header) || header.headerVersion!=VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
-           header.vendorID!=caps.vendorID || header.deviceID!=caps.deviceID ||
-           std::memcmp(header.pipelineCacheUUID,caps.pipelineCacheUUID,VK_UUID_SIZE)) return {};
+        const bool identity=header.vendorID==caps.vendorID && header.deviceID==caps.deviceID &&
+            !std::memcmp(header.pipelineCacheUUID,caps.pipelineCacheUUID,VK_UUID_SIZE);
+        const bool valid=header.headerSize==sizeof(header) && header.headerVersion==VK_PIPELINE_CACHE_HEADER_VERSION_ONE;
+        if(!pipeline::reusable(identity,valid,key.str()==expected,data.size())) return {};
         return data;
     }
-    void save(VkDevice device,VkPipelineCache cache) const {
-        if(path.empty() || !cache) return;
+    bool save(VkDevice device,VkPipelineCache cache) const {
+        if(path.empty() || !cache) return false;
         std::size_t n=0;
-        if(vkGetPipelineCacheData(device,cache,&n,nullptr)!=VK_SUCCESS || !n || n>limit) return;
+        if(vkGetPipelineCacheData(device,cache,&n,nullptr)!=VK_SUCCESS || !n || n>limit) return false;
         std::vector<char> data(n);
-        if(vkGetPipelineCacheData(device,cache,&n,data.data())!=VK_SUCCESS) return;
-        HistoryKey checksum; checksum.bytes(data.data(),n);
+        if(vkGetPipelineCacheData(device,cache,&n,data.data())!=VK_SUCCESS) return false;
+        auto checksum=seed; checksum.bytes(data.data(),n);
         std::error_code ec;
         std::filesystem::create_directories(path.parent_path(),ec);
-        if(ec) return;
+        if(ec) return false;
         static std::atomic<unsigned> serial{0};
         auto temp=path;
         temp+="."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())
               +"."+std::to_string(++serial)+".tmp";
         std::ofstream out(temp,std::ios::binary|std::ios::trunc);
-        if(!out) return;
+        if(!out) return false;
         out.write(checksum.str().data(),32);
         out.write(data.data(),std::streamsize(n));
         out.close();
         if(out) std::filesystem::rename(temp,path,ec);
-        if(!out || ec) std::filesystem::remove(temp,ec);
+        if(out && !ec) return true;
+        std::filesystem::remove(temp,ec);
+        return false;
     }
 };
 

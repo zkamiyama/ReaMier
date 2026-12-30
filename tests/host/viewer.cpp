@@ -4,11 +4,57 @@
 #include "viewer_chrome.hpp"
 #include "viewer_icons.hpp"
 #include "viewer_idle_resources.hpp"
+#include "viewer_pipeline.hpp"
 #include "../../src/render/cpu_rows.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 static void expect(bool b){if(!b) throw std::runtime_error("Viewer contract failed");}
+static void pipelineContract() {
+    using namespace reamier;
+    constexpr std::uint64_t ms=1'000'000;
+    rv::PipelineStatus state;
+    state.rendering=4;
+    state.activity->started_ns=ms;
+    state.activity->effect=int(PointId::gaussian_blur);
+    expect(!state.update(4,ms) && !state.update(4,100*ms) && state.phase<0);
+    expect(state.update(4,101*ms) && state.phase==0 && state.message=="Compiling Gaussian Blur...");
+    expect(!state.update(4,120*ms) && state.update(4,181*ms) && state.phase==1);
+    // A queued job must not inherit the delayed status of a superseded frame.
+    expect(state.update(5,182*ms) && state.phase<0);
+    expect(!state.update(5,350*ms));
+    state.rendering=5;
+    state.activity->started_ns=351*ms;
+    expect(!state.update(5,351*ms) && state.phase<0);
+    state.activity->started_ns=400*ms;
+    state.activity->effect=int(PointId::cdl);
+    expect(!state.update(5,400*ms));
+    expect(state.update(5,500*ms) && state.message=="Compiling CDL...");
+    // If the UI was busy for all of a second compilation, still change
+    // the name, even when the next animation phase coincides.
+    state.activity->started_ns=520*ms;
+    state.activity->effect=int(PointId::rgb_threshold);
+    expect(state.update(5,620*ms) && state.message=="Compiling RGB Threshold...");
+    state.activity->effect=0;
+    expect(state.update(5,621*ms) && state.phase<0);
+    // A changed project, transport, interaction or audio pressure restarts
+    // the full quiet interval even when automatic RAM caching is disabled.
+    state.enabled=true;
+    expect(!state.allow(ms,true,true,true));
+    expect(!state.allow(800*ms,true,true,true));
+    expect(state.allow(801*ms,true,true,true) && state.activity->allowed());
+    expect(!state.allow(802*ms,false,true,true) && !state.activity->allowed());
+    expect(!state.allow(900*ms,true,true,true));
+    expect(!state.allow(1800*ms,true,false,true));
+    expect(!state.allow(2700*ms,true,true,false));
+    expect(!state.allow(2800*ms,true,true,true));
+    expect(state.allow(3600*ms,true,true,true));
+    state.interrupt();
+    expect(!state.activity->allowed());
+    expect(!state.allow(3700*ms,true,true,true));
+    state.enabled=false;
+    expect(!state.allow(4600*ms,true,true,true));
+}
 static void idleResources(){
     using namespace rv::idle;
     using namespace reamier;
@@ -125,6 +171,7 @@ static void chromeContract(){
            active('r',s) && active('l',s) && label(controls[5],s)=="Alpha");
 }
 int main(){
+    pipelineContract();
     idleResources();
     // Verify every generated integral DPI raster, not just scaled copies
     // of the default. In particular, inspect intermediate edge coverage.

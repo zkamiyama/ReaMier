@@ -590,7 +590,24 @@ def emitRawCases : IO Unit := do
       for halo in [-1,0,1,2,5,16,hi] do
         IO.println s!"rawCovered {top} {bottom} {first} {after} {halo} {bit (rawCovered top bottom first after halo)}"
 
+def emitPipelineCases : IO Unit := do
+  for current in [false,true] do
+    for id in [(-2147483648 : Int),-1,0,1,13,2147483647] do
+      for elapsed in [0,99,100,101,18446744073709551615] do
+        IO.println s!"pipelineShow {bit current} {id} {elapsed} {bit (pipelineShow current id elapsed)}"
+  for a in [false,true] do
+    for b in [false,true] do
+      for c in [false,true] do
+        for d in [false,true] do
+          IO.println s!"pipelinePermit {bit a} {bit b} {bit c} {bit d} {bit (pipelinePermit a b c d)}"
+        for n in [0,31,32,33,16777215,16777216,16777217,18446744073709551615] do
+          IO.println s!"pipelineReusable {bit a} {bit b} {bit c} {n} {bit (pipelineReusable a b c n)}"
+        let old := if c then some 42 else none
+        let result := (pipelineInstall old 17 a b).getD 0
+        IO.println s!"pipelinePublish {bit a} {bit b} {bit c} {bit (pipelinePublish a b c)} {result}"
+
 def main : IO Unit := do
+  emitPipelineCases
   emitTransportCases
   emitIdleCases
   emitRawCases

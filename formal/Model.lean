@@ -3720,3 +3720,43 @@ theorem scrub_cursor_valid (panel cursor : Int) (b : Nat) (even : b % 2 = 0) :
     scrubSelect panel cursor true true true true b b = cursor := by
   simp [scrubSelect,scrubSampleCursor,scrubStable,even]
 end ReaMier
+
+namespace ReaMier
+-- Only the current request may announce a slow, identified effect.
+def pipelineShow (current : Bool) (id : Int) (elapsedMs : Nat) :=
+  current && decide (0 < id ∧ 100 ≤ elapsedMs)
+def pipelinePermit (stopped quiet free healthy : Bool) :=
+  stopped && quiet && free && healthy
+def pipelineReusable (identity header checksum : Bool) (bytes : Nat) :=
+  identity && header && checksum && decide (32 ≤ bytes ∧ bytes ≤ 16 * 1024 * 1024)
+def pipelinePublish (running success occupied : Bool) :=
+  running && success && !occupied
+-- Model the slot using an opaque handle. Never overwrite a foreground result.
+def pipelineInstall (old : Option Nat) (candidate : Nat) (running success : Bool) :=
+  if pipelinePublish running success old.isSome then some candidate else old
+
+theorem pipeline_show_exact (c : Bool) (i : Int) (t : Nat) :
+    pipelineShow c i t = true ↔ c ∧ 0 < i ∧ 100 ≤ t := by
+  simp [pipelineShow]
+theorem pipeline_show_stale (i : Int) (t : Nat) : pipelineShow false i t = false := by
+  simp [pipelineShow]
+theorem pipeline_permit_exact (s q f h : Bool) :
+    pipelinePermit s q f h = true ↔ s ∧ q ∧ f ∧ h := by
+  simp [pipelinePermit, and_assoc]
+theorem pipeline_permit_transport (q f h : Bool) : pipelinePermit false q f h = false := by
+  simp [pipelinePermit]
+theorem pipeline_reuse_exact (i h c : Bool) (n : Nat) :
+    pipelineReusable i h c n = true ↔ i ∧ h ∧ c ∧ 32 ≤ n ∧ n ≤ 16777216 := by
+  simp [pipelineReusable, and_assoc]
+theorem pipeline_publish_exact (r s o : Bool) :
+    pipelinePublish r s o = true ↔ r ∧ s ∧ o = false := by
+  simp [pipelinePublish, and_assoc]
+theorem pipeline_install_ready (next : Nat) :
+    pipelineInstall none next true true = some next := by rfl
+theorem pipeline_keep_foreground (old next : Nat) (r s : Bool) :
+    pipelineInstall (some old) next r s = some old := by
+  simp [pipelineInstall, pipelinePublish]
+theorem pipeline_keep_rejected (old : Option Nat) (next : Nat) (r s : Bool)
+    (bad : r = false ∨ s = false) : pipelineInstall old next r s = old := by
+  rcases bad with h | h <;> simp [pipelineInstall, pipelinePublish, h]
+end ReaMier

@@ -12,6 +12,7 @@
 #include "static_spans.hpp"
 #include "system_memory.hpp"
 #include "viewer_idle_resources.hpp"
+#include "viewer_pipeline.hpp"
 #include "viewer_idle_reuse.hpp"
 #include "reamier/idle_policy.hpp"
 #include "reamier/transport_policy.hpp"
@@ -1164,6 +1165,7 @@ Done run_scrub(Engine& engine,Work& work,requests::Admission& gate,TransportLog*
 }
 
 struct Session {
+    PipelineStatus pipelines;
     IdleController idle;
     ram::Report idle_report;
     std::uint64_t idle_hits=0,idle_decodes=0,idle_composes=0;
@@ -1263,7 +1265,10 @@ struct Session {
     }
     // Declared after admission and window so the renderer is stopped before
     // either disappears, including plugin unload. Engine lives on this worker.
-    requests::Worker<Work,Done> worker{[engine=Engine{history_enabled(),ram_history_enabled(),coverage},&gate=admission,&log=presentations](Work w) mutable {
+    requests::Worker<Work,Done> worker{[engine=Engine{history_enabled(),ram_history_enabled(),coverage},
+                                        &gate=admission,&log=presentations,&progress=pipelines](Work w) mutable {
+        progress.rendering.store(w.stamp.id,std::memory_order_release);
+        w.options.pipeline_activity=progress.activity;
         if(w.continuous)return run_scrub(engine,w,gate,&log);
         if(w.transport)return run_transport(engine,w,gate,log);
         if(w.job)return preview_work(engine,w,gate);
@@ -1291,6 +1296,8 @@ struct Session {
     perf::Nanoseconds playTick=0;
     bool closing=false,reopen=false,reopenFlip=false;
     void forget() {
+        pipelines.interrupt();
+        if(pipelines.update(0,0))window.chromeDirty=true;
         idle.interrupt();
         admission.invalidate();transport.reset();scrub.reset();continuous=false;
         if(preview)stop_preview();
@@ -1366,6 +1373,9 @@ struct Session {
         else if(!pickToken.empty()){
             status<<(pickStatus.empty()?"Pick RGB: click the current image   Esc: cancel":pickStatus.c_str());
             ui.issue=true; // The pending action instruction takes precedence over hover help.
+        }
+        else if(pipelines.phase>=0 && !source_failed) {
+            status<<pipelines.message;ui.pin_status=true;ui.spinner=pipelines.phase;
         }
         else if(!source_status.empty() && source_status!="Original: Ready") {
             status<<source_status; ui.pin_status=true; ui.issue=source_failed;
@@ -1473,7 +1483,7 @@ std::string hdr_color_chips(void* project,const std::array<double,6>& working) {
 void interrupt_idle(){
     if(!session)return;
     if(session->transport || session->scrub)session->forget();
-    else session->idle.interrupt();
+    else {session->idle.interrupt();session->pipelines.interrupt();}
 }
 void shutdown(){interrupt_idle();if(session) session->admission.invalidate();session.reset();}
 void toggle(){
@@ -1505,8 +1515,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     w.poll();
     const bool interaction=w.buttons || w.leftPress || !w.keys.empty() || v.dragging ||
         !request.empty() || !pick.empty() || !overlay.empty();
-    if(playing || interaction || background.busy || hidden || w.close || !snap || !root)
+    if(playing || interaction || background.busy || hidden || w.close || !snap || !root) {
         v.idle.interrupt();
+        v.pipelines.interrupt();
+    }
     if(!playing)v.clock_failed=false;
     if(!playing || v.stalled!=seconds)v.stalled.reset();
     if(v.transport && (!playing || interaction || background.speed<=0))v.forget();
@@ -1877,9 +1889,17 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }
     scope.coverage_epoch=v.coverage_context.epoch;
     scope.job=v.preview;scope.transport=v.transport;
-    v.idle.poll(scope,background,automatic && scope.coverage_epoch,
-        playing || interaction || v.lastAccepted!=v.wanted.id || v.shown!=snap || v.stamp!=time ||
-        v.presenting || v.awaiting_present || !v.error.empty(),v.idle_report);
+    const bool foreground=playing || interaction || v.lastAccepted!=v.wanted.id || v.shown!=snap ||
+        v.stamp!=time || v.presenting || v.awaiting_present || !v.error.empty();
+    v.idle.poll(scope,background,automatic && scope.coverage_epoch,foreground,v.idle_report);
+    // Shader preparation is independent of the user's frame cache budget.
+    // The host combines all tabs, pending exports and recent audio underruns
+    // into background.busy. Only the timer renews the short compiler permit.
+    v.pipelines.allow(now,!playing && !background.busy && !locked && !hidden,
+        !foreground && !scrub && !v.preview && !w.pointerMask && !v.freeze,
+        options.backend!=RenderBackend::cpu && !snap->pending && snap->error.empty() &&
+        (!options.preview_quota || !options.preview_quota->pressured()) && idle::gpu_room(options,0));
+    if(v.pipelines.update(v.wanted.id,now))w.chromeDirty=true;
     if(!scrub && (v.idle.active || v.preview))scope.bank=v.idle.bank;
     if(v.preview) {
         Progress p;

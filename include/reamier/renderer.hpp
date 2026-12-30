@@ -14,6 +14,7 @@
 #include <vector>
 
 namespace reamier {
+namespace pipeline { class Activity; }
 namespace gpu_memory { class Pool; }
 namespace native_coverage {class Mailbox;}
 // Borrowed VkDevice and tightly packed VkBuffer after completion. RGBA32F
@@ -144,6 +145,7 @@ struct RendererOptions {
     bool auto_viewer_disk=false;
     std::uint64_t viewer_auto_bytes=1ULL<<30; // unmeasured fallback
     std::uint64_t viewer_disk_bytes=0; // dedicated manual cap, zero for legacy shared mode
+    std::shared_ptr<pipeline::Activity> pipeline_activity{};
     std::string viewer_cache_parent{}; // empty selects the REAPER resource default
 };
 

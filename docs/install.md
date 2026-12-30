@@ -21,6 +21,8 @@ Sound側の映像と最終的な書き出しにはREAPER標準の動画機能を
 
 Windows では [最新のセットアップ](https://github.com/zkamiyama/ReaMier/releases/latest/download/ReaMier-windows-x64-setup.exe) でインストール・更新できます。REAPERを一度起動しておき、保存して終了してからセットアップを進めてください。通常はユーザーの `%APPDATA%\REAPER` が選ばれます。ポータブル版は REAPER の Options → Show REAPER resource path in explorer/finder に出るフォルダーを指定します（`reaper.ini` が必要です）。管理者権限を要求せず、実行中の REAPER を閉じたり、WindowsにVulkanやPythonを導入したりしません。
 
+「Prepare the Vulkan cache for Slang effects」を選ぶと、セットアップの最後に、ぼかしなどのエフェクトをこのPCのVulkanドライバーで事前に準備します。初期設定はオフです。準備には最長で約2分かかります。準備に失敗してもインストールは完了し、[Viewer が必要に応じて準備します](preview.md#slangエフェクトの準備)。
+
 セットアップは拡張、Bridge、専用ランタイム、JSFX を一緒に更新し、ライセンス文書と配布資料を `ReaMier/Distribution` に置きます。REAPER の設定やプロジェクトは変更しません。通常のインストールには EXE だけを使います。
 
 依存ライブラリのソースが必要な場合は、インストール先の `ReaMier/Distribution/docs/release-notes.md` から同じ版の `ReaMier-windows-x64.zip` を取得してください。ZIP 内の `DependencySources/README.txt` にビルド手順があります。旧版が展開した `ReaMier/Distribution/DependencySources` は更新時に削除しません。
