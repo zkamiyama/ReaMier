@@ -1,22 +1,8 @@
-// Host-side view of legacy and current RPP items. Source IDs are scoped to a Root.
-using Fingerprint = std::map<std::string,std::string>;
-struct CompositionEdit {
-    ReaProject* root;
-    ReaProject* back;
-    std::string source;
-    Fingerprint originals, synced;
-    int observed = -1;
-    std::string instance{},display{};
-    int name_revision=-1;
-};
-std::map<ReaProject*,CompositionEdit> editing;
+// Composition IDs are local to a single RPP. UI scope never changes the host pointer.
 bool project_open(ReaProject* project);
 std::string new_id();
-
-ReaProject* project_root(ReaProject* tab) {
-    if (!tab) tab=EnumProjects(-1,nullptr,0);
-    auto it=editing.find(tab);
-    return live_root(tab,it!=editing.end(),it==editing.end() ? nullptr : it->second.root,project_open);
+ReaProject* project_root(ReaProject* p) {
+    return p?p:EnumProjects(-1,nullptr,0);
 }
 struct Definition {
     std::string name;
@@ -64,36 +50,4 @@ struct Catalog {
             definitions[id]={"Composition",start,end-start,0};
         }
     }
-};
-std::set<std::string> referenced_scopes(ReaProject* tab, const CompositionEdit& edit) {
-    Catalog catalog;
-    catalog.scan(edit.root);
-    catalog.graph.replace(edit.source,{});
-    catalog.scan(tab,edit.source);
-    if (!catalog.graph.valid()) throw std::runtime_error("Composition cycle or nesting exceeds 32");
-    auto scopes=catalog.graph.descendants(edit.source);
-
-    return scopes;
-}
-
-// REAPER can load another RPP into the same ReaProject pointer. Never let an
-// editor from the previous document write into the replacement project.
-namespace native_tabs { void invalidate(ReaProject*); }
-project_config_extension_t document_events{
-    [](const char*,ProjectStateContext*,bool,project_config_extension_t*) { return false; },
-    [](ProjectStateContext*,bool,project_config_extension_t*) {},
-    [](bool undo,project_config_extension_t*) {
-        if (undo) return;
-        auto* loading=GetCurrentProjectInLoadSave();
-        if (!loading) return;
-        native_tabs::invalidate(loading);
-        observed_changes.erase(loading);
-        for (auto it=editing.begin();it!=editing.end();) {
-            if (it->first==loading || it->second.root==loading) it=editing.erase(it);
-            else {
-                if (it->second.back==loading) it->second.back=it->second.root;
-                ++it;
-            }
-        }
-    },nullptr
 };

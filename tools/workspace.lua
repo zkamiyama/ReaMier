@@ -86,25 +86,29 @@ end
 if get("tabs.request")=="1" then
   put("tabs.request","")
   local data=r.ReaMier_ProjectCommand("tablabels","",0,0)
-  local active=r.EnumProjects(-1,"")
   local labels,tokens={},{}
+  local active,root,pinned
   for line in data:gmatch("[^\n]+") do
-    local i,pin,id,name,token=line:match("^(%d+)\t([01])\t([^\t]+)\t([^\t]*)\t(%d+)$")
+    local i,pin,id,name,token,current=line:match("^(%d+)\t([01])\t([^\t]+)\t([^\t]*)\t(%d+)\t([01])$")
     if not i then r.ShowMessageBox(line,"ReaMier",0) return end
-    local project=r.EnumProjects(tonumber(i),"")
-    if project then
-      -- An ordinal disambiguates duplicate names and keeps leading menu
-      -- metacharacters literal. Never trust a tab index after the popup opens.
-      local label=(name~="" and name or id):gsub("|","｜"):gsub("&","&&")
-      labels[#labels+1]=(project==active and "!" or "")..(tonumber(i)+1).."   "..
-        (pin=="1" and "Viewer: " or "")..label
-      tokens[#tokens+1]=token
-    end
+    -- The ordinal disambiguates duplicate names and escapes leading menu
+    -- modifiers. Send the opaque snapshot token back unchanged after the popup.
+    local label=(name~="" and name or id):gsub("|","｜"):gsub("&","&&")
+    labels[#labels+1]=(current=="1" and "!" or "")..(tonumber(i)+1).."   "..
+      (pin=="1" and "Viewer: " or "")..label
+    tokens[#tokens+1]=token
+    if current=="1" then active,root,pinned=token,id=="@root",pin=="1" end
   end
-  if #labels==0 then return end
-  local token=tokens[popup(labels)]
+  if not active then return end
+  labels[#labels+1]=""
+  labels[#labels+1]=pinned and "Unpin Viewer" or "Pin Viewer to active tab"
+  if not root then labels[#labels+1]="Close active composition tab" end
+  local choice=popup(labels)
+  local op,token="switchtab",tokens[choice]
+  if choice==#tokens+1 then op,token="pintab",active
+  elseif not root and choice==#tokens+2 then op,token="closetab",active end
   if token then
-    local err=r.ReaMier_ProjectCommand("switchtab",token,0,0)
+    local err=r.ReaMier_ProjectCommand(op,token,0,0)
     if err~="" then r.ShowMessageBox(err,"ReaMier",0) end
   end
   return

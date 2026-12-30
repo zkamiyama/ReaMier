@@ -61,7 +61,7 @@ std::optional<Affine> guideMatrix(const host::PreparedProject& project,Time time
         if(!track.enabled) continue;
         bool found=false;
         for(const auto& clip:track.clips) {
-            if(!clip.enabled || !clip.range.contains(time) || !scan(clip.effects,false)) continue;
+            if(clip.owner!=scene.bake_owner || !clip.enabled || !clip.range.contains(time) || !scan(clip.effects,false)) continue;
             if(clip.kind!=LayerKind::adjustment) result=compose(result,parent_matrix(scene,clip,time,automation));
             found=true;
             break;
@@ -241,7 +241,7 @@ struct ScrubScene {
         for(auto& track:scene.tracks) {
             if(input.type=="track" && track.id==input.id)bind(track.effects);
             if(input.type=="clip")for(auto& clip:track.clips)
-                if(clip.id==input.id)bind(clip.effects);
+                if(clip.owner==scene.bake_owner && clip.id==input.id)bind(clip.effects);
             if(parameter)return;
         }
         throw std::runtime_error("Missing scrub target");
@@ -668,7 +668,7 @@ struct Engine {
             perf::Scope prepare(perf::Stage::scene_prepare);
             for(auto& track:scene.tracks){
                 apply(track.effects);
-                for(auto& c:track.clips) if(c.owner.empty() && c.range.contains(time)) apply(c.effects);
+                for(auto& c:track.clips) if(c.owner==scene.bake_owner && c.range.contains(time)) apply(c.effects);
             }
             if(work.scrub)prepared.prepare(*work.scrub);
         }
@@ -1307,6 +1307,7 @@ struct Session {
     std::shared_ptr<Image> image,b;
     void* owner=nullptr;
     void* source=nullptr;
+    std::string composition;
     Snapshot shown;
     RenderBackend currentBackend=RenderBackend::automatic;
     Time stamp{};
@@ -1649,14 +1650,20 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.settings.look.clear();v.settings.raw=false;++v.settings.colorRevision;
         v.dirty=true;
     }
-    if(v.source!=project || options.backend!=v.currentBackend) {
+    const bool changedSource=v.source!=project || v.composition!=snap->scene.bake_owner;
+    if(changedSource || options.backend!=v.currentBackend) {
         v.have_decode=false;
         v.have_gpu_decode=false;
         v.have_original_decode=false;v.have_playback_buffer=false;
     }
-    if(v.source!=project || w.dirty || v.locked!=locked || options.backend!=v.currentBackend ||
+    if(changedSource || w.dirty || v.locked!=locked || options.backend!=v.currentBackend ||
        !v.desiredOptions || !same_options(options,*v.desiredOptions)){
-        if(v.source!=project){v.image.reset();v.b.reset();v.shown.reset();v.freeze=false;v.chips={};v.error.clear();}
+        if(changedSource) {
+            v.composition=snap->scene.bake_owner;
+            v.image.reset();v.b.reset();v.shown.reset();v.freeze=false;v.chips={};v.error.clear();
+            v.dragging=false;v.dragIndex=-1;v.guideRequest.clear();v.sampleStatus.clear();pressed.reset();
+            v.settings.mode=0;
+        }
         v.currentBackend=options.backend;
         v.desiredOptions=options;
         v.source=project;v.locked=locked;w.dirty=false;v.dirty=true;
@@ -1952,7 +1959,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         }
     }
     using namespace reamier::host::source_loading;
-    if(const auto loading=at(snap->viewer_sources,time,Clock::now())) {
+    if(const auto loading=at(snap->viewer_sources,time,Clock::now(),snap->scene.bake_owner)) {
         const auto elapsed="  "+std::to_string(std::max(0LL,loading->seconds))+" s";
         const bool seeking=!playing && (v.shown!=snap || v.stamp!=time || v.lastAccepted!=v.wanted.id);
         switch(loading->stage) {

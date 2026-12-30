@@ -27,7 +27,8 @@ local function sameList(a,b)
   return true
 end
 local function sameOwner(a,b)
-  return a and b and a.project==b.project and a.item==b.item and a.take==b.take and a.track==b.track
+  return a and b and a.project==b.project and a.scopeEpoch==b.scopeEpoch
+    and a.item==b.item and a.take==b.take and a.track==b.track
     and a.itemID==b.itemID and a.takeID==b.takeID and a.trackID==b.trackID and a.reason==b.reason
 end
 local function checked(r,project,p,kind)
@@ -60,11 +61,17 @@ local function read(r,project)
 end
 local function capture(r,project,state)
   local itemIDs,trackIDs,items,tracks,ni,nt=read(r,project)
-  local sameProject=project==state.project
-  local orderedItems=M.reconcile(sameProject and state.items or {},itemIDs)
-  local orderedTracks=M.reconcile(sameProject and state.tracks or {},trackIDs)
+  -- Leaving and returning to a composition may preserve every native pointer
+  -- and the project revision. A gesture still belongs to the original visit.
+  local command=r.ReaMier_ProjectCommand
+  local scopeEpoch=command and command("scopeepoch","",0,0)
+  local sameScope=project==state.project and state.owner and scopeEpoch==state.owner.scopeEpoch
+  local scope=sameScope and state.owner.scope or command and command("scope","",0,0)
+  local orderedItems=M.reconcile(sameScope and state.items or {},itemIDs)
+  local orderedTracks=M.reconcile(sameScope and state.tracks or {},trackIDs)
   local kind,key=M.priority(orderedItems,orderedTracks)
-  local f={project=project,items=orderedItems,tracks=orderedTracks,itemID=kind=="item" and key or nil}
+  local f={project=project,scopeEpoch=scopeEpoch,scope=scope,
+    items=orderedItems,tracks=orderedTracks,itemID=kind=="item" and key or nil}
   if kind=="item" then
     -- Ranking belongs to the item, never its active take. A selected
     -- unsupported item must not redirect an edit to a younger owner.
@@ -85,6 +92,14 @@ local function capture(r,project,state)
     f.trackID=identity(r.GetTrackGUID(f.track))
     local _,kind=r.GetSetMediaTrackInfo_String(f.track,"P_EXT:ReaMier.kind","",false)
     if kind~="video" then f.reason=f.item and "First selected item is not on a Video track" or "First selected track is not a Video track" end
+    if not f.reason and scope and scope~="" then
+      local _,owner
+      if f.item then _,owner=r.GetSetMediaItemInfo_String(f.item,"P_EXT:ReaMier.composition","",false)
+      else _,owner=r.GetSetMediaTrackInfo_String(f.track,"P_EXT:ReaMier.scope","",false) end
+      if (owner or "")~=(scope=="@root" and "" or scope) then
+        f.reason="Select a Video item or track in the active composition"
+      end
+    end
   end
   assert(r.EnumProjects(-1,"")==project and r.CountSelectedMediaItems(project)==ni and r.CountSelectedTracks(project)==nt,
     "Selection changed while being read")
@@ -113,6 +128,6 @@ function M.poll(r,state)
 end
 function M.current(expected,live)
   return expected.target and live.target and expected.target==live.target and expected.project==live.project
-    and expected.epoch==live.epoch and expected.revision==live.revision
+    and expected.scopeEpoch==live.scopeEpoch and expected.epoch==live.epoch and expected.revision==live.revision
 end
 return M

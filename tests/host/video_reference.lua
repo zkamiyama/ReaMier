@@ -83,8 +83,16 @@ local function add_audio_item(track,position)
   check(reaper.SetMediaItemTake_Source(take,assert(reaper.PCM_Source_CreateFromFile(audio_path))),"Native WAV source assigned")
   return item,take
 end
-local original_tab=reaper.EnumProjects(-1,"")
+local owns_project=false
+local function single_test_project()
+  local project,path=reaper.EnumProjects(-1,"")
+  return project and not reaper.EnumProjects(1,"") and
+    (path=="" or path:gsub("\\","/")==project_path:gsub("\\","/"))
+end
 local function test()
+  check(single_test_project() and reaper.CountTracks(0)==0 and reaper.IsProjectDirty(0)==0,
+        "Expected a single, fresh test project")
+  owns_project=true
   check(reaper.APIExists("ReaMier_PrepareProject"),"Extension loaded")
   reaper.Main_OnCommand(40023,0)
   reaper.SetProjExtState(0,"ReaMier","width","16")
@@ -229,15 +237,65 @@ local function test()
   prepare()
   check(frame(6):byte(1)==128,"RPP restores adjustment")
   reaper.SelectAllMediaItems(0,false)
+  local function project(op,id,track,time)
+    return reaper.ReaMier_ProjectCommand(op,id or "",track or 0,time or 0)
+  end
+  local function source(item)
+    local _,s=reaper.GetSetMediaItemTakeInfo_String(reaper.GetActiveTake(item),"P_EXT:ReaMier.layer","",false)
+    return assert(s:match('"source":"([^"]+)"'))
+  end
+  local function owner(item)
+    local _,id=reaper.GetSetMediaItemInfo_String(item,"P_EXT:ReaMier.composition","",false)
+    return id
+  end
   local function select_named(name)
+    local scope=project("scope")
+    if scope=="@root" then scope="" end
     for i=0,reaper.CountMediaItems(0)-1 do
       local target=reaper.GetMediaItem(0,i)
-      if reaper.GetTakeName(reaper.GetActiveTake(target))==name then
+      if owner(target)==scope and reaper.GetTakeName(reaper.GetActiveTake(target))==name then
         reaper.SetMediaItemSelected(target,true)
         return target
       end
     end
-    error("Missing "..name)
+    error("Missing "..name.." in "..scope)
+  end
+  local function tab(id)
+    local found
+    for row in project("tablabels"):gmatch("[^\n]+") do
+      local order,pin,key,name,token,active=row:match("^(%d+)\t([01])\t([^\t]+)\t([^\t]*)\t(%d+)\t([01])$")
+      assert(order,"Invalid tab record: "..row)
+      if key==id then
+        assert(not found,"Duplicate composition tab: "..id)
+        found={name=name,token=token,active=active=="1",pinned=pin=="1"}
+      end
+    end
+    return found
+  end
+  local function switch(id)
+    local result=project("switchtab",assert(tab(id)).token)
+    check(result=="" and project("scope")==id and tab(id).active,"Switch to "..id.." "..result)
+  end
+  local function members(scope)
+    local items={}
+    for i=0,reaper.CountMediaItems(0)-1 do
+      local item=reaper.GetMediaItem(0,i)
+      if owner(item)==scope then
+        local track=reaper.GetMediaItemTrack(item)
+        local _,tag=reaper.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.scope","",false)
+        assert(tag==scope,"Item and dedicated track scopes disagree")
+        local visible=reaper.GetMediaTrackInfo_Value(track,"B_SHOWINTCP")~=0
+        assert(visible==(project("scope")==scope),"Incorrect Arrange visibility for "..scope)
+        items[#items+1]=item
+      end
+    end
+    return items
+  end
+  local function edit(item,key,value,label)
+    reaper.Undo_BeginBlock2(0)
+    local changed=reaper.SetMediaItemInfo_Value(item,key,value)
+    reaper.Undo_EndBlock2(0,label,-1)
+    check(changed and reaper.Undo_CanUndo2(0)==label,label)
   end
   select_named("Solid")
   select_named("Adjustment")
@@ -259,24 +317,38 @@ local function test()
   action("MAKE_UNIQUE")
   prepare()
   check(frame(10):byte(1)==128,"Unique initially matches source")
+  local inner=source(find_item(unique_id))
+  local total=reaper.CountMediaItems(0)
+  local epoch=assert(tonumber(project("scopeepoch")))
   action("OPEN_COMPOSITION")
-  check(reaper.EnumProjects(-1,"")~=parent_project,"Separate editing tab")
+  check(reaper.EnumProjects(-1,"")==parent_project and not reaper.EnumProjects(1,"") and
+        project("scope")==inner and tab(inner).active and tonumber(project("scopeepoch"))>epoch,
+        "Open unique definition in the same RPP")
+  check(#members(inner)==2 and reaper.CountMediaItems(0)==total,"Opening shows members without cloning")
   prepare()
-  check(frame(6):byte(1)==128,"Composition tab contains only members")
-  local edit_tab=reaper.EnumProjects(-1,"")
+  check(frame(6):byte(1)==128 and frame(10):byte(1)==128,"Export still renders both Root instances")
   local editing=select_named("Adjustment")
-  reaper.SetMediaItemInfo_Value(editing,"D_VOL",1)
+  local editing_id=item_id(editing)
+  edit(editing,"D_VOL",1,"Blacken unique adjustment")
   action("APPLY_COMPOSITION")
-  check(reaper.EnumProjects(-1,"")==parent_project,"Apply returns to parent")
+  check(reaper.EnumProjects(-1,"")==parent_project and project("scope")=="@root","Apply returns to parent")
   prepare()
   check(frame(10):byte(1)==0 and frame(6):byte(1)==128,"Only unique instance updated")
+  check(reaper.Undo_CanUndo2(0)=="Blacken unique adjustment" and reaper.Undo_DoUndo2(0)~=0,
+        "Return to Root preserves the native undo step")
+  prepare()
+  check(frame(10):byte(1)==128 and frame(6):byte(1)==128,"Undo restores isolated pixels")
+  check(reaper.Undo_CanRedo2(0)=="Blacken unique adjustment" and reaper.Undo_DoRedo2(0)~=0,"Redo unique edit")
+  prepare()
+  check(frame(10):byte(1)==0 and frame(6):byte(1)==128,"Redo restores isolated pixels")
   reaper.SelectAllMediaItems(0,false)
   reaper.SetMediaItemSelected(find_item(unique_id),true)
   action("OPEN_COMPOSITION")
-  check(reaper.EnumProjects(-1,"")==edit_tab,"Reopen existing edit tab")
-  reaper.SetMediaItemInfo_Value(editing,"D_VOL",0.25)
+  check(tab(inner).active and item_id(select_named("Adjustment"))==editing_id and reaper.CountMediaItems(0)==total,
+        "Reopen the same tab and edit the original native item")
+  edit(find_item(editing_id),"D_VOL",0.25,"Mix unique adjustment")
   action("APPLY_COMPOSITION")
-  check(reaper.EnumProjects(-1,"")==parent_project,"Repeat apply")
+  check(reaper.EnumProjects(-1,"")==parent_project and project("scope")=="@root","Repeat apply")
   prepare()
   check(frame(10):byte(1)==191 and frame(6):byte(1)==128,"Repeated edit preserves isolation")
   reaper.SelectAllMediaItems(0,false)
@@ -354,24 +426,16 @@ local function test()
   action("PRECOMPOSE")
   prepare()
   check(frame(10):byte(1)==191,"Nested reference before tab")
-  local function source(item)
-    local _,s=reaper.GetSetMediaItemTakeInfo_String(reaper.GetActiveTake(item),"P_EXT:ReaMier.layer","",false)
-    return assert(s:match('"source":"([^"]+)"'))
-  end
-  local inner=source(find_item(unique_id))
-  check(inner~=unique_id,"Definition ID differs from instance ID")
+  check(inner~=unique_id and source(find_item(unique_id))==inner,"Nested definition retains its distinct source ID")
   local outer=source(reaper.GetSelectedMediaItem(0,0))
   local before_nested=reaper.CountMediaItems(0)
   action("OPEN_COMPOSITION")
   prepare()
-  check(frame(10):byte(1)==191,"Nested content survives tab cloning")
+  check(project("scope")==outer and frame(10):byte(1)==191,"Nested content survives navigation")
   action("APPLY_COMPOSITION")
   prepare()
-  check(reaper.EnumProjects(-1,"")==parent_project and frame(10):byte(1)==191,"Nested apply")
+  check(reaper.EnumProjects(-1,"")==parent_project and project("scope")=="@root" and frame(10):byte(1)==191,"Nested apply")
   check(reaper.CountMediaItems(0)==before_nested,"Nested apply must not leak old members")
-  local function project(op,id,track,time)
-    return reaper.ReaMier_ProjectCommand(op,id or "",track or 0,time or 0)
-  end
   check(reaper.ReaMier_ProjectRoot(0)==parent_project,"Root resolves itself")
   check(project("list"):find(inner,1,true),"Catalog contains nested source")
   check(project("insert",inner,0,14)=="","Insert a shared instance")
@@ -405,56 +469,68 @@ local function test()
   check(panel:move(media,sub),"Move imported footage")
   local active=Panel.start(false)
   active:draw()
-  active:drop(active.data.entries[media],active.data.entries[folder],32,100)
+  local entry=active.data.entries[media]
+  local target=active:dropTarget(entry,active.data.entries[folder],2,Panel.toolbar(gfx.w),32,100)
+  check(target and target.allowed and target.folder==folder,"Folder drop resolves the intended destination")
+  active:drop(entry,target,32,100)
   check(active.data.entries[media].parent==folder,"Drop handler moves footage "..gfx.w.."x"..gfx.h.." "..tostring(active.status))
   active:insert(active.data.entries[media],0,19)
   check(not active.status and near(reaper.GetMediaItemInfo_Value(reaper.GetSelectedMediaItem(0,0),"D_POSITION"),19),"Insert footage at drop position")
+  local root_footage_id=item_id(reaper.GetSelectedMediaItem(0,0))
   gfx.quit()
   check(project("open",outer)=="","Open outer by id")
-  local outer_tab=reaper.EnumProjects(-1,"")
-  check(outer_tab~=parent_project and reaper.CountMediaItems(0)==1,"Only direct members are editable")
-  check(source(reaper.GetMediaItem(0,0))==inner,"Opening preserves shared ID")
-  check(project("open",inner)=="" and reaper.EnumProjects(-1,"")==edit_tab,"Reuse tab across paths")
-  check(reaper.ReaMier_ProjectRoot(0)==parent_project,"Resolve Root through nested edit")
+  local direct=members(outer)
+  check(tab(outer).active and #direct==1 and #members(inner)==2,"Only direct members are visible")
+  check(source(direct[1])==inner and item_id(direct[1])==unique_id,"Opening preserves shared ID and item GUID")
+  check(project("open",inner)=="" and tab(inner).active and tab(inner).name=="合成 B","Reuse named tab across paths")
+  check(reaper.ReaMier_ProjectRoot(0)==parent_project and reaper.EnumProjects(-1,"")==parent_project and
+        not reaper.EnumProjects(1,""),"Nested editing keeps one RPP tab")
   local count=reaper.CountMediaItems(0)
   check(project("insert",inner):find("cycle") and project("insert",outer):find("cycle"),"Reject direct and indirect cycles")
   check(count==reaper.CountMediaItems(0),"Reject before mutation")
-  reaper.SetMediaItemInfo_Value(select_named("Adjustment"),"D_VOL",0.5)
+  edit(select_named("Adjustment"),"D_VOL",0.5,"Edit shared adjustment")
   reaper.Main_OnCommand(40026,0)
-  check(reaper.EnumProjects(-1,"")==edit_tab,"Save keeps focus")
-  check(reaper.IsProjectDirty(parent_project)==0 and reaper.IsProjectDirty(edit_tab)==0,"Root saved and editor clean")
-  reaper.SelectProjectInstance(outer_tab)
+  check(project("scope")==inner and reaper.EnumProjects(-1,"")==parent_project,"Save keeps focus")
+  check(reaper.IsProjectDirty(parent_project)==0,"Saving the composition saves the RPP")
+  switch(outer)
   prepare()
-  check(frame(10):byte(1)==128,"Shared edits visible in containing tab")
+  check(frame(10):byte(1)==128 and frame(15):byte(1)==128,"Shared edits visible in both Root paths before Apply")
   action("APPLY_COMPOSITION")
   prepare()
   check(frame(10):byte(1)==128 and frame(15):byte(1)==128,"Shared instance survives apply")
-  reaper.SelectProjectInstance(outer_tab)
-  reaper.SelectAllMediaItems(0,true)
+  if project("scope")~=outer then switch(outer) end
+  reaper.SelectAllMediaItems(0,false)
+  reaper.SetMediaItemSelected(find_item(unique_id),true)
   action("PRECOMPOSE")
   local middle=source(reaper.GetSelectedMediaItem(0,0))
-  check(project("sync")=="","Publish a new nested definition from a child tab")
-  check(reaper.CountMediaItems(0)==1,"Published definitions live only at Root")
-  check(project("open",middle)=="","Open newly published child")
-  local middle_tab=reaper.EnumProjects(-1,"")
-  check(middle_tab~=outer_tab and reaper.ReaMier_ProjectRoot(0)==parent_project,"Root survives extra nesting")
+  check(middle~=inner and middle~=outer and project("list"):find(middle,1,true),"Nested definition immediately in RPP")
+  check(reaper.CountMediaItems(0)==count+1 and #members(outer)==1 and #members(middle)==1 and
+        source(members(outer)[1])==middle,"One new instance, no copied members")
+  check(project("open",middle)=="" and tab(middle).active,"Open newly nested child")
+  check(reaper.EnumProjects(-1,"")==parent_project and reaper.ReaMier_ProjectRoot(0)==parent_project,"Root survives extra nesting")
   check(project("insert",outer):find("cycle"),"Reject ancestor edge")
-  local nested=reaper.GetMediaItem(0,0)
-  reaper.SetMediaItemInfo_Value(nested,"B_MUTE",1)
-  reaper.SelectProjectInstance(edit_tab)
-  reaper.SetMediaItemInfo_Value(select_named("Adjustment"),"D_VOL",0.25)
+  local nested=members(middle)[1]
+  check(item_id(nested)==unique_id and source(nested)==inner,"Nesting moves the original shared reference")
+  check(project("pintab",tab(middle).token)=="" and tab(middle).pinned,"Pin Viewer to nested composition")
+  edit(nested,"B_MUTE",1,"Mute nested instance")
+  switch(inner)
+  check(tab(middle).pinned and not tab(inner).pinned,"Viewer stays pinned while editing the inner composition")
+  edit(select_named("Adjustment"),"D_VOL",0.25,"Change shared mix")
   reaper.Main_OnCommand(40026,0)
-  check(reaper.IsProjectDirty(middle_tab)==0 and reaper.IsProjectDirty(edit_tab)==0,"Save flushes sibling editors")
-  reaper.SelectProjectInstance(parent_project)
+  check(reaper.IsProjectDirty(parent_project)==0 and project("scope")==inner,"One Save commits both edits")
+  switch("@root")
   prepare()
-  check(frame(10):byte(4)==0 and frame(15):byte(1)==191,"Sibling edits both committed")
-  reaper.SelectProjectInstance(middle_tab)
-  reaper.SetMediaItemInfo_Value(nested,"B_MUTE",0)
+  check(frame(10):byte(4)==0 and frame(15):byte(1)==191,"Root render includes both edits independently of the Viewer pin")
+  switch(middle)
+  edit(find_item(unique_id),"B_MUTE",0,"Unmute nested instance")
   reaper.Main_OnCommand(40026,0)
-  check(reaper.EnumProjects(-1,"")==middle_tab,"Deep save keeps focus")
-  reaper.Main_OnCommand(40860,0)
-  check(reaper.EnumProjects(-1,"")~=middle_tab,"Clean child closes without a save prompt")
-  reaper.SelectProjectInstance(parent_project)
+  check(project("scope")==middle and reaper.IsProjectDirty(parent_project)==0,"Deep save keeps focus")
+  local retired=tab(middle).token
+  check(project("closetab",retired)=="" and not tab(middle) and project("scope")~=middle and
+        reaper.EnumProjects(-1,"")==parent_project and project("switchtab",retired)~="",
+        "Close only the pinned tab and invalidate its token")
+  check(reaper.CountMediaItems(0)==count+1 and source(find_item(unique_id))==inner,
+        "Closing a composition preserves nested content")
   reaper.Main_openProject("noprompt:"..project_path)
   prepare()
   check(frame(10):byte(1)==191 and frame(15):byte(1)==191,"Child Save persisted both paths to Root")
@@ -465,29 +541,51 @@ local function test()
   local saved_root=reaper.EnumProjects(-1,"")
   local reopened=project("open",inner)
   check(reopened=="","Open shared definition after reload "..reopened)
-  local child=reaper.EnumProjects(-1,"")
   local live_item=select_named("Adjustment")
-  reaper.SetMediaItemInfo_Value(live_item,"D_VOL",0.5)
-  reaper.MarkProjectDirty(child)
-  local deadline=reaper.time_precise()+6
+  check(item_id(live_item)==editing_id,"Shared item GUID survives nesting, save and reopen")
+  edit(live_item,"D_VOL",0.5,"Live shared adjustment")
+  prepare()
+  check(frame(10):byte(1)==128 and frame(15):byte(1)==128,"Live edit reaches both paths before Apply, Save or idle")
   return function()
-    if reaper.IsProjectDirty(child)~=0 and reaper.time_precise()<deadline then return false end
-    check(reaper.EnumProjects(-1,"")==child,"Live sync preserves focus")
-    check(reaper.IsProjectDirty(child)==0 and reaper.IsProjectDirty(saved_root)~=0,"Only Root dirty after idle sync "..reaper.IsProjectDirty(child).." root "..reaper.IsProjectDirty(saved_root).." "..reaper.ReaMier_GetLastError(child))
-    reaper.SelectProjectInstance(saved_root)
+    check(reaper.EnumProjects(-1,"")==saved_root and project("scope")==inner and not reaper.EnumProjects(1,""),
+          "Idle preserves focus and the single RPP")
+    check(reaper.IsProjectDirty(saved_root)~=0,"Live edits dirty the one native project")
+    switch("@root")
     prepare()
-    check(frame(10):byte(1)==128 and frame(15):byte(1)==128,"Idle timer sync without Apply or Save")
-    local member
-    for i=0,reaper.CountMediaItems(0)-1 do
-      local item=reaper.GetMediaItem(0,i)
-      local _,owner=reaper.GetSetMediaItemInfo_String(item,"P_EXT:ReaMier.composition","",false)
-      if owner==inner and reaper.GetTakeName(reaper.GetActiveTake(item))=="Adjustment" then member=item end
-    end
-    reaper.SetMediaItemInfo_Value(assert(member),"D_VOL",0.125)
-    reaper.SelectProjectInstance(child)
-    reaper.SetMediaItemInfo_Value(live_item,"D_VOL",1)
-    check(project("sync"):find("conflict"),"Concurrent Root edits block overwrite")
-    check(near(reaper.GetMediaItemInfo_Value(member,"D_VOL"),0.125),"Conflict preserves Root")
+    check(frame(10):byte(1)==128 and frame(15):byte(1)==128,"Returning to Root preserves live edits")
+    local member=find_item(editing_id)
+    check(member==live_item and owner(member)==inner,"Root and composition use the same native item")
+    edit(member,"D_VOL",0.125,"External native edit from Root")
+    switch(inner)
+    check(project("sync")=="" and near(reaper.GetMediaItemInfo_Value(select_named("Adjustment"),"D_VOL"),0.125),
+          "Legacy sync cannot overwrite an external edit")
+    check(reaper.Undo_CanUndo2(0)=="External native edit from Root" and reaper.Undo_DoUndo2(0)~=0,
+          "Undo the external edit from the composition")
+    prepare()
+    check(frame(10):byte(1)==128 and frame(15):byte(1)==128,"Shared paths restored after Undo")
+    check(reaper.Undo_DoRedo2(0)~=0,"Redo the external edit")
+    prepare()
+    check(frame(10):byte(1)==223 and frame(15):byte(1)==223,"Both paths reflect the external edit after Redo")
+    local panel=Panel.start(false)
+    check(panel:draw() and project("scope")==inner,"Project panel follows the active composition")
+    local footage=assert(panel.data.entries[media])
+    local rootTrack=reaper.GetMediaItemTrack(find_item(untouched_id))
+    local before=reaper.CountMediaItems(0)
+    panel:insert(footage,reaper.GetMediaTrackInfo_Value(rootTrack,"IP_TRACKNUMBER"),21)
+    check(panel.status and reaper.CountMediaItems(0)==before,"Reject a Video drop on Sound")
+    local rootVideo=reaper.GetMediaItemTrack(find_item(root_footage_id))
+    panel:insert(footage,reaper.GetMediaTrackInfo_Value(rootVideo,"IP_TRACKNUMBER"),21)
+    check(panel.status and reaper.CountMediaItems(0)==before,"Reject a drop into the hidden Root Video track")
+    panel:insert(footage,0,21)
+    local placed=reaper.GetSelectedMediaItem(0,0)
+    check(not panel.status and reaper.CountMediaItems(0)==before+1 and placed and
+          owner(placed)==inner and near(reaper.GetMediaItemInfo_Value(placed,"D_POSITION"),21) and
+          #members(inner)==3,"Footage targets an item and a Video track in the active composition")
+    gfx.quit()
+    switch("@root")
+    check(reaper.Undo_CanUndo2(0)=="Insert Project footage" and reaper.Undo_DoUndo2(0)~=0 and
+          reaper.CountMediaItems(0)==before,"Root Undo removes the composition footage in one step")
+    check_audio_state(find_item(untouched_id),original_untouched,"Sound after nested edit, Save, reopen and Undo/Redo")
     report.passed=true
     return true
   end
@@ -495,18 +593,14 @@ end
 local function finish(ok,err)
 if not ok then report.error=err end
 local file=assert(io.open(report_path,"wb")); file:write(json(report),"\n"); file:close()
-for i=0,1023 do
-  local tab=reaper.EnumProjects(i,"")
-  if not tab then break end
-  if tab and tab~=original_tab then reaper.Main_SaveProjectEx(tab,project_path..".tab"..i..".rpp",8) end
-end
-reaper.SelectProjectInstance(original_tab)
+-- Reopening the RPP can replace its ReaProject*. Never reselect a stale
+-- pointer or save other native tabs as a side effect of test cleanup.
+if not owns_project or not single_test_project() then return end
 reaper.Main_SaveProjectEx(0,project_path,8)
 reaper.Main_OnCommand(40004,0)
 
 end
 reaper.defer(function()
-original_tab=reaper.EnumProjects(-1,"")
 local ok,poll=xpcall(test,debug.traceback)
 if not ok then finish(false,poll) else
   local function tick()
