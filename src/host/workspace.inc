@@ -40,7 +40,9 @@ PreviewRoute make_route(ReaProject* editor,ReaProject* viewer) {
 std::shared_ptr<const PreviewRoute> preview_route;
 
 bool in_family(ReaProject* root,ReaProject* p) {
-    return p && project_open(p) && project_root(p)==root;
+    if(!root || !p)return false;
+    const bool live=project_open(p);
+    return rm_workspace::keep_link(live,project_open(root),live && project_root(p)==root);
 }
 void publish_viewer() {
     auto* editor=EnumProjects(-1,nullptr,0);
@@ -60,8 +62,8 @@ void publish_viewer() {
 void clean_workspaces(const std::set<ReaProject*>& live) {
     for(auto i=workspaces.begin();i!=workspaces.end();) {
         if(!live.count(i->first)) { i=workspaces.erase(i); continue; }
-        if(!live.count(i->second.saved)) i->second.saved=nullptr;
-        if(!live.count(i->second.viewer)) i->second.viewer=nullptr;
+        if(!live.count(i->second.saved) || project_root(i->second.saved)!=i->first) i->second.saved=nullptr;
+        if(!live.count(i->second.viewer) || project_root(i->second.viewer)!=i->first) i->second.viewer=nullptr;
         ++i;
     }
     publish_viewer();

@@ -8,6 +8,8 @@
 #include "runtime.hpp"
 #include "video_stack.hpp"
 #include "workspace.hpp"
+#include "toolbar_install.hpp"
+#include "tab_strip.hpp"
 #include "viewer.hpp"
 #include "viewer_input.hpp"
 #include "ruler_overlay.hpp"
@@ -1649,9 +1651,15 @@ void open_source(ReaProject* caller,const std::string& source,const std::string&
     capture_project(project);
     CompositionEdit edit{project,caller,source,fingerprint(members),{},-1};
     edit.instance=instance;
+    Catalog names;
+    names.scan(project);
+    edit.display=names.definitions.at(source).name;
+    for(auto& ch:edit.display) if(ch=='\r' || ch=='\n' || ch=='\t')ch=' ';
+    if(edit.display.empty() || edit.display=="Composition")
+        edit.display="Comp "+source.substr(source.empty()?0:1,6);
     auto parent_snapshot = worker->snapshot(project);
     if (!parent_snapshot) throw std::runtime_error("Prepare the parent before opening its composition");
-    Main_OnCommandEx(40859,0,project);
+    Main_OnCommandEx(41929,0,project); // Empty native tab, ignoring user templates.
     auto* tab = EnumProjects(-1,nullptr,0);
     if (!tab || tab==project || tab==caller) throw std::runtime_error("Cannot open a new project tab");
     try {
@@ -1687,6 +1695,8 @@ void open_source(ReaProject* caller,const std::string& source,const std::string&
 }
 
 #include "workspace.inc"
+#include "native_tabs.inc"
+namespace native_toolbar { void refresh(); }
 #include "project_commands.inc"
 
 // Only the native Viewer sees a scrub. The worker owns the temporary scene
@@ -1882,7 +1892,10 @@ void timer() {
         }
         else ++it;
     }
+    native_tabs::handoff(live);
     clean_workspaces(live);
+    native_tabs::refresh();
+    native_toolbar::refresh();
     if(viewer_pick) {
         auto* editor=EnumProjects(-1,nullptr,0);
         const auto* token=GetExtState("ReaMier.Controls","viewerPick");
@@ -1933,7 +1946,7 @@ void timer() {
             else if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
         } catch(const std::exception& e){viewer_input.clear();worker->error(editor,e.what());}
     }
-    for (auto& [tab,edit] : editing) {
+    if(!GetCurrentProjectInLoadSave()) for (auto& [tab,edit] : editing) {
         if (GetProjectStateChangeCount(tab)==edit.observed && !IsProjectDirty(tab)) continue;
         try { sync_editor(tab,edit); }
         catch (const std::exception& e) { worker->error(tab,e.what()); }
@@ -2296,7 +2309,7 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { ram_preview, trace_start, trace_save, command_log, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { ram_preview, trace_start, trace_save, command_log, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, workspace_layout, toolbar, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
@@ -2315,7 +2328,9 @@ Action actions[] = {
     {"REAMIER_VIDEO","ReaMier: Workspace - Video",Command::video},
     {"REAMIER_COMPOSITING","ReaMier: Workspace - Compositing",Command::compositing},
     {"REAMIER_RESET_WORKSPACE","ReaMier: Reset Workspace",Command::reset_workspace},
-    {"REAMIER_TABS","ReaMier: Show composition tabs",Command::tabs},
+    {"REAMIER_TABS","ReaMier: Compositions and Viewer target",Command::tabs},
+    {"REAMIER_LAYOUT","ReaMier: Workspace layout",Command::workspace_layout},
+    {"REAMIER_TOOLBAR","ReaMier: Show native toolbar",Command::toolbar},
     {"REAMIER_LOCK_VIEWER","ReaMier: Toggle Viewer Lock",Command::lock_viewer},
     {"REAMIER_FEEDBACK","ReaMier: Set feedback decay on selected Video items",Command::feedback},
     {"REAMIER_BAKE_COMP","ReaMier: Pre-render selected composition proxy (freeze until rebuilt)",Command::bake},
@@ -2471,6 +2486,7 @@ int action_id(Command command) {
     for(const auto& action:actions) if(action.command==command) return action.numeric;
     return 0;
 }
+#include "native_toolbar.inc"
 const char* appearance_state() {
     const auto* raw=GetExtState(appearance::section,appearance::key);
     return raw ? raw : "";
@@ -2534,6 +2550,8 @@ void on_custom_menu(const char* name,void* native,int phase) {
             add(sub,workspace_commands[0],"Audio");
             add(sub,workspace_commands[1],"Video");
             add(sub,workspace_commands[2],"Compositing");
+            add(sub,Command::toolbar,"Show ReaMier toolbar");
+            add(sub,Command::workspace_layout,"Layout...");
             add(sub,Command::reset_workspace,"Reset Workspace");
         });
         submenu("Panels",[&](HMENU sub) {
@@ -2544,6 +2562,8 @@ void on_custom_menu(const char* name,void* native,int phase) {
             add(sub,Command::command_log,"Show Command Log");
             add(sub,Command::dock_viewer,"Dock / Float Viewer");
             add(sub,Command::lock_viewer,"Toggle Viewer Lock");
+            add(sub,Command::tabs,"Compositions and Viewer target...");
+            add(sub,Command::apply_composition,"Return to parent");
         });
         submenu("Settings",[&](HMENU settings) {
             if(const auto themes=CreatePopupMenu()) {
@@ -2593,11 +2613,10 @@ void prepare_workspace(const std::string& mode,bool reset) {
     };
     put(prefix+"default.project",std::to_string(slots.project));
     put(prefix+"default.controls",std::to_string(slots.controls));
-    put(prefix+"default.timeline",std::to_string(slots.timeline));
     put(prefix+"default.viewer",std::to_string(slots.viewer));
     put(prefix+"default.log",std::to_string(slots.log));
     if(reset) {
-        for(const char* role:{"project","controls","timeline","viewer","floating","log","log.hidden"})
+        for(const char* role:{"project","controls","viewer","floating","log","log.hidden"})
             put(prefix+role,"",true);
         put(mode+".slot","0",true);
         // Invalidate outstanding saves before the next deferred UI callback.
@@ -2711,6 +2730,11 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
 #endif
         return true;
     }
+    if(cmd==Command::toolbar) {
+        try { native_toolbar::show(project,true); }
+        catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier",0); }
+        return true;
+    }
     const bool reset=cmd==Command::reset_workspace;
     if(reset) {
         const char* raw=GetExtState("ReaMier.UI","mode");
@@ -2737,21 +2761,25 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             const char* mode=cmd==Command::audio?"Audio":cmd==Command::video?"Video":"Compositing";
             prepare_workspace(mode,reset);
             SetExtState("ReaMier.UI","mode",mode,false);
-            const char* running=GetExtState("ReaMier.UI","running");
-            if(running && *running) return true;
+            if(cmd!=Command::audio)native_toolbar::show(project,false);
         } catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier",0); return true; }
     }
-    if (cmd==Command::project_panel || cmd==Command::effects || cmd==Command::tabs ||
+    if (cmd==Command::project_panel || cmd==Command::effects || cmd==Command::tabs || cmd==Command::workspace_layout ||
         cmd==Command::audio || cmd==Command::video || cmd==Command::compositing) {
         static int panels[3]{};
         const bool controls=action->command==Command::effects;
-        const bool tabs=!controls && cmd!=Command::project_panel;
-        int& panel=panels[tabs ? 2 : controls ? 1 : 0];
+        const bool workspace=!controls && cmd!=Command::project_panel;
+        int& panel=panels[workspace ? 2 : controls ? 1 : 0];
         if (!panel) {
-            const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/(tabs ? "workspace.lua" : controls ? "effect_controls.lua" : "project_panel.lua");
+            const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/(workspace ? "workspace.lua" : controls ? "effect_controls.lua" : "project_panel.lua");
             panel=AddRemoveReaScript(true,0,path.u8string().c_str(),true);
         }
-        if (panel) Main_OnCommandEx(panel,0,project);
+        if (panel) {
+            const char* request=cmd==Command::tabs?"tabs.request":cmd==Command::workspace_layout?"layout.request":nullptr;
+            if(request)SetExtState("ReaMier.UI",request,"1",false);
+            Main_OnCommandEx(panel,0,project);
+            if(request)SetExtState("ReaMier.UI",request,"",false);
+        }
         else ShowMessageBox("Install the ReaMier panel scripts","ReaMier",0);
         return true;
     }
@@ -3609,6 +3637,8 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
             reaper_host->Register("-timer", reinterpret_cast<void*>(timer));
             viewer_input.clear();
             ruler_bar.clear();
+            native_tabs::strip.clear();
+            reaper_host->Register("-toggleaction",reinterpret_cast<void*>(native_toolbar::toggle));
 #ifdef _WIN32
             release_updater().stop();
 #endif
@@ -3684,6 +3714,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
             action.accelerator.desc = action.label;
             reaper_host->Register("gaccel", &action.accelerator);
         }
+        reaper_host->Register("toggleaction",reinterpret_cast<void*>(native_toolbar::toggle));
         reaper_host->Register("hookcommand2", reinterpret_cast<void*>(on_keyboard_action));
         reaper_host->Register("hookcommand", reinterpret_cast<void*>(on_main_action));
         reaper_host->Register("projectconfig", &document_events);

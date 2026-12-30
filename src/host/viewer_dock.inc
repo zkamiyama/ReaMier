@@ -22,13 +22,11 @@ int panelId(const std::string& layout){
             if(side>=0 && side<4) return i;
         }
     }
-    auto timeline=preference("ReaMier.UI","timelineDocker");
-    int occupied=timeline.empty()?-1:std::atoi(timeline.c_str());
     int best=10,slot=0;
     for(int i=0;i<16;++i){
         const int side=DockGetPosition(i);
         if(side<0 || side>3) continue;
-        int rank=rm_workspace::dock_rank(side,i,occupied);
+        int rank=rm_workspace::dock_rank(side);
         if(rank<best){slot=i;best=rank;}
     }
     return slot;

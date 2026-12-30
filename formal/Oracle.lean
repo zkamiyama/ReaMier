@@ -205,6 +205,22 @@ def emitCoreCases : IO Unit := do
       IO.println s!"bits {d} {s} {proxyBits d s}"
 
 def emitWorkspaceCases : IO Unit := do
+  let slots := (List.range 32).map (· + 1)
+  for i in [:33] do
+    let mask := 2 ^ i - 1
+    IO.println s!"freeToolbar {mask} {firstFreeToolbar (fun n => mask.testBit (n-1)) slots}"
+  for mask in [2863311530,2147483649,4294967293] do
+    IO.println s!"freeToolbar {mask} {firstFreeToolbar (fun n => mask.testBit (n-1)) slots}"
+  for f in [:16] do
+    let a := f.testBit 0
+    let b := f.testBit 1
+    let c := f.testBit 2
+    let d := f.testBit 3
+    IO.println s!"nativeTab {f} {nativeDestination 17 23 a b c d} {bit (keepTabLink a b c)} {bit (nativeHandoff a b c d)} {bit (mayLabelTab a b c d)}"
+  for n in [0,1,8,9,16,17,32,33] do
+    for s in [0,1,2] do
+      for owned in [false,true] do
+        IO.println s!"nativeToolbar {n} {s} {bit owned} {bit (nativeToolbar n s owned)}"
   for o in [false,true] do
     for v in [false,true] do
       for c in [false,true] do

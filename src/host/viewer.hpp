@@ -62,6 +62,7 @@ bool toggle_ram_preview(double left,double right,void* project=nullptr,
 std::string ram_preview_status();
 void show(bool flip=false);
 void set_theme(reamier::appearance::Theme);
+void set_tab_label(const std::string&);
 void set_ui_scale(int percent);
 void disposePanel(Window&);
 bool active();

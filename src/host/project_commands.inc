@@ -69,7 +69,9 @@ const char* project_command(const char* operation,const char* id,int index,doubl
         auto* root=project_root(tab);
         if (!root || !operation || !id) throw std::runtime_error("No Root project");
         const std::string op=operation;
-        if(op=="tabs") {
+        if(op=="tablabels") result=native_tabs::choices(tab,root);
+        else if(op=="switchtab") native_tabs::choose(id);
+        else if(op=="tabs") {
             auto state=workspaces.find(root);
             for(int i=0;;++i) {
                 auto* p=EnumProjects(i,nullptr,0);

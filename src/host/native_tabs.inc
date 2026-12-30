@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// All tab and menu state lives on the REAPER UI thread. A menu may stay
+// open through a project reload. Its row numbers are never action targets.
+namespace native_tabs {
+struct Choice {
+    ReaProject* from;
+    ReaProject* root;
+    ReaProject* to;
+};
+std::map<std::string,Choice> popup;
+std::uint64_t serial=0;
+ReaProject* previous=nullptr;
+rm_workspace::TabStrip strip;
+
+// Project panel aliases live in Root, separate from take names and file names.
+std::string label(ReaProject* p) {
+    const auto entry=editing.find(p);
+    if(entry==editing.end()) return "Root";
+    const auto& edit=entry->second;
+    char raw[4096]{};
+    if(GetProjExtState(edit.root,"ReaMier.Project",edit.source.c_str(),raw,sizeof(raw))>0) {
+        std::string_view row=raw;
+        if(row.substr(0,2)=="C\t") {
+            const auto parent=row.find('\t',2);
+            const auto color=parent==row.npos ? row.npos : row.find('\t',parent+1);
+            if(color!=row.npos) {
+                const auto name=row.substr(color+1);
+                int n=0;
+                const auto res=std::from_chars(raw+parent+1,raw+color,n);
+                if(res.ec==std::errc{} && res.ptr==raw+color && n>=0 && n<=16 &&
+                   name.size()<=512 && name.find_first_not_of(' ')!=name.npos &&
+                   name.find_first_of("\t\n\r")==name.npos) return std::string(name);
+            }
+        }
+    }
+    return edit.display;
+}
+
+void invalidate(ReaProject* project) {
+    popup.clear();
+    if(previous==project)previous=nullptr;
+    workspaces.erase(project);
+    for(auto& [root,ws]:workspaces) {
+        if(ws.viewer==project)ws.viewer=nullptr;
+        if(ws.saved==project)ws.saved=nullptr;
+    }
+}
+
+std::string choices(ReaProject* tab,ReaProject* root) {
+    popup.clear();
+    std::string text;
+    const auto state=workspaces.find(root);
+    for(int i=0;;++i) {
+        auto* p=EnumProjects(i,nullptr,0);
+        if(!p)break;
+        if(project_root(p)!=root)continue;
+        const bool locked=state!=workspaces.end() && state->second.viewer==p;
+        const auto token=std::to_string(++serial);
+        popup.emplace(token,Choice{tab,root,p});
+        text+=std::to_string(i)+"\t"+(locked?"1":"0")+"\t"+
+              (p==root?"@root":editing.at(p).source)+"\t"+label(p)+"\t"+token+"\n";
+    }
+    return text;
+}
+
+void choose(const char* token) {
+    const auto it=popup.find(token);
+    if(it==popup.end())throw std::runtime_error("Tab list changed. Reopen Compositions.");
+    const auto choice=it->second;
+    const auto valid=[&] {
+        return popup.count(token) && EnumProjects(-1,nullptr,0)==choice.from &&
+               project_open(choice.root) && project_root(choice.from)==choice.root;
+    };
+    if(!valid() || !in_family(choice.root,choice.to))
+        throw std::runtime_error("Project or tab changed. Reopen Compositions.");
+    flush_editors(choice.root); // Throws on conflict; never select on failure.
+    const bool live=project_open(choice.to);
+    auto* dest=rm_workspace::destination(choice.from,choice.to,valid(),
+        live && project_root(choice.to)==choice.root,live,true);
+    popup.clear();
+    if(dest!=choice.to)throw std::runtime_error("Tab closed while syncing edits.");
+    if(dest!=choice.from) SelectProjectInstance(dest);
+}
+
+// A click on a native project tab is not an action. Observe the switch on
+// the host timer. Prioritize the outgoing document before picking a frame.
+void handoff(const std::set<ReaProject*>& live) {
+    auto* now=EnumProjects(-1,nullptr,0);
+    const bool loading=GetCurrentProjectInLoadSave()!=nullptr;
+    if(rm_workspace::handoff(now!=previous,live.count(previous)!=0,!editing.empty(),loading)) {
+        auto* root=project_root(previous);
+        if(root && live.count(root)) {
+            for(auto& [tab,edit]:editing) {
+                if(edit.root!=root || (edit.observed==GetProjectStateChangeCount(tab) && !IsProjectDirty(tab)))continue;
+                try { sync_editor(tab,edit); }
+                catch(const std::exception& error) {
+                    // Keep the unsynced tab and its recovery path. Do not move
+                    // focus across projects or block audio with a modal dialog.
+                    worker->error(tab,error.what());
+                    clog::emit(LogLevel::error,"tabs","sync failed","pending edits retained");
+                }
+            }
+        }
+    }
+    if(!loading)previous=now;
+}
+
+void refresh() {
+    auto* editor=EnumProjects(-1,nullptr,0);
+    auto* root=project_root(editor);
+    const auto state=workspaces.find(root);
+    auto* pinned=state!=workspaces.end() && !audio_workspace ? state->second.viewer : nullptr;
+    std::string caption;
+    if(root && !audio_workspace && (pinned || editing.count(editor))) {
+        if(pinned)caption="Viewer: "+label(pinned)+" [locked]";
+        if(!pinned || editor!=pinned) {
+            if(pinned)caption+="   |   ";
+            caption+="Edit: "+label(editor);
+        }
+    }
+    strip.update(reaper_host->hwnd_main,caption);
+    rv::set_tab_label(caption);
+}
+} // namespace native_tabs

@@ -3776,3 +3776,79 @@ theorem pipeline_keep_rejected (old : Option Nat) (next : Nat) (r s : Bool)
     (bad : r = false ∨ s = false) : pipelineInstall old next r s = old := by
   rcases bad with h | h <;> simp [pipelineInstall, pipelinePublish, h]
 end ReaMier
+
+namespace ReaMier
+-- A selection from a native popup is a snapshot. Validate it again after
+-- the host's modal loop and after the edit flush. Never select by index.
+def nativeDestination (current chosen : Nat) (sameDoc sameFamily live synced : Bool) :=
+  if sameDoc && sameFamily && live && synced then chosen else current
+
+theorem native_tab_select (a b : Nat) :
+    nativeDestination a b true true true true = b := by rfl
+theorem native_tab_preserved (a b : Nat) (d f l s : Bool)
+    (bad : d = false ∨ f = false ∨ l = false ∨ s = false) :
+    nativeDestination a b d f l s = a := by
+  rcases bad with h | h | h | h <;> simp [nativeDestination, h]
+
+-- A tab can be loaded in place. A retired document must lose both its
+-- pending navigation destination and its Viewer association.
+def keepTabLink (openTab sameDoc sameRoot : Bool) := openTab && sameDoc && sameRoot
+theorem tab_link_valid (l d f : Bool) : keepTabLink l d f = true ↔ l ∧ d ∧ f := by
+  simp [keepTabLink, and_assoc]
+theorem tab_reload_clears_pin (l f : Bool) : keepTabLink l false f = false := by
+  simp [keepTabLink]
+
+-- Flush the family being left, even if the newly active tab belongs to
+-- another project. Do not run host edits recursively during RPP loads.
+def nativeHandoff (changed live hasEditors loading : Bool) :=
+  changed && live && hasEditors && !loading
+theorem tab_handoff_exact (c l e b : Bool) :
+    nativeHandoff c l e b = true ↔ c ∧ l ∧ e ∧ b = false := by
+  simp [nativeHandoff, and_assoc]
+theorem tab_handoff_loading (c l e : Bool) : nativeHandoff c l e true = false := by
+  simp [nativeHandoff]
+
+-- Opening is implemented with REAPER's toggle actions. Only act on a
+-- positively identified preset and a known closed toolbar (state zero).
+def nativeToolbar (slot state : Nat) (owned : Bool) :=
+  owned && (decide (1 ≤ slot ∧ slot ≤ 32)) && state == 0
+theorem native_toolbar_guard (n s : Nat) (o : Bool) :
+    nativeToolbar n s o = true ↔ o ∧ (1 ≤ n ∧ n ≤ 32) ∧ s = 0 := by
+  simp [nativeToolbar, and_assoc]
+theorem native_toolbar_custom (n s : Nat) : nativeToolbar n s false = false := rfl
+end ReaMier
+
+namespace ReaMier
+def firstFreeToolbar (busy : Nat → Bool) : List Nat → Nat
+  | [] => 0
+  | slot :: rest => if busy slot then firstFreeToolbar busy rest else slot
+
+theorem toolbar_skips_occupied (busy : Nat → Bool) (slots : List Nat) :
+    firstFreeToolbar busy slots = 0 ∨
+      (firstFreeToolbar busy slots ∈ slots ∧ busy (firstFreeToolbar busy slots) = false) := by
+  induction slots with
+  | nil => exact Or.inl rfl
+  | cons n rest ih =>
+    by_cases h : busy n
+    · simp only [firstFreeToolbar, h, ↓reduceIte]
+      rcases ih with h0 | ⟨mem, free⟩
+      · exact Or.inl h0
+      · exact Or.inr ⟨List.mem_cons_of_mem n mem, free⟩
+    · simp [firstFreeToolbar, h]
+
+theorem toolbar_full (slots : List Nat) : firstFreeToolbar (fun _ => true) slots = 0 := by
+  induction slots with
+  | nil => rfl
+  | cons n rest ih => exact ih
+end ReaMier
+
+namespace ReaMier
+-- The host owns the tab strip. Suppress the optional annotation whenever
+-- the available patch is occupied, too small, vertical or has no caption.
+def mayLabelTab (horizontal room clean named : Bool) :=
+  horizontal && room && clean && named
+theorem tab_label_safe (h r c n : Bool) : mayLabelTab h r c n = true ↔ h ∧ r ∧ c ∧ n := by
+  simp [mayLabelTab, and_assoc]
+theorem tab_label_occupied (h r n : Bool) : mayLabelTab h r false n = false := by
+  simp [mayLabelTab]
+end ReaMier

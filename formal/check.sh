@@ -26,6 +26,8 @@ lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tm
 (cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/panel_scale.lua)
 "${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/ruler.cpp -o "$tmp/ruler"
 "$tmp/ruler"
+"${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/tab_strip.cpp -o "$tmp/tab-strip"
+"$tmp/tab-strip"
 for part in store settings key; do
   "${CXX:-c++}" -std=c++17 -I../include -I../src/host "../tests/host/viewer_disk_$part.cpp" ../src/core/model.cpp -o "$tmp/disk-$part"
   "$tmp/disk-$part"
@@ -129,7 +131,7 @@ lean -DwarningAsError=true --run HeapQuotaOracle.lean > "$tmp/heap-quota"
 lean -DwarningAsError=true --run NativeCoverageOracle.lean > "$tmp/native-coverage"
 "${CXX:-c++}" -std=c++17 -pthread -I../include ../tests/host/native_coverage.cpp ../src/core/model.cpp -o "$tmp/native-coverage-test"
 "$tmp/native-coverage-test" < "$tmp/native-coverage"
-(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/timeline_native_coverage.lua)
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/workspace.lua)
 
 # Isolated source-side policy. This does not alter the Viewer oracle.
 lean -DwarningAsError=true --run OriginalAheadPolicy.lean > "$tmp/original-ahead"
