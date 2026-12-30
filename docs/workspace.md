@@ -18,7 +18,9 @@ REAPER のプロジェクトタブは RPP ごとに 1 つです。Windows と Li
 
 ## 標準ツールバーを使う
 
-[ReaMier のツールバーを追加](install.md#ツールバーを手動で追加する)すると、Video または Compositing を選んだときに開きます。閉じた場合は **ReaMier → Workspace → Show ReaMier toolbar** で開けます。アイコンの配置は REAPER のツールバー設定で変更できます。
+Video または Compositing に切り替えると ReaMier のツールバーが開き、Audio に切り替えると閉じます。再生・録音・レンダー中は、終了後に表示を切り替えます。他のツールバーの表示やボタンの並び順は変えません。
+
+手動で閉じたツールバーは、次に Video または Compositing を選ぶまで閉じたままです。すぐに開くには **ReaMier → Workspace → Show ReaMier toolbar** を選びます。初回設定で自動追加をオフにした場合は、[手動で追加](install.md#ツールバーを手動で追加する)できます。アイコンの配置は REAPER のツールバー設定で変更できます。
 
 映像トラックを作るには、ツールバーの `Create video track` を押します。トラックの左側を右クリックして **ReaMier → Create** を開くと、Video Track、Solid、Adjustment Layer、Null を追加できます。Video トラックに MP4 などをドロップし、アイテムのある位置に編集カーソルを置いてください。既存トラックを Video に変換すると元の音声のルーティングは一時退避されます。音声を残したい場合は、音源を別の Sound トラックに置きます。
 

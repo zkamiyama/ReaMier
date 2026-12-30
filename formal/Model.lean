@@ -3808,6 +3808,42 @@ theorem tab_handoff_exact (c l e b : Bool) :
 theorem tab_handoff_loading (c l e : Bool) : nativeHandoff c l e true = false := by
   simp [nativeHandoff]
 
+-- Root sound sources appear as read-only rows until explicitly organized.
+def discoverSound (sound file quarter known : Bool) :=
+  sound && file && !quarter && !known
+theorem sound_discovery_exact (a b c d : Bool) :
+    discoverSound a b c d = true ↔ a ∧ b ∧ c = false ∧ d = false := by
+  simp [discoverSound, and_assoc]
+theorem sound_no_duplicate (a b c : Bool) : discoverSound a b c true = false := by
+  simp [discoverSound]
+
+-- No automatic registration while the host is busy. Ambiguous, full and
+-- deliberately opted-out configurations retain their original menu.
+def toolbarRegister (valid installed optOut idle free : Bool) :=
+  valid && !installed && !optOut && idle && free
+theorem toolbar_register_exact (a b c d e : Bool) :
+    toolbarRegister a b c d e = true ↔ a ∧ b = false ∧ c = false ∧ d ∧ e := by
+  simp [toolbarRegister, and_assoc]
+theorem toolbar_busy_preserved (a b c e : Bool) : toolbarRegister a b c false e = false := by
+  simp [toolbarRegister]
+theorem toolbar_keep_custom (a c d e : Bool) : toolbarRegister a true c d e = false := by
+  simp [toolbarRegister]
+
+-- Toggle only a positively identified native toolbar, when its current
+-- state differs from the workspace request. Unknown modes are inert.
+def workspaceToolbar (slot state mode : Nat) (owned : Bool) :=
+  owned && (decide (1 ≤ slot ∧ slot ≤ 32)) &&
+    ((mode == 1 && state == 1) || ((mode == 2 || mode == 3) && state == 0))
+theorem workspace_toolbar_exact (n s m : Nat) (o : Bool) :
+    workspaceToolbar n s m o = true ↔ o ∧ (1 ≤ n ∧ n ≤ 32) ∧
+      ((m = 1 ∧ s = 1) ∨ ((m = 2 ∨ m = 3) ∧ s = 0)) := by
+  simp [workspaceToolbar, and_assoc]
+theorem workspace_toolbar_foreign (n s m : Nat) :
+    workspaceToolbar n s m false = false := rfl
+theorem workspace_toolbar_stable (n : Nat) (o : Bool) :
+    workspaceToolbar n 0 1 o = false ∧ workspaceToolbar n 1 2 o = false ∧
+    workspaceToolbar n 1 3 o = false := by simp [workspaceToolbar]
+
 -- Opening is implemented with REAPER's toggle actions. Only act on a
 -- positively identified preset and a known closed toolbar (state zero).
 def nativeToolbar (slot state : Nat) (owned : Bool) :=

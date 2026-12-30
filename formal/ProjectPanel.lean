@@ -1,4 +1,5 @@
 import Lean
+import Model
 
 namespace ReaMier.ProjectPanel
 
@@ -39,6 +40,12 @@ end ReaMier.ProjectPanel
 
 open ReaMier.ProjectPanel in
 def main : IO Unit := do
+  for sound in [false,true] do
+    for path in [false,true] do
+      for quarter in [false,true] do
+        for known in [false,true] do
+          let add := ReaMier.discoverSound sound path quarter known
+          IO.println s!"sound {if sound then 1 else 0} {if path then 1 else 0} {if quarter then 1 else 0} {if known then 1 else 0} {if add then 1 else 0}"
   for n in [:14] do IO.println s!"sort {n} {sortCommand n}"
   for current in [:5] do
     for clicked in [:5] do

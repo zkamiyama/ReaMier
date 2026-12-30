@@ -293,6 +293,15 @@ local function test()
   guard(root)
   assert(shown(41680)==1 and shown(41679)==0,"toolbar reopened or user toolbar toggled")
   pass("native toolbar in free slot + repeated show leaves user toolbar alone")
+  local undo,redo=r.Undo_CanUndo2(root),r.Undo_CanRedo2(root)
+  for _,mode in ipairs({"AUDIO","VIDEO","AUDIO","COMPOSITING","VIDEO","AUDIO"}) do
+    action(mode)
+    local desired=mode=="AUDIO" and 0 or 1
+    wait(root,mode.." toolbar",function() return shown(41680)==desired end)
+    assert(shown(41679)==0,"workspace toggled an unrelated toolbar")
+  end
+  assert(r.Undo_CanUndo2(root)==undo and r.Undo_CanRedo2(root)==redo)
+  pass("workspace modes show and hide only our toolbar without editing history")
   write("success.txt",table.concat(log,"\n"))
   r.Main_OnCommand(40004,0)
 end
