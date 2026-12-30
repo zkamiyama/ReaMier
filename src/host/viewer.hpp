@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "runtime.hpp"
+#include "reamier/viewer_perf.hpp"
+#include "reamier/scrub_policy.hpp"
 #include "viewer_math.hpp"
 #include "viewer_chrome.hpp"
 #include "ui_theme_tokens.hpp"
 #include <functional>
+#include <atomic>
 namespace reamier::ruler { struct Ranges; }
 namespace rv {
 struct Settings {
@@ -71,12 +74,28 @@ std::string native_history_coverage(void* project,double left,double right,int p
                                     reamier::ruler::Ranges* ranges=nullptr);
 void start_performance_capture();
 std::string save_performance_capture(const char* resource);
+// The UI owns the gesture. The renderer only reads the latest scalar and
+// never touches a host handle, the message queue or the project.
+inline constexpr std::uint64_t scrub_timeout_ns=150'000'000;
+struct Scrub {
+    std::string effect,key,type,id;
+    std::optional<reamier::Effect> insert;
+    std::atomic<double> value{0};
+    std::atomic<std::uint64_t> heartbeat{0},shown{0};
+    std::atomic<bool> active{true};
+    bool fresh() const {
+        const auto beat=heartbeat.load();
+        const auto now=reamier::perf::ns();
+        return reamier::scrub_policy::live(true,active.load(),true,now,beat,scrub_timeout_ns);
+    }
+};
 struct IdleInput {
     double end=0,left=0,right=0;
     bool busy=false;
     // Only a live, ordinary transport may supply a positive speed.
     double speed=0,loop_start=0,loop_end=0;
     std::uint64_t sampled=0;
+    std::shared_ptr<Scrub> scrub{};
 };
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,

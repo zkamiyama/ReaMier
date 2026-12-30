@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <future>
 #include <fstream>
 #include <cstdio>
 #include <cstdlib>
@@ -1139,6 +1140,31 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
     input.speed=0;
     step(4,true);
     if(session->transport)throw std::runtime_error("Recording or xrun did not disarm playback");
+    // Starting and stopping an edit does not change the host snapshot. Even
+    // at a cached time, the transient value must bypass all display history.
+    wait(0,false);
+    auto edit=input.scrub=std::make_shared<Scrub>();
+    edit->effect="original|-";edit->key="translate_x";edit->type="clip";edit->id="original";
+    edit->insert=Effect{edit->effect,"reamier.transform",true,{{"translate_x",0}},{}};
+    edit->value=24;
+    const auto scrubLimit=perf::ns()+5'000'000'000;
+    do {
+        edit->heartbeat=perf::ns();
+        step(0,false);
+        if(perf::ns()>scrubLimit)throw std::runtime_error("Native scrub not submitted by tick");
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    } while(!edit->shown.load());
+    while(canvasRgb(window)==reference[0] && perf::ns()<scrubLimit)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if(session->requested!=snap || !session->continuous || canvasRgb(window)==reference[0] ||
+       !snap->scene.tracks.front().clips.front().effects.empty())
+        throw std::runtime_error("Stale display hit or scrub edited the host snapshot");
+    const auto gesture=session->admission.epoch();
+    edit->active=false;
+    input.scrub.reset();
+    wait(0,false);
+    if(session->admission.epoch()==gesture || session->scrub)
+        throw std::runtime_error("Release did not revoke the native scrub");
     // A Viewer with a closed tab cannot wait for another idle window to
     // release the range transferred from manual to ordinary playback.
     const auto release=perf::Clock::now()+std::chrono::seconds(3);
@@ -1149,6 +1175,61 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
     }
     std::cout<<"Idle X11 Lavapipe: VFR, reverse B frames across long GOP, ordinary playback, "
              <<hits<<" native hits, RGB identical\n";
+}
+// Move a transform several times without giving REAPER another timer tick.
+// Compare every settled canvas to an independent uncached Vulkan render.
+void numericScrub(Window& window,const Snapshot& source,RendererOptions opt) {
+    auto snap=std::make_shared<host::PreparedProject>(*source);
+    auto& effects=snap->scene.tracks.front().clips.front().effects;
+    effects.push_back(Effect{"drag","reamier.transform",true,{{"translate_x",0}},{}});
+    Work work{};
+    work.snap=snap;work.options=opt;
+    work.target={window.platform,window.canvas,96,64};
+    requests::Admission gate;
+    work.stamp={gate.epoch(),1,0,false};
+    std::vector<std::vector<unsigned>> expected;
+    const double steps[]={12,-8,28,0};
+    {
+        Engine cold{false,false};
+        work.allow_raw=false;
+        for(const auto value:steps) {
+            auto sample=std::make_shared<host::PreparedProject>(*snap);
+            sample->scene.tracks.front().clips.front().effects.back().parameters["translate_x"]=value;
+            work.snap=sample;
+            auto image=cold.draw(work,gate);
+            const auto prior=canvasRgb(window);
+            if(!image.completed || !std::move(image.completed).consume([&](VulkanPreview v,int w,int h){
+                return present(work.target,v,w,h);
+            }))throw std::runtime_error("Missing uncached transform");
+            const auto end=perf::ns()+2'000'000'000;
+            while(canvasRgb(window)==prior) {
+                if(perf::ns()>end)throw std::runtime_error("Transform control did not move");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            expected.push_back(canvasRgb(window));
+        }
+    }
+    work.snap=snap;work.allow_raw=true;
+    auto input=work.scrub=std::make_shared<Scrub>();
+    input->type="clip";input->id="original";input->effect="drag";input->key="translate_x";input->value=steps[0];input->heartbeat=perf::ns();
+    Engine engine{false,false};
+    auto task=std::async(std::launch::async,[&]{return run_scrub(engine,work,gate);});
+    bool matched=true;
+    for(unsigned i=0;i<expected.size();++i) {
+        input->value=steps[i];
+        const auto end=perf::ns()+5'000'000'000;
+        while(canvasRgb(window)!=expected[i]) {
+            input->heartbeat=perf::ns();
+            if(perf::ns()>end){matched=false;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if(!matched)break;
+    }
+    input->active=false;input->value=steps[0];
+    auto done=task.get();
+    if(!matched || !done.scrub_end || done.scrub_failed || input->shown!=expected.size() ||
+       canvasRgb(window)!=expected.back() || effects.back().parameters.at("translate_x")!=0)
+        throw std::runtime_error("Scrub did not preserve native pixels, snapshot or release");
 }
 void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
     Target target{window.platform,window.canvas,window.w,window.h};
@@ -1285,7 +1366,7 @@ void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
                      <<" VRAM="<<vramHits<<" RAM="<<ramHits<<" decoded=0 composed=0 RGB identical\n";
         }
     }
-    if(gpu && count==6)idlePlayback(snap,opt,reference);
+    if(gpu && count==6){numericScrub(window,snap,opt);idlePlayback(snap,opt,reference);}
 }
 // This probe uses the production timer, queue, preview job and native WSI.
 // Service times end at queue presentation and do not measure panel scanout.

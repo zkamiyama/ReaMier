@@ -174,7 +174,7 @@ class Context {
 public:
     Plan plan(const std::shared_ptr<const PreparedProject>& project,Index first,
               int w,int h,bool is_preview,std::uint64_t scope,
-              const std::optional<std::vector<rv::resident::Source>>* checked=nullptr) noexcept {
+              const std::optional<std::vector<rv::resident::Source>>* checked=nullptr,bool interactive=false) noexcept {
         Plan fallback{first+1,{}};
         try {
             if(first<0 || first>=1000000000000LL || !project || project->scene.animation)return fallback;
@@ -183,7 +183,9 @@ public:
             const bool known=owner.lock()==project && revision==project->revision;
             const bool changed=known && stamps && current!=stamps;
             fallback.reopen=changed;
-            const bool safe=rv::resident::predictable(*project,true);
+            // The static span token describes the unedited project. A drag can
+            // reuse only independently keyed RAW nodes, never this prefix.
+            const bool safe=!interactive && rv::resident::predictable(*project,true);
             if(!safe) {
                 token.reset();stamps=std::move(current);owner=project;revision=project->revision;
                 return fallback;

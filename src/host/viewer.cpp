@@ -224,6 +224,28 @@ struct Result {
     std::shared_ptr<const std::vector<resident::Source>> idle_sources{};
 };
 struct Transport;
+// Worker-private, prepared once for an uninterrupted gesture at one time.
+// Neither the UI nor a cache may retain a pointer into this mutable scene.
+struct ScrubScene {
+    Scene scene;
+    double* parameter=nullptr;
+    void prepare(const Scrub& input) {
+        auto bind=[&](auto& effects) {
+            if(input.insert)effects.push_back(*input.insert);
+            for(auto& fx:effects)if(fx.id==input.effect) {
+                parameter=&fx.parameters.at(input.key);
+                return;
+            }
+        };
+        for(auto& track:scene.tracks) {
+            if(input.type=="track" && track.id==input.id)bind(track.effects);
+            if(input.type=="clip")for(auto& clip:track.clips)
+                if(clip.id==input.id)bind(clip.effects);
+            if(parameter)return;
+        }
+        throw std::runtime_error("Missing scrub target");
+    }
+};
 struct Work {
     Snapshot snap;
     Time time;
@@ -249,6 +271,10 @@ struct Work {
     std::shared_ptr<ram::Entry> filling{};
     bool idle_cpu=false;
     std::shared_ptr<Transport> transport{};
+    std::shared_ptr<Scrub> scrub{};
+    double scalar=0;
+    bool continuous=false;
+    std::shared_ptr<ScrubScene> prepared{};
 };
 struct Done {
     Snapshot snap;
@@ -258,7 +284,7 @@ struct Done {
     Result result;
     std::exception_ptr error;
     bool cancelled=false,busy=false,readback_retry=false;
-    bool clock_end=false,clock_failed=false;
+    bool clock_end=false,clock_failed=false,scrub_end=false,scrub_failed=false;
     std::optional<Work> fallback;
 };
 // Ignore offline paths; these already do not drive Viewer presentation.
@@ -429,7 +455,7 @@ struct Engine {
         const auto ticket=work.stamp;
         const auto time=work.time;
         auto opts=work.options;
-        const auto cancelled=[&]{return !admission.current(ticket);};
+        const auto cancelled=[&]{return !admission.current(ticket) || (work.scrub && !work.scrub->fresh());};
         const auto stop=[&]{if(cancelled()) throw ViewerCancelled{};};
         stop();
         perf::Scope worker(perf::Stage::worker);
@@ -477,7 +503,7 @@ struct Engine {
         }
         const bool display8=work.display_cache && !work.force_readback && work.coverage_epoch &&
             opts.preview_quota && opts.preview_quota->limit(ram::tier);
-        auto scope=resident.scope(work,(display8 || (enable_history && surface)) && wsi_cacheable(work));
+        auto scope=resident.scope(work,!work.scrub && (display8 || (enable_history && surface)) && wsi_cacheable(work));
         if(std::exchange(resident.reopen,false)) {init();scope=0;}
         auto history=surface?scope:0;
         const auto display_epoch=display8 && scope?work.coverage_epoch:0;
@@ -534,7 +560,13 @@ struct Engine {
             const auto frame=time*snap->scene.frame_rate;
             if(frame.denominator()==1 && frame>=0 && frame<1000000000000LL)
                 plan=spans.plan(snap,frame.floor(),snap->scene.width,snap->scene.height,true,
-                                scope,scope?&resident.stamps:nullptr);
+                                scope,scope?&resident.stamps:nullptr,bool(work.scrub));
+            if(work.scrub && plan.graph) {
+                auto graph=std::make_shared<raw::Graph>(*plan.graph);
+                graph->interactive=true;
+                graph->animated.insert(work.scrub->effect);
+                plan.graph=std::move(graph);
+            }
         }
         if(plan.reopen) {
             // Retire the warm decoder before a cancelled transfer can
@@ -598,10 +630,14 @@ struct Engine {
             result.chips={display,s,snap->scene.profile(snap->scene.bake_owner).space,false};
             return result;
         }
-        Scene scene=snap->scene;
-        const auto original_cancel=scene.cancelled;
-        scene.cancelled=[&admission,ticket,original_cancel]{
-            return !admission.current(ticket) || (original_cancel && original_cancel());
+        ScrubScene local;
+        auto& prepared=work.prepared?*work.prepared:local;
+        auto& scene=prepared.scene;
+        const bool initialize=!prepared.parameter;
+        if(initialize)scene=snap->scene;
+        const auto original_cancel=snap->scene.cancelled;
+        scene.cancelled=[&admission,ticket,original_cancel,input=work.scrub]{
+            return !admission.current(ticket) || (input && !input->fresh()) || (original_cancel && original_cancel());
         };
         if(work.filling)scene.speculative=true;
         scene.snapshot=snap;scene.preview_history=true;scene.placebo_finish=false;
@@ -618,7 +654,8 @@ struct Engine {
         scene.preview_coverage_epoch=history?work.coverage_epoch:0;
         scene.float_baked=snap->preview_float;scene.baked=snap->preview_bake;
         double fps=scene.frame_rate.to_double();
-        scene.animation=[snap,fps](const std::string& id,const std::string& name,Time t)->std::optional<double>{
+        scene.animation=[snap,fps,input=work.scrub](const std::string& id,const std::string& name,Time t)->std::optional<double>{
+            if(input && input->effect==id && input->key==name)return std::nullopt;
             for(auto& a:snap->automation) if(a.effect_id==id && a.parameter_id==name) return a.sample(t.to_double()*fps);
             return std::nullopt;
         };
@@ -626,17 +663,27 @@ struct Engine {
             for(auto& fx:effects) for(auto& a:snap->automation) if(a.effect_id==fx.id)
                 if(auto v=a.sample(time.to_double()*fps)) fx.parameters[a.parameter_id]=*v;
         };
-        {perf::Scope prepare(perf::Stage::scene_prepare);
-        for(auto& track:scene.tracks){
-            apply(track.effects);
-            for(auto& c:track.clips) if(c.owner.empty() && c.range.contains(time)) apply(c.effects);
+        if(initialize) {
+            perf::Scope prepare(perf::Stage::scene_prepare);
+            for(auto& track:scene.tracks){
+                apply(track.effects);
+                for(auto& c:track.clips) if(c.owner.empty() && c.range.contains(time)) apply(c.effects);
+            }
+            if(work.scrub)prepared.prepare(*work.scrub);
         }
+        if(work.scrub) {
+            *prepared.parameter=work.scalar;
+            // Exact bits separate temporal checkpoints. Display history and
+            // prefix keys tied only to the original snapshot stay disabled.
+            scene.automation_key=snap->scene.automation_key+"|scrub|"+work.scrub->effect+"|"+work.scrub->key;
+            scene.automation_key.append(reinterpret_cast<const char*>(&work.scalar),sizeof(work.scalar));
         }
         if(surface){
             result.surface_attempt=true;
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
             DisplayTransfer bytes{};
+            if(work.continuous)bytes.packed=true;
             if(display_epoch) {
                 bytes.replay=hit?&hit->gpu:older.get();
                 bytes.packed=true;bytes.reserve_bytes=work.reserve_bytes;
@@ -692,7 +739,7 @@ struct Engine {
             }
         }
         if(surface) {
-            if(work.job || work.filling)throw PreviewSurfaceUnavailable{};
+            if(work.job || work.filling || work.continuous)throw PreviewSurfaceUnavailable{};
             hit.reset();saving.reset();
         }
         clear_coverage();
@@ -700,7 +747,7 @@ struct Engine {
         stop();
         if(ticket.playing && perf::ns()>ticket.deadline)
             throw ViewerCancelled{};
-        if(!cache || snap!=previous || time!=previousTime){
+        if(work.scrub || !cache || snap!=previous || time!=previousTime){
             auto a=std::make_shared<Image>();
             a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
             scene.capture=[a](std::vector<float> pixels){a->data=std::move(pixels);};
@@ -713,7 +760,7 @@ struct Engine {
             result.composed=true;
             observe();
             if(a->data.size()!=size_t(a->w)*a->h*4) throw std::runtime_error("No working-space pixels");
-            previous=snap;previousTime=time;cache=std::move(a);
+            previous=work.scrub?Snapshot{}:snap;previousTime=time;cache=std::move(a);
         }
         auto& a=*cache;
         result.image=cache;
@@ -831,7 +878,9 @@ struct TransportWait {
 Done present_work(Done done,requests::Admission& admission,TransportWait* wait=nullptr) noexcept {
     auto& r=done.result;
     const auto stamp=done.stamp;
-    const auto expired=[&]{return !admission.current(stamp) || (stamp.playing && perf::ns()>stamp.deadline);};
+    const auto input=done.fallback->scrub;
+    const auto expired=[&]{return !admission.current(stamp) || (input && !input->fresh()) ||
+        (stamp.playing && perf::ns()>stamp.deadline);};
     std::optional<perf::Sample> sample;
     if(done.trace.ticket.id) sample.emplace();
     {
@@ -856,6 +905,10 @@ Done present_work(Done done,requests::Admission& admission,TransportWait* wait=n
                         // A stopped native lease may have waited for a UI tick.
                         if(r.idle_sources && !r.idle_sources->empty() &&
                            resident::sources(*done.snap)!=*r.idle_sources)return false;
+                        // The epoch changes on every gesture boundary, even
+                        // when the original project and caret are identical.
+                        if(input && !scrub_policy::can_show(input->fresh(),input->active.load(),
+                               admission.current(stamp),view.buffer!=nullptr))return false;
                         const auto queued=perf::ns();
                         if(!admission.commit(stamp,queued))return false;
                         if(sample)done.trace.queue_begin=queued;
@@ -1037,6 +1090,50 @@ struct CoverageContext : DisplayContext {
 #include "viewer_idle_disk.inc"
 #include "viewer_idle.inc"
 #include "viewer_transport.inc"
+// One producer, one latest value, at most one outstanding GPU lease. During
+// a drag a newer value does not cancel work already in flight (starvation).
+// A different gesture, target or snapshot always revokes the entire lease.
+Done run_scrub(Engine& engine,Work& work,requests::Admission& gate) noexcept {
+    Done end;
+    end.stamp=work.stamp;end.cancelled=true;end.scrub_end=true;
+    try {
+        const auto& input=work.scrub;
+        work.continuous=true;
+        work.prepared=std::make_shared<ScrubScene>();
+        TransportWait wait;
+        const auto pulse=DisplayPulse::read(work.target);
+        const auto period=pulse.interval ? std::max<perf::Nanoseconds>(8'333'333,pulse.interval) : 16'666'667;
+        auto due=perf::ns();
+        std::optional<double> last;
+        while(due && gate.current(work.stamp) && input->fresh()) {
+            const auto now=perf::ns();
+            if(now<due){wait.pause(due-now);continue;}
+            const auto value=input->value.load();
+            if(!std::isfinite(value))break;
+            if(last==value) {
+                wait.pause(2'000'000);
+                continue;
+            }
+            work.scalar=value;
+            due=scrub_policy::advance(now,due,period);
+            auto frame=render_work(engine,work,gate);
+            if(frame.busy)continue;
+            if(!frame.result.completed) {
+                end.scrub_failed=!frame.cancelled;
+                break;
+            }
+            frame=present_work(std::move(frame),gate);
+            if(!frame.result.gpu) {
+                end.scrub_failed=!frame.cancelled;
+                break;
+            }
+            last=value;
+            ++input->shown;
+        }
+    } catch(...) {end.scrub_failed=true;}
+    return end;
+}
+
 struct Session {
     IdleController idle;
     ram::Report idle_report;
@@ -1087,6 +1184,10 @@ struct Session {
     }
     std::shared_ptr<Transport> transport;
     TransportLog presentations;
+    std::shared_ptr<Scrub> scrub;
+    std::weak_ptr<Scrub> scrub_fallback;
+    double scalar=0;
+    bool continuous=false;
     bool clock_failed=false;
     // Count the entire transport, including time beyond the bounded CSV.
     struct Cadence {
@@ -1127,6 +1228,7 @@ struct Session {
     // Declared after admission and window so the renderer is stopped before
     // either disappears, including plugin unload. Engine lives on this worker.
     requests::Worker<Work,Done> worker{[engine=Engine{history_enabled(),ram_history_enabled(),coverage},&gate=admission,&log=presentations](Work w) mutable {
+        if(w.continuous)return run_scrub(engine,w,gate);
         if(w.transport)return run_transport(engine,w,gate,log);
         if(w.job)return preview_work(engine,w,gate);
         auto done=render_work(engine,std::move(w),gate);
@@ -1154,7 +1256,7 @@ struct Session {
     bool closing=false,reopen=false,reopenFlip=false;
     void forget() {
         idle.interrupt();
-        admission.invalidate();transport.reset();
+        admission.invalidate();transport.reset();scrub.reset();continuous=false;
         if(preview)stop_preview();
         wanted={};requested.reset();playhead.reset();playTick=0;
         awaiting_present.reset();fallback.reset();
@@ -1646,10 +1748,21 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(next.points!=v.guide.points) v.dirty=true;
     v.guide=std::move(next);
     if(w.close){v.coverage_context.reset();v.forget();event(perf::Event::closing);return;}
+    auto scrub=background.scrub;
+    if(scrub && (playing || locked || picking || !scrub->fresh() || v.preview || v.selection))
+        scrub.reset();
+    const auto scalar=scrub?scrub->value.load():0.;
+    const bool continuous=scrub && scrub!=v.scrub_fallback.lock() &&
+        scrub_policy::eligible(!playing,native_surface(snap,v.settings,options),!locked,
+            !v.freeze && !v.last_surface_fallback && !snap->pending && snap->error.empty(),
+            v.guide.points.empty() && !v.settings.overlayMode);
+    if(v.scrub!=scrub || v.continuous!=continuous || (scrub && !continuous && v.scalar!=scalar))
+        v.dirty=true;
     if(v.dirty){
         if(v.wanted.id || v.selection)v.preview_error.clear();
         v.forget();v.dirty=false;v.shown.reset();v.error.clear();
     }
+    v.scrub=scrub;v.continuous=continuous;v.scalar=scalar;
     // Host time is sampled on the UI thread. Once a working Vulkan
     // surface is established, send clock updates instead of frame jobs.
     const Transport::Sample beat{background.sampled?background.sampled:now,seconds,ticket};
@@ -1694,7 +1807,8 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     scope.snap=snap;scope.time=time;scope.options=options;scope.target=pane;
     scope.settings=effective;scope.b=v.b;scope.stamp=v.wanted;
     scope.root=root;scope.project=project;scope.locked=locked;
-    const bool cacheable=snap->error.empty() && !snap->pending && Engine::wsi_cacheable(scope);
+    scope.scrub=scrub;scope.continuous=continuous;scope.scalar=scalar;
+    const bool cacheable=!scrub && snap->error.empty() && !snap->pending && Engine::wsi_cacheable(scope);
     if(v.selection) {
         auto [left,right]=*v.selection;v.selection.reset();v.selection_source.reset();
         const auto range=ram::selection(left,right,rate);
@@ -1730,7 +1844,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     v.idle.poll(scope,background,automatic && scope.coverage_epoch,
         playing || interaction || v.lastAccepted!=v.wanted.id || v.shown!=snap || v.stamp!=time ||
         v.presenting || v.awaiting_present || !v.error.empty(),v.idle_report);
-    if(v.idle.active || v.preview)scope.bank=v.idle.bank;
+    if(!scrub && (v.idle.active || v.preview))scope.bank=v.idle.bank;
     if(v.preview) {
         Progress p;
         if(v.preview->read(p)) {
@@ -1790,6 +1904,13 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     auto observed=v.presenter.try_take();
     if(observed)v.presenting=false;
     else observed=v.worker.try_take();
+    if(observed && observed->scrub_end) {
+        if(v.admission.current(observed->stamp)) {
+            if(observed->scrub_failed)v.scrub_fallback=v.scrub;
+            v.forget();return;
+        }
+        observed.reset();
+    }
     if(observed && observed->clock_end) {
         v.collect();
         if(v.admission.current(observed->stamp)) {
