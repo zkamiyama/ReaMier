@@ -4116,6 +4116,38 @@ theorem drag_wheel_continues (age : Nat) (recent : age < 500000000) :
 theorem drag_wheel_expires (current : Bool) (age : Nat) (old : 500000000 ≤ age) :
     dragWheelActive current age = false := by simp [dragWheelActive, Nat.not_lt.mpr old]
 
+-- Zoom may move the sampling phase just once per gesture, when coalesced
+-- input is followed by an unchanged viewport. Only positive delays count.
+def dragWheelDelay (adjusted coalesced unchanged : Bool) (period : Nat) :=
+  if !adjusted && coalesced && unchanged then period / 3 else 0
+theorem drag_wheel_delay_trigger (a c u : Bool) (p : Nat) :
+    0 < dragWheelDelay a c u p ↔ a = false ∧ c = true ∧ u = true ∧ 3 ≤ p := by
+  cases a <;> cases c <;> cases u <;> simp [dragWheelDelay] <;> omega
+theorem drag_wheel_delay_bound (a c u : Bool) (p : Nat) (positive : 0 < p) :
+    dragWheelDelay a c u p < p := by
+  unfold dragWheelDelay
+  split <;> omega
+
+def dragWheelShifts : Bool → List (Bool × Bool × Nat) → Nat
+  | _, [] => 0
+  | adjusted, (c, u, p) :: rest =>
+    if dragWheelDelay adjusted c u p = 0 then dragWheelShifts adjusted rest
+    else 1 + dragWheelShifts true rest
+theorem drag_wheel_delay_once (adjusted : Bool) (samples : List (Bool × Bool × Nat)) :
+    dragWheelShifts adjusted samples ≤ (if adjusted then 0 else 1) := by
+  induction samples generalizing adjusted with
+  | nil => simp [dragWheelShifts]
+  | cons sample tail ih =>
+    rcases sample with ⟨c, u, p⟩
+    cases adjusted
+    · rw [dragWheelShifts]
+      split
+      · exact ih false
+      · have h : dragWheelShifts true tail ≤ 0 := ih true
+        simp
+        omega
+    · simpa [dragWheelShifts, dragWheelDelay] using ih true
+
 -- A Windows wheel message may contain a fraction or several detents.
 -- Divide the magnitude before restoring the sign, keeping the remainder.
 def dragWheelSteps (delta : Int) := if delta < 0 then -((-delta) / 120) else delta / 120

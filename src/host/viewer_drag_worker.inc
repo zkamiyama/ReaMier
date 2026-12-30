@@ -31,12 +31,19 @@ bool navigate(Done& frame,Work& work,requests::Admission& gate,TransportLog* log
     row.surface_attempt=true;
     return std::move(frame.result.completed).consume([&](VulkanPreview view,int w,int h){
         bool first=true;
+        drag::WheelCadence cadence;
         while(live()) {
             const auto now=perf::ns();
             if(scrub_policy::wait_for_sample(first,now,due)){wait.pause(due-now);continue;}
             if(!first)due=scrub_policy::advance(now,due,period);
             const auto p=sample_pointer(motion);
             auto& s=target.viewport;
+            if(motion.kind==drag::Kind::zoom) {
+                // The counter is a scheduling hint only. The latest scale
+                // remains authoritative even if another message arrives.
+                const auto delay=cadence.delay(motion.wheelMessages.load(),!first && s.zoom==p.view.zoom,period);
+                if(delay && delay<=UINT64_MAX-now)due=now+delay;
+            }
             if(!first && s.zoom==p.view.zoom && s.panX==p.view.panX && s.panY==p.view.panY &&
                (motion.kind!=drag::Kind::roi ||
                 (s.x0==p.x0 && s.x1==p.x1 && s.y0==p.y0 && s.y1==p.y1)))continue;

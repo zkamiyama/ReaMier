@@ -22,6 +22,30 @@ int main() {
     requests::Stamp first{gate.epoch(),1,0,false};
     for(int i=0;i<60;i++)if(!defer_update(true,true,true))gate.invalidate();
     assert(gate.current(first) && !defer_update(false,true,true) && !defer_update(true,false,true));
+    // Wheel messages at the refresh rate, with alternating 0.2 ms
+    // arrival jitter. Taking two messages then none must not persist.
+    {
+        constexpr std::uint64_t period=16'666'667;
+        std::uint64_t due=period,serial=0,last=0;
+        drag::WheelCadence cadence;
+        unsigned updates=0,shifts=0;
+        while(due<=241*period) {
+            while(serial<240 && (serial+1)*period+(serial%2?400'000:0)<=due+200'000)++serial;
+            const auto delay=cadence.delay(serial,serial==last,period);
+            if(delay) {
+                assert(last==serial && delay<period);
+                ++shifts;due+=delay;continue;
+            }
+            updates+=last!=serial;
+            last=serial;
+            due=advance(due,due,period);
+        }
+        std::cout<<"Jittered wheel updates: "<<updates<<", shifts: "<<shifts<<std::endl;
+        assert(shifts==1 && updates>=239 && last==240);
+        drag::WheelCadence stable;
+        for(unsigned i=0;i<=240;++i)assert(!stable.delay(i,false,period));
+        assert(!stable.delay(240,true,period));
+    }
     auto slot=drag::binding("token x 0 1 0 1 y -1 1 0 1 vertex_6 -16 16 .3 .1 vertex_7 -16 16 .2 .2","token",1,2);
     assert(slot && (*slot)[0].key=="vertex_6");
     auto uv=std::make_pair(.3,.2);

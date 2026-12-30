@@ -9,6 +9,9 @@ constexpr bool wait_for_sample(bool initial,std::uint64_t now,std::uint64_t due)
     return !initial && now<due;
 }
 constexpr int wheel_steps(int delta) noexcept {return delta/120;}
+constexpr std::uint64_t wheel_delay(bool adjusted,bool coalesced,bool unchanged,std::uint64_t period) noexcept {
+    return !adjusted && coalesced && unchanged ? period/3 : 0;
+}
 // Adjacent wheel ticks share a stopped image. The shorter heartbeat
 // deadline still applies separately, including during a pause.
 constexpr bool wheel_active(bool current,std::uint64_t age) noexcept {

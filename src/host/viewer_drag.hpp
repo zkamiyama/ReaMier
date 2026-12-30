@@ -60,6 +60,20 @@ inline std::optional<Fields> binding(const std::string& wire,const std::string& 
 inline double wheel(double zoom,bool up) {
     return up?std::min(64.,zoom*1.25):std::max(.02,zoom/1.25);
 }
+// Equal input and refresh rates can straddle the sample boundary:
+// one poll sees two new positions and another sees none. Shift only
+// an empty slot once per burst. Never replay the intermediate value.
+struct WheelCadence {
+    std::uint64_t seen=0;
+    bool coalesced=false,adjusted=false;
+    std::uint64_t delay(std::uint64_t messages,bool unchanged,std::uint64_t period) noexcept {
+        coalesced=coalesced || messages-seen>1;
+        seen=messages;
+        const auto slip=reamier::scrub_policy::wheel_delay(adjusted,coalesced,unchanged,period);
+        if(slip)adjusted=true;
+        return slip;
+    }
+};
 struct Sample {
     View view{};
     int x0=0,y0=0,x1=-1,y1=-1;
@@ -85,6 +99,7 @@ struct Motion {
     std::vector<std::pair<double,double>> handles;
     std::atomic<std::uint64_t> xy{0};
     std::atomic<double> zoom{1};
+    std::atomic<std::uint64_t> wheelMessages{0};
     void move(int x,int y) noexcept {
         xy=(std::uint64_t(std::uint32_t(x))<<32)|std::uint32_t(y);
     }

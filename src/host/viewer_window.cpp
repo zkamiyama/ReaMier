@@ -146,6 +146,7 @@ void Window::wheel(std::int16_t delta) {
         double next=zoom.load();
         for(int i=0;i<std::abs(steps);++i)next=drag::wheel(next,steps>0);
         zoom=next;
+        ++input->motion->wheelMessages;
     }
 }
 void Window::pointer(int x,int y,int mask){

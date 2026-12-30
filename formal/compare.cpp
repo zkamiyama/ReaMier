@@ -148,6 +148,12 @@ int main() {
             std::uint64_t age;
             std::cin>>a>>age>>v;
             ok=scrub_policy::wheel_active(a,age)==bool(v);
+        } else if (op=="dragWheelDelay") {
+            std::uint64_t period,expected;
+            std::cin>>a>>period>>expected;
+            const auto delay=scrub_policy::wheel_delay(a&1,a&2,a&4,period);
+            ok=delay==expected;
+            if(!ok && errors<5)std::cerr<<"period "<<period<<" delay "<<delay<<" expected "<<expected<<"\n";
         } else if (op=="dragWheel") {
             std::cin>>a>>b>>v>>w;
             const int steps=scrub_policy::wheel_steps(a+b);
@@ -997,8 +1003,8 @@ int main() {
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
-        if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
+        if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=30688;
+    return errors || cases!=30784;
 }

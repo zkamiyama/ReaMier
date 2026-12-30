@@ -669,6 +669,11 @@ def emitDragCases : IO Unit := do
   for current in [false,true] do
     for age in [0,149999999,150000000,150000001,499999999,500000000,500000001,18446744073709551615] do
       IO.println s!"dragWheelActive {bit current} {age} {bit (dragWheelActive current age)}"
+  for flags in [:8] do
+    let b := fun i => flags.testBit i
+    for period in [0,1,2,3,4,5,6,8333333,16666666,16666667,25000000,18446744073709551615] do
+      let delay := dragWheelDelay (b 0) (b 1) (b 2) period
+      IO.println s!"dragWheelDelay {flags} {period} {delay}"
   for carry in [(-119:Int),-90,-30,-1,0,1,30,90,119] do
     for delta in [(-32768:Int),-240,-121,-120,-119,-30,-1,0,1,30,119,120,121,240,32767,32768] do
       let total := carry + delta
