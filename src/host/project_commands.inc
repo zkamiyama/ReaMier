@@ -66,6 +66,7 @@ const char* project_command(const char* operation,const char* id,int index,doubl
         auto* tab=EnumProjects(-1,nullptr,0);
         auto* root=project_root(tab);
         if (!root || !operation || !id) throw std::runtime_error("No Root project");
+        restore_pending_scope(tab);
         const std::string op=operation;
         if(op=="scope")result=scope_token(active_scope(tab));
         else if(op=="scopeepoch")result=std::to_string(workspaces[tab].epoch);

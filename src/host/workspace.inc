@@ -166,6 +166,14 @@ void reconcile_scope(ReaProject* p,Workspace& ws) {
     show_scope(p,ws,false);
     publish_viewer();
 }
+// A deferred ReaScript can invoke another edit immediately after Undo,
+// before the UI timer has had a chance to repair the native track view.
+void restore_pending_scope(ReaProject* p) {
+    const auto it=workspaces.find(p);
+    if(it==workspaces.end() || !it->second.restore || GetCurrentProjectInLoadSave() ||
+       p!=EnumProjects(-1,nullptr,0) || (GetPlayStateEx(p)&4) || pending_render || in_native_render_command)return;
+    reconcile_scope(p,it->second);
+}
 void activate_scope(ReaProject* p,Workspace& ws,const std::string& dest) {
     check_navigation(p,ws.pages.count(dest)!=0);
     if(ws.active!=dest) {

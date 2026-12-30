@@ -108,7 +108,7 @@ void refresh() {
     auto it=workspaces.find(p);
     if(p && it!=workspaces.end() && !(GetPlayStateEx(p)&4)) {
         auto& state=it->second;
-        if(state.restore)reconcile_scope(p,state);
+        if(state.restore)restore_pending_scope(p);
         if(state.borrowed && !(GetPlayStateEx(p)&5))state.borrowed=false;
         if(state.suspended!=audio_workspace && !pending_render && !in_native_render_command)
             sync_audio_view(p,state,audio_workspace);

@@ -392,7 +392,11 @@ local function insertFile(e,index,time,mode)
     return "Cannot place footage"
   end
   local group=mode==2 and freshGroup() or 0
-  r.SelectAllMediaItems(0,false)
+  -- Bulk unselect can keep hidden selections and add a separate native
+  -- Undo point. Clear each item inside this insertion's own undo block.
+  for i=r.CountSelectedMediaItems(0)-1,0,-1 do
+    r.SetMediaItemSelected(r.GetSelectedMediaItem(0,i),false)
+  end
   for _,item in ipairs(created) do
     r.SetMediaItemInfo_Value(item,"I_GROUPID",group)
     r.SetMediaItemSelected(item,true)

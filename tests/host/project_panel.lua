@@ -489,8 +489,11 @@ reaper.AddTakeToMediaItem=function()return {} end
 reaper.SetMediaItemTake_Source=function()return true end
 reaper.GetSetMediaItemTakeInfo_String=noop
 reaper.SetMediaItemInfo_Value=noop
-reaper.SelectAllMediaItems=noop
-reaper.SetMediaItemSelected=noop
+local previousSelection={selected=true}
+reaper.SelectAllMediaItems=function()error("bulk unselect creates an extra Undo point")end
+reaper.GetSelectedMediaItem=function()return previousSelection end
+reaper.CountSelectedMediaItems=function()return previousSelection.selected and 1 or 0 end
+reaper.SetMediaItemSelected=function(item,selected)item.selected=selected end
 reaper.UpdateArrange=noop
 reaper.Undo_BeginBlock2=function() undo=undo+1 end
 reaper.Undo_EndBlock2=noop
@@ -502,6 +505,7 @@ ui:insert(media,2,0)
 assert(ui.status and #added==0 and undo==0,"must not drop into another composition")
 ui:insert(media,0,0)
 assert(not ui.status and #added==1 and added[1].track==compTrack and added[1].owner==scope and undo==1)
+assert(not previousSelection.selected and added[1].selected,"select only the inserted footage")
 scope,scopeEpoch="@root","3"
 ui:insert(media,3,0)
 assert(ui.status and #added==1 and undo==1,"must not drop Root footage into a composition track")

@@ -966,6 +966,9 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         std::map<std::string, std::string> track_errors, clip_errors;
         bool any_video = false;
         const int local_tracks=CountTracks(project);
+        auto session=workspaces.find(project);
+        const bool inspect=session!=workspaces.end() && session->second.used;
+        bool foreignLane=false,missingLane=false;
         std::vector<std::string> video_ids;
         for(int i=0;i<local_tracks;++i) {
             auto* t=GetTrack(project,i);
@@ -1001,6 +1004,12 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
             std::map<std::string, MediaItem*> native_items;
             std::map<std::string, SourceMapping> stretched;
             const auto lane=track_scope(native_track);
+            if(inspect && !lane.empty()) {
+                const auto& ws=session->second;
+                const bool shown=GetMediaTrackInfo_Value(native_track,"B_SHOWINTCP")!=0;
+                if(lane!=ws.active && shown)foreignLane=true;
+                if(lane==ws.active && !shown && !ws.pages.at(lane).hidden.count(track.id))missingLane=true;
+            }
             std::int64_t order = 0;
             for (int j = 0; j < CountTrackMediaItems(native_track); ++j) {
                 auto* item = GetTrackMediaItem(native_track, j);
@@ -1325,6 +1334,10 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         prepared->export_float=float_reader(bakes,false);
         prepared->preview_bake=bake_reader(bakes,true);
         prepared->export_bake=bake_reader(bakes,false);
+        // A track-only native undo may bypass project-config callbacks.
+        // Detect a restored foreign lane as part of the existing scene scan.
+        if(inspect && (foreignLane || (refresh_media && missingLane)))
+            session->second.restore=true;
         prepared->isolate_unavailable_media();
         if (!prepared->export_error.empty()) worker->error(project, prepared->export_error);
     } catch (const std::exception& error) {
@@ -2159,6 +2172,7 @@ bool prepare_project(ReaProject* project) {
         capture_project(project, true, true);
         preparation->wait_until_idle();
         capture_project(project);
+        restore_pending_scope(project);
         const auto snapshot = worker->snapshot(project);
         if (!ready_for_render(snapshot)) return false;
         audit_project(project, true);
