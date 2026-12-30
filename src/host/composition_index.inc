@@ -6,8 +6,8 @@ struct CompositionEdit {
     std::string source;
     Fingerprint originals, synced;
     int observed = -1;
-    std::string instance{};
-
+    std::string instance{},display{};
+    int name_revision=-1;
 };
 std::map<ReaProject*,CompositionEdit> editing;
 bool project_open(ReaProject* project);
@@ -78,6 +78,7 @@ std::set<std::string> referenced_scopes(ReaProject* tab, const CompositionEdit& 
 
 // REAPER can load another RPP into the same ReaProject pointer. Never let an
 // editor from the previous document write into the replacement project.
+namespace native_tabs { void invalidate(ReaProject*); }
 project_config_extension_t document_events{
     [](const char*,ProjectStateContext*,bool,project_config_extension_t*) { return false; },
     [](ProjectStateContext*,bool,project_config_extension_t*) {},
@@ -85,6 +86,7 @@ project_config_extension_t document_events{
         if (undo) return;
         auto* loading=GetCurrentProjectInLoadSave();
         if (!loading) return;
+        native_tabs::invalidate(loading);
         observed_changes.erase(loading);
         for (auto it=editing.begin();it!=editing.end();) {
             if (it->first==loading || it->second.root==loading) it=editing.erase(it);

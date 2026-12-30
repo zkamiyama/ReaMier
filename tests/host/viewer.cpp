@@ -197,8 +197,14 @@ int main(){
 
     chromeContract();
     for(int i=0;i<16;i++) expect(rm_workspace::panel_mode(i&1,i&2,i&4,i&8)==((i&3)!=2?0:(i==10?2:1)));
-    expect(rm_workspace::dock_rank(2,3,3)>rm_workspace::dock_rank(0,1,3));
-    expect(rm_workspace::dock_rank(2,1,3)<rm_workspace::dock_rank(0,2,3));
+    expect(rm_workspace::dock_rank(3)>rm_workspace::dock_rank(0));
+    expect(rm_workspace::dock_rank(2)<rm_workspace::dock_rank(0));
+    int sides[16]={1,3,2,2};
+    expect(rm_workspace::plan(sides,false).log==3);
+    for(int i=1;i<=32;++i)
+        expect(rm_workspace::toolbar_command(i)==(i<=8?41678:i<=16?41927:42696)+i);
+    expect(!rm_workspace::toolbar_command(0) && !rm_workspace::toolbar_command(33));
+    expect(!rm_workspace::open_toolbar(1,-1,true));
     for(int mask=0;mask<16;++mask)
         expect(rv::direct(mask&1,mask&2,mask&4,mask&8)==(mask==7));
     expect(rv::side(2,49,50)==0 && rv::side(2,50,50)==1 && rv::side(3,99,50)==2);

@@ -45,15 +45,17 @@ SelectDirDesc=Choose the REAPER resource folder.
 SelectDirLabel3=Setup will install ReaMier into the folder below. Use Options > Show REAPER resource path in REAPER to find your standard or portable resource folder.
 
 [Tasks]
+Name: "toolbar"; Description: "Add ReaMier to a free REAPER toolbar slot (first setup only)"
 Name: "warmfx"; Description: "Prepare the Vulkan cache for Slang effects (adds time to setup)"; Flags: unchecked
 
 [Files]
-; Update the extension, support runtime and effect markers together. No project
-; files, host preferences, or other extensions are installed or removed.
+; Update only the extension's files. The optional post-install task adds a
+; missing toolbar without changing existing menu entries.
 Source: "{#PackageDir}\UserPlugins\reaper_reamier.dll"; DestDir: "{app}\UserPlugins"; Flags: ignoreversion
 Source: "{#PackageDir}\UserPlugins\FX\ReaMier.clap"; DestDir: "{app}\UserPlugins\FX"; Flags: ignoreversion
 Source: "{#PackageDir}\UserPlugins\ReaMier\*"; DestDir: "{app}\UserPlugins\ReaMier"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PackageDir}\Effects\ReaMier\*"; DestDir: "{app}\Effects\ReaMier"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PackageDir}\Data\toolbar_icons\toolbar_reamier_*.png"; DestDir: "{app}\Data\toolbar_icons"; Flags: ignoreversion recursesubdirs
 ; The matching Windows ZIP carries DependencySources. Keep its versioned
 ; download link in docs/release-notes.md and all runtime notices here.
 ; Leave source folders from earlier installations untouched.
@@ -156,6 +158,31 @@ begin
     Log('Installed RAM unavailable. Will use startup memory detection.');
 end;
 
+procedure SetupToolbar;
+var
+  Choice, Folder, Value: String;
+  ResultCode: Integer;
+begin
+  { Respect a previous opt-out or a toolbar the user has since removed. }
+  Choice := ExpandConstant('{app}\ReaMier\toolbar-setup.txt');
+  if FileExists(Choice) then Exit;
+  Value := 'skipped';
+  if WizardIsTaskSelected('toolbar') then begin
+    if ReaperProcessState <> 0 then Exit;
+    Folder := ExpandConstant('{app}\UserPlugins\ReaMier');
+    if not ExecAsOriginalUser(AddBackslash(Folder) + 'reamier_toolbar.exe', '', Folder,
+                              SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then begin
+      Log('Native toolbar not installed. Result: ' + IntToStr(ResultCode));
+      if not WizardSilent then
+        MsgBox('Could not add the toolbar. Check for a free slot, then close REAPER and run UserPlugins\ReaMier\reamier_toolbar.exe.', mbInformation, MB_OK);
+      Exit;
+    end;
+    Value := 'installed';
+  end;
+  if not SaveStringToFile(Choice, AnsiString(Value), False) then
+    Log('Could not remember the toolbar setup choice.');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
@@ -163,6 +190,11 @@ var
 begin
   if CurStep <> ssPostInstall then Exit;
   SaveViewerDefault;
+  try
+    SetupToolbar;
+  except
+    Log('Optional toolbar setup failed: ' + GetExceptionMessage);
+  end;
   if not WizardIsTaskSelected('warmfx') then Exit;
   if ReaperProcessState <> 0 then begin
     Log('Skipping effect warmup because REAPER may be running.');

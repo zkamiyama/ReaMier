@@ -1,5 +1,7 @@
 #pragma once
 #include <string_view>
+#include <string>
+#include <algorithm>
 namespace rm_workspace {
 constexpr bool show_scrub(bool same,bool current,bool moving){ return same && current && moving; }
 constexpr int menu_workspace(std::string_view mode){
@@ -17,8 +19,28 @@ constexpr double parent_time(double start,double origin,double rate,double at) {
 constexpr int panel_mode(bool audio,bool enabled,bool floating,bool supported){
     return audio || !enabled ? 0 : floating || !supported ? 1 : 2;
 }
-constexpr int dock_rank(int side,int id,int timeline){
-    return id==timeline ? 9 : side==2 ? 0 : side==0 ? 1 : side==3 ? 2 : side==1 ? 3 : 8;
+inline std::string tab_name(const std::string& alias,const std::string& take,const std::string& fallback) {
+    if(!alias.empty())return alias;
+    return take.empty() || take=="Composition" ? fallback : take;
+}
+// A menu item denotes a particular live document, not its tab position.
+template<class T> constexpr T destination(T current,T chosen,bool sameDoc,bool sameFamily,bool live,bool synced) {
+    return sameDoc && sameFamily && live && synced ? chosen : current;
+}
+constexpr bool keep_link(bool live,bool sameDoc,bool sameRoot) {
+    return live && sameDoc && sameRoot;
+}
+constexpr bool handoff(bool changed,bool live,bool editors,bool loading) {
+    return changed && live && editors && !loading;
+}
+constexpr bool open_toolbar(int slot,int state,bool owned) {
+    return owned && slot>=1 && slot<=32 && state==0;
+}
+constexpr int toolbar_command(int n) {
+    return n<1 || n>32 ? 0 : n<=8 ? 41679+n-1 : n<=16 ? 41936+n-9 : 42713+n-17;
+}
+constexpr int dock_rank(int side) {
+    return side==2 ? 0 : side==0 ? 1 : side==3 ? 2 : side==1 ? 3 : 8;
 }
 constexpr int slot_cost(int wanted,int side,bool used) {
     if(side<0 || side>=4) return 32;
@@ -27,12 +49,11 @@ constexpr int slot_cost(int wanted,int side,bool used) {
 constexpr bool keep_layout(bool same_epoch,bool resetting,bool valid) {
     return same_epoch && !resetting && valid;
 }
-struct Layout { int project,controls,viewer,timeline,log; };
-// Do not rearrange the other four panels to make room. Prefer an unused
-// bottom docker; if none exists, use a native tab in the timeline's bottom docker.
-inline int log_slot(const int (&sides)[16],const bool (&used)[16],int timeline) {
+struct Layout { int project,controls,viewer,log; };
+// Prefer a free bottom docker. If necessary share the Viewer docker.
+inline int log_slot(const int (&sides)[16],const bool (&used)[16],int viewer) {
     for(int n=0;n<16;++n) if(!used[n] && sides[n]==2) return n;
-    return sides[timeline]==2 ? timeline : -1;
+    return sides[viewer]==2 ? viewer : -1;
 }
 inline Layout plan(const int (&sides)[16],bool comp) {
     bool used[16]{};
@@ -45,7 +66,7 @@ inline Layout plan(const int (&sides)[16],bool comp) {
         used[slot]=true;
         return slot;
     };
-    const int project=pick(comp?3:1),controls=pick(comp?1:3),viewer=pick(2),timeline=pick(2);
-    return {project,controls,viewer,timeline,log_slot(sides,used,timeline)};
+    const int project=pick(comp?3:1),controls=pick(comp?1:3),viewer=pick(2);
+    return {project,controls,viewer,log_slot(sides,used,viewer)};
 }
 }

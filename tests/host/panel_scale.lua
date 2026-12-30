@@ -7,19 +7,18 @@ local profile,draw,close,labels,action,font,initWidth
 local function launch(file,w,h)
   profile,labels,action,font="1:125",{},nil,nil
   local ext,fonts={},{}
+  if file=="workspace" then ext["ReaMier.UI/layout.request"]="1" end
   reaper={
     GetExtState=function(section,key)
       if section=="ReaMier.Appearance" and key=="uiScale" then return profile end
       return ext[section.."/"..key] or ""
     end,
     SetExtState=function(section,key,value) ext[section.."/"..key]=value end,
-    GetToggleCommandState=zero, GetProjectStateChangeCount=zero, time_precise=zero,
+    GetMousePosition=function()return 1875,260 end, GetToggleCommandState=zero, GetProjectStateChangeCount=zero, time_precise=zero,
     NamedCommandLookup=function(key) return key=="_REAMIER_UI_SCALE" and 42 or 0 end,
     Main_OnCommand=function(id) action=id end,
     EnumProjects=function() return 1 end, ReaMier_ProjectRoot=function() return 1 end,
     ReaMier_ProjectCommand=function(op) return op=="list" and "c1\t10\t1\tSample\n" or "" end,
-    GetSet_ArrangeView2=function() return 0,10 end,
-    ReaMier_GetNativeViewerCoverage=function() return "N1 1:1 ready\nr\t10\t40\n" end,
     EnumProjExtState=function() return false end, CountMediaItems=zero,
     CountSelectedMediaItems=zero, CountSelectedTracks=zero,
     defer=function(fn) draw=fn end, atexit=function(fn) close=fn end,
@@ -41,7 +40,8 @@ local function launch(file,w,h)
     drawstr=function(s) labels[s]={gfx.x,gfx.y,font} end,
     showmenu=function(menu)
       assert(menu:find("UI scale...",1,true))
-      return 7
+      assert(gfx.x==1875 and gfx.y==260)
+      return 6
     end,
   }
   local module=assert(loadfile(path..file..".lua"))
@@ -53,15 +53,8 @@ local function frame(x,y,cap)
   draw()
 end
 launch("workspace",2400,150)
-assert(initWidth==1100 and font==38 and labels.Audio[1]==32.5)
-assert(labels["Viewer RAM: ready"][3]==25 and labels.Audio[3]==38)
-local layout=assert(labels.Layout)
-frame(layout[1]+1,layout[2]+1,1)
-assert(action==42,"Layout dispatches the UI scale action at the painted position")
-profile="1:100"
-frame()
-assert(font==30 and labels.Audio[1]==26 and labels["Viewer RAM: ready"][3]==20)
-close()
+assert(not initWidth and not font,"Layout should not initialize a graphics window")
+assert(action==42,"one-shot native Layout menu dispatches UI scale in screen coordinates")
 
 local log=launch("command_log",840,360)
 assert(font==30 and labels.Pause[1]==132.5)
@@ -92,4 +85,4 @@ gfx.w=720
 frame()
 assert(font==35 and labels["Select a Video item or track"])
 close()
-print("HiDPI and custom scale: Timeline, Command Log, Project and Effect Controls")
+print("HiDPI and custom scale: Layout menu, Command Log, Project and Effect Controls")

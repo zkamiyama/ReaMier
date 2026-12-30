@@ -38,12 +38,13 @@ function Test-CacheDefault([string]$Root) {
         throw 'Setup stored an unknown RAM size.'
     }
 }
-function Invoke-Setup([string]$Destination = '', [switch]$WarmFx) {
+function Invoke-Setup([string]$Destination = '', [switch]$WarmFx, [switch]$NoToolbar) {
     $script:Pass++
     $Log = Join-Path $Temp.FullName ("setup-{0}.log" -f $script:Pass)
     $SetupArgs = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="{0}"' -f $Log))
     if ($Destination) { $SetupArgs += ('/DIR="{0}"' -f $Destination) }
-    if ($WarmFx) { $SetupArgs += '/TASKS=warmfx' }
+    if ($WarmFx) { $SetupArgs += '/TASKS=warmfx,toolbar' }
+    if ($NoToolbar) { $SetupArgs += '/MERGETASKS=!toolbar' }
     # A relative cache path deliberately disables persistence. The helper
     # must enter the plug-in and report that no cache was saved without
     # failing the installation or launching software compilation in CI.
@@ -93,7 +94,7 @@ function Test-Payload([string]$Root, [switch]$Upgrade) {
         $Name = [IO.Path]::GetRelativePath($Package, $File.FullName)
         if ($Name -match '^DependencySources[/\\]') { continue }
         $Target = $Root
-        if ($Name -notmatch '^(UserPlugins|Effects)[/\\]') {
+        if ($Name -notmatch '^(UserPlugins|Effects|Data)[/\\]') {
             $Target = Join-Path $Root 'ReaMier/Distribution'
         }
         $Actual = Join-Path $Target $Name
@@ -115,6 +116,9 @@ try {
     $Portable = Join-Path $Temp.FullName 'REAPER portable 日本語'
     Initialize-Fixture $Portable
     $Ini = Join-Path $Portable 'reaper.ini'
+    $Menu = Join-Path $Portable 'reaper-menu.ini'
+    $OldMenu = "[Floating toolbar 1]`r`ntitle=Preserve me`r`nitem_0=40001 Existing"
+    Set-Content -LiteralPath $Menu -NoNewline -Encoding ascii -Value $OldMenu
     $Unrelated = Join-Path $Portable 'UserPlugins/other-plugin-preserve.txt'
     $Ext = Join-Path $Portable 'reaper-extstate.ini'
     Set-Content -LiteralPath $Ext -Value '[ReaMier]', 'performance=Auto,0,1,1,1024'
@@ -138,12 +142,18 @@ try {
         throw 'Setup modified the portable resource directory while the process was running.'
     }
     if (Test-Path -LiteralPath $Cap) { throw 'Setup wrote a cache limit before process checks.' }
+    if ((Get-Content -LiteralPath $Menu -Raw) -cne $OldMenu) { throw 'Setup wrote to an active menu.' }
     Stop-Process -Id $FakeReaper.Id
     $FakeReaper.WaitForExit()
     $FakeReaper = $null
 
     if ((Invoke-Setup $Portable) -ne 0) { throw 'Portable install failed.' }
     Test-Payload $Portable
+    $Added = Get-Content -LiteralPath $Menu -Raw
+    if (!$Added.StartsWith($OldMenu) -or !$Added.Contains('[Floating toolbar 2]') -or
+        !$Added.Contains('_REAMIER_LOCK_VIEWER')) { throw 'No preset in the first free native toolbar.' }
+    # Removing a toolbar is a user customization, even when the slot is free again.
+    Set-Content -LiteralPath $Menu -NoNewline -Encoding ascii -Value $OldMenu
 
     # A helper with no extension next to its parent must not find a copy
     # through the current working directory.
@@ -166,6 +176,7 @@ try {
     Set-Content -LiteralPath (Join-Path $Portable 'UserPlugins/reaper_reamier.dll') -Value 'Previously installed extension'
     if ((Invoke-Setup $Portable -WarmFx) -ne 0) { throw 'Portable update failed.' }
     Test-Payload $Portable -Upgrade
+    if ((Get-Content -LiteralPath $Menu -Raw) -cne $OldMenu) { throw 'Setup recreated a removed toolbar.' }
     if ((Get-FileHash -LiteralPath $OldSource).Hash -ne $OldSourceHash -or
         (Get-ChildItem -LiteralPath $Legacy -Recurse -Force | Measure-Object).Count -ne 1) {
         throw 'Setup changed an existing dependency source folder.'
@@ -183,6 +194,11 @@ try {
     if ((Invoke-Setup $Wrong) -eq 0 -or (Get-ChildItem -LiteralPath $Wrong -Force | Measure-Object).Count -ne 0) {
         throw 'Setup did not reject an unrelated folder before copying files.'
     }
+    $OptOut = Join-Path $Temp.FullName 'Without toolbar'
+    Initialize-Fixture $OptOut
+    if ((Invoke-Setup $OptOut -NoToolbar) -ne 0 -or (Test-Path -LiteralPath (Join-Path $OptOut 'reaper-menu.ini'))) {
+        throw 'Setup ignored toolbar opt-out.'
+    }
 
     $OwnedStandard = $true
     Initialize-Fixture $Standard
@@ -190,6 +206,9 @@ try {
     $StandardIniHash = (Get-FileHash -LiteralPath $StandardIni).Hash
     if ((Invoke-Setup) -ne 0) { throw 'Install using the default path failed.' }
     Test-Payload $Standard
+    if (!(Get-Content -LiteralPath (Join-Path $Standard 'reaper-menu.ini') -Raw).Contains('[Floating toolbar 1]')) {
+        throw 'No default toolbar for a new profile.'
+    }
     Test-CacheDefault $Standard
     if ((Get-FileHash -LiteralPath $StandardIni).Hash -ne $StandardIniHash) {
         throw 'Setup changed preferences in the default resource folder.'

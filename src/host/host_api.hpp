@@ -91,6 +91,8 @@
 #define REAPERAPI_WANT_UpdateArrange
 #define REAPERAPI_WANT_TrackList_AdjustWindows
 #define REAPERAPI_WANT_Main_OnCommandEx
+#define REAPERAPI_WANT_GetToggleCommandStateEx
+#define REAPERAPI_WANT_RefreshToolbar2
 #define REAPERAPI_WANT_kbd_getTextFromCmd
 #define REAPERAPI_WANT_ShowMessageBox
 #define REAPERAPI_WANT_GetUserFileNameForRead

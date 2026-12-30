@@ -45,6 +45,16 @@ python3 tests/render/run_gpu_tests.py build/reamier_gpu_tests --device hardware 
 
 [旧版の試験記録](test-history.md)には OpenGL 時代の測定を含みます。現行の Vulkan 経路の結果とは区別してください。
 
+### Windows でツールバーとプロジェクトタブを確認する
+
+REAPER を終了し、展開した配布物のフォルダーと REAPER の実行ファイルを指定します。試験は専用の一時プロファイルを作り、そこに拡張とアイコンをコピーします。
+
+```powershell
+python tests/host/native_tabs_reaper.py build/package "C:\Program Files\REAPER (x64)\reaper.exe"
+```
+
+ツールバーの空き枠への追加、コンポ名、Viewer の固定と解除、直接切替とメニュー経由の同期、競合時の編集保持、Undo・Redo、保存と再読込を検査します。タブ列の文字とアイコンが見切れていないかは実画面で確認してください。
+
 ## 再実行
 
 ビルド後、使用できるREAPERの実行ファイルを指定します。
@@ -64,6 +74,6 @@ Windowsではextensionを`.dll`へ変え、`--runtime`に依存ビルドのprefi
 
 ## 未確認の範囲
 
-Windows上のREAPER実機、macOS、対話GUIのフォーカス・IME・DPI、HDR出力、特殊なエンコーダーがYV12／YUY2のフレームを強制要求する合成経路、再生中の動的DLLアンロードは確認していません。通常のLinux H.264書き出しで動作したことから、これらも対応しているとは扱いません。
+Windows 上での上記レンダー試験一式、macOS、対話GUIのフォーカス・IME・DPI、HDR出力、特殊なエンコーダーがYV12／YUY2のフレームを強制要求する合成経路、再生中の動的DLLアンロードは確認していません。通常のLinux H.264書き出しで動作したことから、これらも対応しているとは扱いません。
 
 また、PCM／FFV1 Matroska以外のすべての編集リストや、REAPER native decoderの時刻解釈との組み合わせを検証したものではありません。AACなどのcodec固有のprimingやdiscard paddingに基づく終端調整も、この実装では一般化していません。

@@ -21,6 +21,8 @@
 #include "viewer_math.hpp"
 #include "viewer_chrome.hpp"
 #include "workspace.hpp"
+#include "toolbar_install.hpp"
+#include "tab_strip.hpp"
 #include "release_policy.hpp"
 #include <cmath>
 #include "composition_graph.hpp"
@@ -76,12 +78,12 @@ int main() {
     auto videoLayout=rm_workspace::plan(sides,false);
     auto compLayout=rm_workspace::plan(sides,true);
     if(videoLayout.project!=1 || videoLayout.controls!=3 || videoLayout.viewer!=2 ||
-       videoLayout.timeline!=0 || compLayout.project!=3 || compLayout.controls!=1 ||
-       compLayout.viewer!=2 || compLayout.timeline!=0) return 3;
+       videoLayout.log!=2 || compLayout.project!=3 || compLayout.controls!=1 ||
+       compLayout.viewer!=2 || compLayout.log!=2) return 3;
     for(auto& side:sides) side=-1;
     sides[9]=0;
     auto shared=rm_workspace::plan(sides,false);
-    if(shared.project!=9 || shared.controls!=9 || shared.timeline!=9 || shared.viewer!=9) return 4;
+    if(shared.project!=9 || shared.controls!=9 || shared.log!=-1 || shared.viewer!=9) return 4;
     std::string op;
     int cases=0, errors=0;
     while (std::cin>>op) {
@@ -585,6 +587,23 @@ int main() {
         } else if (op=="viewtime") {
             int tick,expected; std::cin>>tick>>expected;
             ok=rm_workspace::parent_time(10,3,1,tick)==expected;
+        } else if(op=="tabName") {
+            std::string alias,take,expected;
+            std::cin>>alias>>take>>expected;
+            ok=rm_workspace::tab_name(alias=="-" ? "" : alias,take=="-" ? "" : take,"Comp123")==expected;
+        } else if(op=="freeToolbar") {
+            std::uint32_t mask=0;
+            std::cin>>mask>>v;
+            ok=rm_toolbar::free_slot(mask)==v;
+        } else if(op=="nativeTab") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rm_workspace::destination(17,23,a&1,a&2,a&4,a&8)==b &&
+               rm_workspace::keep_link(a&1,a&2,a&4)==bool(c) &&
+               rm_workspace::handoff(a&1,a&2,a&4,a&8)==bool(d) &&
+               rm_workspace::strip::may_label(a&1,a&2,a&4,a&8)==bool(v);
+        } else if(op=="nativeToolbar") {
+            std::cin>>a>>b>>c>>v;
+            ok=rm_workspace::open_toolbar(a,b,c)==bool(v);
         } else if (op=="workspace") {
             std::cin>>a>>b>>v;
             ok=rm_workspace::pinned(a&1,a&2,a&4,a&8)==b && rm_workspace::target(a&2,a&4,11,22)==v;
@@ -883,5 +902,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=28930;
+    return errors || cases!=29038;
 }

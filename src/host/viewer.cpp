@@ -1206,7 +1206,7 @@ struct Session {
     std::optional<Snapshot> selection_source;
     std::shared_ptr<PreviewJob> preview;
     ram::Report report;
-    std::string preview_status,preview_error;
+    std::string preview_status,preview_error,tab_label;
     std::uint64_t observed=0,missed_paints=0;
     bool reported=false;
     bool use_display=false,preview_cpu=false;
@@ -1391,9 +1391,10 @@ struct Session {
         else if(s.raw)status<<"Raw display";
         else if(!s.path.empty())status<<s.display<<" / "<<s.view<<(s.look.empty()?"":" / "+s.look);
         else status<<"sRGB display";
+        if(!tab_label.empty()) meta<<tab_label<<"   |   ";
         if(!ui.pin_status) meta<<int(s.zoom*100)<<"%   |   "<<(gpu?"Vulkan":"FP32");
         ui.status=status.str();ui.meta=meta.str();
-        w.paint(pixels,"ReaMier Viewer",ui);
+        w.paint(pixels,tab_label.empty()?"ReaMier Viewer":"ReaMier Viewer - "+tab_label,ui);
     }
 };
 std::unique_ptr<Session> session;
@@ -1401,6 +1402,12 @@ appearance::Theme theme=appearance::fallback;
 int profileScale=100;
 }
 bool active(){return bool(session);}
+void set_tab_label(const std::string& label) {
+    if(session && session->tab_label!=label) {
+        session->tab_label=label;
+        session->window.chromeDirty=true;
+    }
+}
 std::string ram_preview_status() {
     return session?session->preview_status:std::string{};
 }

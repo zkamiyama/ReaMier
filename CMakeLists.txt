@@ -130,6 +130,7 @@ if(REAMIER_BUILD_HOST)
     message(FATAL_ERROR "The REAPER extension requires REAMIER_BUILD_RENDERER=ON")
   endif()
   add_subdirectory(src/host)
+  include(NativeToolbar)
 endif()
 
 if(REAMIER_BUILD_TESTS)

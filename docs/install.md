@@ -23,7 +23,9 @@ Windows では [最新のセットアップ](https://github.com/zkamiyama/ReaMie
 
 「Prepare the Vulkan cache for Slang effects」を選ぶと、セットアップの最後に、ぼかしなどのエフェクトをこのPCのVulkanドライバーで事前に準備します。初期設定はオフです。準備には最長で約2分かかります。完了したエフェクトから順に保存し、制限時間に達しても保存済みの分は残ります。ドライバーによっては数百MBのディスク容量を使います。準備に失敗してもインストールは完了し、[Viewer が必要に応じて準備します](preview.md#slangエフェクトの準備)。
 
-セットアップは拡張、Bridge、専用ランタイム、JSFX を一緒に更新し、ライセンス文書と配布資料を `ReaMier/Distribution` に置きます。REAPER の設定やプロジェクトは変更しません。通常のインストールには EXE だけを使います。
+セットアップは拡張、Bridge、専用ランタイム、JSFX を一緒に更新し、ライセンス文書と配布資料を `ReaMier/Distribution` に置きます。プロジェクトは変更しません。通常のインストールには EXE だけを使います。
+
+初回は「Add ReaMier to a free REAPER toolbar slot (first setup only)」がオンです。REAPER の標準ツールバーに空き枠があれば、既存の設定を残したまま `reaper-menu.ini` に ReaMier を追加します。初回にオフにした場合や、後でツールバーを削除した場合は、更新時に自動で追加しません。
 
 依存ライブラリのソースが必要な場合は、インストール先の `ReaMier/Distribution/docs/release-notes.md` から同じ版の `ReaMier-windows-x64.zip` を取得してください。ZIP 内の `DependencySources/README.txt` にビルド手順があります。旧版が展開した `ReaMier/Distribution/DependencySources` は更新時に削除しません。
 
@@ -31,7 +33,7 @@ Windows のインストーラーは初回に搭載 RAM の 50% を Viewer のデ
 
 ## ZIPで手動インストール
 
-REAPER の Options → Show REAPER resource path in explorer/finder でリソースフォルダーを開き、REAPER を終了します。配布版の `UserPlugins` と `Effects` をフォルダーごと同じ名前のフォルダーに統合してください。Lua スクリプトやランタイムも一緒に更新します。主なファイルを以下に示します。
+REAPER の Options → Show REAPER resource path in explorer/finder でリソースフォルダーを開き、REAPER を終了します。配布版の `UserPlugins`、`Effects`、`Data` をフォルダーごと同じ名前のフォルダーに統合してください。Lua スクリプトやランタイムも一緒に更新します。主なファイルを以下に示します。
 
 | コピーする場所 | 内容 |
 | --- | --- |
@@ -40,8 +42,17 @@ REAPER の Options → Show REAPER resource path in explorer/finder でリソー
 | `Effects/ReaMier/` | 共通の video_control_v1.jsfx 1本 |
 | `UserPlugins/ReaMier/normalize_media.py` | 素材準備ツール |
 | `UserPlugins/ReaMier/runtime/` | Windows用のMLT・FFmpegランタイム |
+| `Data/toolbar_icons/` | REAPER標準ツールバー用のアイコン |
 
 `CLAP_PATH`の設定は不要です。再起動後、Actionsで`ReaMier:`を検索します。Windows ZIP の `DependencySources` はビルド用です。REAPER のフォルダーにコピーする必要はありません。
+
+## ツールバーを手動で追加する
+
+REAPER を終了し、リソースフォルダーの `UserPlugins/ReaMier` にある `reamier_toolbar.exe`（Windows）または `reamier_toolbar`（Linux）を実行します。空いている最初のツールバーに追加します。REAPER のツールバー設定から `UserPlugins/ReaMier/toolbar/ReaMier.ReaperMenu` を空き枠に読み込むこともできます。
+
+追加後は **ReaMier → Workspace → Show ReaMier toolbar** で[ツールバー](workspace.md)を開けます。空き枠がない場合も ReaMier メニューや Action List から操作できます。
+
+## 素材準備とデコードの設定
 
 WindowsのMLT module loaderにはパス文字列の制約が残っています。ASCIIの短縮パスを取得できない非ASCIIのインストール先では、読込時に明示的なエラーになります。その場合はASCIIのパスへ配置したportable REAPERを使用してください。
 

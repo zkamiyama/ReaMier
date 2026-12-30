@@ -331,13 +331,28 @@ void setFont(Window& window){
         if(window.font)XFreeFont(d,static_cast<XFontStruct*>(window.font));
         window.font=next;
     }
+    if(window.fontSet)XFreeFontSet(d,static_cast<XFontSet>(window.fontSet));
+    // Use the host locale as-is. Never change the process-wide locale of REAPER.
+    const auto pattern="-*-*-medium-r-normal--"+std::to_string(size)+"-*-*-*-*-*-*-*,fixed";
+    char **missing=nullptr,*fallback=nullptr;
+    int count=0;
+    window.fontSet=XCreateFontSet(d,pattern.c_str(),&missing,&count,&fallback);
+    if(missing)XFreeStringList(missing);
 }
 struct Paint {
-    Display* d;::Window window; GC gc; XFontStruct* font;
-    int width(const std::string& s){return s.empty()?0:font?XTextWidth(font,s.c_str(),int(s.size())):int(s.size())*6;}
+    Display* d;::Window window; GC gc; XFontStruct* font; XFontSet fonts;
+    bool utf8(const std::string& s) const {
+        return fonts && std::any_of(s.begin(),s.end(),[](unsigned char c){return c>=128;});
+    }
+    int width(const std::string& s){
+        if(utf8(s))return Xutf8TextEscapement(fonts,s.c_str(),int(s.size()));
+        return s.empty()?0:font?XTextWidth(font,s.c_str(),int(s.size())):int(s.size())*6;
+    }
     void text(int x,int y,const std::string& s,unsigned rgb){
         XSetForeground(d,gc,rgb);
-        XDrawString(d,window,gc,x,y+(font?(font->ascent-font->descent)/2:4),s.c_str(),int(s.size()));
+        const int baseline=y+(font?(font->ascent-font->descent)/2:4);
+        if(utf8(s))Xutf8DrawString(d,window,fonts,gc,x,baseline,s.c_str(),int(s.size()));
+        else XDrawString(d,window,gc,x,baseline,s.c_str(),int(s.size()));
     }
     void rect(int x,int y,int w,int h,unsigned rgb){
         XSetForeground(d,gc,rgb);XFillRectangle(d,window,gc,x,y,w,h);
@@ -438,10 +453,15 @@ void Window::poll(){
 void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const chrome::State& state){
     auto d=static_cast<Display*>(platform);
     auto gc=XCreateGC(d,handle,0,nullptr);
-    if(caption!=title){caption=title;XStoreName(d,handle,title.c_str());}
+    if(caption!=title){
+        caption=title;
+        XStoreName(d,handle,title.c_str());
+        XChangeProperty(d,handle,XInternAtom(d,"_NET_WM_NAME",False),XInternAtom(d,"UTF8_STRING",False),
+            8,PropModeReplace,reinterpret_cast<const unsigned char*>(title.data()),int(title.size()));
+    }
     auto face=static_cast<XFontStruct*>(font);
     if(face)XSetFont(d,gc,face->fid);
-    Paint draw{d,handle,gc,face};chromePaint(*this,state,draw);
+    Paint draw{d,handle,gc,face,static_cast<XFontSet>(fontSet)};chromePaint(*this,state,draw);
     if(h>0 && pixels.size()==size_t(w)*h){
         auto img=XCreateImage(d,DefaultVisual(d,DefaultScreen(d)),DefaultDepth(d,DefaultScreen(d)),ZPixmap,0,
             reinterpret_cast<char*>(const_cast<unsigned*>(pixels.data())),w,h,32,0);
@@ -458,6 +478,7 @@ Window::~Window(){
 #endif
     if(platform){
         auto d=static_cast<Display*>(platform);
+        if(fontSet)XFreeFontSet(d,static_cast<XFontSet>(fontSet));
         if(font)XFreeFont(d,static_cast<XFontStruct*>(font));
         XCloseDisplay(d);
     }

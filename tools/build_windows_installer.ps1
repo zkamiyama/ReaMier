@@ -16,7 +16,8 @@ if ($Project -notmatch '(?m)^project\(ReaMier VERSION ([0-9]+\.[0-9]+\.[0-9]+) L
 $Version = $Matches[1]
 foreach ($File in @(
     'UserPlugins/reaper_reamier.dll', 'UserPlugins/FX/ReaMier.clap',
-    'UserPlugins/ReaMier/reamier_warmup.exe',
+    'UserPlugins/ReaMier/reamier_warmup.exe', 'UserPlugins/ReaMier/reamier_toolbar.exe',
+    'UserPlugins/ReaMier/toolbar/ReaMier.ReaperMenu', 'Data/toolbar_icons/toolbar_reamier_lock_viewer.png',
     'UserPlugins/ReaMier/normalize_media.py', 'Effects/ReaMier/video_control_v1.jsfx',
     'DependencySources/source-manifest.json', 'UserPlugins/ReaMier/runtime/dependency-manifest.json',
     'LICENSE', 'THIRD_PARTY_NOTICES.md'
