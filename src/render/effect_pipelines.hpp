@@ -132,10 +132,16 @@ public:
             const int key=catalog_key(spatial_dispatch,int(fx.id));
             if(!fx.spatial || !key)continue;
             VkPipeline handle{};
-            if(create(key,handle)==VK_SUCCESS && handle)++changes;
+            const bool success=create(key,handle)==VK_SUCCESS && handle;
             if(handle)vkDestroyPipeline(device,handle,nullptr);
+            // Preserve a usable prefix if the installer reaches its deadline
+            // or the complete driver snapshot outgrows the on-disk limit.
+            if(success) {
+                const auto count=++changes;
+                if(count==1 || count%16==0)save();
+            }
         }
-        return save();
+        return save() || saved!=0;
     }
     void close() noexcept {
         if(worker.joinable()) {
@@ -143,7 +149,9 @@ public:
             wake.notify_one();
             worker.join();
         }
-        save();
+        // Export and frame-cache workers can read a Viewer snapshot but
+        // must not replace it with an older, sparsely populated copy.
+        if(activity)save();
         for(auto& slot:slots)
             if(auto handle=slot.handle.load())vkDestroyPipeline(device,handle,nullptr);
         if(cache)vkDestroyPipelineCache(device,cache,nullptr);

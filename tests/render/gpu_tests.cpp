@@ -19,6 +19,7 @@
 #endif
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <sstream>
 #include <thread>
@@ -197,6 +198,32 @@ void test_effect_pipelines(const std::filesystem::path& root,RendererOptions opt
         point_fixture::capture(renderer,work);
         require(activity->demanded==2 && renderer.diagnostics().gpu_frames==2,
                 "foreground failed to reuse the prepared Box Blur");
+    }
+    // Simulate a driver call already running when the Viewer closes. A
+    // completely unrelated renderer must still be able to acquire MLT.
+    {
+        auto pending=std::make_shared<pipeline::Activity>();
+        options.pipeline_activity=pending;
+        std::promise<void> entered,release;
+        auto seen=entered.get_future();
+        auto gate=release.get_future().share();
+        pending->spare=[&]{entered.set_value();gate.wait();return false;};
+        auto held=std::make_unique<Renderer>(options);
+        point_fixture::capture(*held,work);
+        const auto limit=steady_clock::now()+seconds(5);
+        while(steady_clock::now()<limit) {
+            pending->allow(true);
+            if(seen.wait_for(milliseconds(30))==std::future_status::ready)break;
+        }
+        pending->allow(false);
+        const bool started=seen.wait_for(milliseconds(0))==std::future_status::ready;
+        auto closing=std::async(std::launch::async,[&]{held.reset();});
+        const bool draining=closing.wait_for(milliseconds(100))==std::future_status::timeout;
+        auto other=std::async(std::launch::async,[]{Renderer independent;});
+        const bool concurrent=other.wait_for(seconds(3))==std::future_status::ready;
+        release.set_value();
+        closing.get(); other.get();
+        require(started && draining && concurrent,"effect compiler shutdown blocked the MLT factory");
     }
     if(!isolated)return;
     bool corrupted=false;

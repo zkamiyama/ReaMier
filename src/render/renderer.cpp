@@ -749,10 +749,12 @@ public:
 
     ~Impl() {
         playback.reset(); // Stop libav work before taking the MLT lifetime lock.
-        std::lock_guard<std::mutex> guard(mlt_mutex);
 #if defined(REAMIER_BUILD_GPU)
-        gpu.reset(); // Its worker releases only Vulkan resources; it never takes the MLT lock.
+        // Our runtime_users reference keeps MLT alive. Drain the Vulkan
+        // compiler and persist its cache without blocking other factories.
+        gpu.reset();
 #endif
+        std::lock_guard<std::mutex> guard(mlt_mutex);
         filters.clear();
         graphs.entries.clear();
         decoders.clear();
@@ -1531,7 +1533,6 @@ public:
             try {
                 if (!gpu) {
                     ++diagnostic.gpu_attempts;
-                    std::lock_guard<std::mutex> factory(mlt_mutex);
                     detail::GpuConfig config;
                     config.allow_software=software_stage || options.software_only ||
                         (options.backend == RenderBackend::gpu && options.allow_software_vulkan);
@@ -1547,6 +1548,10 @@ public:
                     if(options.viewer_surface && options.viewer_ram_history)
                         config.ram_limit=options.preview_quota ? detail::viewer_ram::max_pool :
                             detail::viewer_ram::pool_limit(options.preview_bytes);
+                    // Private Viewer and software instances never call borrow().
+                    // Only the MLT-backed path needs to serialize factory access.
+                    std::unique_lock<std::mutex> factory(mlt_mutex,std::defer_lock);
+                    if(!config.surface && !config.force_software)factory.lock();
                     gpu=std::make_unique<detail::GpuCompositor>(std::move(config));
                     const auto& info = gpu->info();
                     diagnostic.vk_vendor = info.vendor; diagnostic.vk_renderer = info.renderer;
