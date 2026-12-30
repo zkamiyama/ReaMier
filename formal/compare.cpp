@@ -751,6 +751,9 @@ int main() {
         } else if (op=="rulerHeight") {
             std::cin>>a>>b>>v;
             ok=ruler::height(a,b)==v;
+        } else if (op=="rulerRecover") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=ruler::recover(a,b,c,d)==bool(v);
         } else if (op=="rulerReusable") {
             std::cin>>a>>b>>c>>d>>v;
             ok=ruler::reusable(a,b,c,d)==bool(v);
@@ -769,5 +772,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=27815;
+    return errors || cases!=27831;
 }

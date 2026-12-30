@@ -13,6 +13,9 @@ constexpr int height(int client,int percent) {
 constexpr bool reusable(bool active,bool same_view,bool same_project,bool same_revision) {
     return active && same_view && same_project && same_revision;
 }
+constexpr bool recover(bool active,bool acquired,bool same_epoch,bool current) {
+    return active && acquired && same_epoch && current;
+}
 struct View {
     void* project=nullptr;
     int revision=0;

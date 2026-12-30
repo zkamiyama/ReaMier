@@ -16,9 +16,13 @@ function M.prepare(raw,host,width,height)
   local percent=M.percent(1,preference(host))
   return math.floor(width*percent/100+.5),math.floor(height*percent/100+.5)
 end
-function M.viewport(w,h)
-  if w>=220 and w<270 then return 270,math.floor(h*270/w),w,270 end
-  return w,h,1,1
+function M.viewport(pw,ph,percent,slim)
+  local n,d=percent or 100,100
+  local w=math.floor(pw*d/n)
+  -- Preserve Effect Controls' narrow-dock fit after applying display scale.
+  if slim~=false and w>=220 and w<270 then return 270,math.floor(ph*270/pw),pw,270 end
+  if n==d then return pw,ph,1,1 end
+  return w,math.floor(ph*d/n),n,d
 end
 
 function M.new(raw,host,slim)
@@ -38,13 +42,7 @@ function M.new(raw,host,slim)
     if pw==lastW and ph==lastH and percent==lastPercent then return false end
     lastW,lastH,lastPercent=pw,ph,percent
     local oldNum,oldDen=num,den
-    num,den=percent,100
-    w,h=math.floor(logical(pw)),math.floor(logical(ph))
-    -- Preserve Effect Controls' narrow-dock fit after applying display scale.
-    if slim~=false and w>=220 and w<270 then
-      num,den=pw,270
-      w,h=270,math.floor(logical(ph))
-    end
+    w,h,num,den=M.viewport(pw,ph,percent,slim)
     if oldNum*den~=num*oldDen then
       for slot,font in pairs(fonts) do if slot~=active then setFont(slot,font) end end
       if fonts[active] then setFont(active,fonts[active]) elseif active then raw.setfont(active) end

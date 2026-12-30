@@ -211,6 +211,8 @@ public:
         auto out=std::make_pair(oldest->first,std::move(oldest->second.saved));
         items.erase(oldest);return out;
     }
+    // Caller owns the bank lock. Only the producer builds the span list.
+    Report published() const {return last;}
     Report inventory() {
         check_limit();
         if(last)return last;

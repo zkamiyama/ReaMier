@@ -3396,3 +3396,16 @@ theorem ruler_stale (a v p r : Bool) (stale : v = false ∨ p = false ∨ r = fa
 theorem ruler_disabled (v p r : Bool) : rulerReusable false v p r = false := by
   simp [rulerReusable]
 end ReaMier
+
+namespace ReaMier
+-- A completed manual loop may move into ordinary playback between timer
+-- ticks. Only read the published inventory when the matching bank is free.
+def rulerRecover (active acquired sameEpoch current : Bool) :=
+  active && acquired && sameEpoch && current
+theorem ruler_recover_busy (a e c : Bool) : rulerRecover a false e c = false := by
+  simp [rulerRecover]
+theorem ruler_recover_stale (a b : Bool) : rulerRecover a b false true = false := by
+  simp [rulerRecover]
+theorem ruler_recover_exact (a b e c : Bool) :
+    rulerRecover a b e c = true ↔ a ∧ b ∧ e ∧ c := by simp [rulerRecover, and_assoc]
+end ReaMier

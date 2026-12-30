@@ -110,9 +110,10 @@ struct IdleRenderer {
                     return m.direct_original && !m.is_still_image;
                 }) ? std::min(cap/4,sourceBytes*2):0;
             w.filling=bank.frames.reserve(width,height,promote?left:0,promote?right:request.end,{},headroom);
-            if(!w.filling) {
-                result.report=bank.frames.inventory();result.delay_ms=600;return result;
-            }
+            // Eviction can precede a cancelled render. Republish only the
+            // surviving completed spans before releasing the bank lock.
+            if(!result.report->current)result.report=bank.frames.inventory();
+            if(!w.filling) {result.delay_ms=600;return result;}
         }
         retired.reset();
         if(!current())return result;
@@ -208,6 +209,14 @@ struct IdleController {
         const auto length=std::max(ram::Index(extent.count),range.first+ram::Index(range.count));
         active=eligible && length>0;
         if(epoch!=w.coverage_epoch || !active)report.reset();
+        // Clocked playback can inherit a manual loop without returning its
+        // first per-frame result. Read only immutable metadata, never wait.
+        if(active && (!report || !report->current)) {
+            std::unique_lock<std::mutex> hold(bank->lock,std::try_to_lock);
+            const auto latest=hold?bank->frames.published():ram::Report{};
+            if(ruler::recover(active,bool(hold),latest && latest->epoch==w.coverage_epoch,
+                              latest && latest->current))report=latest;
+        }
         if(foreground || input.busy || !active || epoch!=w.coverage_epoch || !(range==selection) || end!=length)
             interrupt();
         epoch=w.coverage_epoch;selection=range;end=length;

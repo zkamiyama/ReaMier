@@ -1008,6 +1008,12 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
     wait(1,true);
     if(session->idle_hits!=std::uint64_t(hits+1))
         throw std::runtime_error("Starting transport discarded the prepared manual range");
+    // Clocked playback can consume the handoff before the timer ever
+    // observes the first ordinary result. No new idle job runs during play.
+    session->idle_report.reset();
+    step(1,true);
+    if(coverage().find("r\t0\t600\n")==std::string::npos)
+        throw std::runtime_error("The transferred manual range disappeared during playback");
     // Model host callbacks that are slower than 30 Hz. A tick can
     // skip a source index while both frames still have time to present.
     input.speed=1.;input.loop_end=input.end;

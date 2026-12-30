@@ -662,3 +662,4 @@ def main : IO Unit := do
       for p in [false,true] do
         for r in [false,true] do
           IO.println s!"rulerReusable {bit a} {bit v} {bit p} {bit r} {bit (rulerReusable a v p r)}"
+          IO.println s!"rulerRecover {bit a} {bit v} {bit p} {bit r} {bit (rulerRecover a v p r)}"
