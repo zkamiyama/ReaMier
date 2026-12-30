@@ -39,6 +39,12 @@ class NativeToolbar(unittest.TestCase):
         self.assertEqual(set(section), keys)
         self.assertCountEqual(actions, ACTIONS)
 
+    def test_default_width(self):
+        # Default 7.0 theme, REAPER 7.86 Windows, 100% scaling: 341 px client.
+        preset = (PACKAGE / PRESET).read_text(encoding="ascii")
+        widths = [15 if v == "-1" else 30 for v in re.findall(r"^item_\d+=(.*)$", preset, re.M)]
+        self.assertLessEqual(sum(widths), 341, "last icon clipped in a new floating toolbar")
+
     def test_registered_commands(self):
         source = (ROOT / "src/host/host.cpp").read_text(encoding="utf-8")
         registered = set(re.findall(r'"REAMIER_([A-Z_]+)"', source))

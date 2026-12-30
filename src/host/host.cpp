@@ -1892,7 +1892,7 @@ void timer() {
         }
         else ++it;
     }
-    native_tabs::handoff(live);
+    auto* syncedRoot=native_tabs::handoff(live);
     clean_workspaces(live);
     native_tabs::refresh();
     native_toolbar::refresh();
@@ -1946,11 +1946,7 @@ void timer() {
             else if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
         } catch(const std::exception& e){viewer_input.clear();worker->error(editor,e.what());}
     }
-    if(!GetCurrentProjectInLoadSave()) for (auto& [tab,edit] : editing) {
-        if (GetProjectStateChangeCount(tab)==edit.observed && !IsProjectDirty(tab)) continue;
-        try { sync_editor(tab,edit); }
-        catch (const std::exception& e) { worker->error(tab,e.what()); }
-    }
+    if(!GetCurrentProjectInLoadSave())native_tabs::sync_changed(syncedRoot,false);
     if (watches_dirty) {
         watches_dirty = false;
         std::set<std::string> sources;

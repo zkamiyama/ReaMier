@@ -5,13 +5,13 @@ ReaMier は REAPER の Arrange で映像を編集する拡張です。Video ト�
 ## 最初の動画を書き出す
 
 1. [Windows セットアップ](https://github.com/zkamiyama/ReaMier/releases/latest/download/ReaMier-windows-x64-setup.exe) または [各 OS 向けの ZIP](https://github.com/zkamiyama/ReaMier/releases/latest) を入手し、[インストール手順](docs/install.md)に従って REAPER を再起動します。
-2. **ReaMier → Workspace → Video** を選び、**+ Video Track** を押して、動画を配置します。音声も必要な場合は [Sound への配置](docs/project.md)を確認してください。
+2. **ReaMier → Workspace → Video** を選びます。**ReaMier → Create → Video Track** でトラックを作り、動画を配置します。音声も必要な場合は [Sound への配置](docs/project.md)を確認してください。
 3. アイテムを選択して `Show Effect Controls` で調整し、`Prepare video and open Render` で書き出します。
 
 ## 使い方
 
 - [映像と音声の設定、素材の準備](docs/editing.md)
-- [ワークスペースと Viewer](docs/workspace.md)
+- [ツールバー、ワークスペースと Viewer](docs/workspace.md)
 - [キーフレーム、Envelope、Time Remap](docs/effects.md) · [エフェクト一覧](docs/slang-effects.md)
 - [調整レイヤー、フォルダー、親子付け](docs/layers.md)
 - [Project パネル、プロキシ、コンポジション](docs/project.md)

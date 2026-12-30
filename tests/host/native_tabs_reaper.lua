@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Dedicated REAPER -newinst -new -cfgfile only. Never run in a working profile.
 local r=reaper
-local base=os.getenv("TEST_ROOT")
+local base=os.getenv("REAMIER_TABS_TEST_ROOT")
 local function norm(path) return (path or ""):gsub("\\","/"):gsub("/+$",""):lower() end
-if not base or base=="" or norm(base)~=norm(r.GetResourcePath()) then return end
+if not norm(base):match("/reamier%-tabs%-[^/]+$") or norm(base)~=norm(r.GetResourcePath()) then return end
 local file=base.."/tabs-parent.rpp"
 if not r.file_exists(base.."/still.png") or r.file_exists(file) then return end
 local log,owned={},{}
@@ -155,6 +155,14 @@ local function test()
   expect("switchtab",tabs()[id].token)
   guard(editor)
   change(editor,2)
+  local original=member(root,id)
+  assert(r.SetMediaItemInfo_Value(original,"D_LENGTH",2.75))
+  local conflict=command("switchtab",tabs()["@root"].token)
+  assert(conflict:find("Root content changed",1,true),conflict)
+  guard(editor)
+  assert(length(original)==2.75 and length(r.GetMediaItem(editor,0))==2 and r.IsProjectDirty(editor)~=0)
+  assert(r.SetMediaItemInfo_Value(original,"D_LENGTH",2.5))
+  pass("external Root edit blocks conflicting menu switch and retains both versions")
   expect("switchtab",tabs()["@root"].token)
   guard(root)
   assert(length(member(root,id))==2 and r.IsProjectDirty(editor)==0,"popup did not flush synchronously")
@@ -213,6 +221,16 @@ local function test()
   guard(root)
   assert(not r.EnumProjects(1,"") and r.IsProjectDirty(root)==0)
   pass("RPP reopen + name and content + no inherited pin")
+  -- The launcher reserves toolbar 1 for a pre-existing user action.
+  local function shown(id) return r.GetToggleCommandStateEx(0,id) end
+  assert(shown(41679)==0 and shown(41680)==0,"unexpected initial toolbar state")
+  action("TOOLBAR")
+  wait(root,"toolbar 2 open",function() return shown(41680)==1 end)
+  action("TOOLBAR")
+  coroutine.yield()
+  guard(root)
+  assert(shown(41680)==1 and shown(41679)==0,"toolbar reopened or user toolbar toggled")
+  pass("native toolbar in free slot + repeated show leaves user toolbar alone")
   write("success.txt",table.concat(log,"\n"))
   r.Main_OnCommand(40004,0)
 end

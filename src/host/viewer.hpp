@@ -47,6 +47,9 @@ struct Window {
     bool close=false,dirty=true;
     std::string keys,caption;
     void* font=nullptr;
+#ifndef _WIN32
+    void* fontSet=nullptr;
+#endif
     std::optional<std::pair<int,int>> leftPress;
     void open();
     void poll();

@@ -51,7 +51,7 @@ Six RGBA8 slots share up to 192 MiB of the preview RAM budget. Reservations
 include in-flight slots and remain charged while consumers retain the image.
 Decoder reference pictures, conversion scratch and GPU working images use
 their own allocations. The queue holds source pixels before compositing and
-does not mark the Timeline history bar. Set `REAMIER_VIEWER_READ_AHEAD=0`
+does not mark the cache bar on the Arrange ruler. Set `REAMIER_VIEWER_READ_AHEAD=0`
 before starting REAPER to disable it.
 
 When one opaque SDR original covers the canvas at source resolution with

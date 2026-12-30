@@ -29,7 +29,7 @@ std::string label(ReaProject* p) {
                 const auto res=std::from_chars(raw+parent+1,raw+color,n);
                 if(res.ec==std::errc{} && res.ptr==raw+color && n>=0 && n<=16 &&
                    name.size()<=512 && name.find_first_not_of(' ')!=name.npos &&
-                   name.find_first_of("\t\n\r")==name.npos) return std::string(name);
+                   std::none_of(name.begin(),name.end(),[](unsigned char ch){return ch<32 || ch==127;})) return std::string(name);
             }
         }
     }
@@ -84,25 +84,26 @@ void choose(const char* token) {
 
 // A click on a native project tab is not an action. Observe the switch on
 // the host timer. Prioritize the outgoing document before picking a frame.
-void handoff(const std::set<ReaProject*>& live) {
-    auto* now=EnumProjects(-1,nullptr,0);
-    const bool loading=GetCurrentProjectInLoadSave()!=nullptr;
-    if(rm_workspace::handoff(now!=previous,live.count(previous)!=0,!editing.empty(),loading)) {
-        auto* root=project_root(previous);
-        if(root && live.count(root)) {
-            for(auto& [tab,edit]:editing) {
-                if(edit.root!=root || (edit.observed==GetProjectStateChangeCount(tab) && !IsProjectDirty(tab)))continue;
-                try { sync_editor(tab,edit); }
-                catch(const std::exception& error) {
-                    // Keep the unsynced tab and its recovery path. Do not move
-                    // focus across projects or block audio with a modal dialog.
-                    worker->error(tab,error.what());
-                    clog::emit(LogLevel::error,"tabs","sync failed","pending edits retained");
-                }
-            }
+void sync_changed(ReaProject* priority,bool first) {
+    for(auto& [tab,edit]:editing) {
+        if((edit.root==priority)!=first)continue;
+        if(GetProjectStateChangeCount(tab)==edit.observed && !IsProjectDirty(tab))continue;
+        try { sync_editor(tab,edit); }
+        catch(const std::exception& error) {
+            worker->error(tab,error.what());
+            if(first)clog::emit(LogLevel::error,"tabs","sync failed","pending edits retained");
         }
     }
+}
+
+ReaProject* handoff(const std::set<ReaProject*>& live) {
+    auto* now=EnumProjects(-1,nullptr,0);
+    const bool loading=GetCurrentProjectInLoadSave()!=nullptr;
+    const bool changed=rm_workspace::handoff(now!=previous,live.count(previous)!=0,!editing.empty(),loading);
+    auto* root=changed ? project_root(previous) : nullptr;
     if(!loading)previous=now;
+    if(root && live.count(root))sync_changed(root,true);
+    return root;
 }
 
 void refresh() {
@@ -110,9 +111,19 @@ void refresh() {
     auto* root=project_root(editor);
     const auto state=workspaces.find(root);
     auto* pinned=state!=workspaces.end() && !audio_workspace ? state->second.viewer : nullptr;
-    std::string caption;
-    if(root && !audio_workspace && (pinned || editing.count(editor))) {
-        if(pinned)caption="Viewer: "+label(pinned)+" [locked]";
+    // React to navigation and pin changes immediately. Also pick up aliases
+    // set without a project revision, without reading metadata on every frame.
+    using Clock=std::chrono::steady_clock;
+    static Clock::time_point next{};
+    static ReaProject *lastEditor=nullptr,*lastPinned=nullptr;
+    static std::string caption;
+    if(!root || audio_workspace || (!pinned && !editing.count(editor))) {
+        caption.clear();
+    } else if(caption.empty() || editor!=lastEditor || pinned!=lastPinned || Clock::now()>=next) {
+        next=Clock::now()+std::chrono::milliseconds(250);
+        lastEditor=editor;
+        lastPinned=pinned;
+        caption=pinned ? "Viewer: "+label(pinned)+" [locked]" : "";
         if(!pinned || editor!=pinned) {
             if(pinned)caption+="   |   ";
             caption+="Edit: "+label(editor);

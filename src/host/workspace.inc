@@ -42,7 +42,8 @@ std::shared_ptr<const PreviewRoute> preview_route;
 bool in_family(ReaProject* root,ReaProject* p) {
     if(!root || !p)return false;
     const bool live=project_open(p);
-    return rm_workspace::keep_link(live,project_open(root),live && project_root(p)==root);
+    auto* owner=live ? project_root(p) : nullptr;
+    return rm_workspace::keep_link(live,owner!=nullptr,owner==root);
 }
 void publish_viewer() {
     auto* editor=EnumProjects(-1,nullptr,0);

@@ -1,8 +1,14 @@
-# ワークスペースと Viewer
+# ツールバー、ワークスペースと Viewer
 
 REAPER のメニューバーから **ReaMier → Workspace → Video** を選ぶと、映像編集用の表示を開けます。合成編集は **Compositing**、音声編集は **Audio** を選びます。パネルの表示や Viewer の固定・ドッキングは **ReaMier → Panels** にあります。
 
-トラックの左側を右クリックし、**ReaMier → Create** から Video Track、Solid、Adjustment Layer、Null を追加できます。新規映像トラックは **ReaMier → Create → Video Track** か、Video／Compositing ワークスペースの **+ Video Track** から作成します。MP4などをそのトラックにドロップし、アイテムのある位置に編集カーソルを置いてください。既存トラックを Video に変換すると元の音声のルーティングは一時退避されます。音声を残したい場合は、音源を別の Sound トラックに置きます。
+独立した ReaMier Timeline パネルは廃止しました。映像の編集には REAPER の Arrange を使います。[キャッシュ済みの区間](preview.md#アレンジビューでキャッシュ済みの区間を確認する)は時間ルーラーに表示され、[コンポジション](project.md#コンポジションを別タブで編集する)はプロジェクトタブで切り替えられます。
+
+## 標準ツールバーを使う
+
+[ReaMier のツールバーを追加](install.md#ツールバーを手動で追加する)すると、Video または Compositing を選んだときに開きます。閉じた場合は **ReaMier → Workspace → Show ReaMier toolbar** で開けます。アイコンの配置は REAPER のツールバー設定で変更できます。
+
+映像トラックを作るには、ツールバーの `Create video track` を押します。トラックの左側を右クリックして **ReaMier → Create** を開くと、Video Track、Solid、Adjustment Layer、Null を追加できます。Video トラックに MP4 などをドロップし、アイテムのある位置に編集カーソルを置いてください。既存トラックを Video に変換すると元の音声のルーティングは一時退避されます。音声を残したい場合は、音源を別の Sound トラックに置きます。
 
 メニューバーへの追加が利用できない場合は **Extensions → ReaMier** を開きます。カスタマイズしたメニューに項目が見つからない場合は、Action List で `ReaMier: Workspace` または `ReaMier: Create Video track` を検索できます。
 
@@ -10,15 +16,17 @@ REAPER のメニューバーから **ReaMier → Workspace → Video** を選ぶ
 
 **ReaMier → Settings → Appearance → UI scale...** で、75〜200の整数を入力します。100でシステムの表示倍率に合わせます。例えば、システムが150%のときに120を入力すると、180%で表示します。合成後の倍率は最大400%です。
 
-変更は開いている Project、Effect Controls、Timeline、Command Log と Viewer の操作部分に反映され、次回の起動後も有効です。映像のズームや書き出し解像度は変わりません。パネルが狭くて操作が隠れるときは、Docker の幅や高さを広げてください。
+変更は開いている Project、Effect Controls、Command Log と Viewer の操作部分に反映され、次回の起動後も有効です。REAPER 標準のツールバーやプロジェクトタブの大きさ、映像のズーム、書き出し解像度は変わりません。パネルが狭くて操作が隠れるときは、Docker の幅や高さを広げてください。
 
 ## パネルの配置を変更する
 
-初回は Project、Effect Controls、Viewer、Timeline を自動でドッキングします。Video では Project を左、Effect Controls を右に置きます。Compositing では左右が入れ替わります。Viewer と Timeline は上部を優先し、できるだけ別々の Docker に置きます。
+ツールバーの `Workspace layout` または **ReaMier → Workspace → Layout...** から、標準の配置（Built-in）か、REAPER に保存した Window set 01〜03 を選べます。ワークスペースごとに選択を記憶します。Window set を使う場合、Command Log は自動では開きません。
+
+標準の配置では、初回に Project、Effect Controls、Viewer を自動でドッキングします。Video では Project を左、Effect Controls を右に置きます。Compositing では左右が入れ替わります。
 
 希望の位置に Docker がない場合は、別の位置にある Docker を使います。空きが足りないときはタブで切り替えてください。Docker の位置と大きさは REAPER 側で管理します。
 
-パネルを移動すると、移動先の Docker とドッキングの状態がワークスペースごとに保存されます。**ReaMier → Workspace → Reset Workspace** または **Timeline → Layout → Reset Workspace** で、現在の配置を初期状態に戻せます。閉じたパネルも開き直します。選択していた Window set との関連付けは解除されますが、REAPER の Window set 自体は残ります。
+パネルを移動すると、移動先の Docker とドッキングの状態がワークスペースごとに保存されます。Video または Compositing で **ReaMier → Workspace → Reset Workspace** を選ぶと、現在の配置を初期状態に戻し、閉じたパネルも開き直します。選択していた Window set との関連付けは解除されますが、REAPER の Window set 自体は残ります。
 
 ## 数値を直接操作する
 
