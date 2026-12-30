@@ -53,7 +53,7 @@ struct Window {
     void paint(const std::vector<unsigned>&,const std::string&,const chrome::State&);
     ~Window();
 };
-struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{};};
+struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{}; bool interactive=false;};
 using PresentAdmission=std::function<bool()>;
 bool present(const Target&,reamier::VulkanPreview,int,int,const PresentAdmission& admission={});
 void toggle();

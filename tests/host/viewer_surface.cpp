@@ -1143,6 +1143,7 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
     // Starting and stopping an edit does not change the host snapshot. Even
     // at a cached time, the transient value must bypass all display history.
     wait(0,false);
+    trace.start();
     auto edit=input.scrub=std::make_shared<Scrub>();
     edit->effect="original|-";edit->key="translate_x";edit->type="clip";edit->id="original";
     edit->insert=Effect{edit->effect,"reamier.transform",true,{{"translate_x",0}},{}};
@@ -1159,6 +1160,18 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
     if(session->requested!=snap || !session->continuous || canvasRgb(window)==reference[0] ||
        !snap->scene.tracks.front().clips.front().effects.empty())
         throw std::runtime_error("Stale display hit or scrub edited the host snapshot");
+    // A scrub presents without another tick, but the normal capture still
+    // needs its submit/finish/queue times to distinguish observation loss.
+    session->collect();
+    trace.stop();
+    bool measured=false;
+    for(std::size_t i=0;i<trace.size();++i) {
+        const auto& row=trace[i];
+        if(row.sequence && !row.playing && row.direct_api_ok && row.submitted &&
+           row.finished>=row.begin && row.queue_begin>=row.finished && row.present_end>=row.queue_begin)
+            measured=true;
+    }
+    if(!measured)throw std::runtime_error("No scrub in the native performance capture");
     const auto gesture=session->admission.epoch();
     interrupt_idle();
     if(session->admission.epoch()==gesture || session->scrub)

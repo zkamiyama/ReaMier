@@ -1096,29 +1096,32 @@ struct CoverageContext : DisplayContext {
 // One producer, one latest value, at most one outstanding GPU lease. During
 // a drag a newer value does not cancel work already in flight (starvation).
 // A different gesture, target or snapshot always revokes the entire lease.
-Done run_scrub(Engine& engine,Work& work,requests::Admission& gate) noexcept {
+Done run_scrub(Engine& engine,Work& work,requests::Admission& gate,TransportLog* log=nullptr) noexcept {
     Done end;
     end.stamp=work.stamp;end.cancelled=true;end.scrub_end=true;
     try {
         const auto& input=work.scrub;
         work.continuous=true;
+        work.target.interactive=true;
         work.prepared=std::make_shared<ScrubScene>();
         TransportWait wait;
         const auto pulse=DisplayPulse::read(work.target);
         const auto period=pulse.interval ? std::max<perf::Nanoseconds>(8'333'333,pulse.interval) : 16'666'667;
-        auto due=perf::ns();
+        // Sample around vblank so the renderer has almost a full refresh
+        // to finish. Never sleep on the host timer or in a GPU critical section.
+        auto due=scrub_policy::phase(perf::ns(),pulse.vblank,pulse.interval);
         std::optional<double> last;
         while(due && gate.current(work.stamp) && input->fresh()) {
             const auto now=perf::ns();
             if(now<due){wait.pause(due-now);continue;}
             const auto value=input->value.load();
             if(!std::isfinite(value))break;
-            if(last==value) {
-                wait.pause(2'000'000);
-                continue;
-            }
-            work.scalar=value;
             due=scrub_policy::advance(now,due,period);
+            if(last==value)continue;
+            work.scalar=value;
+            work.trace.submitted=now;
+            work.trace.sequence=input->shown.load()+1;
+            work.trace.refresh=pulse.interval;
             auto frame=render_work(engine,work,gate);
             if(frame.busy)continue;
             if(!frame.result.completed) {
@@ -1131,6 +1134,14 @@ Done run_scrub(Engine& engine,Work& work,requests::Admission& gate) noexcept {
                 break;
             }
             last=value;
+            if(log) {
+                auto& row=frame.trace;
+                row.route=frame.result.diagnostic.active_backend=="vulkan-software"?
+                    perf::Route::vulkan_software:perf::Route::vulkan_hardware;
+                row.surface_attempt=true;
+                // A full instrumentation ring must not delay live interaction.
+                log->push({row,false,frame.result.packed});
+            }
             ++input->shown;
         }
     } catch(...) {end.scrub_failed=true;}
@@ -1210,11 +1221,18 @@ struct Session {
         TransportLog::Record record;
         while(presentations.pop(record)) {
             auto& row=record.row;
-            const bool current=transport && row.generation==admission.epoch();
+            const bool current=(row.playing?bool(transport):bool(scrub)) && row.generation==admission.epoch();
             row.result_observed=true;row.at=perf::ns();
             row.event=current?perf::Event::accepted:perf::Event::stale;
             if(row.ticket.id)trace.append(row);
             if(!current)continue;
+            if(!row.playing) {
+                // A transient preview never counts as a transport frame or
+                // as a hit in the persistent display history.
+                lastAccepted=wanted.id;shown=requested;stamp=desiredTime;
+                image.reset();gpu=true;last_packed=record.packed;last_ram_replay=false;
+                continue;
+            }
             if(record.hit) {
                 ++idle_hits;++play_hits;
                 idle_decodes+=row.decodes;idle_composes+=row.composes;
@@ -1231,7 +1249,7 @@ struct Session {
     // Declared after admission and window so the renderer is stopped before
     // either disappears, including plugin unload. Engine lives on this worker.
     requests::Worker<Work,Done> worker{[engine=Engine{history_enabled(),ram_history_enabled(),coverage},&gate=admission,&log=presentations](Work w) mutable {
-        if(w.continuous)return run_scrub(engine,w,gate);
+        if(w.continuous)return run_scrub(engine,w,gate,&log);
         if(w.transport)return run_transport(engine,w,gate,log);
         if(w.job)return preview_work(engine,w,gate);
         auto done=render_work(engine,std::move(w),gate);
