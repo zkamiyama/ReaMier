@@ -396,16 +396,22 @@ public:
         const auto work=scene.profile(owner);
         struct Restore { int& current; int previous; ~Restore(){current=previous;} } restore{depth,depth};
         depth=p.managed?work.depth:4;
-        clear(output);
         const auto branch=!stop && vk.raw_active()?raw::group(scene,owner,folder,time):raw::Node{};
         const auto cut=branch?branch.cut:scene.static_prefix && static_preview::group_match(
             owner==scene.bake_owner,folder==scene.static_prefix->folder,!stop) &&
             scene.static_prefix->covers(time,scene.frame_rate)
             ?scene.static_prefix->tracks:0;
         const auto stride=VkDeviceSize(width)*pixel_bytes(depth);
-        const bool restored=branch?vk.restore_raw(branch.key,output,fullHeight*stride,depth,
-            row*stride,0,height*stride):cut && saved_prefix &&
-            vk.transfer_prefix(output,true,row*stride,0,height*stride);
+        // At UHD the group and source can each be 126.6 MiB. A full-plane
+        // hit can be read in place, avoiding both the clear and the copy.
+        const auto restore_plane=[&](const raw::Node& node,unsigned id) {
+            if(node && vk.bind_raw(node.key,id,fullHeight*stride,depth,
+                                    scene.raw_graph->interactive,!row && height==fullHeight))return true;
+            clear(id);
+            return node && vk.restore_raw(node.key,id,fullHeight*stride,depth,row*stride,0,height*stride);
+        };
+        const bool restored=restore_plane(branch,output) || (!branch && cut && saved_prefix &&
+            vk.transfer_prefix(output,true,row*stride,0,height*stride));
         if(restored && branch)++stats->raw_group_hits;
         reused_prefix|=restored;
         pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
@@ -448,14 +454,11 @@ public:
                         effects(scene,decode,time,work,target,scratch,inherited(scene,c,time));
                     }
                 };
-                if(stage && vk.raw_ready(stage.key,fullHeight*stride,depth)) {
-                    clear(target);
-                    if(vk.restore_raw(stage.key,target,fullHeight*stride,depth,row*stride,0,height*stride)) {
-                        ++stats->raw_stage_hits;
-                        fx.erase(fx.begin(),fx.begin()+stage.cut);
-                        tail();
-                        return;
-                    }
+                if(stage && vk.raw_ready(stage.key,fullHeight*stride,depth) && restore_plane(stage,target)) {
+                    ++stats->raw_stage_hits;
+                    fx.erase(fx.begin(),fx.begin()+stage.cut);
+                    tail();
+                    return;
                 }
                 int input_space=1;
                 if (c.kind == LayerKind::media) {
@@ -637,6 +640,15 @@ public:
         int step=stripe_rows(fullHeight,limit,local);
         if(local && bands)
             step=std::min(step,std::max(1,std::min(256,fullHeight/4)));
+        // A vertical still pan can borrow both full RAW planes. Keep the
+        // strip plan if five working planes and an FP32 display do not fit.
+        // Staging, alignment and shared-heap pressure can still force a retry.
+        const int stripRows=step;
+        const auto pixels=VkDeviceSize(scene.width)*fullHeight;
+        bool fullEdit=sink && !rowLimit && bands && stripRows<fullHeight && scene.raw_graph->interactive &&
+                      canvas_fits(scene.width,fullHeight,false) &&
+                      can_reserve(5*pixels*pixel_bytes(format),16*pixels,vk.limit);
+        if(fullEdit)step=fullHeight;
         assemble=sink && step<fullHeight;
         Frame result;
         if(work.capture) {
@@ -698,12 +710,16 @@ public:
                 outputRow+=outputRows;
             } catch(const GpuCapacity&){
                 discard_hits();
-                if(assemble || vk.has_prefix() || vk.has_raw()) {
-                    // Optional storage must not force smaller tiles or
-                    // disable the GPU. Retry this strip without it first.
+                if(fullEdit || assemble || vk.has_prefix() || vk.has_raw()) {
+                    // Retire optional storage before retrying. A failed
+                    // full-plane edit returns to its original strip plan.
                     saved_prefix.reset();
                     save_prefix=false;
-                    if(assemble) {
+                    if(fullEdit) {
+                        fullEdit=false;
+                        assemble=true;
+                        step=stripRows;outputRow=0;halo=0;
+                    } else if(assemble) {
                         // Allocation pressure can invalidate the already
                         // copied bands. Restart the entire unpresented image.
                         assemble=false;

@@ -92,15 +92,21 @@ struct Walk {
         }
         if(c.kind!=LayerKind::media)return false;
         const auto it=scene.raw_graph->media.find(c.source_id);
-        if(it==scene.raw_graph->media.end())return false;
         const auto& m=find_media(scene,c.source_id);
         if(m.state!=MediaState::ready || !m.exr_path.empty())return false;
-        if(!m.is_still_image && !exact)return false;
+        // A paused edit keeps the decoded input and unchanged lower tracks
+        // eligible. Key the same rational source timestamp as decode_clip,
+        // including trims and remaps, never the project frame number.
+        const bool interactive=scene.raw_graph->interactive;
+        std::optional<Time> sample;
+        if(!m.is_still_image && (exact || interactive))sample=video_source_time(scene,c,t);
+        if(!raw_policy::exact_source(it!=scene.raw_graph->media.end(),m.is_still_image,
+                                     sample.has_value(),interactive,exact))return false;
         k.add(it->second,m.path,m.content_hash,m.video_stream_index,m.width,m.height,m.frame_rate,
               m.normalization_start,m.logical_extent,m.is_still_image,m.hold_first_frame_before_start,
               m.hold_last_frame_until,m.normalized_frame_count,m.direct_original,m.original_epoch,
               m.original_pts_base,m.original_rotation,m.original_file_identity);
-        if(!m.is_still_image)k.put(video_source_time(scene,c,t));
+        if(sample)k.put(*sample);
         return true;
     }
     Node fold(const std::string& owner,const std::string& folder,Time t,unsigned depth,bool requireAll) {

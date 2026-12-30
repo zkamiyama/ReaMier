@@ -9,6 +9,7 @@
 #include "video_stack.hpp"
 #include "workspace.hpp"
 #include "viewer.hpp"
+#include "viewer_input.hpp"
 #include "ruler_overlay.hpp"
 #include "reamier/viewer_perf.hpp"
 #include "studio_status.hpp"
@@ -362,7 +363,7 @@ void convert_item(MediaItem* item, bool video, Rational fps) {
 }
 
 struct ParameterDefinition {
-    const char* key; double minimum; double maximum; bool hold=false; bool native_curve=false; bool vector_curve=false;
+    const char* key; double minimum; double maximum; bool hold=false; bool native_curve=false; bool vector_curve=false; bool discrete=false;
 };
 std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& service) {
     if (is_plugin(plugin, REAMIER_SERVICE_TIME_REMAP)) {
@@ -384,7 +385,7 @@ std::vector<ParameterDefinition> schema(const std::string& plugin, std::string& 
         parameters.reserve(size);
         for (int i = 0; i < size; ++i) {
             const auto& p = point->parameters[i];
-            parameters.push_back({p.key, p.low, p.high, p.hold, p.native_curve, p.vector_curve});
+            parameters.push_back({p.key, p.low, p.high, p.hold, p.native_curve, p.vector_curve, p.discrete});
         }
         return parameters;
     }
@@ -1688,66 +1689,115 @@ void open_source(ReaProject* caller,const std::string& source,const std::string&
 #include "workspace.inc"
 #include "project_commands.inc"
 
-// The transient copy only reaches the native Viewer. Render and playback
-// continue using the worker's immutable project, including during cancellation.
-std::shared_ptr<const PreparedProject> scrub_view(
-    ReaProject* editor,void* viewer,std::shared_ptr<const PreparedProject> source) {
+// Only the native Viewer sees a scrub. The worker owns the temporary scene
+// for direct input. Legacy panels and discrete controls use a transient copy.
+rv::ViewerInput viewer_input;
+
+template<class SceneType>
+auto scrub_effects(SceneType& scene,const rv::ScrubRequest& r) -> decltype(&scene.tracks.front().effects) {
+    for(auto& track:scene.tracks) {
+        if(r.type=="track" && track.id==r.id && r.owner==track.id) return &track.effects;
+        if(r.type=="clip") for(auto& clip:track.clips)
+            if(clip.id==r.id && clip.take_id==r.owner) return &clip.effects;
+    }
+    return nullptr;
+}
+
+struct ScrubTarget {
+    double low,high;
+    std::optional<Effect> insert;
+};
+std::optional<ScrubTarget> scrub_target(const Scene& scene,const rv::ScrubRequest& r,bool direct) {
+    std::string service;
+    const auto defs=schema(r.plugin,service);
+    const auto def=std::find_if(defs.begin(),defs.end(),[&](const auto& d){return r.key==d.key;});
+    if(def==defs.end() || r.value<def->minimum || r.value>def->maximum ||
+       (direct && (def->discrete || def->hold))) return {};
+    const auto* effects=scrub_effects(scene,r);
+    if(!effects) return {};
+    const auto target=r.owner+"|"+r.instance;
+    const auto found=std::find_if(effects->begin(),effects->end(),[&](const Effect& e){return e.id==target;});
+    ScrubTarget result{def->minimum,def->maximum,{}};
+    if(r.instance=="-") {
+        if(found!=effects->end() || (r.plugin!="reamier.transform" && r.plugin!="reamier.opacity")) return {};
+        auto& fx=result.insert.emplace();
+        fx.id=target;
+        fx.service=service;
+        for(const auto& d:defs)
+            fx.parameters[d.key]=d.minimum>0 || std::string_view(d.key)=="value" ? 1 : 0;
+    } else if(found==effects->end() || found->service!=service ||
+              (direct && !found->parameters.count(r.key))) return {};
+    return result;
+}
+
+bool viewer_scrub(const char* wire) noexcept {
+    // Empty input also revokes an outstanding worker immediately on Escape,
+    // release or script shutdown, without waiting for the next host timer.
+    auto reject=[] {viewer_input.clear();return false;};
+    if(!wire || !*wire) {viewer_input.clear();return wire!=nullptr;}
+    try {
+        auto request=rv::parse_scrub(wire,true);
+        auto* editor=EnumProjects(-1,nullptr,0);
+        if(!request || !worker || !editor || !rv::active() || audio_workspace ||
+           pending_render || in_native_render_command || GetCurrentProjectInLoadSave() ||
+           (GetPlayStateEx(editor)&5) || request->state!=GetProjectStateChangeCount(editor)) return reject();
+        const auto route=std::atomic_load(&preview_route);
+        if(route && route->editor==editor) return reject();
+        if(viewer_input.renew(editor,*request)) return true;
+        const auto source=worker->snapshot(editor);
+        if(!source) return reject();
+        auto target=scrub_target(source->scene,*request,true);
+        if(!target) return reject();
+        return viewer_input.update(editor,source,std::move(*request),target->low,target->high,
+                                   std::move(target->insert));
+    } catch(...) {return reject();}
+}
+void* viewer_scrub_vararg(void** args,int count) {
+    return reinterpret_cast<void*>(intptr_t(count==1 && viewer_scrub(static_cast<const char*>(args[0]))));
+}
+
+std::shared_ptr<const PreparedProject> scrub_view(ReaProject* editor,
+    std::shared_ptr<const PreparedProject> source,std::shared_ptr<rv::Scrub>& direct,bool safe) {
     static std::weak_ptr<const PreparedProject> previous;
     static std::shared_ptr<const PreparedProject> result;
     static std::string last;
-    const auto* raw=GetExtState("ReaMier.Controls","scrub");
-    if(!source || !raw || !*raw || editor!=viewer) {
+    if(!safe || !source) {
+        viewer_input.clear();
         result.reset();
         return source;
     }
-    const std::string request(raw);
-    std::istringstream in(request);
-    int state;
-    std::string type,id,owner,instance,plugin,key;
-    double value;
-    if(!(in>>state>>type>>id>>owner>>instance>>plugin>>key>>value) ||
-       !rm_workspace::show_scrub(editor==viewer,state==GetProjectStateChangeCount(editor),
-                                 std::isfinite(value))) return source;
-    if(result && previous.lock()==source && last==request) return result;
-    std::string service;
-    const auto defs=schema(plugin,service);
-    const auto def=std::find_if(defs.begin(),defs.end(),[&](const auto& d){return key==d.key;});
-    if(def==defs.end() || value<def->minimum || value>def->maximum) return source;
-    auto copy=std::make_shared<PreparedProject>(*source);
-    auto apply=[&](auto& effects) {
-        const auto target=owner+"|"+instance;
-        if(instance=="-") {
-            if(plugin!="reamier.transform" && plugin!="reamier.opacity") return false;
-            Effect fx;
-            fx.id=target;
-            fx.enabled=true;
-            fx.service=service;
-            for(const auto& d:defs)
-                fx.parameters[d.key]=d.minimum>0 || std::string_view(d.key)=="value" ? 1 : 0;
-            effects.push_back(std::move(fx));
-        }
-        for(auto& fx:effects) if(fx.id==target && fx.service==service) {
-            fx.parameters[key]=value;
-            auto& curves=copy->automation;
-            curves.erase(std::remove_if(curves.begin(),curves.end(),[&](const auto& c){
-                return c.effect_id==target && c.parameter_id==key;
-            }),curves.end());
-            return true;
-        }
-        return false;
-    };
-    bool found=false;
-    for(auto& track:copy->scene.tracks) {
-        if(type=="track" && track.id==id) found=apply(track.effects);
-        if(type=="clip") for(auto& clip:track.clips)
-            if(clip.id==id) found=apply(clip.effects);
-        if(found) break;
+    const auto state=GetProjectStateChangeCount(editor);
+    direct=viewer_input.session(editor,state,source);
+    if(direct) {
+        result.reset();
+        return source;
     }
-    if(!found) return source;
+    const auto* raw=GetExtState("ReaMier.Controls","scrub");
+    if(!raw || !*raw) {
+        result.reset();
+        return source;
+    }
+    auto request=rv::parse_scrub(raw,false);
+    if(!request || !rm_workspace::show_scrub(safe,state==request->state,std::isfinite(request->value))) return source;
+    if(result && previous.lock()==source && last==raw) return result;
+    auto target=scrub_target(source->scene,*request,false);
+    if(!target) return source;
+    auto copy=std::make_shared<PreparedProject>(*source);
+    auto& effects=*scrub_effects(copy->scene,*request);
+    if(target->insert) effects.push_back(std::move(*target->insert));
+    const auto effect=request->owner+"|"+request->instance;
+    for(auto& fx:effects) if(fx.id==effect) {
+        fx.parameters[request->key]=request->value;
+        break;
+    }
+    auto& curves=copy->automation;
+    curves.erase(std::remove_if(curves.begin(),curves.end(),[&](const auto& c){
+        return c.effect_id==effect && c.parameter_id==request->key;
+    }),curves.end());
     copy->revision=++revision;
-    copy->scene.automation_key+="|scrub|"+request;
+    last=raw;
+    copy->scene.automation_key+="|scrub|"+last;
     previous=source;
-    last=request;
     result=copy;
     return result;
 }
@@ -1798,6 +1848,7 @@ void timer() {
         return ShowMessageBox(text.c_str(),"ReaMier updates",4)==6;
     },update_notice);
 #endif
+    if(!rv::active()) viewer_input.clear();
     const auto generation = preparation->generation();
     // All REAPER observations stay on this timer. Background tabs can
     // continue playing or recording when the active editor is stopped.
@@ -1854,15 +1905,16 @@ void timer() {
             const auto* diagnostic=GetExtState("ReaMier.Controls","overlay");
             const std::string overlay=diagnostic ? diagnostic : "";
             auto snapshot=worker->snapshot(id);
-            auto view=viewer_pick ? snapshot : scrub_view(editor,id,snapshot);
-            if(editor && view && !pinned && !audio_workspace) {
+            const bool visible=editor && snapshot && !pinned && !audio_workspace;
+            unsigned audio=0,media=0,now=0;
+            if(visible) GetUnderrunTime(&audio,&media,&now);
+            const bool underrun=(audio && now-audio<5000u) || (media && now-media<5000u);
+            const bool safe=visible && root && !viewer_pick && !idle.busy && !underrun && !(state&5);
+            auto view=scrub_view(editor,snapshot,idle.scrub,safe);
+            if(visible) {
                 idle.end=view->timeline_end;
                 GetSet_LoopTimeRange2(editor,false,false,&idle.left,&idle.right,false);
-                unsigned audio=0,media=0,now=0;
-                GetUnderrunTime(&audio,&media,&now);
-                // Delay speculative work after an audio or media underrun.
-                const bool interrupted=view!=snapshot || (audio && now-audio<5000u) ||
-                    (media && now-media<5000u);
+                const bool interrupted=view!=snapshot || idle.scrub || underrun;
                 idle.busy=idle.busy || interrupted;
                 if(state==1 && playback_safe && !interrupted && !viewer_pick) {
                     idle.speed=Master_GetPlayRate(editor);
@@ -1879,7 +1931,7 @@ void timer() {
             if(response.rfind("@pick ",0)==0) finish_viewer_pick(response.substr(6));
             else if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
             else if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
-        } catch(const std::exception& e){worker->error(editor,e.what());}
+        } catch(const std::exception& e){viewer_input.clear();worker->error(editor,e.what());}
     }
     for (auto& [tab,edit] : editing) {
         if (GetProjectStateChangeCount(tab)==edit.observed && !IsProjectDirty(tab)) continue;
@@ -3474,6 +3526,8 @@ void* record_panel_event_vararg(void** args,int count) {
 }
 struct ApiRegistration { const char* name; void* pointer; void* wrapper; const char* definition; };
 ApiRegistration apis[] = {
+    {"ReaMier_ViewerScrub",reinterpret_cast<void*>(viewer_scrub),reinterpret_cast<void*>(viewer_scrub_vararg),
+        "bool\0const char*\0request\0Preview a continuous Effect Controls drag. Empty cancels. Main thread only."},
     {"ReaMier_ReadCommandLog",reinterpret_cast<void*>(read_command_log),reinterpret_cast<void*>(read_command_log_vararg),
         "const char*\0int\0afterSequence\0Read up to 96 sanitized session diagnostics after a sequence. Main thread only."},
     {"ReaMier_CopyCommandLogText",reinterpret_cast<void*>(copy_command_log),reinterpret_cast<void*>(copy_command_log_vararg),
@@ -3553,6 +3607,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         }
         if (reaper_host) {
             reaper_host->Register("-timer", reinterpret_cast<void*>(timer));
+            viewer_input.clear();
             ruler_bar.clear();
 #ifdef _WIN32
             release_updater().stop();

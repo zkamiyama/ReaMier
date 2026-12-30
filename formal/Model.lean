@@ -3501,3 +3501,222 @@ theorem disk_auto_distinct (n : Nat) : diskSame true false n n = false := by
 theorem disk_same_exact (a b : Bool) (n m : Nat) :
     diskSame a b n m = true ↔ a = b ∧ n = m := by simp [diskSame]
 end ReaMier
+
+namespace ReaMier
+-- The drag worker is a temporary preview owner. Only the REAPER thread
+-- may renew it, and obsolete inputs never replace the last visible image.
+def scrubEligible (stopped direct sameEditor safe continuous : Bool) :=
+  stopped && direct && sameEditor && safe && continuous
+def scrubLive (current dragging changed : Bool) (now heartbeat limit : Nat) :=
+  current && dragging && changed && decide (heartbeat ≤ now ∧ now < heartbeat + limit)
+def scrubCanShow (current dragging sameInput ready : Bool) :=
+  current && dragging && sameInput && ready
+def scrubImage (old next : Nat) (current dragging sameInput ready : Bool) :=
+  if scrubCanShow current dragging sameInput ready then next else old
+
+theorem scrub_eligible_exact (s d e h c : Bool) :
+    scrubEligible s d e h c = true ↔ s ∧ d ∧ e ∧ h ∧ c := by
+  simp [scrubEligible, and_assoc]
+theorem scrub_audio_priority (d e h c : Bool) : scrubEligible false d e h c = false := by
+  simp [scrubEligible]
+theorem scrub_live_exact (c d m : Bool) (n t l : Nat) :
+    scrubLive c d m n t l = true ↔ c ∧ d ∧ m ∧ t ≤ n ∧ n < t + l := by
+  simp [scrubLive, and_assoc]
+theorem scrub_live_age (c d m : Bool) (n t l : Nat) :
+    scrubLive c d m n t l = true ↔ c ∧ d ∧ m ∧ t ≤ n ∧ n - t < l := by
+  rw [scrub_live_exact]
+  have age : (t ≤ n ∧ n < t + l) ↔ (t ≤ n ∧ n - t < l) := by omega
+  rw [age]
+
+theorem scrub_dead_heartbeat (c d m : Bool) (n t l : Nat) (expired : t + l ≤ n) :
+    scrubLive c d m n t l = false := by
+  simp [scrubLive, Nat.not_lt.mpr expired]
+theorem scrub_show_exact (c d s r : Bool) :
+    scrubCanShow c d s r = true ↔ c ∧ d ∧ s ∧ r := by
+  simp [scrubCanShow, and_assoc]
+theorem scrub_preserve_image (old next : Nat) (c d s r : Bool)
+    (reject : c = false ∨ d = false ∨ s = false ∨ r = false) :
+    scrubImage old next c d s r = old := by
+  rcases reject with h|h|h|h <;> simp [scrubImage, scrubCanShow, h]
+
+-- Skip obsolete sampling instants without shifting the cadence by the
+-- processing time. The integer clock must not wrap around at its limit.
+def scrubNext (now due period : Nat) :=
+  if now < due then due else due + period * ((now - due) / period + 1)
+def scrubAdvance (now due period : Nat) :=
+  if 0 < period ∧ scrubNext now due period ≤ maxSignal then scrubNext now due period else 0
+theorem scrub_clock_early (n d p : Nat) (early : n < d) (positive : 0 < p) (fits : d ≤ maxSignal) :
+    scrubAdvance n d p = d := by simp [scrubAdvance, scrubNext, early, positive, fits]
+theorem scrub_clock_due (n d p : Nat) (late : d ≤ n) (positive : 0 < p) :
+    d + p * ((n - d) / p) ≤ n ∧ n < scrubNext n d p ∧ scrubNext n d p ≤ n + p := by
+  have := Nat.mod_add_div (n - d) p
+  have rem := Nat.mod_lt (n - d) positive
+  rw [scrubNext, if_neg (Nat.not_lt.mpr late), Nat.mul_succ]
+  omega
+-- This remainder form computes the same deadline without a potentially
+-- overflowing product, even if more than one period was missed.
+theorem scrub_clock_remainder (n d p : Nat) (late : d ≤ n) (positive : 0 < p)
+    (fits : n ≤ maxSignal) :
+    scrubAdvance n d p =
+      let wait := p - (n - d) % p
+      if maxSignal - n < wait then 0 else n + wait := by
+  have sum := Nat.mod_add_div (n - d) p
+  have rem := Nat.mod_lt (n - d) positive
+  have next : scrubNext n d p = n + (p - (n - d) % p) := by
+    rw [scrubNext, if_neg (Nat.not_lt.mpr late), Nat.mul_succ]
+    omega
+  rw [scrubAdvance, next]
+  dsimp
+  split <;> split <;> omega
+theorem scrub_clock_valid (n d p : Nat) (ok : scrubAdvance n d p ≠ 0) :
+    n < scrubAdvance n d p ∧ scrubAdvance n d p ≤ maxSignal := by
+  unfold scrubAdvance at *
+  split <;> rename_i h
+  · refine ⟨?_, h.2⟩
+    by_cases early : n < d
+    · simp [scrubNext, early]
+    exact (scrub_clock_due n d p (Nat.le_of_not_gt early) h.1).2.1
+  · simp [h] at ok
+theorem scrub_clock_off (n d : Nat) : scrubAdvance n d 0 = 0 := by simp [scrubAdvance]
+theorem scrub_clock_overflow (n d p : Nat) (bad : maxSignal < scrubNext n d p) :
+    scrubAdvance n d p = 0 := by simp [scrubAdvance, Nat.not_le.mpr bad]
+end ReaMier
+
+namespace ReaMier
+-- A moving source is cacheable only when the source timestamp participates
+-- in the key. A certified still has no per-frame variation.
+def rawExactSource (certified still timeKeyed interactive temporalOrMapped : Bool) :=
+  certified && (still || (timeKeyed && (interactive || temporalOrMapped)))
+theorem raw_source_exact (c s t i m : Bool) :
+    rawExactSource c s t i m = true ↔ c ∧ (s ∨ t ∧ (i ∨ m)) := by simp [rawExactSource]
+theorem raw_uncertified_source (s t i m : Bool) :
+    rawExactSource false s t i m = false := by simp [rawExactSource]
+theorem raw_moving_key (c t i m : Bool) (hit : rawExactSource c false t i m = true) :
+    t = true := by
+  simp [rawExactSource] at hit
+  exact hit.2.1
+end ReaMier
+
+namespace ReaMier
+def rawDirectInput (interactive ready full storage writable : Bool) :=
+  interactive && ready && full && storage && !writable
+theorem raw_direct_exact (i r f s w : Bool) :
+    rawDirectInput i r f s w = true ↔ i ∧ r ∧ f ∧ s ∧ w = false := by
+  simp [rawDirectInput, and_assoc]
+theorem raw_direct_no_alias (i r f s : Bool) :
+    rawDirectInput i r f s true = false := by simp [rawDirectInput]
+theorem raw_direct_completed (i f s w : Bool) :
+    rawDirectInput i false f s w = false := by simp [rawDirectInput]
+end ReaMier
+
+namespace ReaMier
+-- Each authoritative panel sample resets the physical pointer anchor.
+-- In the integer model values are expressed in tenths of one unit.
+def scrubTenths (base anchor x step lo hi : Int) (ctrl shift : Bool) :=
+  let modifier : Int := if ctrl then 1 else if shift then 100 else 10
+  max (10 * lo) (min (10 * hi) (10 * base + (x - anchor) * (step * modifier)))
+theorem scrub_anchor (b x k l h : Int) (c s : Bool) (low : l ≤ b) (high : b ≤ h) :
+    scrubTenths b x x k l h c s = 10 * b := by
+  simp [scrubTenths]
+  omega
+theorem scrub_clamp (b a x k l h : Int) (c s : Bool) (bounds : l ≤ h) :
+    10 * l ≤ scrubTenths b a x k l h c s ∧ scrubTenths b a x k l h c s ≤ 10 * h := by
+  dsimp [scrubTenths]
+  omega
+theorem scrub_ctrl_priority (b a x k l h : Int) :
+    scrubTenths b a x k l h true true = scrubTenths b a x k l h true false := by rfl
+-- A source replacement or a restarted gesture retires the transient copy.
+def scrubReuse (sameSource sameDrag active : Bool) := sameSource && sameDrag && active
+theorem scrub_reuse_exact (s d a : Bool) : scrubReuse s d a = true ↔ s ∧ d ∧ a := by
+  simp [scrubReuse, and_assoc]
+theorem scrub_released (s d : Bool) : scrubReuse s d false = false := by simp [scrubReuse]
+end ReaMier
+
+namespace ReaMier
+-- Only replace queued frames during a drag when the surface supports MAILBOX.
+def scrubMailbox (interactive supported : Bool) := interactive && supported
+theorem scrub_mailbox_exact (i s : Bool) : scrubMailbox i s = true ↔ i ∧ s := by
+  simp [scrubMailbox]
+theorem scrub_fifo_playback (s : Bool) : scrubMailbox false s = false := by rfl
+
+-- QPC can refer to the next vblank. A phase modulo one period covers past
+-- and future samples and leaves one sixth of a refresh for rendering.
+def scrubOrigin (v p : Nat) := (v + (p - p / 6)) % p
+theorem scrub_origin_reduced (v p : Nat) :
+    scrubOrigin v p = (v % p + (p - p / 6)) % p := by
+  rw [Nat.mod_add_mod, scrubOrigin]
+theorem scrub_grid_aligned (n v p : Nat) :
+    (scrubNext n (scrubOrigin v p) p + p / 6) % p = v % p := by
+  have grid : scrubNext n (scrubOrigin v p) p % p = scrubOrigin v p % p := by
+    unfold scrubNext
+    split
+    · rfl
+    · rw [Nat.add_mul_mod_self_left]
+  rw [← Nat.mod_add_mod, grid, Nat.mod_add_mod, scrubOrigin, Nat.mod_add_mod,
+      Nat.add_assoc, Nat.sub_add_cancel (by omega), Nat.add_mod_right]
+theorem scrub_grid_bound (n v p : Nat) (pos : 0 < p) :
+    n < scrubNext n (scrubOrigin v p) p ∧ scrubNext n (scrubOrigin v p) p ≤ n + p := by
+  by_cases early : n < scrubOrigin v p
+  · have bound : scrubOrigin v p < p := Nat.mod_lt _ pos
+    rw [scrubNext, if_pos early]
+    omega
+  exact (scrub_clock_due n _ p (Nat.le_of_not_gt early) pos).2
+
+def scrubPhase (now vblank period : Nat) :=
+  let next := scrubNext now (scrubOrigin vblank period) period
+  if 0 < vblank ∧ vblank ≤ now + 2 * period ∧ now ≤ vblank + 2 * period ∧
+      8333333 ≤ period ∧ period ≤ 25000000 ∧ next ≤ maxSignal
+  then next else now
+theorem scrub_phase_exact (n v p : Nat) :
+    n < scrubPhase n v p ↔ 0 < v ∧ n - v + (v - n) ≤ 2 * p ∧
+      8333333 ≤ p ∧ p ≤ 25000000 ∧ scrubNext n (scrubOrigin v p) p ≤ maxSignal := by
+  dsimp [scrubPhase]
+  split
+  · rename_i valid
+    have future := (scrub_grid_bound n v p (by omega)).1
+    omega
+  · omega
+theorem scrub_phase_valid (n v p : Nat) (wait : n < scrubPhase n v p) :
+    scrubPhase n v p = scrubAdvance n (scrubOrigin v p) p ∧ scrubPhase n v p ≤ n + p := by
+  dsimp [scrubPhase] at *
+  split <;> rename_i h
+  · have pos : 0 < p := by omega
+    have fits : scrubNext n (scrubOrigin v p) p ≤ maxSignal := by omega
+    rw [scrubAdvance, if_pos (And.intro pos fits)]
+    exact ⟨rfl,(scrub_grid_bound n v p pos).2⟩
+  · simp [h] at wait
+theorem scrub_phase_fallback (n v p : Nat) (bad : v = 0 ∨ 2 * p < n - v + (v - n) ∨
+    p < 8333333 ∨ 25000000 < p ∨ maxSignal < scrubNext n (scrubOrigin v p) p) :
+    scrubPhase n v p = n := by
+  dsimp [scrubPhase]
+  split <;> omega
+end ReaMier
+
+namespace ReaMier
+-- A panel update holds an odd stamp. Accept a captured cursor sample only
+-- when every anchor field was read under the same completed update.
+def scrubStable (before after : Nat) := decide (before = after ∧ before % 2 = 0)
+def scrubSampleCursor (capture held fresh stable available : Bool) :=
+  capture && held && fresh && stable && available
+def scrubSelect (panel cursor : Int) (capture held fresh available : Bool) (before after : Nat) :=
+  if scrubSampleCursor capture held fresh (scrubStable before after) available then cursor else panel
+theorem scrub_stable_exact (b a : Nat) : scrubStable b a = true ↔ b = a ∧ b % 2 = 0 := by
+  simp [scrubStable]
+theorem scrub_sample_exact (c h f s v : Bool) :
+    scrubSampleCursor c h f s v = true ↔ c ∧ h ∧ f ∧ s ∧ v := by
+  simp [scrubSampleCursor, and_assoc]
+theorem scrub_cursor_invalid (panel cursor : Int) (c h f v : Bool) (b a : Nat)
+    (bad : c = false ∨ h = false ∨ f = false ∨ v = false ∨ b ≠ a ∨ b % 2 ≠ 0) :
+    scrubSelect panel cursor c h f v b a = panel := by
+  unfold scrubSelect
+  split
+  · rename_i ok
+    rw [scrub_sample_exact, scrub_stable_exact] at ok
+    obtain ⟨hc,hh,hf,⟨same,even⟩,hv⟩ := ok
+    simp [hc,hh,hf,hv,same] at bad
+    exact False.elim (bad (same ▸ even))
+  · rfl
+theorem scrub_cursor_valid (panel cursor : Int) (b : Nat) (even : b % 2 = 0) :
+    scrubSelect panel cursor true true true true b b = cursor := by
+  simp [scrubSelect,scrubSampleCursor,scrubStable,even]
+end ReaMier

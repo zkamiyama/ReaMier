@@ -759,8 +759,18 @@ local function cancelColorPick()
   end
   colorPick=nil
 end
-local lastScrub=""
-local function scrub(request)
+local lastScrub,nativeScrub="",false
+local function scrub(request,step)
+  -- Renew even while stationary. Windows can sample intervening mouse moves,
+  -- but only this loop may commit a value or extend the preview lifetime.
+  if step and request~="" and r.ReaMier_ViewerScrub then
+    local wire=request..(" %d %.17g"):format(math.floor(nativeGfx.mouse_x),step/gfx.uiScale())
+    nativeScrub=r.ReaMier_ViewerScrub(wire)
+    if nativeScrub then request="" end
+  elseif nativeScrub then
+    r.ReaMier_ViewerScrub("")
+    nativeScrub=false
+  end
   if request~=lastScrub then
     r.SetExtState(section,"scrub",request,false)
     lastScrub=request
@@ -807,7 +817,7 @@ local function loop()
     cancelColorPick()
     toneDrag=nil
     rampUI.drag=nil
-    if numeric and numeric.phase=="ladder" then numeric=nil scrub("") end
+    numeric=nil scrub("")
     hoverTip(nil) return
   end
   uiPalette=appearance.read(r)
@@ -1154,7 +1164,7 @@ local function loop()
     return owners
   end
   local numericSeen=false
-  local request=""
+  local request,scrubStep=""
   local function editScope()
     local project=r.EnumProjects(-1,"")
     local revision=r.GetProjectStateChangeCount and r.GetProjectStateChangeCount(project)
@@ -1194,12 +1204,14 @@ local function loop()
             active.last=gfx.mouse_x
             local cap=gfx.mouse_cap
             local step=param and param.discrete and .1 or math.min(1,(dragRange or hi-lo)/250)
+            if param and not param.discrete then scrubStep=step end
             if cap&4~=0 then step=step*.1
             elseif cap&8~=0 then step=step*10 end
             active.value=clamp(active.value+dx*step,lo,hi)
             preview(clamp(enumValue(param,active.value),lo,hi))
           end
         elseif active.phase=="drag" then
+          scrub("")
           local v=clamp(enumValue(param,active.value),lo,hi)
           numeric=nil
           if numericCommit(currentNumeric(active),true,true,v~=value) then commit(v) end
@@ -3704,7 +3716,7 @@ local function loop()
   if colorEditor and not editorSeen then colorEditor=nil end
   if not toneSeen then toneDrag=nil end
   if not rampUI.seen then rampUI.drag=nil end
-  scrub(request)
+  scrub(request,scrubStep)
   if not down then drag=nil end
   if numeric and numeric.phase=="ladder" then
     drawLadder(numeric.ladder,("%.8g"):format(numeric.value),numeric.suffix)

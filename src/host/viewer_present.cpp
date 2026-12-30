@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer.hpp"
+#include <algorithm>
 #include "reamier/viewer_perf.hpp"
 #ifdef REAMIER_VIEWER_VK
 #ifdef _WIN32
@@ -87,7 +88,17 @@ struct Swap {
             cap.currentExtent.height!=sc.imageExtent.height)) throw std::runtime_error("resizing");
         sc.imageArrayLayers=1;sc.imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         sc.preTransform=cap.currentTransform;sc.compositeAlpha=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-        sc.presentMode=VK_PRESENT_MODE_FIFO_KHR;sc.clipped=VK_TRUE;
+        // Never replace a queued transport frame. During a drag a newer
+        // completed sample may replace a queued one before the next vblank.
+        bool mailbox=false;
+        if(t.interactive && vkGetPhysicalDeviceSurfacePresentModesKHR(phy,surface,&count,nullptr)==VK_SUCCESS && count) {
+            std::vector<VkPresentModeKHR> modes(count);
+            if(vkGetPhysicalDeviceSurfacePresentModesKHR(phy,surface,&count,modes.data())==VK_SUCCESS)
+                mailbox=std::find(modes.begin(),modes.begin()+count,VK_PRESENT_MODE_MAILBOX_KHR)!=modes.begin()+count;
+        }
+        sc.presentMode=reamier::scrub_policy::mailbox(t.interactive,mailbox)?
+            VK_PRESENT_MODE_MAILBOX_KHR:VK_PRESENT_MODE_FIFO_KHR;
+        sc.clipped=VK_TRUE;
         check(vkCreateSwapchainKHR(d,&sc,nullptr,&chain));
         check(vkGetSwapchainImagesKHR(d,chain,&count,nullptr));images.resize(count);
         check(vkGetSwapchainImagesKHR(d,chain,&count,images.data()));
@@ -193,7 +204,7 @@ bool present(const Target& t,reamier::VulkanPreview v,int w,int h,const PresentA
     if(!v.presentation || !t.canvas || t.w<=0 || t.h<=0) return false;
     try{
         auto swap=std::static_pointer_cast<Swap>(*v.presentation);
-        if(!swap || swap->sourceFormat!=Swap::format(v) || swap->w!=w || swap->h!=h || swap->t.w!=t.w || swap->t.h!=t.h || swap->t.canvas!=t.canvas){
+        if(!swap || swap->t.interactive!=t.interactive || swap->sourceFormat!=Swap::format(v) || swap->w!=w || swap->h!=h || swap->t.w!=t.w || swap->t.h!=t.h || swap->t.canvas!=t.canvas){
             v.presentation->reset();swap.reset();
             swap=std::make_shared<Swap>();swap->init(t,v,w,h);*v.presentation=swap;
         }

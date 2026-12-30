@@ -4,6 +4,7 @@
 #include "ui_scale.hpp"
 #include "reamier/idle_policy.hpp"
 #include "reamier/transport_policy.hpp"
+#include "reamier/scrub_policy.hpp"
 #include "../src/render/playback_policy.hpp"
 #include "viewer_display_cache.hpp"
 #include "reamier/static_preview.hpp"
@@ -98,7 +99,57 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="eligibleSlot") {
+        if (op=="scrubStable") {
+            std::uint64_t before,after;
+            std::cin>>before>>after>>v;
+            ok=scrub_policy::stable(before,after)==bool(v);
+        } else if (op=="scrubSampleCursor") {
+            std::cin>>a>>b>>c>>d>>w>>v;
+            ok=scrub_policy::sample_cursor(a,b,c,d,w)==bool(v);
+        } else if (op=="scrubSelect") {
+            std::uint64_t before,after;
+            std::cin>>a>>b>>c>>d>>before>>after>>v;
+            const bool stable=scrub_policy::stable(before,after);
+            ok=(scrub_policy::sample_cursor(a,b,c,stable,d) ? -17 : 42)==v;
+        } else if (op=="scrubPhase") {
+            std::uint64_t now,vblank,period,expected;
+            std::cin>>now>>vblank>>period>>expected;
+            const auto actual=scrub_policy::phase(now,vblank,period);
+            ok=actual==expected;
+            if(!ok && errors<5) std::cerr<<"phase("<<now<<","<<vblank<<","<<period
+                                       <<") returned "<<actual<<", expected "<<expected<<"\n";
+        } else if (op=="scrubMailbox") {
+            std::cin>>a>>b>>v;
+            ok=scrub_policy::mailbox(a,b)==bool(v);
+        } else if (op=="scrubTenths") {
+            int value,anchor,x,step,low,high;
+            std::cin>>value>>anchor>>x>>step>>low>>high>>a>>b>>v;
+            const auto result=scrub_policy::adjust(value,anchor,x,step,low,high,a,b);
+            ok=std::abs(result*10-v)<1e-9;
+        } else if (op=="scrubReuse") {
+            std::cin>>a>>b>>c>>v;
+            ok=scrub_policy::reuse(a,b,c)==bool(v);
+        } else if (op=="scrubLive") {
+            std::uint64_t now,heartbeat,limit;
+            std::cin>>a>>b>>c>>now>>heartbeat>>limit>>v;
+            ok=scrub_policy::live(a,b,c,now,heartbeat,limit)==bool(v);
+        } else if (op=="scrubCanShow") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=scrub_policy::can_show(a,b,c,d)==bool(v);
+        } else if (op=="scrubEligible") {
+            std::cin>>a>>b>>c>>d>>w>>v;
+            ok=scrub_policy::eligible(a,b,c,d,w)==bool(v);
+        } else if (op=="rawExactSource") {
+            std::cin>>a>>b>>c>>d>>w>>v;
+            ok=raw_policy::exact_source(a,b,c,d,w)==bool(v);
+        } else if (op=="rawDirectInput") {
+            std::cin>>a>>b>>c>>d>>w>>v;
+            ok=raw_policy::direct_input(a,b,c,d,w)==bool(v);
+        } else if (op=="scrubAdvance") {
+            std::uint64_t now,due,period,expected;
+            std::cin>>now>>due>>period>>expected;
+            ok=scrub_policy::advance(now,due,period)==expected;
+        } else if (op=="eligibleSlot") {
             std::uint64_t slot,deadline,expected;
             std::cin>>slot>>deadline>>expected;
             ok=transport_policy::eligible_slot(slot,deadline)==expected;
@@ -809,8 +860,8 @@ int main() {
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
-        if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
+        if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=28150;
+    return errors || cases!=28638;
 }

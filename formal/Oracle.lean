@@ -447,6 +447,60 @@ def existingCases : IO Unit := do
 
 def emitTransportCases : IO Unit := do
   let last : Nat := 18446744073709551615
+  let stamps := [(0,0),(1,1),(2,2),(2,3),(2,4),(3,4),(last-1,last-1),
+                 (last,last),(last,0),(last-1,0)]
+  for (before,after) in stamps do
+    IO.println s!"scrubStable {before} {after} {bit (scrubStable before after)}"
+  -- QPC may report the next vblank. Probe the lead boundary, exact grid
+  -- hits, samples up to two periods in either direction and both clock ends.
+  let step := 16666667
+  let lead := step / 6
+  let clock := 100000000
+  for (n,v,p) in [(0,0,step),(1,0,step),(1,2,step),(1,1,0),
+                  (1,1,8333332),(1,1,8333333),(1,1,25000000),(1,1,25000001),
+                  (1,1,step),(step,1,step),(step+1,1,step),(2*step,1,step),
+                  (2*step+1,1,step),(2*step+2,1,step),(last,last,step),
+                  (last-1,last-step,step),(last-1,last-step+1,step),(last,1,last),
+                  (0,1,step),(0,lead-1,step),(0,lead,step),(0,lead+1,step),
+                  (clock,clock+8000000,step),(clock,clock+15000000,step),
+                  (clock,clock+lead-1,step),(clock,clock+lead,step),(clock,clock+lead+1,step),
+                  (clock,clock+step+lead,step),(clock,clock+2*step,step),(clock,clock+2*step+1,step),
+                  (clock,clock-2*step,step),(clock,clock-2*step-1,step),
+                  (last-lead-1,last,step),(last-lead,last,step),
+                  (last-1,last-step+lead,step),(last-1,last-step+lead+1,step),
+                  (last-2*step,last,step),(last-2*step-1,last,step)] do
+    IO.println s!"scrubPhase {n} {v} {p} {scrubPhase n v p}"
+  for a in [false,true] do
+    for b in [false,true] do
+      IO.println s!"scrubMailbox {bit a} {bit b} {bit (scrubMailbox a b)}"
+      for (v,origin,x,k,l,h) in ([(0,100,90,1,-100,100),(2,100,101,1,-10,10),
+                              (0,0,0,1,0,1),(0,1,-30,2,0,10),(9,11,33,2,0,10),
+                              (1,32767,-32768,1,-16384,16384)] : List (Int × Int × Int × Int × Int × Int)) do
+        let result := scrubTenths v origin x k l h a b
+        IO.println s!"scrubTenths {v} {origin} {x} {k} {l} {h} {bit a} {bit b} {result}"
+      for c in [false,true] do
+        IO.println s!"scrubReuse {bit a} {bit b} {bit c} {bit (scrubReuse a b c)}"
+        for (n,t,l) in [(0,0,0),(0,0,1),(0,1,1),(116,100,17),(117,100,17),
+                        (118,100,17),(last,last-1,2),(last,0,last),(0,last,1),(last,last,last)] do
+          IO.println s!"scrubLive {bit a} {bit b} {bit c} {n} {t} {l} {bit (scrubLive a b c n t l)}"
+        for d in [false,true] do
+          IO.println s!"scrubCanShow {bit a} {bit b} {bit c} {bit d} {bit (scrubCanShow a b c d)}"
+          for (before,after) in stamps do
+            let expected := scrubSelect 42 (-17) a b c d before after
+            IO.println s!"scrubSelect {bit a} {bit b} {bit c} {bit d} {before} {after} {expected}"
+          for e in [false,true] do
+            let flags := s!"{bit a} {bit b} {bit c} {bit d} {bit e}"
+            IO.println s!"scrubSampleCursor {flags} {bit (scrubSampleCursor a b c d e)}"
+            IO.println s!"scrubEligible {flags} {bit (scrubEligible a b c d e)}"
+            IO.println s!"rawExactSource {flags} {bit (rawExactSource a b c d e)}"
+            IO.println s!"rawDirectInput {flags} {bit (rawDirectInput a b c d e)}"
+  -- Sample immediately around the grid and at the limits of a 64-bit clock.
+  for (n,d,p) in [(0,0,0),(0,1,0),(0,0,1),(1,1,1),(0,1,1),
+                  (99,100,17),(100,100,17),(116,100,17),(117,100,17),(118,100,17),
+                  (50000000,0,16666667),(50000001,0,16666667),(last,0,1),(last,last,1),
+                  (last-1,0,1),(last-1,last,last),(0,0,last),(1,1,last),
+                  (last-1,last-17,17),(last-1,last-16,17)] do
+    IO.println s!"scrubAdvance {n} {d} {p} {scrubAdvance n d p}"
   for (slot,deadline) in [(0,0),(0,last),(1,0),(1,1),(84999998,84999999),
                           (84999999,84999999),(85000000,84999999),
                           (last-1,last),(last,last),(last,last-1)] do
