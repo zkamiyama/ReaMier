@@ -4024,4 +4024,108 @@ theorem undo_rejects_foreign : keepSelection false false = false := rfl
 theorem capture_outside_record (a : Bool) : captureAllowed a true = false ∧ captureAllowed true a = false := by
   cases a <;> decide
 theorem playing_view_unchanged : rememberTransport true true = false := rfl
+
+-- An interactive render may change a scalar, a guide or the view transform
+-- (pan, zoom or ROI). The host owns the stop/safety decision for every path.
+def dragInteractive (stopped direct safe scalar guide navigation : Bool) :=
+  stopped && direct && safe && (scalar || guide || navigation)
+theorem drag_interactive_exact (s d h a g n : Bool) :
+    dragInteractive s d h a g n = true ↔ s ∧ d ∧ h ∧ (a ∨ g ∨ n) := by
+  simp [dragInteractive, and_assoc, or_assoc]
+theorem drag_yields (s d h a g n : Bool) (bad : s = false ∨ h = false) :
+    dragInteractive s d h a g n = false := by
+  rcases bad with p | p <;> simp [dragInteractive, p]
+theorem drag_navigation (d : Bool) : dragInteractive true d true false false true = d := by
+  simp [dragInteractive]
+
+-- The fallback keeps one outstanding request during a gesture. A changed
+-- sample replaces the pending position. A new target cannot inherit the old one.
+def dragDefer (same busy changed : Bool) := same && busy && changed
+def dragQueue (current latest : Nat) (same busy changed : Bool) : Nat × Option Nat :=
+  if dragDefer same busy changed then (current, some latest)
+  else if same && !changed then (current, none) else (latest, none)
+theorem drag_defer_exact (s b c : Bool) : dragDefer s b c = true ↔ s ∧ b ∧ c := by
+  simp [dragDefer, and_assoc]
+theorem drag_latest_only (a b c : Nat) :
+    dragQueue (dragQueue a b true true true).1 c true true true = (a, some c) := rfl
+theorem drag_finishes (a b : Nat) : dragQueue a b true false true = (b, none) := rfl
+theorem drag_forget_other (a b : Nat) (busy changed : Bool) :
+    dragQueue a b false busy changed = (b, none) := rfl
+
+-- 0 = ignore, 1 = transient preview, 2 = one release commit.
+def dragGuide (valid held inside cancelled : Bool) : Nat :=
+  if valid && inside && !cancelled then (if held then 1 else 2) else 0
+def dragSaved (old next : Nat) (valid held inside cancelled : Bool) :=
+  if dragGuide valid held inside cancelled = 2 then next else old
+theorem drag_preview_exact (v h i c : Bool) :
+    dragGuide v h i c = 1 ↔ v ∧ h ∧ i ∧ ¬ c := by
+  cases v <;> cases h <;> cases i <;> cases c <;> decide
+theorem drag_commit_exact (v h i c : Bool) :
+    dragGuide v h i c = 2 ↔ v ∧ ¬ h ∧ i ∧ ¬ c := by
+  cases v <;> cases h <;> cases i <;> cases c <;> decide
+theorem drag_save_once (a b : Nat) : dragSaved a b true false true false = b := rfl
+theorem drag_preserve_edit (a b : Nat) (v h i c : Bool)
+    (bad : v = false ∨ h = true ∨ i = false ∨ c = true) : dragSaved a b v h i c = a := by
+  unfold dragSaved
+  apply if_neg
+  rw [drag_commit_exact]
+  rcases bad with p | p | p | p <;> simp [p]
+
+-- Pan uses the original press and a single latest position, even when
+-- intermediate samples are skipped. Wheel inputs are in hundredths of fit,
+-- with output in 1/2000 units to represent both 5/4 and 4/5 exactly.
+def dragPan (base press current : Int) := base + (current - press)
+theorem drag_pan_anchor (a b : Int) : dragPan a b b = a := by simp [dragPan]
+theorem drag_pan_coalesces (a b c d : Int) :
+    dragPan (dragPan a b c) c d = dragPan a b d := by
+  unfold dragPan
+  omega
+def dragZoom (percent : Nat) (up : Bool) :=
+  if up then min 128000 (25 * percent) else max 40 (16 * percent)
+theorem drag_zoom_bounds (z : Nat) (up : Bool) (lo : 2 ≤ z) (hi : z ≤ 6400) :
+    40 ≤ dragZoom z up ∧ dragZoom z up ≤ 128000 := by
+  cases up <;> simp [dragZoom] <;> omega
+theorem drag_zoom_direction (z : Nat) (lo : 2 ≤ z) (hi : z ≤ 6400) :
+    dragZoom z false ≤ 20 * z ∧ 20 * z ≤ dragZoom z true := by
+  simp [dragZoom]
+  omega
+
+-- An ROI consists of two independent axes in integer source space.
+-- A drag entirely outside the source produces an empty interval.
+def dragInterval (a b size : Int) : Int × Int :=
+  (max 0 (min size (min a b)), max 0 (min size (max a b + 1)))
+theorem drag_interval_reverse (a b n : Int) : dragInterval a b n = dragInterval b a n := by
+  unfold dragInterval
+  rw [Int.min_comm a b, Int.max_comm a b]
+theorem drag_interval_bounds (a b n : Int) (nonneg : 0 ≤ n) :
+    0 ≤ (dragInterval a b n).1 ∧ (dragInterval a b n).1 ≤ (dragInterval a b n).2 ∧
+    (dragInterval a b n).2 ≤ n := by
+  dsimp [dragInterval]
+  omega
+theorem drag_interval_pixel (a b n x : Int) (valid : 0 ≤ n) :
+    (dragInterval a b n).1 ≤ x ∧ x < (dragInterval a b n).2 ↔
+      0 ≤ x ∧ x < n ∧ min a b ≤ x ∧ x ≤ max a b := by
+  dsimp [dragInterval]
+  omega
+theorem drag_interval_empty (a b n : Int) (off : max a b < 0 ∨ n ≤ min a b) :
+    (dragInterval a b n).1 = (dragInterval a b n).2 := by
+  dsimp [dragInterval]
+  omega
+
+-- Source pixels after inverse pan/zoom. Right and bottom are exclusive.
+def dragVisible (u v w h : Int) (roi : Bool) (x0 y0 x1 y1 : Int) : Bool :=
+  decide (0 ≤ u ∧ u < w ∧ 0 ≤ v ∧ v < h ∧
+    (roi = false ∨ (x0 ≤ u ∧ u < x1 ∧ y0 ≤ v ∧ v < y1)))
+theorem drag_source_bounds (u v w h x y a b : Int) (r : Bool)
+    (ok : dragVisible u v w h r x y a b = true) : 0 ≤ u ∧ u < w ∧ 0 ≤ v ∧ v < h := by
+  simp only [dragVisible, decide_eq_true_eq] at ok
+  exact ⟨ok.1, ok.2.1, ok.2.2.1, ok.2.2.2.1⟩
+theorem drag_roi_clip (u v w h x y a b : Int) :
+    dragVisible u v w h true x y a b = true ↔
+      max 0 x ≤ u ∧ u < min w a ∧ max 0 y ≤ v ∧ v < min h b := by
+  simp [dragVisible]
+  omega
+theorem drag_no_roi (u v w h x y a b : Int) :
+    dragVisible u v w h false x y a b = true ↔ 0 ≤ u ∧ u < w ∧ 0 ≤ v ∧ v < h := by
+  simp [dragVisible]
 end ReaMier

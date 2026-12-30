@@ -661,7 +661,38 @@ def emitPipelineCases : IO Unit := do
         let result := (pipelineInstall old 17 a b).getD 0
         IO.println s!"pipelinePublish {bit a} {bit b} {bit c} {bit (pipelinePublish a b c)} {result}"
 
+def emitDragCases : IO Unit := do
+  for pct in [2,3,4,79,80,100,5120,5121,6400] do
+    for up in [false,true] do
+      IO.println s!"dragZoom {pct} {bit up} {dragZoom pct up}"
+  -- A UHD source shown at half size maps each pixel center p to 2p+1.
+  -- Exercise reversed drags, both viewport edges and fully clipped regions.
+  let positions := [(-10:Int),-1,0,1,1079,1080,1919,1920]
+  for a in positions do
+    for b in positions do
+      IO.println s!"dragPan {a} {b} {dragPan 13 a b} {dragPan (-41) b a}"
+      let x := dragInterval (2*a+1) (2*b+1) 3840
+      let y := dragInterval (2*b+1) (2*a+1) 2160
+      IO.println s!"dragInterval {a} {b} {x.1} {y.1} {x.2} {y.2}"
+  for m in [:64] do
+    let b := fun i => m.testBit i
+    let result := dragInteractive (b 0) (b 1) (b 2) (b 3) (b 4) (b 5)
+    IO.println s!"dragInteractive {m} {bit result}"
+  for m in [:8] do
+    IO.println s!"dragDefer {m} {bit (dragDefer (m.testBit 0) (m.testBit 1) (m.testBit 2))}"
+  for m in [:16] do
+    let b := fun i => m.testBit i
+    IO.println s!"dragGuide {m} {dragGuide (b 0) (b 1) (b 2) (b 3)}"
+  for roi in [false,true] do
+    for u in [(-1:Int),0,1,2,3837,3838,3839,3840] do
+      for v in [(-1:Int),0,1,2,2157,2158,2159,2160] do
+        for (x0,y0,x1,y1) in [((0:Int),0,3840,2160),(2,2,3838,2158),
+                              (0,0,1,1),(2,2,2,2),(-1,-1,4000,3000)] do
+          let result := dragVisible u v 3840 2160 roi x0 y0 x1 y1
+          IO.println s!"dragVisible {u} {v} {bit roi} {x0} {y0} {x1} {y1} {bit result}"
+
 def main : IO Unit := do
+  emitDragCases
   emitPipelineCases
   emitTransportCases
   emitIdleCases

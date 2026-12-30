@@ -19,6 +19,8 @@
 #include "../src/render/spatial_footprint.hpp"
 #include "video_stack.hpp"
 #include "viewer_math.hpp"
+#include "viewer_drag.hpp"
+#include "viewer_viewport.hpp"
 #include "viewer_chrome.hpp"
 #include "workspace.hpp"
 #include "toolbar_install.hpp"
@@ -123,6 +125,44 @@ int main() {
             std::cin>>a>>b>>c>>v>>w;
             const bool publish=pipeline::publish(a,b,c);
             ok=publish==bool(v) && (publish ? 17 : (c ? 42 : 0))==w;
+        } else if (op=="dragInteractive") {
+            std::cin>>a>>v;
+            ok=scrub_policy::interactive(a&1,a&2,a&4,a&8,a&16,a&32)==bool(v);
+        } else if (op=="dragDefer") {
+            std::cin>>a>>v;
+            ok=scrub_policy::defer_update(a&1,a&2,a&4)==bool(v);
+        } else if (op=="dragGuide") {
+            std::cin>>a>>v;
+            ok=scrub_policy::guide_action(a&1,a&2,a&4,a&8)==unsigned(v);
+        } else if (op=="dragZoom") {
+            std::cin>>a>>b>>v;
+            ok=std::abs(2000.*rv::drag::wheel(a/100.,b)-v)<1e-8;
+        } else if (op=="dragPan" || op=="dragInterval") {
+            std::cin>>a>>b>>c>>d;
+            rv::drag::Motion motion;
+            motion.view={1920,1080,3840,2160,1,0,0,0};
+            motion.start={a,b};
+            motion.move(9,9); // Replaced before the next sample.
+            motion.move(b,a);
+            if(op=="dragPan") {
+                motion.kind=rv::drag::Kind::pan;
+                motion.view.panX=13;motion.view.panY=-41;
+                const auto p=motion.read();
+                ok=p.view.panX==c && p.view.panY==d;
+            } else {
+                std::cin>>v>>w;
+                motion.kind=rv::drag::Kind::roi;
+                struct Bounds {
+                    double zoom=1,panX=0,panY=0;
+                    int x0=10,y0=10,x1=20,y1=20;
+                } bounds;
+                motion.read().apply(bounds);
+                ok=bounds.x0==c && bounds.y0==d && bounds.x1==v && bounds.y1==w;
+            }
+        } else if (op=="dragVisible") {
+            int x0,y0,x1,y1;
+            std::cin>>a>>b>>c>>x0>>y0>>x1>>y1>>v;
+            ok=rv::viewport::visible(a,b,3840,2160,c,x0,y0,x1,y1)==bool(v);
         } else if (op=="scrubStable") {
             std::uint64_t before,after;
             std::cin>>before>>after>>v;
@@ -942,5 +982,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=29624;
+    return errors || cases!=30498;
 }

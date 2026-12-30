@@ -1370,3 +1370,93 @@ do
   assert(p.fxCount()==2 and p.undo()=="ReaMier: Set Position" and p.proxy(1).env.points[1][3]==5)
 end
 print("Fixed Vec RGB/XY actual UI: track/take timeline, partial completion, native shape/tension, stale modal, shared apply, scoped rollback and final deletion passed")
+
+-- The order on the wire starts with the selected corner, not the first
+-- parameter in the schema. Preview metadata must follow that same order.
+do
+  local p=fixture(530)
+  local pin=assert(realLoad("../tools/effect_controls.lua"))("test").pointByPlugin["reamier.corner_pin"]
+  defs[pin.plugin]=pin
+  p.raw(video.encode({video.new(pin,"pin-1")}))
+  p.frame(0,0,false)
+  local x,y=p.boxes.View[1]+5,p.boxes["Bottom Left X"][2]+5
+  p.frame(x,y,true) p.frame(x,y,false)
+  local function fields(key)
+    local t={}
+    for word in reaper.GetExtState("ReaMier.Controls",key):gmatch("%S+") do t[#t+1]=word end
+    return t
+  end
+  local function checkBinding()
+    local wire,bind=fields("guide"),fields("guideBinding")
+    assert(#wire==10 and wire[2]=="track-1|pin-1")
+    assert(#bind==41 and bind[1]==wire[1],"Viewer preview needs the same token and one binding per axis")
+    for index,k in ipairs({"bottom_left","top_left","top_right","bottom_right"}) do
+      for j,axis in ipairs({"_x","_y"}) do
+        local i=2+10*(index-1)+5*(j-1)
+        assert(bind[i]==k..axis and tonumber(bind[i+1])==-2 and tonumber(bind[i+2])==3)
+        assert(tonumber(bind[i+3])==0 and tonumber(bind[i+4])==1)
+      end
+    end
+    return wire[1]
+  end
+  local token=checkBinding()
+  p.frame(0,0,false)
+  assert(checkBinding()==token)
+  p.check(0,0,0)
+  reaper.SetExtState("ReaMier.Controls","commit",token.." 0.4 0.6 2",false)
+  p.frame(0,0,false)
+  local params=p.state(1).params
+  assert(params.top_left_x.base==.4 and params.top_left_y.base==.6 and params.bottom_left_x.base==0)
+  assert(p.undo()=="ReaMier: Move control point" and checkBinding()~=token)
+  p.check(1,1,1)
+  reaper.SetExtState("ReaMier.Controls","commit",token.." 0.7 0.9 2",false)
+  p.frame(0,0,false)
+  p.select(2) p.frame(0,0,false)
+  assert(#fields("guide")==0 and #fields("guideBinding")==0)
+  p.check(1,1,1)
+end
+print("Viewer corner order, transient bindings, single release, stale token and target change passed")
+
+-- At 64 vertices the final point starts at slot 378, since each record
+-- also carries four tangent components. Preview and release must map the
+-- same UV to local coordinates even with off-center, non-square bounds.
+do
+  local p=fixture(530,nil,false,"")
+  local shape=assert(realLoad("../tools/effect_controls.lua"))("test").pointByPlugin["reamier.shape_fill"]
+  defs[shape.plugin]=shape
+  local entry=video.new(shape,"shape-1")
+  entry.params.center_x.base=.25
+  entry.params.center_y.base=.375
+  entry.params.width.base=.5
+  entry.params.height.base=.25
+  entry.path={}
+  for i=1,64 do
+    local angle=2*math.pi*i/64
+    entry.path[i]={id="pt-"..i,math.cos(angle),math.sin(angle),0,0,.125,-.125}
+  end
+  p.raw(video.encode({entry}))
+  p.frame(0,0,false)
+  gfx.showmenu=function(menu) assert(menu:match("^View vertices|")) return 1 end
+  clickFixed(p,25,"Path (64) / Options")
+  local wire=reaper.GetExtState("ReaMier.Controls","guide")
+  local token=assert(wire:match("^(%S+) take%-guid|shape%-1 "))
+  local fields={}
+  for s in reaper.GetExtState("ReaMier.Controls","guideBinding"):gmatch("%S+") do fields[#fields+1]=s end
+  assert(#fields==641 and fields[1]==token,"Missing path bindings for all 64 vertices")
+  for i=0,63 do
+    for axis=0,1 do
+      local at=2+i*10+axis*5
+      assert(fields[at]=="vertex_"..(6*i+axis))
+      assert(tonumber(fields[at+1])==-16 and tonumber(fields[at+2])==16)
+      assert(tonumber(fields[at+3])==(axis==0 and .25 or .375))
+      assert(tonumber(fields[at+4])==(axis==0 and .25 or .125))
+    end
+  end
+  p.check(0,0,0)
+  reaper.SetExtState("ReaMier.Controls","commit",token.." 0.375 0.25 64",false)
+  p.frame(0,0,false)
+  local point=p.state(1).path[64]
+  assert(point[1]==.5 and point[2]==-1 and point[5]==.125 and point[6]==-.125)
+  p.check(1,1,1)
+end
+print("Viewer take path maps 64 vertices to local positions and preserves handles")

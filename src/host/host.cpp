@@ -1900,6 +1900,9 @@ void timer() {
             }
             const auto* rawGuide=GetExtState("ReaMier.Controls","guide");
             const std::string guide=rawGuide ? rawGuide : "";
+            if(!guide.empty() && safe)
+                if(const auto* binding=GetExtState("ReaMier.Controls","guideBinding"))
+                    idle.guideBinding=binding;
             if(pinned || !root || !view) finish_viewer_pick("cancel");
             rv::tick(root,id,view,pinned?t*route->scale+route->offset:t,
                      worker->configuration(),pinned,audio_workspace,guide,&response,

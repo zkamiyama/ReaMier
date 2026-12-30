@@ -782,6 +782,7 @@ end
 local function clearGuide()
   if guide then
     r.SetExtState(section,"guide","",false)
+    r.SetExtState(section,"guideBinding","",false)
     r.SetExtState(section,"commit","",false)
     guide=nil
   end
@@ -1663,13 +1664,23 @@ local function loop()
   local function sendGuide(entry)
     local owner=take and select(2,ext(target,"GUID","",false)) or r.GetTrackGUID(track)
     local fields={guide.token,owner.."|"..entry.id}
+    -- Preserve the original guide wire for older Viewers. Slot order may
+    -- start anywhere in the schema. Only a matching token can preview it.
+    local binding={guide.token}
     for _,p in ipairs(guide.indices) do
       for c=0,1 do
         if guide.path then
-          fields[#fields+1]=fx("GetParam",entry,c)+entry.path[p][c+1]*fx("GetParam",entry,c+2)*.5
-        else fields[#fields+1]=fx("GetParam",entry,p+c) end
+          local center,scale=fx("GetParam",entry,c),fx("GetParam",entry,c+2)*.5
+          fields[#fields+1]=center+entry.path[p][c+1]*scale
+          binding[#binding+1]=("vertex_%d -16 16 %.17g %.17g"):format((p-1)*6+c,center,scale)
+        else
+          local d=entry.def.values[p+c+1]
+          fields[#fields+1]=fx("GetParam",entry,p+c)
+          binding[#binding+1]=("%s %.17g %.17g 0 1"):format(d.key,d.low,d.high)
+        end
       end
     end
+    r.SetExtState(section,"guideBinding",table.concat(binding," "),false)
     r.SetExtState(section,"guide",table.concat(fields," "),false)
   end
   if guide then
@@ -1690,6 +1701,7 @@ local function loop()
                   if guide.path then
                     local center=fx("GetParam",entry,c-1)
                     local size=fx("GetParam",entry,c+1)
+                    assert(size~=0,"Cannot move a vertex on a zero-size path")
                     entry.path[p][c]=clamp(2*(value-center)/size,-16,16)
                   else
                     local d=entry.def.values[p+c]

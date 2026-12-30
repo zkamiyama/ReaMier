@@ -3,6 +3,17 @@
 #include <cstdint>
 
 namespace reamier::scrub_policy {
+constexpr bool interactive(bool stopped,bool direct,bool safe,bool scalar,bool guide,bool navigation) noexcept {
+    return stopped && direct && safe && (scalar || guide || navigation);
+}
+constexpr bool defer_update(bool same_gesture,bool in_flight,bool changed) noexcept {
+    return same_gesture && in_flight && changed;
+}
+// 0 discards the pointer, 1 is a private preview, 2 is a single UI commit.
+constexpr unsigned guide_action(bool valid,bool held,bool inside,bool cancelled) noexcept {
+    return !valid || !inside || cancelled ? 0u : held ? 1u : 2u;
+}
+
 constexpr bool eligible(bool stopped,bool direct,bool same_editor,bool safe,
                         bool continuous) noexcept {
     return stopped && direct && same_editor && safe && continuous;

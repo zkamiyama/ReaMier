@@ -181,6 +181,15 @@ if(TARGET OpenColorIO::OpenColorIO)
   target_compile_definitions(reaper_reamier PRIVATE REAMIER_VIEWER_OCIO=1)
 endif()
 if(REAMIER_BUILD_GPU)
+  set(viewport_shader "${CMAKE_CURRENT_BINARY_DIR}/viewer_viewport_spv.h")
+  add_custom_command(OUTPUT "${viewport_shader}"
+    COMMAND "${REAMIER_SLANGC}" "${CMAKE_CURRENT_SOURCE_DIR}/viewer_viewport.slang"
+            -entry main -target spirv -profile spirv_1_0
+            -source-embed-name embedded_viewport -source-embed-style u32 -o "${viewport_shader}"
+    DEPENDS viewer_viewport.slang "${REAMIER_SLANGC}"
+    VERBATIM)
+  add_custom_target(reamier_viewport_shader DEPENDS "${viewport_shader}")
+  add_dependencies(reaper_reamier reamier_viewport_shader)
   target_link_libraries(reaper_reamier PRIVATE reamier_vk_api)
   target_compile_definitions(reaper_reamier PRIVATE REAMIER_VIEWER_VK=1)
 endif()
@@ -209,6 +218,9 @@ if(REAMIER_BUILD_TESTS)
     target_link_libraries(reamier_viewer_input PRIVATE user32 comctl32)
   endif()
   add_test(NAME viewer_input COMMAND reamier_viewer_input)
+  add_executable(reamier_viewer_viewport "${PROJECT_SOURCE_DIR}/tests/host/viewer_viewport.cpp")
+  target_include_directories(reamier_viewer_viewport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME viewer_viewport COMMAND reamier_viewer_viewport)
   add_executable(reamier_display_cache_tests "${PROJECT_SOURCE_DIR}/tests/host/viewer_display_cache.cpp" viewer_archive.cpp)
   target_include_directories(reamier_display_cache_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(reamier_display_cache_tests PRIVATE reamier_lz4 reamier_core Threads::Threads)
@@ -244,6 +256,7 @@ if(REAMIER_BUILD_TESTS AND REAMIER_BUILD_GPU AND CMAKE_SYSTEM_NAME STREQUAL "Lin
     add_executable(reamier_surface_tests "${PROJECT_SOURCE_DIR}/tests/host/viewer_surface.cpp" viewer_window.cpp viewer_present.cpp viewer_archive.cpp runtime.cpp)
     target_include_directories(reamier_surface_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     reamier_use_viewer_icon_masks(reamier_surface_tests)
+    add_dependencies(reamier_surface_tests reamier_viewport_shader)
     target_compile_definitions(reamier_surface_tests PRIVATE REAMIER_VIEWER_VK=1)
     target_link_libraries(reamier_surface_tests PRIVATE reamier_lz4 reamier_render Threads::Threads reamier_vk_api X11::X11)
     if(TARGET OpenColorIO::OpenColorIO)
