@@ -6,7 +6,11 @@ import sys
 
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
-required = set("""disk_install_half disk_install_preserved disk_install_unknown disk_budget_auto disk_budget_manual disk_edit_rollback disk_edit_commit
+required = set("""raw_direct_exact raw_direct_no_alias raw_direct_completed
+raw_source_exact raw_uncertified_source raw_moving_key
+scrub_eligible_exact scrub_audio_priority scrub_live_exact scrub_live_age scrub_dead_heartbeat scrub_show_exact scrub_preserve_image
+scrub_clock_early scrub_clock_due scrub_clock_remainder scrub_clock_valid scrub_clock_off scrub_clock_overflow
+disk_install_half disk_install_preserved disk_install_unknown disk_budget_auto disk_budget_manual disk_edit_rollback disk_edit_commit
 disk_auto_distinct disk_same_exact disk_scan_cancel disk_scan_progress disk_budget_shared disk_budget_optout disk_permit_exact disk_foreground disk_reuse_exact disk_rejected_preserves disk_hit_restores disk_capacity disk_disabled disk_dash_bounded disk_dash_visible
 ui_choice_valid ui_choice_invalid ui_scale_bounded ui_scale_default ruler_recover_busy ruler_recover_stale ruler_recover_exact ruler_height_bound ruler_hidden ruler_stale ruler_disabled
 slot_fallback slot_keeps_authorized slot_within_deadline

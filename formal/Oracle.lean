@@ -447,6 +447,26 @@ def existingCases : IO Unit := do
 
 def emitTransportCases : IO Unit := do
   let last : Nat := 18446744073709551615
+  for a in [false,true] do
+    for b in [false,true] do
+      for c in [false,true] do
+        for (n,t,l) in [(0,0,0),(0,0,1),(0,1,1),(116,100,17),(117,100,17),
+                        (118,100,17),(last,last-1,2),(last,0,last),(0,last,1),(last,last,last)] do
+          IO.println s!"scrubLive {bit a} {bit b} {bit c} {n} {t} {l} {bit (scrubLive a b c n t l)}"
+        for d in [false,true] do
+          IO.println s!"scrubCanShow {bit a} {bit b} {bit c} {bit d} {bit (scrubCanShow a b c d)}"
+          for e in [false,true] do
+            let flags := s!"{bit a} {bit b} {bit c} {bit d} {bit e}"
+            IO.println s!"scrubEligible {flags} {bit (scrubEligible a b c d e)}"
+            IO.println s!"rawExactSource {flags} {bit (rawExactSource a b c d e)}"
+            IO.println s!"rawDirectInput {flags} {bit (rawDirectInput a b c d e)}"
+  -- Sample immediately around the grid and at the limits of a 64-bit clock.
+  for (n,d,p) in [(0,0,0),(0,1,0),(0,0,1),(1,1,1),(0,1,1),
+                  (99,100,17),(100,100,17),(116,100,17),(117,100,17),(118,100,17),
+                  (50000000,0,16666667),(50000001,0,16666667),(last,0,1),(last,last,1),
+                  (last-1,0,1),(last-1,last,last),(0,0,last),(1,1,last),
+                  (last-1,last-17,17),(last-1,last-16,17)] do
+    IO.println s!"scrubAdvance {n} {d} {p} {scrubAdvance n d p}"
   for (slot,deadline) in [(0,0),(0,last),(1,0),(1,1),(84999998,84999999),
                           (84999999,84999999),(85000000,84999999),
                           (last-1,last),(last,last),(last,last-1)] do

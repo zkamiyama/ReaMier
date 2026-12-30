@@ -10,6 +10,16 @@ inline constexpr bool retry(bool allowed,bool playing,bool current) noexcept {
 inline constexpr bool retain(bool budget,bool pressure) noexcept {
     return budget && !pressure;
 }
+// Moving sources need the exact source timestamp in the cache key.
+inline constexpr bool exact_source(bool certified,bool still,bool timeKeyed,
+                                   bool interactive,bool temporalOrMapped) noexcept {
+    return certified && (still || (timeKeyed && (interactive || temporalOrMapped)));
+}
+// Bind a pinned RAW plane only as a complete, immutable input.
+inline constexpr bool direct_input(bool interactive,bool ready,bool full,
+                                   bool storage,bool writable) noexcept {
+    return interactive && ready && full && storage && !writable;
+}
 inline constexpr bool reusable(bool certified,bool same_inputs,bool same_contract,
                                bool complete,bool live) noexcept {
     return certified && same_inputs && same_contract && complete && live;
