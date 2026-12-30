@@ -32,7 +32,10 @@ def main() -> None:
                 "video_control_v1.jsfx"}:
             raise SystemExit(f"Unexpected JSFX set in {platform} package")
         if platform == 'windows':
-            required += ['UserPlugins/ReaMier/runtime/vulkan/reamier_vk_loader.dll',
+            required += ['docs/release-notes.md', 'DependencySources/README.txt',
+                         'UserPlugins/ReaMier/runtime/licenses/mlt-LGPL.txt',
+                         'UserPlugins/ReaMier/runtime/licenses/mlt-openfx-GPL.txt',
+                         'UserPlugins/ReaMier/runtime/vulkan/reamier_vk_loader.dll',
                          'UserPlugins/ReaMier/runtime/vulkan/Vulkan-Loader.tar.gz',
                          'UserPlugins/ReaMier/runtime/vulkan/Vulkan-Headers.tar.gz',
                          'UserPlugins/ReaMier/runtime/vulkan/revisions.json',
