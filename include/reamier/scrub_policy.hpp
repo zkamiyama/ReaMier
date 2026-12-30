@@ -8,6 +8,19 @@ constexpr bool eligible(bool stopped,bool direct,bool same_editor,bool safe,
     return stopped && direct && same_editor && safe && continuous;
 }
 
+constexpr bool reuse(bool same_source,bool same_drag,bool active) noexcept {
+    return same_source && same_drag && active;
+}
+
+// Rebase on the last panel sample. A modifier change, or hitting either
+// endpoint, must not accumulate error between successive pointer events.
+constexpr double adjust(double value,int anchor,int x,double step,double low,double high,
+                        bool ctrl,bool shift) noexcept {
+    const double delta=(double(x)-anchor)*(step*(ctrl ? .1 : shift ? 10 : 1));
+    const double candidate=value+delta;
+    return candidate<low ? low : candidate>high ? high : candidate;
+}
+
 // A stalled host cannot renew the drag worker. Check the age without
 // forming an absolute expiry time that could wrap around.
 constexpr bool live(bool current,bool dragging,bool changed,std::uint64_t now,

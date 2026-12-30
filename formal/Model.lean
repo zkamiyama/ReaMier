@@ -3608,3 +3608,26 @@ theorem raw_direct_no_alias (i r f s : Bool) :
 theorem raw_direct_completed (i f s w : Bool) :
     rawDirectInput i false f s w = false := by simp [rawDirectInput]
 end ReaMier
+
+namespace ReaMier
+-- Each authoritative panel sample resets the physical pointer anchor.
+-- In the integer model values are expressed in tenths of one unit.
+def scrubTenths (base anchor x step lo hi : Int) (ctrl shift : Bool) :=
+  let modifier : Int := if ctrl then 1 else if shift then 100 else 10
+  max (10 * lo) (min (10 * hi) (10 * base + (x - anchor) * (step * modifier)))
+theorem scrub_anchor (b x k l h : Int) (c s : Bool) (low : l ≤ b) (high : b ≤ h) :
+    scrubTenths b x x k l h c s = 10 * b := by
+  simp [scrubTenths]
+  omega
+theorem scrub_clamp (b a x k l h : Int) (c s : Bool) (bounds : l ≤ h) :
+    10 * l ≤ scrubTenths b a x k l h c s ∧ scrubTenths b a x k l h c s ≤ 10 * h := by
+  dsimp [scrubTenths]
+  omega
+theorem scrub_ctrl_priority (b a x k l h : Int) :
+    scrubTenths b a x k l h true true = scrubTenths b a x k l h true false := by rfl
+-- A source replacement or a restarted gesture retires the transient copy.
+def scrubReuse (sameSource sameDrag active : Bool) := sameSource && sameDrag && active
+theorem scrub_reuse_exact (s d a : Bool) : scrubReuse s d a = true ↔ s ∧ d ∧ a := by
+  simp [scrubReuse, and_assoc]
+theorem scrub_released (s d : Bool) : scrubReuse s d false = false := by simp [scrubReuse]
+end ReaMier

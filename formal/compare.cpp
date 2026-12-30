@@ -99,7 +99,15 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="scrubLive") {
+        if (op=="scrubTenths") {
+            int value,anchor,x,step,low,high;
+            std::cin>>value>>anchor>>x>>step>>low>>high>>a>>b>>v;
+            const auto result=scrub_policy::adjust(value,anchor,x,step,low,high,a,b);
+            ok=std::abs(result*10-v)<1e-9;
+        } else if (op=="scrubReuse") {
+            std::cin>>a>>b>>c>>v;
+            ok=scrub_policy::reuse(a,b,c)==bool(v);
+        } else if (op=="scrubLive") {
             std::uint64_t now,heartbeat,limit;
             std::cin>>a>>b>>c>>now>>heartbeat>>limit>>v;
             ok=scrub_policy::live(a,b,c,now,heartbeat,limit)==bool(v);
@@ -833,5 +841,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=28362;
+    return errors || cases!=28394;
 }

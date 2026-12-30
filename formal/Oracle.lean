@@ -449,7 +449,13 @@ def emitTransportCases : IO Unit := do
   let last : Nat := 18446744073709551615
   for a in [false,true] do
     for b in [false,true] do
+      for (v,origin,x,k,l,h) in ([(0,100,90,1,-100,100),(2,100,101,1,-10,10),
+                              (0,0,0,1,0,1),(0,1,-30,2,0,10),(9,11,33,2,0,10),
+                              (1,32767,-32768,1,-16384,16384)] : List (Int × Int × Int × Int × Int × Int)) do
+        let result := scrubTenths v origin x k l h a b
+        IO.println s!"scrubTenths {v} {origin} {x} {k} {l} {h} {bit a} {bit b} {result}"
       for c in [false,true] do
+        IO.println s!"scrubReuse {bit a} {bit b} {bit c} {bit (scrubReuse a b c)}"
         for (n,t,l) in [(0,0,0),(0,0,1),(0,1,1),(116,100,17),(117,100,17),
                         (118,100,17),(last,last-1,2),(last,0,last),(0,last,1),(last,last,last)] do
           IO.println s!"scrubLive {bit a} {bit b} {bit c} {n} {t} {l} {bit (scrubLive a b c n t l)}"

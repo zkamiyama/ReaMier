@@ -577,6 +577,49 @@ for _,width in ipairs({220,255,530}) do
 end
 print("Enum and track arrow hits, checked current choice, cancellation/no-op, stale-menu protection, track GUID, and unmodified toggle path passed")
 
+-- The panel remains authoritative even when the native capture path runs
+-- between deferred ticks. The appended step is unmodified per physical pixel.
+do
+  local p=fixture(240)
+  local sent,accept={},true
+  reaper.ReaMier_ViewerScrub=function(wire) sent[#sent+1]=wire return accept end
+  p.frame(150,96,true)
+  p.frame(166,96,5) -- Ctrl affects the anchor value only.
+  assert(#sent==1 and p.scrub()=="","continuous drag must use direct input")
+  local value,x,step=sent[1]:match("opacity value (%S+) (%S+) (%S+)$")
+  assert(x=="166" and math.abs(tonumber(step)-.004*270/240)<1e-10)
+  assert(math.abs(tonumber(value)-(.5+16*.0004*270/240))<1e-10)
+  p.frame(166,96,5)
+  assert(sent[2]==sent[1],"stationary drag must renew its heartbeat")
+  p.frame(166,96,true,27)
+  assert(sent[3]=="" and p.scrub()=="","escape must revoke native input")
+  p.frame(166,96,false)
+  p.check(0,0,0)
+  accept=false
+  p.frame(150,96,true)
+  p.frame(166,96,true)
+  assert(p.scrub():match("opacity value %S+$"),"rejected direct input needs the legacy wire")
+  accept=true
+  p.frame(167,96,true)
+  assert(p.scrub()=="","recovered input must clear the legacy wire")
+  p.frame(167,96,false)
+  assert(sent[#sent]=="" and p.scrub()=="")
+  local count=#sent
+  p.frame(150,96,64)
+  p.frame(166,96,64)
+  assert(#sent==count and p.scrub()~="","middle-drag ladder must keep its own steps")
+  p.frame(166,96,64,27)
+  p.frame(166,96,false)
+  p.frame(150,96,true)
+  p.frame(166,96,true)
+  assert(sent[#sent]~="")
+  p.select(2)
+  p.frame(166,96,true)
+  assert(sent[#sent]=="" and p.scrub()=="","selection change must revoke native input")
+  p.frame(166,96,false)
+  p.check(1,1,1)
+end
+
 local narrow=fixture(280)
 assert(narrow.drawn["Track   素材 1"] and narrow.drawn["+ Add effect..."])
 narrow.frame(40,55,true)
