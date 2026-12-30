@@ -51,7 +51,16 @@ int main() {
     int editor=0,other=1;
     rv::ViewerInput input;
     auto source=std::make_shared<reamier::host::PreparedProject>();
+    // Discrete and ladder values have already been snapped by the panel.
+    // A timer or stray pointer must not extrapolate an additional step.
+    auto stepped=rv::parse_scrub(base.c_str(),false).value();
+    assert(input.update(&editor,source,stepped,0,1));
+    auto panel=input.session(&editor,42,source);
+    input.move(200,true,false);
+    assert(panel && !panel->captured && panel->value==.5);
     auto anchor=rv::parse_scrub(wire.c_str(),true).value();
+    assert(!input.renew(&editor,anchor));
+    input.clear();
     assert(input.update(&editor,source,anchor,0,1));
     auto first=input.session(&editor,42,source);
     assert(first && first->effect=="track-1|fx-1" && first->key=="value");

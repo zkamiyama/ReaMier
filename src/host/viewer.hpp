@@ -4,6 +4,7 @@
 #include "reamier/viewer_perf.hpp"
 #include "reamier/scrub_policy.hpp"
 #include "viewer_math.hpp"
+#include "viewer_drag.hpp"
 #include "viewer_chrome.hpp"
 #include "ui_theme_tokens.hpp"
 #include <functional>
@@ -21,6 +22,7 @@ struct Settings {
     bool roi=false,inspect=false,raw=false;
     int x0=0,y0=0,x1=0,y1=0;
 };
+struct Scrub;
 struct Window {
     void* platform=nullptr;
     uintptr_t handle=0,canvas=0;
@@ -50,13 +52,16 @@ struct Window {
 #ifndef _WIN32
     void* fontSet=nullptr;
 #endif
-    std::optional<std::pair<int,int>> leftPress;
+    std::optional<std::pair<int,int>> leftPress,panPress,leftRelease,panRelease;
+    std::weak_ptr<Scrub> gesture;
+    int wheelRemainder=0;
+    void wheel(std::int16_t delta);
     void open();
     void poll();
     void paint(const std::vector<unsigned>&,const std::string&,const chrome::State&);
     ~Window();
 };
-struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{}; bool interactive=false;};
+struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{}; bool interactive=false; Settings viewport{};};
 using PresentAdmission=std::function<bool()>;
 bool present(const Target&,reamier::VulkanPreview,int,int,const PresentAdmission& admission={});
 void toggle();
@@ -83,6 +88,11 @@ std::string save_performance_capture(const char* resource);
 inline constexpr std::uint64_t scrub_timeout_ns=150'000'000;
 struct Scrub {
     std::string effect,key,type,id;
+    std::shared_ptr<drag::Motion> motion;
+    bool navigation() const {return motion && motion->kind!=drag::Kind::point;}
+    bool edits(const std::string& name) const {
+        return key==name || (motion && !navigation() && motion->fields[1].key==name);
+    }
     std::optional<reamier::Effect> insert;
     std::atomic<double> value{0};
     std::atomic<std::uint64_t> heartbeat{0},shown{0};
@@ -127,6 +137,7 @@ struct IdleInput {
     double speed=0,loop_start=0,loop_end=0;
     std::uint64_t sampled=0;
     std::shared_ptr<Scrub> scrub{};
+    std::string guideBinding;
 };
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,

@@ -625,9 +625,11 @@ void viewerHistory(bool ram=false,bool shared=false){
         throw std::runtime_error("Display revision reused the old scope");
     settings.roi=true;settings.x1=settings.y1=2;
     auto roi=draw(new_revision,0,&other,&other);
-    if(roi.completed || !roi.image || roi.pixels[size_t(window.h/2)*window.w+window.w/2]!=0x121417)
-        throw std::runtime_error("ROI reused display-referred storage");
-    settings.roi=false;
+    target.viewport=settings;
+    if(!roi.completed || roi.completed.replayed() || roi.image || !roi.pixels.empty() || !submit(roi) ||
+       !awaitCanvasPixel(window,window.w/2,window.h/2,0x121417))
+        throw std::runtime_error("ROI reused stale display storage, read back or failed to clip");
+    settings.roi=false;target.viewport=settings;
 
     auto prime=draw(new_revision,0,&other,&other);
     if(prime.completed.replayed() || !submit(prime) || !channel_pixel(16))
@@ -1302,6 +1304,54 @@ void numericScrub(Window& window,const Snapshot& source,RendererOptions opt) {
     if(present_work(std::move(queued),gate).result.gpu)
         throw std::runtime_error("Presented a scratch frame after its source moved");
 }
+#include "viewer_drag_surface.inc"
+// Several interactions on the same completed lease. Compare the actual
+// swapchain output with the pixel-center lookup of the full-sized frame.
+void viewportMoves(Window& window,const Snapshot& snap,RendererOptions opt,const std::vector<unsigned>& reference) {
+    requests::Admission admission;
+    Engine engine{false,false};
+    for(const bool packed:{false,true}) {
+        Work w{};w.snap=snap;w.options=opt;w.stamp={admission.epoch(),1,0,false};
+        w.target={window.platform,window.canvas,window.w,window.h};
+        w.continuous=packed;
+        w.target.interactive=true;
+        w.settings.zoom=1.25;w.settings.panX=-15;w.settings.panY=9;
+        w.target.viewport=w.settings;
+        auto frame=engine.draw(w,admission);
+        if(frame.image || !frame.pixels.empty() || !frame.completed ||
+           !std::move(frame.completed).consume([&](VulkanPreview gpu,int width,int height) {
+            if(gpu.packed_rgba8!=packed || width!=window.w || height!=window.h)return false;
+            auto& s=w.target.viewport;
+            for(int step=0;step<7;++step) {
+                if(step==1) {s.zoom=.75;s.panY=-13;s.overscan=.15;}
+                if(step==2) {s.roi=true;s.x0=17;s.x1=76;s.y0=5;s.y1=32;}
+                if(step==3) {s.zoom=12;s.panX=4;w.target.guide.points={{21,17}};}
+                if(step==4) {s.x1=s.x0;w.target.guide={};}
+                // Return through 100% on the existing surface and zoom again.
+                if(step==5)s=Settings{};
+                if(step==6)s.zoom=1.25;
+                const View view{window.w,window.h,width,height,s.zoom,s.panX,s.panY,s.overscan};
+                std::vector<unsigned> expected(reference.size(),0x121417);
+                for(int y=0;y<window.h;++y)for(int x=0;x<window.w;++x) {
+                    const auto [u,v]=view.source(x,y);
+                    if(!inside(0,width,u) || !inside(0,height,v))continue;
+                    if(s.roi && (!inside(s.x0,s.x1,u) || !inside(s.y0,s.y1,v)))continue;
+                    expected[y*window.w+x]=reference[v*width+u];
+                }
+                w.target.guide.paint(window.w,window.h,[&](int l,int t,int r,int b) {
+                    for(int y=t;y<b;++y)for(int x=l;x<r;++x)expected[y*window.w+x]=0x00ffff;
+                });
+                if(!present(w.target,gpu,width,height))return false;
+                const auto limit=perf::ns()+2'000'000'000;
+                while(canvasRgb(window)!=expected) {
+                    if(perf::ns()>=limit)throw std::runtime_error("GPU viewport pixel mismatch at step "+std::to_string(step));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+            }
+            return true;
+        }))throw std::runtime_error("Pan, zoom or ROI did not reuse a direct GPU image");
+    }
+}
 void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
     Target target{window.platform,window.canvas,window.w,window.h};
     auto snap=std::make_shared<host::PreparedProject>();
@@ -1437,7 +1487,12 @@ void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
                      <<" VRAM="<<vramHits<<" RAM="<<ramHits<<" decoded=0 composed=0 RGB identical\n";
         }
     }
-    if(gpu && count==6){numericScrub(window,snap,opt);idlePlayback(snap,opt,reference);}
+    if(gpu && count==6) {
+        numericScrub(window,snap,opt);
+        dragSurface(window,snap,opt);
+        viewportMoves(window,snap,opt,reference.front());
+        idlePlayback(snap,opt,reference);
+    }
 }
 // This probe uses the production timer, queue, preview job and native WSI.
 // Service times end at queue presentation and do not measure panel scanout.

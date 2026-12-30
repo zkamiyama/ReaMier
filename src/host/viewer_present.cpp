@@ -9,12 +9,138 @@
 #define VK_USE_PLATFORM_XLIB_KHR
 #endif
 #include <vulkan/vulkan.h>
+#include "viewer_viewport.hpp"
+#include "viewer_viewport_spv.h"
 namespace rv {
 #ifdef _WIN32
 using namespace reamier::detail;
 #endif
 namespace {
 void check(VkResult r){if(r!=VK_SUCCESS && r!=VK_SUBOPTIMAL_KHR) throw std::runtime_error("Vulkan presentation unavailable");}
+// The display image is only sampled. A short, reusable output strip avoids a
+// second full-resolution allocation and does not require a storage swapchain.
+struct ViewportPass {
+    VkImageView view{};
+    VkDescriptorSetLayout layout{};
+    VkDescriptorPool pool{};
+    VkDescriptorSet set{};
+    VkPipelineLayout program{};
+    VkPipeline pipeline{};
+    VkBuffer scratch{};
+    VkDeviceMemory memory{};
+    std::vector<int> axes;
+    uint32_t tileRows=0;
+    struct Params { uint32_t width,height,start,rows,bgra; };
+    void destroy(VkDevice device) {
+        vkDestroyPipeline(device,pipeline,nullptr);
+        vkDestroyPipelineLayout(device,program,nullptr);
+        vkDestroyDescriptorPool(device,pool,nullptr);
+        vkDestroyDescriptorSetLayout(device,layout,nullptr);
+        vkDestroyImageView(device,view,nullptr);
+        vkDestroyBuffer(device,scratch,nullptr);
+        vkFreeMemory(device,memory,nullptr);
+    }
+    void init(VkDevice d,VkPhysicalDevice phy,VkImage image,VkFormat format,uint32_t width,uint32_t height) {
+        static_assert(sizeof(int)==4);
+        const auto count=VkDeviceSize(width)+height;
+        tileRows=std::min(height,std::max(1u,1024u*1024u/width));
+        const auto bytes=4*(count+VkDeviceSize(width)*tileRows);
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(phy,&props);
+        if(bytes>props.limits.maxStorageBufferRange)
+            throw std::runtime_error("Viewport presentation buffer too large");
+        axes.resize(size_t(count));
+        VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        info.image=image;info.viewType=VK_IMAGE_VIEW_TYPE_2D;info.format=format;
+        info.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+        check(vkCreateImageView(d,&info,nullptr,&view));
+
+        VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bc.size=bytes;
+        bc.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        check(vkCreateBuffer(d,&bc,nullptr,&scratch));
+        VkMemoryRequirements req{};vkGetBufferMemoryRequirements(d,scratch,&req);
+        VkPhysicalDeviceMemoryProperties mem{};vkGetPhysicalDeviceMemoryProperties(phy,&mem);
+        VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        alloc.allocationSize=req.size;
+        for(;alloc.memoryTypeIndex<mem.memoryTypeCount;++alloc.memoryTypeIndex)
+            if((req.memoryTypeBits&(1u<<alloc.memoryTypeIndex)) &&
+               (mem.memoryTypes[alloc.memoryTypeIndex].propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))break;
+        if(alloc.memoryTypeIndex==mem.memoryTypeCount)throw std::runtime_error("Viewport memory");
+        check(vkAllocateMemory(d,&alloc,nullptr,&memory));
+        check(vkBindBufferMemory(d,scratch,memory,0));
+
+        VkDescriptorSetLayoutBinding bindings[]={
+            {0,VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},
+            {1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr}};
+        VkDescriptorSetLayoutCreateInfo lc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        lc.bindingCount=2;lc.pBindings=bindings;
+        check(vkCreateDescriptorSetLayout(d,&lc,nullptr,&layout));
+        VkDescriptorPoolSize sizes[]={{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1}};
+        VkDescriptorPoolCreateInfo pc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        pc.maxSets=1;pc.poolSizeCount=2;pc.pPoolSizes=sizes;
+        check(vkCreateDescriptorPool(d,&pc,nullptr,&pool));
+        VkDescriptorSetAllocateInfo ac{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ac.descriptorPool=pool;ac.descriptorSetCount=1;ac.pSetLayouts=&layout;
+        check(vkAllocateDescriptorSets(d,&ac,&set));
+        VkDescriptorImageInfo source{VK_NULL_HANDLE,view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorBufferInfo destination{scratch,0,bytes};
+        VkWriteDescriptorSet writes[2]{};
+        for(unsigned i=0;i<2;++i) {
+            auto& write=writes[i];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write.dstSet=set;write.dstBinding=i;write.descriptorCount=1;
+            write.descriptorType=bindings[i].descriptorType;
+        }
+        writes[0].pImageInfo=&source;writes[1].pBufferInfo=&destination;
+        vkUpdateDescriptorSets(d,2,writes,0,nullptr);
+
+        VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Params)};
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount=1;pl.pSetLayouts=&layout;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&range;
+        check(vkCreatePipelineLayout(d,&pl,nullptr,&program));
+        VkShaderModuleCreateInfo sc{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        sc.codeSize=sizeof(embedded_viewport);sc.pCode=embedded_viewport;
+        VkShaderModule shader{};
+        check(vkCreateShaderModule(d,&sc,nullptr,&shader));
+        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cp.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;cp.stage.module=shader;cp.stage.pName="main";
+        cp.layout=program;
+        auto result=vkCreateComputePipelines(d,VK_NULL_HANDLE,1,&cp,nullptr,&pipeline);
+        vkDestroyShaderModule(d,shader,nullptr);
+        check(result);
+    }
+    void draw(VkCommandBuffer cmd,VkImage dst,VkFormat format,const View& viewport,const Settings& s) {
+        rv::viewport::indices(axes.data(),viewport,s.roi,s.x0,s.y0,s.x1,s.y1);
+        // vkCmdUpdateBuffer copies at most 65536 bytes per call.
+        for(size_t at=0;at<axes.size();at+=16384) {
+            const auto count=std::min<size_t>(16384,axes.size()-at);
+            vkCmdUpdateBuffer(cmd,scratch,4*at,4*count,axes.data()+at);
+        }
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
+        vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,program,0,1,&set,0,nullptr);
+        auto sync=[&](VkPipelineStageFlags from,VkPipelineStageFlags to,VkAccessFlags a,VkAccessFlags b) {
+            VkMemoryBarrier m{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            m.srcAccessMask=a;m.dstAccessMask=b;
+            vkCmdPipelineBarrier(cmd,from,to,0,1,&m,0,nullptr,0,nullptr);
+        };
+        const auto width=uint32_t(viewport.w),height=uint32_t(viewport.h);
+        for(uint32_t y=0;y<height;y+=tileRows) {
+            sync(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                 VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
+            Params p{width,height,y,std::min(tileRows,height-y),uint32_t(format==VK_FORMAT_B8G8R8A8_UNORM)};
+            vkCmdPushConstants(cmd,program,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+            vkCmdDispatch(cmd,(width+7)/8,(p.rows+7)/8,1);
+            sync(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                 VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+            VkBufferImageCopy copy{};
+            copy.bufferOffset=4*axes.size();
+            copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+            copy.imageOffset={0,int32_t(y),0};copy.imageExtent={width,p.rows,1};
+            vkCmdCopyBufferToImage(cmd,scratch,dst,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+        }
+    }
+};
 // Resources live on the compositor worker and die before its private device.
 struct Swap {
     Target t{};
@@ -27,7 +153,10 @@ struct Swap {
     VkCommandPool pool{};
     VkCommandBuffer cmd{};
     VkImage src{};
-    VkFormat sourceFormat{};
+    VkFormat sourceFormat{},destinationFormat{};
+    VkPhysicalDevice physical{};
+    bool sampleable=false;
+    ViewportPass viewport;
     static VkFormat format(const reamier::VulkanPreview& v) {
         return v.packed_rgba8?VK_FORMAT_R8G8B8A8_UNORM:VK_FORMAT_R32G32B32A32_SFLOAT;
     }
@@ -41,6 +170,7 @@ struct Swap {
             vkDestroySemaphore(d,ready,nullptr);
             vkDestroyFence(d,transfer,nullptr);
             vkDestroyCommandPool(d,pool,nullptr);
+            viewport.destroy(d);
             vkDestroyImage(d,src,nullptr);
             vkFreeMemory(d,memory,nullptr);
             vkDestroySwapchainKHR(d,chain,nullptr);
@@ -50,7 +180,7 @@ struct Swap {
     void init(Target target,reamier::VulkanPreview v,int width,int height){
         t=target;w=width;h=height;
         instance=VkInstance(v.instance);d=VkDevice(v.device);queue=VkQueue(v.queue);
-        auto phy=VkPhysicalDevice(v.physical);
+        auto phy=physical=VkPhysicalDevice(v.physical);
 #ifdef _WIN32
         VkWin32SurfaceCreateInfoKHR win{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
         win.hinstance=HINSTANCE(t.platform);win.hwnd=HWND(t.canvas);
@@ -83,6 +213,8 @@ struct Swap {
         vkGetPhysicalDeviceFormatProperties(phy,sourceFormat,&props);
         if(!sc.imageFormat || !(props.optimalTilingFeatures&VK_FORMAT_FEATURE_BLIT_SRC_BIT))
             throw std::runtime_error("surface blit format");
+        destinationFormat=sc.imageFormat;
+        sampleable=(props.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)!=0;
         sc.imageExtent={uint32_t(t.w),uint32_t(t.h)};
         if(cap.currentExtent.width!=UINT32_MAX && (cap.currentExtent.width!=sc.imageExtent.width ||
             cap.currentExtent.height!=sc.imageExtent.height)) throw std::runtime_error("resizing");
@@ -106,6 +238,7 @@ struct Swap {
         ic.imageType=VK_IMAGE_TYPE_2D;ic.format=sourceFormat;
         ic.extent={uint32_t(w),uint32_t(h),1};ic.mipLevels=ic.arrayLayers=1;
         ic.samples=VK_SAMPLE_COUNT_1_BIT;ic.usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if(sampleable)ic.usage|=VK_IMAGE_USAGE_SAMPLED_BIT;
         check(vkCreateImage(d,&ic,nullptr,&src));
         VkMemoryRequirements req{};vkGetImageMemoryRequirements(d,src,&req);
         VkPhysicalDeviceMemoryProperties mem{};vkGetPhysicalDeviceMemoryProperties(phy,&mem);
@@ -124,7 +257,18 @@ struct Swap {
         VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         check(vkCreateFence(d,&fence,nullptr,&transfer));
     }
-    bool draw(VkBuffer pixels,const Guide& guide,const PresentAdmission& admission){
+    bool draw(VkBuffer pixels,const Guide& guide,const Settings& s,const PresentAdmission& admission){
+        // A faster one-off blit at 100% can displace the preceding frame
+        // and leave a refresh empty on the return to 125%. Keep the warm
+        // mapping for an exact 1:1 interactive canvas, without allocating
+        // anything for an ordinary fit or changing scaled fit rounding.
+        const bool mapped=reamier::scrub_policy::mapped_view(
+            s.roi || s.zoom!=1 || s.overscan || s.panX || s.panY,
+            t.interactive,t.w==w && t.h==h,viewport.pipeline!=VK_NULL_HANDLE);
+        if(mapped && !viewport.pipeline) {
+            if(!sampleable)throw std::runtime_error("Cannot sample viewport image");
+            viewport.init(d,physical,src,sourceFormat,uint32_t(t.w),uint32_t(t.h));
+        }
         uint32_t index=0;
         check(vkAcquireNextImageKHR(d,chain,100000000,ready,VK_NULL_HANDLE,&index));
         auto dst=images.at(index);
@@ -148,20 +292,27 @@ struct Swap {
         barrier(src,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
         VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={uint32_t(w),uint32_t(h),1};
         vkCmdCopyBufferToImage(cmd,pixels,src,write,1,&copy);
-        barrier(src,write,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
         barrier(dst,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
-        VkClearColorValue bg{{.05f,.05f,.05f,1.f}};
-        vkCmdClearColorImage(cmd,dst,write,&bg,1,&range);
-        barrier(dst,write,write,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
-        double scale=std::min(double(t.w)/w,double(t.h)/h);
-        int dw=std::max(1,int(w*scale)),dh=std::max(1,int(h*scale)),x=(t.w-dw)/2,y=(t.h-dh)/2;
         VkImageBlit blit{};blit.srcSubresource=blit.dstSubresource=copy.imageSubresource;
-        blit.srcOffsets[1]={w,h,1};blit.dstOffsets[0]={x,y,0};blit.dstOffsets[1]={x+dw,y+dh,1};
-        vkCmdBlitImage(cmd,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst,write,1,&blit,VK_FILTER_NEAREST);
+        const auto layout=mapped?VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        const auto access=mapped?VK_ACCESS_SHADER_READ_BIT:VK_ACCESS_TRANSFER_READ_BIT;
+        barrier(src,write,layout,VK_ACCESS_TRANSFER_WRITE_BIT,access);
+        if(mapped) {
+            View geometry{t.w,t.h,w,h,s.zoom,s.panX,s.panY,s.overscan};
+            viewport.draw(cmd,dst,destinationFormat,geometry,s);
+        } else {
+            VkClearColorValue bg{{.05f,.05f,.05f,1.f}};
+            vkCmdClearColorImage(cmd,dst,write,&bg,1,&range);
+            barrier(dst,write,write,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+            double scale=std::min(double(t.w)/w,double(t.h)/h);
+            int dw=std::max(1,int(w*scale)),dh=std::max(1,int(h*scale)),x=(t.w-dw)/2,y=(t.h-dh)/2;
+            blit.srcOffsets[1]={w,h,1};blit.dstOffsets[0]={x,y,0};blit.dstOffsets[1]={x+dw,y+dh,1};
+            vkCmdBlitImage(cmd,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst,write,1,&blit,VK_FILTER_NEAREST);
+        }
         // Reuse the transient presentation image after the frame blit.
         // The renderer buffer and working-space image remain untouched.
         if(!guide.points.empty()) {
-            barrier(src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,write,VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+            barrier(src,layout,write,access,VK_ACCESS_TRANSFER_WRITE_BIT);
             VkClearColorValue cyan{{0.f,1.f,1.f,1.f}};
             vkCmdClearColorImage(cmd,src,write,&cyan,1,&range);
             barrier(src,write,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
@@ -208,7 +359,7 @@ bool present(const Target& t,reamier::VulkanPreview v,int w,int h,const PresentA
             v.presentation->reset();swap.reset();
             swap=std::make_shared<Swap>();swap->init(t,v,w,h);*v.presentation=swap;
         }
-        if(swap->draw(VkBuffer(v.buffer),t.guide,admission)) return true;
+        if(swap->draw(VkBuffer(v.buffer),t.guide,t.viewport,admission)) return true;
         v.presentation->reset(); // Acquired image drained but never queued to display.
         return false;
     }catch(...){v.presentation->reset();return false;}

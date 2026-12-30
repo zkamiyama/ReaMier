@@ -3,6 +3,42 @@
 #include <cstdint>
 
 namespace reamier::scrub_policy {
+constexpr bool mapped_view(bool transformed,bool interactive,bool exact_extent,bool ready) noexcept {
+    return transformed || (interactive && exact_extent && ready);
+}
+
+// Do not charge the first input an extra refresh. Even a busy first
+// attempt must honor the clock before retrying.
+constexpr bool wait_for_sample(bool initial,std::uint64_t now,std::uint64_t due) noexcept {
+    return !initial && now<due;
+}
+constexpr int wheel_steps(int delta) noexcept {return delta/120;}
+constexpr std::uint64_t wheel_delay(bool adjusted,bool coalesced,bool unchanged,std::uint64_t period) noexcept {
+    return !adjusted && coalesced && unchanged ? period/3 : 0;
+}
+// Adjacent wheel ticks share a stopped image. The shorter heartbeat
+// deadline still applies separately, including during a pause.
+constexpr bool wheel_active(bool current,std::uint64_t age) noexcept {
+    return current && age<500'000'000;
+}
+
+constexpr bool interactive(bool stopped,bool direct,bool safe,bool scalar,bool guide,bool navigation) noexcept {
+    return stopped && direct && safe && (scalar || guide || navigation);
+}
+constexpr bool reuse_image(bool same_snapshot,bool same_time,bool changes_scene) noexcept {
+    return same_snapshot && same_time && !changes_scene;
+}
+constexpr bool accept_release(bool queued,bool new_press) noexcept {
+    return queued && !new_press;
+}
+constexpr bool defer_update(bool same_gesture,bool in_flight,bool changed) noexcept {
+    return same_gesture && in_flight && changed;
+}
+// 0 discards the pointer, 1 is a private preview, 2 is a single UI commit.
+constexpr unsigned guide_action(bool valid,bool held,bool inside,bool cancelled) noexcept {
+    return !valid || !inside || cancelled ? 0u : held ? 1u : 2u;
+}
+
 constexpr bool eligible(bool stopped,bool direct,bool same_editor,bool safe,
                         bool continuous) noexcept {
     return stopped && direct && same_editor && safe && continuous;

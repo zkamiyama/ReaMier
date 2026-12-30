@@ -22,7 +22,10 @@ static_assert(icons::data::low<=chrome::scaled(chrome::icon_logical_size,75) &&
               "The Viewer icon atlas must cover every supported UI scale");
 void cancelPointer(Window& window){
     window.scaleChanged=true;
-    window.leftPress.reset();
+    window.leftPress.reset();window.panPress.reset();
+    window.leftRelease.reset();window.panRelease.reset();
+    if(auto live=window.gesture.lock())live->active=false;
+    window.gesture.reset();
     window.buttons=0;window.mx=window.my=-1;
     // Keep pointerMask until release so a held button cannot start a new drag.
 }
@@ -130,11 +133,32 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
     if(window.focused)draw.rect(0,0,w,px(2),style.state_focus);
 }
 }
+void Window::wheel(std::int16_t delta) {
+    // Carry precision-wheel fractions and apply coalesced detents as
+    // one atomic update, using the same clamp order as the UI.
+    const int total=wheelRemainder+delta;
+    const int steps=reamier::scrub_policy::wheel_steps(total);
+    wheelRemainder=total-steps*120;
+    if(!steps)return;
+    keys.append(std::abs(steps),steps>0?'+':'-');
+    if(auto input=gesture.lock();input && input->motion->kind==drag::Kind::zoom) {
+        auto& zoom=input->motion->zoom;
+        double next=zoom.load();
+        for(int i=0;i<std::abs(steps);++i)next=drag::wheel(next,steps>0);
+        zoom=next;
+        ++input->motion->wheelMessages;
+    }
+}
 void Window::pointer(int x,int y,int mask){
     auto layout=chrome::layout(w,bar(),dpi,page);
     const auto hit=layout.hit(x,y);
     if(hover!=hit){hover=hit;chromeDirty=true;}
     my=y-bar();mx=x;
+    // A quick re-press before the host timer supersedes the old pair.
+    if(!reamier::scrub_policy::accept_release(bool(leftRelease),(mask&1) && !(pointerMask&1)))
+        leftRelease.reset();
+    if(!reamier::scrub_policy::accept_release(bool(panRelease),(mask&2) && !(pointerMask&2)))
+        panRelease.reset();
     if((mask&1) && !(pointerMask&1)){
         if(hit==chrome::more){
             page=(layout.page+1)%layout.pages;
@@ -142,6 +166,14 @@ void Window::pointer(int x,int y,int mask){
         }else if(hit>=0)keys+=chrome::controls[hit].key;
         else if(my>=0 && my<h && x>=0 && x<w)
             leftPress=std::make_pair(x,my);
+    }
+    if((mask&2) && !pointerMask && inside(0,h,my) && inside(0,w,x))panPress={{x,my}};
+    if((buttons&1) && !(mask&1))leftRelease={{x,my}};
+    if((buttons&2) && !(mask&2))panRelease={{x,my}};
+    if(auto input=gesture.lock();input && input->motion->kind!=drag::Kind::zoom) {
+        const int held=input->motion->kind==drag::Kind::pan?2:1;
+        if(!(mask&held))input->active=false;
+        else input->motion->move(x,my);
     }
     if(!mask)buttons=0;
     else if(!pointerMask && my>=0 && my<h && x>=0 && x<w)buttons=mask;
@@ -229,10 +261,11 @@ LRESULT CALLBACK handleMessage(HWND hwnd,UINT msg,WPARAM k,LPARAM a){
         if(k!=SIZE_MINIMIZED)s->resize(LOWORD(a),HIWORD(a));
         return 0;
     case WM_CHAR: if(k<128) s->keys+=char(k);return 0;
-    case WM_MOUSEWHEEL:s->keys+=GET_WHEEL_DELTA_WPARAM(k)>0?'+':'-';return 0;
-    case WM_MOUSELEAVE:s->pointer(-1,-1,s->pointerMask);return 0;
+    case WM_MOUSEWHEEL:s->wheel(GET_WHEEL_DELTA_WPARAM(k));return 0;
+    case WM_MOUSELEAVE:if(!s->pointerMask)s->pointer(-1,-1,0);return 0;
+    case WM_CANCELMODE:
     case WM_CAPTURECHANGED:
-        if(s->pointerMask)s->pointer(-1,-1,0);
+        if(s->pointerMask){cancelPointer(*s);s->pointerMask=0;}
         return 0;
     case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_MBUTTONDOWN:case WM_MBUTTONUP:
     case WM_RBUTTONDOWN:case WM_RBUTTONUP:case WM_MOUSEMOVE:
@@ -434,10 +467,10 @@ void Window::poll(){
             char key[16];int n=XLookupString(&e.xkey,key,sizeof(key),nullptr,nullptr);
             if(n==1)keys+=key[0];
         }
-        if(e.type==LeaveNotify)pointer(-1,-1,pointerMask);
+        if(e.type==LeaveNotify && !pointerMask)pointer(-1,-1,0);
         if(e.type==MotionNotify)pointer(e.xmotion.x,e.xmotion.y,pointerMask);
         if(e.type==ButtonPress || e.type==ButtonRelease){
-            if(e.xbutton.button==4 || e.xbutton.button==5){if(e.type==ButtonPress)keys+=e.xbutton.button==4?'+':'-';}
+            if(e.xbutton.button==4 || e.xbutton.button==5){if(e.type==ButtonPress)wheel(e.xbutton.button==4?120:-120);}
             if(e.xbutton.button>=1 && e.xbutton.button<=3){
                 const int bit=e.xbutton.button==1?1:2;
                 pointer(e.xbutton.x,e.xbutton.y,e.type==ButtonRelease?pointerMask&~bit:pointerMask|bit);
