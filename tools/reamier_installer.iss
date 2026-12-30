@@ -132,7 +132,7 @@ begin
     Result := ReaperProcessProblem;
 end;
 
-function GetPhysicallyInstalledSystemMemory(var TotalKiB: Int64): BOOL;
+function GetPhysicallyInstalledSystemMemory(var TotalKiB: Int64): Integer;
   external 'GetPhysicallyInstalledSystemMemory@kernel32.dll stdcall';
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -146,7 +146,7 @@ begin
   Snapshot := ExpandConstant('{app}\ReaMier\viewer-cache-mib.txt');
   if FileExists(Snapshot) then Exit;
   TotalKiB := 0;
-  if GetPhysicallyInstalledSystemMemory(TotalKiB) and (TotalKiB >= 2048) then begin
+  if (GetPhysicallyInstalledSystemMemory(TotalKiB) <> 0) and (TotalKiB >= 2048) then begin
     if not SaveStringToFile(Snapshot, AnsiString(IntToStr(TotalKiB div 2048)), False) then
       Log('Could not save Viewer cache default. Will use startup memory detection.');
   end else
