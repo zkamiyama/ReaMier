@@ -23,6 +23,8 @@
 #include "workspace.hpp"
 #include "toolbar_install.hpp"
 #include "tab_strip.hpp"
+#include "composition_tabs.hpp"
+#include "viewer_scope_policy.hpp"
 #include "release_policy.hpp"
 #include <cmath>
 #include "composition_graph.hpp"
@@ -587,6 +589,23 @@ int main() {
         } else if (op=="viewtime") {
             int tick,expected; std::cin>>tick>>expected;
             ok=rm_workspace::parent_time(10,3,1,tick)==expected;
+        } else if(op=="scopeRow") {
+            std::cin>>a>>v;
+            ok=rm_workspace::strip::row_height(a)==v;
+        } else if(op=="scopeGate") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rm_tabs::allowed(a&1,a&2,a&4,a&8)==bool(b) &&
+               rv::composition_view::decision(a&1,a&2,a&4,a&8)==c &&
+               rm_tabs::visible(a&1,a&2,a&4,a&8)==bool(d) &&
+               rm_tabs::restore_transport(a&1,a&2)==bool(v);
+        } else if(op=="scopeRestore") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rm_tabs::keep_scope(a&1,a&2)==bool(b) && rm_tabs::keep_selection(a&4,a&8)==bool(c)
+                && rm_tabs::capture_allowed(a&1,a&8)==bool(d) && rm_tabs::remember_transport(a&2,a&4)==bool(v);
+        } else if(op=="scopeClose") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rm_tabs::after_close(a,b,3,bool(c))==d &&
+               rm_tabs::after_pin_close(std::optional<int>{a},b).value_or(99)==v;
         } else if(op=="tabName") {
             std::string alias,take,expected;
             std::cin>>alias>>take>>expected;
@@ -902,5 +921,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=29038;
+    return errors || cases!=29103;
 }

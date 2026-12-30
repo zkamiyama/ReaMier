@@ -83,20 +83,20 @@ layout(6,"6")
 run("40456,3")
 assert(menus==7)
 
--- The native project tabs own selection. A transient popup dispatches only
--- the token belonging to the row that was presented, even if tabs reorder.
-local active,owner,comp,other=2,{}, {}, {}
-local projects={[0]=owner,[2]=comp,[3]=other}
+-- One native RPP contains all of these composition tabs. Menu selection,
+-- pinning and closing are based on the exact snapshot token, not the index.
 local token="9007199254740993"
-local expectedToken,err,message=nil,""
-local snapshot="0\t1\t@root\tRoot\t125\n"..
-  "1\t0\tclosed\tOld\t126\n"..
-  "2\t0\tkey\t煙|Title\t"..token.."\n"..
-  "3\t0\talt\t!#<>Intro\t128\n"
-reaper.EnumProjects=function(i)return projects[i==-1 and active or i] end
+local expectedOp,expectedToken,err,message=nil,nil,""
+local function snapshot(root)
+  return "0\t1\t@root\tRoot\t125\t"..(root and "1" or "0").."\n"..
+    "1\t0\tkey\t煙|Title\t"..token.."\t"..(root and "0" or "1").."\n"..
+    "2\t0\talt\t!#<>Intro & FX\t128\t0\n"
+end
+local data=snapshot(false)
+reaper.EnumProjects=function() error("composition menu must not resolve native tab indexes") end
 reaper.ReaMier_ProjectCommand=function(op,id)
-  if op=="tablabels" then return snapshot end
-  assert(op=="switchtab" and expectedToken and id==expectedToken,"stale or unexpected tab selection")
+  if op=="tablabels" then return data end
+  assert(op==expectedOp and expectedToken and id==expectedToken,"stale or unexpected tab action")
   expectedToken=nil
   return err
 end
@@ -105,26 +105,37 @@ gfx.showmenu=function(labels)
   assert(vars["tabs.request"]=="")
   local items={}
   for name in labels:gmatch("[^|]+") do items[#items+1]=name end
-  assert(#items==3 and items[1]:find("Viewer: Root",1,true))
-  assert(items[2]:match("^!") and items[2]:find("煙",1,true) and items[2]:find("Title",1,true))
-  assert(not items[3]:match("^[!#<>]") and items[3]:find("Intro",1,true))
-  -- A native action during the popup invalidates its selected project index.
-  if choice==2 then projects[2]=nil end
+  local root=data==snapshot(true)
+  assert(#items==(root and 4 or 5) and items[1]:find("Viewer: Root",1,true))
+  assert((items[1]:sub(1,1)=="!")==root and (items[2]:sub(1,1)=="!")~=root)
+  assert(items[2]:find("煙",1,true) and items[2]:find("Title",1,true))
+  assert(not items[3]:match("^[!#<>]") and items[3]:find("Intro && FX",1,true))
+  assert(items[4]:find(root and "Unpin Viewer" or "Pin Viewer",1,true))
+  assert(root or items[5]:find("Close",1,true))
   return choice
 end
-local function tabs(n,want)
+local function tabs(n,op,want)
   choice=n
-  expectedToken=want
+  expectedOp,expectedToken=op,want
   vars["tabs.request"]="1"
   run("")
   assert(not expectedToken)
 end
 tabs(0)
-tabs(3,"128")
+tabs(3,"switchtab","128")
+tabs(4,"pintab",token)
+tabs(5,"closetab",token)
 assert(message==nil)
-err="The selected project was closed."
-tabs(2,token)
+err="The selected composition was closed."
+tabs(2,"switchtab",token)
 assert(message==err)
+err,message="",nil
+data=snapshot(true)
+tabs(4,"pintab","125")
+assert(message==nil)
+data="No Root project"
+tabs(0)
+assert(message==data)
 run("40456,3")
 
 -- Exercise the actual gfx controllers, including a reset racing the old exit callback.

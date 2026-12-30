@@ -127,10 +127,8 @@ void PreparedProject::isolate_unavailable_media() {
         for (auto& clip : track.clips) {
             if (!clip.enabled || clip.kind != LayerKind::media) continue;
             const auto& asset = find_media(scene, clip.source_id);
-            if(clip.owner==scene.viewed_source) {
-                const auto loading=source_loading_jobs.find(asset.id);
-                if(loading!=source_loading_jobs.end()) viewer_sources.push_back({clip.range,loading->second});
-            }
+            const auto loading=source_loading_jobs.find(asset.id);
+            if(loading!=source_loading_jobs.end())viewer_sources.push_back({clip.range,loading->second,clip.owner});
             if (asset.state == MediaState::ready) continue;
             clip.enabled = false;
             if (asset.state == MediaState::preparing) pending = true;

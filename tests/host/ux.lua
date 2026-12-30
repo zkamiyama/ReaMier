@@ -490,7 +490,7 @@ local function numericPanel()
       if write then data=s writeCount=writeCount+1 revision=revision+1 end
       return true,data
     end,
-    GetSetMediaItemInfo_String=function()return true,"clip1" end,GetTakeName=function() return "Clip" end,GetMediaItemInfo_Value=function(_,k) return k=="D_LENGTH" and 10 or 0 end,
+    GetSetMediaItemInfo_String=function(_,k)return true,k=="GUID" and "clip1" or "" end,GetTakeName=function() return "Clip" end,GetMediaItemInfo_Value=function(_,k) return k=="D_LENGTH" and 10 or 0 end,
     GetMediaItemTakeInfo_Value=function() return 1 end,GetCursorPosition=function() return cursor end,
     TakeFX_GetCount=function() return 0 end,
     EnumProjects=function() return project end,GetProjectStateChangeCount=function() return revision end,
@@ -528,10 +528,30 @@ local function numericPanel()
   input(370,numericRow,0)
   assert(preview=="")
   assert(writeCount==2 and undoCount==2 and not data:find("translate_x 42"))
+  -- Navigation can return to the same owner through another composition,
+  -- with an unchanged project pointer, revision and selected media item.
+  local session,scope="10","@root"
+  reaper.ReaMier_ProjectCommand=function(op)
+    if op=="scopeepoch" then return session end
+    if op=="scope" then return scope end
+    error("do not scan the catalog while polling Effect Controls")
+  end
+  input(340,numericRow,0)
+  input(340,numericRow,1) input(350,numericRow,1)
+  assert(preview:find("fx1 reamier.transform translate_x"))
+  session="12"
+  input(350,numericRow,0)
+  assert(writeCount==2 and undoCount==2 and preview=="","gesture leaked into another composition")
   -- A target/revision change mid-gesture must not edit another saved state.
   input(340,numericRow,1) input(350,numericRow,1)
   revision=revision+1
   input(350,numericRow,0)
+  assert(writeCount==2 and undoCount==2)
+  scope,session="nested","13"
+  input(340,numericRow,0)
+  input(340,numericRow,1) input(360,numericRow,1)
+  assert(preview=="","a hidden Root item cannot be edited from a composition")
+  input(360,numericRow,0)
   assert(writeCount==2 and undoCount==2)
 end
 numericPanel()

@@ -5,6 +5,7 @@ local positions={}
 local rgb=0
 local profile,profileWrites,flags="",0,7
 local opens,nativeActions={},{}
+local scope,scopeEpoch="@root","1"
 local ext={
  {"f","F\t\t0\t編集素材"},
  {"g","F\tf\t0\t子フォルダー"},
@@ -16,6 +17,8 @@ local function noop() end
 reaper={
  ReaMier_ProjectRoot=function() return 1 end,
  ReaMier_ProjectCommand=function(op,id)
+   if op=="scope" then return scope end
+   if op=="scopeepoch" then return scopeEpoch end
    if op=="open" then opens[#opens+1]=id end
    return ""
  end,
@@ -443,3 +446,108 @@ if arg and arg[1] then
   assert(count==84)
 end
 print("project panel: dense row geometry, nested folder creation, stable asset kinds and checked sorting")
+
+
+-- Scope changes do not imply a new ReaProject* or even a project revision.
+scope,scopeEpoch="comp-a","2"
+ui.drag,ui.click={id="clip",x=1,y=1},now
+draw(1,1,1)
+assert(not ui.drag and not ui.click,"scope switch must discard stale drags and double clicks")
+local media={label=0,name="Clip",path="clip.mov",duration=4}
+local rootTrack,compTrack,foreignTrack={owner=""},{owner=scope},{owner="comp-b"}
+local tracks={rootTrack,foreignTrack,compTrack}
+local added,undo={},0
+reaper.GetSelectedTrack=function() return rootTrack end
+reaper.CountTracks=function()return #tracks end
+reaper.GetTrack=function(_,n)return tracks[n+1] end
+reaper.GetSetMediaTrackInfo_String=function(track,k,v,set)
+  if set then
+    assert(track.new,"a track from another scope must not be reassigned")
+    if k=="P_EXT:ReaMier.scope" then track.owner=v
+    elseif k=="P_EXT:ReaMier.kind" then track.kind=v
+    else assert(k=="P_NAME",k) end
+    return true,v
+  end
+  if k=="P_EXT:ReaMier.kind" then return true,track.sound and "" or "video" end
+  assert(k=="P_EXT:ReaMier.scope",k)
+  return track.owner~="",track.owner
+end
+reaper.PCM_Source_CreateFromFile=function()return {} end
+reaper.AddMediaItemToTrack=function(track)
+  assert(not track.new or track.kind=="video" and track.owner==scope and track.send==0)
+  local item={track=track}
+  added[#added+1]=item
+  return item
+end
+reaper.GetSetMediaItemInfo_String=function(item,key,value,set)
+  assert(key=="P_EXT:ReaMier.composition")
+  if not set then return item.owner~=nil,item.owner or "" end
+  item.owner=value
+  return true,value
+end
+reaper.AddTakeToMediaItem=function()return {} end
+reaper.SetMediaItemTake_Source=function()return true end
+reaper.GetSetMediaItemTakeInfo_String=noop
+reaper.SetMediaItemInfo_Value=noop
+local previousSelection={selected=true}
+reaper.SelectAllMediaItems=function()error("bulk unselect creates an extra Undo point")end
+reaper.GetSelectedMediaItem=function()return previousSelection end
+reaper.CountSelectedMediaItems=function()return previousSelection.selected and 1 or 0 end
+reaper.SetMediaItemSelected=function(item,selected)item.selected=selected end
+reaper.UpdateArrange=noop
+reaper.Undo_BeginBlock2=function() undo=undo+1 end
+reaper.Undo_EndBlock2=noop
+ui:insert(media,0,0,2)
+assert(ui.status=="Insert sound in Root" and #added==0 and undo==0)
+pick=1 ui:av(0,0)
+assert(ui.status=="Edit sound in Root" and #added==0 and undo==0)
+ui:insert(media,2,0)
+assert(ui.status and #added==0 and undo==0,"must not drop into another composition")
+ui:insert(media,0,0)
+assert(not ui.status and #added==1 and added[1].track==compTrack and added[1].owner==scope and undo==1)
+assert(not previousSelection.selected and added[1].selected,"select only the inserted footage")
+scope,scopeEpoch="@root","3"
+ui:insert(media,3,0)
+assert(ui.status and #added==1 and undo==1,"must not drop Root footage into a composition track")
+ui:insert(media,1,0)
+assert(not ui.status and #added==2 and added[2].track==rootTrack and (added[2].owner or "")=="" and undo==2)
+reaper.GetMediaItemTrack=function(item)return item.track end
+local soundItem={track={sound=true}}
+reaper.GetSelectedMediaItem=function(_,n)return n==0 and added[1] or soundItem end
+reaper.CountSelectedMediaItems=function()return 2 end
+pick=1 ui:av(0,0)
+assert(ui.status and undo==2,"a hidden composition item must not be linked to Sound in Root")
+
+-- A popup can stay open across a scope change.
+local showmenu=gfx.showmenu
+gfx.showmenu=function() scope,scopeEpoch="comp-c","4" return 2 end
+ui:context(media,0,0)
+assert(#added==2 and undo==2)
+gfx.showmenu=showmenu
+
+-- A new lane is owned and silent before footage is attached. Ownership
+-- write failure must roll back both the new item and the new Video track.
+reaper.InsertTrackInProject=function(project,index,flags)
+  assert(project==0 and index==#tracks and flags==0)
+  tracks[#tracks+1]={new=true}
+end
+reaper.SetMediaTrackInfo_Value=function(track,key,val)
+  assert(track.new and key=="B_MAINSEND")
+  track.send=val
+  return true
+end
+reaper.TrackList_AdjustWindows=noop
+reaper.DeleteTrack=function(track)
+  assert(table.remove(tracks)==track and track.new)
+end
+reaper.DeleteTrackMediaItem=function(track,item)
+  assert(table.remove(added)==item and item.track==track)
+end
+local owner=reaper.GetSetMediaItemInfo_String
+reaper.GetSetMediaItemInfo_String=function()return false,"" end
+ui:insert(media,0,0)
+assert(ui.status and #tracks==3 and #added==2 and undo==3)
+reaper.GetSetMediaItemInfo_String=owner
+ui:insert(media,0,0)
+assert(not ui.status and #tracks==4 and #added==3 and added[3].track==tracks[4] and added[3].owner==scope and undo==4)
+print("Project scoped footage insertion and Root-only audio commands passed")

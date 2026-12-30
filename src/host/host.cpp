@@ -10,6 +10,8 @@
 #include "workspace.hpp"
 #include "toolbar_install.hpp"
 #include "tab_strip.hpp"
+#include "composition_tabs.hpp"
+#include "viewer_scope.hpp"
 #include "viewer.hpp"
 #include "viewer_input.hpp"
 #include "ruler_overlay.hpp"
@@ -789,16 +791,19 @@ void read_layer(Clip& clip, const Json& data) {
     }
 }
 
+#include "composition_sessions.inc"
 std::vector<MediaItem*> video_selection(ReaProject* project) {
+    const auto scope=active_scope(project);
     std::vector<MediaItem*> items;
     for (int i = 0; i < CountSelectedMediaItems(project); ++i) {
         auto* item = GetSelectedMediaItem(project,i);
-        if (video_track(GetMediaItemTrack(item)) && GetActiveTake(item)) items.push_back(item);
+        if (video_track(GetMediaItemTrack(item)) && GetActiveTake(item) && item_text(item,owner_key)==scope) items.push_back(item);
     }
     return items;
 }
 
 std::string new_id();
+
 void create_layer(ReaProject* project, const std::string& kind, bool parent_selected, int rgb=0xffffff) {
     const auto items = video_selection(project);
     const bool composition = kind == "composition";
@@ -820,7 +825,7 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
     double start = 0, end = 0;
     GetSet_LoopTimeRange2(project,false,false,&start,&end,false);
     MediaTrack* track = nullptr;
-    std::string owner;
+    std::string owner=active_scope(project);
     if (!items.empty()) {
         owner = item_text(items.front(),owner_key);
         double left = GetMediaItemInfo_Value(items.front(),"D_POSITION"), right = left;
@@ -836,7 +841,7 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
         if (composition || parent_selected || end <= start) { start = left; end = right; }
     }
     if (end <= start) { start = GetCursorPositionEx(project); end = start + 5; }
-    if (!track && CountSelectedTracks(project) == 1 && video_track(GetSelectedTrack(project,0)))
+    if (!track && CountSelectedTracks(project) == 1 && video_track(GetSelectedTrack(project,0)) && track_scope(GetSelectedTrack(project,0))==owner)
         track = GetSelectedTrack(project,0);
     const bool insert = !track || (kind == "adjustment" && !items.empty());
     if (insert) {
@@ -845,6 +850,7 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
         track = GetTrack(project,index);
         if (!track) throw std::runtime_error("Cannot create layer track");
         set_track_text(track,"P_EXT:ReaMier.kind","video");
+        set_scope(track,owner);
         set_track_text(track,"P_NAME","Video");
     }
     auto* item = CreateNewMIDIItemInProj(track,start,end,nullptr);
@@ -873,7 +879,16 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
         if (composition) set_item_text(child,owner_key,id);
         if (parent_selected) set_item_text(child,parent_key,id);
     }
-    SelectAllMediaItems(project,false);
+    if(composition) {
+        for(auto* child:items)SetMediaItemSelected(child,false);
+        try { separate_members(project,items); }
+        catch(...) {
+            for(auto* child:items){set_item_text(child,owner_key,owner);SetMediaItemSelected(child,true);}
+            DeleteTrackMediaItem(track,item);
+            throw;
+        }
+    }
+    clear_scope_selection(project);
     SetOnlyTrackSelected(track);
     SetMediaItemSelected(item,true);
 }
@@ -895,7 +910,7 @@ void log_media_layout(ReaProject* project,const PreparedProject& data,int mp4,in
         else ++failed;
     }
     std::ostringstream text;
-    text<<(editing.count(project)?"composition":"root")<<" Video tracks="<<data.scene.tracks.size()
+    text<<(active_scope(project).empty()?"root":"composition")<<" Video tracks="<<data.scene.tracks.size()
         <<" MP4 candidates="<<mp4<<" Sound items not scanned="<<sound_items
         <<" sources ready="<<ready<<" preparing="<<pending<<" unavailable="<<failed;
     auto next=text.str();
@@ -950,25 +965,18 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         std::set<std::string> added_sources;
         std::map<std::string, std::string> track_errors, clip_errors;
         bool any_video = false;
-        auto editor=editing.find(project);
-        std::set<std::string> scopes;
-        if (editor!=editing.end()) {
-            if (!project_root(project)) throw std::runtime_error("Root is closed");
-            scopes=referenced_scopes(project,editor->second);
-            load_profile(editor->second.source);
-            scene_data.viewed_source=editor->second.source;
-        }
         const int local_tracks=CountTracks(project);
-        const int shared_tracks=scopes.empty() ? 0 : CountTracks(editor->second.root);
+        auto session=workspaces.find(project);
+        const bool inspect=session!=workspaces.end() && session->second.used;
+        bool foreignLane=false,missingLane=false;
         std::vector<std::string> video_ids;
-        for(int i=0;i<local_tracks+shared_tracks;++i) {
-            auto* t=i<local_tracks ? GetTrack(project,i) : GetTrack(editor->second.root,i-local_tracks);
+        for(int i=0;i<local_tracks;++i) {
+            auto* t=GetTrack(project,i);
             if(video_track(t)) video_ids.push_back(guid(GetTrackGUID(t)));
         }
-        for (int index = 0; index < local_tracks+shared_tracks; ++index) {
-            const bool shared=index>=local_tracks;
-            const bool convert=allow_conversion && !shared;
-            auto* native_track = shared ? GetTrack(editor->second.root,index-local_tracks) : GetTrack(project,index);
+        for (int index = 0; index < local_tracks; ++index) {
+            const bool convert=allow_conversion;
+            auto* native_track = GetTrack(project,index);
             const bool is_video = video_track(native_track);
             if (convert) {
                 for (int j = 0; j < CountTrackMediaItems(native_track); ++j)
@@ -976,7 +984,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                 park_audio_routing(native_track, is_video);
                 if (is_video) { park_native_fx(native_track, nullptr, true); ensure_audio_gate(native_track); }
             }
-            if (!is_video) { if(!shared) sound_items+=CountTrackMediaItems(native_track);continue; }
+            if (!is_video) { sound_items+=CountTrackMediaItems(native_track);continue; }
             any_video = true;
             VideoTrack track;
             track.id = guid(GetTrackGUID(native_track));
@@ -995,10 +1003,18 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
             std::map<std::string, std::string> item_states;
             std::map<std::string, MediaItem*> native_items;
             std::map<std::string, SourceMapping> stretched;
+            const auto lane=track_scope(native_track);
+            if(inspect && !lane.empty()) {
+                const auto& ws=session->second;
+                const bool shown=GetMediaTrackInfo_Value(native_track,"B_SHOWINTCP")!=0;
+                if(lane!=ws.active && shown)foreignLane=true;
+                if(lane==ws.active && !shown && !ws.pages.at(lane).hidden.count(track.id))missingLane=true;
+            }
             std::int64_t order = 0;
             for (int j = 0; j < CountTrackMediaItems(native_track); ++j) {
                 auto* item = GetTrackMediaItem(native_track, j);
-                if (shared && !scopes.count(item_text(item,owner_key))) continue;
+                if(!lane.empty() && convert && item_text(item,owner_key).empty())
+                    set_item_text(item,owner_key,lane);
                 auto* take = GetActiveTake(item);
                 if (!take) continue;
                 auto* source = GetMediaItemTake_Source(take);
@@ -1033,6 +1049,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                     }
                 }
                 clip.owner = item_text(item,owner_key);
+                if(clip.owner.empty())clip.owner=lane;
                 const auto layer = take_text(take,layer_key);
                 if (!layer.empty()) {
                     try {
@@ -1317,6 +1334,10 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         prepared->export_float=float_reader(bakes,false);
         prepared->preview_bake=bake_reader(bakes,true);
         prepared->export_bake=bake_reader(bakes,false);
+        // A track-only native undo may bypass project-config callbacks.
+        // Detect a restored foreign lane as part of the existing scene scan.
+        if(inspect && (foreignLane || (refresh_media && missingLane)))
+            session->second.restore=true;
         prepared->isolate_unavailable_media();
         if (!prepared->export_error.empty()) worker->error(project, prepared->export_error);
     } catch (const std::exception& error) {
@@ -1631,63 +1652,9 @@ bool project_open(ReaProject* project) {
     }
 }
 
-#include "composition_sessions.inc"
-
-void open_source(ReaProject* caller,const std::string& source,const std::string& instance={}) {
-    auto* project=project_root(caller);
-    if (!project) throw std::runtime_error("Root is closed");
-    flush_editors(project);
-    for (auto& [tab,edit] : editing) {
-        if (edit.root==project && edit.source==source && project_open(tab)) {
-            if (caller!=tab) { edit.back=caller; edit.instance=instance; }
-            SelectProjectInstance(tab);
-            return;
-        }
-    }
-    const auto members=members_of(project,source);
-    if (members.empty()) throw std::runtime_error("Composition is empty");
-    TrackMap tracks;
-    Copies copies;
-    capture_project(project);
-    CompositionEdit edit{project,caller,source,fingerprint(members),{},-1};
-    edit.instance=instance;
-    auto parent_snapshot = worker->snapshot(project);
-    if (!parent_snapshot) throw std::runtime_error("Prepare the parent before opening its composition");
-    Main_OnCommandEx(41929,0,project); // Empty native tab, ignoring user templates.
-    auto* tab = EnumProjects(-1,nullptr,0);
-    if (!tab || tab==project || tab==caller) throw std::runtime_error("Cannot open a new project tab");
-    try {
-        if (!set_video_size(tab,parent_snapshot->scene.width,parent_snapshot->scene.height)) {
-            SetProjExtState(tab,"ReaMier","width",std::to_string(parent_snapshot->scene.width).c_str());
-            SetProjExtState(tab,"ReaMier","height",std::to_string(parent_snapshot->scene.height).c_str());
-        }
-        int index=0;
-        for (int t=0; t<CountTracks(project); ++t) {
-            auto* track = GetTrack(project,t);
-            if (!video_track(track)) continue;
-            InsertTrackInProject(tab,index,0);
-            auto* target = GetTrack(tab,index++);
-            if (!target) throw std::runtime_error("Cannot create editing tracks");
-            const auto id = guid(GetTrackGUID(track));
-            tracks[track]=target;
-
-            set_track_text(target,"P_EXT:ReaMier.kind","video");
-            set_track_text(target,"P_EXT:ReaMier.origin",id);
-            set_track_text(target,"P_NAME",track_text(track,"P_NAME"));
-        }
-        copies.clone(members,source,"",tracks);
-        editing[tab]=std::move(edit);
-        copies.committed=true;
-        capture_project(tab);
-        auto& state=editing.at(tab);
-        state.synced=fingerprint(composition_tree(tab,""));
-        clean_editor(tab,state);
-    } catch (...) {
-        SelectProjectInstance(project);
-        throw;
-    }
-}
-
+int ui_scale=100;
+const char* appearance_state();
+void cancel_scope_gestures();
 #include "workspace.inc"
 #include "native_tabs.inc"
 namespace native_toolbar { void refresh(); }
@@ -1702,7 +1669,7 @@ auto scrub_effects(SceneType& scene,const rv::ScrubRequest& r) -> decltype(&scen
     for(auto& track:scene.tracks) {
         if(r.type=="track" && track.id==r.id && r.owner==track.id) return &track.effects;
         if(r.type=="clip") for(auto& clip:track.clips)
-            if(clip.id==r.id && clip.take_id==r.owner) return &clip.effects;
+            if(clip.owner==scene.bake_owner && clip.id==r.id && clip.take_id==r.owner) return &clip.effects;
     }
     return nullptr;
 }
@@ -1748,7 +1715,7 @@ bool viewer_scrub(const char* wire) noexcept {
         const auto route=std::atomic_load(&preview_route);
         if(route && route->editor==editor) return reject();
         if(viewer_input.renew(editor,*request)) return true;
-        const auto source=worker->snapshot(editor);
+        const auto source=viewer_source(editor);
         if(!source) return reject();
         auto target=scrub_target(source->scene,*request,true);
         if(!target) return reject();
@@ -1842,7 +1809,11 @@ void finish_viewer_pick(const std::string& result) {
 }
 ruler::Overlay ruler_bar;
 bool show_ruler_bar=true;
-int ui_scale=100;
+void cancel_scope_gestures(){
+    viewer_input.clear();
+    if(viewer_pick)finish_viewer_pick("cancel");
+    rv::interrupt_idle();
+}
 void update_ruler() noexcept;
 void timer() {
     if (in_update || !worker || !preparation) return;
@@ -1852,43 +1823,41 @@ void timer() {
         return ShowMessageBox(text.c_str(),"ReaMier updates",4)==6;
     },update_notice);
 #endif
-    if(!rv::active()) viewer_input.clear();
+    if(!rv::active()) {viewer_input.clear();rv::scoped_view(nullptr,"");}
     const auto generation = preparation->generation();
     // All REAPER observations stay on this timer. Background tabs can
     // continue playing or recording when the active editor is stopped.
     rv::IdleInput idle{};
     idle.busy=pending_render.has_value() || in_native_render_command || GetCurrentProjectInLoadSave();
     bool playback_safe=!idle.busy;
+    const bool loading=GetCurrentProjectInLoadSave()!=nullptr;
+    static std::set<ReaProject*> deferred;
     std::set<ReaProject*> live;
     for (int index = 0;; ++index) {
         auto* project = EnumProjects(index, nullptr, 0);
         if (!project) break;
         live.insert(project);
-        if(rv::active()) {
-            const auto state=GetPlayStateEx(project);
-            if(state&5)idle.busy=true;
-            if(state&4)playback_safe=false;
-        }
+        const auto state=GetPlayStateEx(project);
+        if(state&5)idle.busy=true;
+        if(state&4)playback_safe=false;
+        // The timer must not convert media or repair routing while recording.
+        // Coalesce all project and preparation changes into one later capture.
+        if(!rm_tabs::capture_allowed(loading,state&4)) {deferred.insert(project);continue;}
         const int changed = GetProjectStateChangeCount(project);
-        if (observed_changes.find(project) == observed_changes.end() || observed_changes[project] != changed || generation != preparation_generation) {
+        if (deferred.erase(project) || observed_changes.find(project) == observed_changes.end() || observed_changes[project] != changed || generation != preparation_generation) {
             capture_project(project);
         }
     }
+    for(auto it=deferred.begin();it!=deferred.end();)
+        if(!live.count(*it))it=deferred.erase(it);else ++it;
     for (auto it = observed_changes.begin(); it != observed_changes.end();) {
         if (!live.count(it->first)) { watches_dirty = true; worker->forget(it->first); logged_media_layout.erase(it->first); it = observed_changes.erase(it); }
         else ++it;
     }
-    for (auto it=editing.begin(); it!=editing.end();) {
-        if (!live.count(it->first)) it=editing.erase(it);
-        else if (!live.count(it->second.root)) {
-            MarkProjectDirty(it->first);
-            it=editing.erase(it);
-        }
-        else ++it;
-    }
-    auto* syncedRoot=native_tabs::handoff(live);
-    clean_workspaces(live);
-    native_tabs::refresh();
+    try {
+        clean_workspaces(live);
+        if(!GetCurrentProjectInLoadSave())native_tabs::refresh();
+    } catch(const std::exception& error) {worker->error(EnumProjects(-1,nullptr,0),error.what());}
     native_toolbar::refresh();
     if(viewer_pick) {
         auto* editor=EnumProjects(-1,nullptr,0);
@@ -1898,7 +1867,7 @@ void timer() {
                 (GetPlayStateEx(editor)&5) || GetProjectStateChangeCount(editor)!=viewer_pick->revision ||
                 GetCursorPositionEx(editor)!=viewer_pick->cursor) finish_viewer_pick("cancel");
     }
-    if(rv::active()) {
+    if(rv::active() && !loading && playback_safe) {
         auto* editor=EnumProjects(-1,nullptr,0);
         try {
             auto* root=project_root(editor);
@@ -1911,7 +1880,7 @@ void timer() {
             std::string response;
             const auto* diagnostic=GetExtState("ReaMier.Controls","overlay");
             const std::string overlay=diagnostic ? diagnostic : "";
-            auto snapshot=worker->snapshot(id);
+            auto snapshot=viewer_source(editor);
             const bool visible=editor && snapshot && !pinned && !audio_workspace;
             unsigned audio=0,media=0,now=0;
             if(visible) GetUnderrunTime(&audio,&media,&now);
@@ -1940,7 +1909,7 @@ void timer() {
             else if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
         } catch(const std::exception& e){viewer_input.clear();worker->error(editor,e.what());}
     }
-    if(!GetCurrentProjectInLoadSave())native_tabs::sync_changed(syncedRoot,false);
+
     if (watches_dirty) {
         watches_dirty = false;
         std::set<std::string> sources;
@@ -1988,18 +1957,10 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
     try {
         if (!frame_worker || !request || !response || request->struct_size < sizeof(*request) || response->struct_size < sizeof(*response))
             return REAMIER_FRAME_ERROR;
-        const bool exporting=(request->flags & REAMIER_REQUEST_OFFLINE)!=0;
         auto* context=request->project_context;
         double preview_time=request->project_time;
         auto snapshot=frame_worker->snapshot(context);
-        auto route=std::atomic_load(&preview_route);
-        if(route && rm_workspace::pinned(exporting,false,route->viewer!=nullptr,route->editor==context)) {
-            if(auto locked=frame_worker->snapshot(route->viewer)) {
-                context=route->viewer;
-                preview_time=preview_time*route->scale+route->offset;
-                snapshot=std::move(locked);
-            }
-        }
+        // The bridge is always Root. Viewer navigation is UI-local.
         if (!snapshot) return REAMIER_FRAME_NOT_READY;
         response->flags = snapshot->native_background ? REAMIER_FRAME_NATIVE_BACKGROUND : 0;
         response->width = static_cast<uint32_t>(snapshot->scene.width);
@@ -2211,6 +2172,7 @@ bool prepare_project(ReaProject* project) {
         capture_project(project, true, true);
         preparation->wait_until_idle();
         capture_project(project);
+        restore_pending_scope(project);
         const auto snapshot = worker->snapshot(project);
         if (!ready_for_render(snapshot)) return false;
         audit_project(project, true);
@@ -2235,7 +2197,7 @@ bool render_frame_file(ReaProject* project, double time, const char* path) {
 }
 
 void bake_selected(ReaProject* project,bool toggle) {
-    if(project_root(project)!=project) throw std::runtime_error("Select a composition in Root");
+    if(!active_scope(project).empty()) throw std::runtime_error("Select a composition in Root");
     auto items=video_selection(project);
     if(items.size()!=1) throw std::runtime_error("Select one composition");
     Clip c;
@@ -2296,7 +2258,7 @@ void bake_selected(ReaProject* project,bool toggle) {
         }
     }
     MarkProjectDirty(project);
-    for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
+
 }
 
 enum class Command { ram_preview, trace_start, trace_save, command_log, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, workspace_layout, toolbar, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
@@ -2338,7 +2300,7 @@ Action actions[] = {
     {"REAMIER_PROJECT_PANEL", "ReaMier: Show Project panel", Command::project_panel},
     {"REAMIER_MAKE_UNIQUE", "ReaMier: Make selected composition unique", Command::make_unique},
     {"REAMIER_OPEN_COMPOSITION", "ReaMier: Open composition in editing tab", Command::open_composition},
-    {"REAMIER_APPLY_COMPOSITION", "ReaMier: Return to parent (sync pending edits)", Command::apply_composition},
+    {"REAMIER_APPLY_COMPOSITION", "ReaMier: Return to parent composition", Command::apply_composition},
     {"REAMIER_SET_PARENT_KEEP_WORLD", "ReaMier: Set parent and keep world transform", Command::set_parent_keep_world},
     {"REAMIER_CLEAR_PARENT_KEEP_WORLD", "ReaMier: Clear parent and keep world transform", Command::clear_parent_keep_world},
     {"REAMIER_BAKE_PARENT", "ReaMier: Bake parent transform to frame keys", Command::bake_parent},
@@ -2635,7 +2597,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             GetSet_LoopTimeRange2(project,false,false,&left,&right,false);
             if(!(0<=left && left<right))throw std::runtime_error("Select a time range in REAPER first.");
             rv::show();
-            if(!rv::toggle_ram_preview(left,right,project,worker->snapshot(project)))
+            if(!rv::toggle_ram_preview(left,right,project,viewer_source(project)))
                 throw std::runtime_error("RAM preview could not start. Check the Viewer and time selection.");
         } catch(const std::exception& e) {ShowMessageBox(e.what(),"ReaMier RAM preview",0);}
         return true;
@@ -2841,7 +2803,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             }
         } else if (op==Command::root_profile || op==Command::comp_profile ||
                    op==Command::ocio_settings || op==Command::placebo_finish) {
-            if (project_root(project)!=project) throw std::runtime_error("Edit these settings in Root");
+            if (!active_scope(project).empty()) throw std::runtime_error("Edit these settings in Root");
             auto edit_field=[&](const std::string& key,const char* title,const char* label,std::string initial) {
                 char buf[4096]{};
                 if (GetProjExtState(project,"ReaMier",key.c_str(),buf,sizeof(buf))<=0)
@@ -2882,16 +2844,14 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
                 }
             }
             MarkProjectDirty(project);
-            for (const auto& editor:editing)
-                if (editor.second.root==project) observed_changes.erase(editor.first);
+
         } else if (op == Command::dissolve_mode) {
-            if (project_root(project)!=project) throw std::runtime_error("Change transition settings in Root");
+            if (!active_scope(project).empty()) throw std::runtime_error("Change transition settings in Root");
             char old[16]{};
             GetProjExtState(project,"ReaMier","auto_dissolve",old,sizeof(old));
             SetProjExtState(project,"ReaMier","auto_dissolve",std::strcmp(old,"0")==0 ? "1" : "0");
             MarkProjectDirty(project);
-            for (const auto& editor : editing)
-                if (editor.second.root==project) observed_changes.erase(editor.first);
+
         } else if (op == Command::make_unique) composition_action(project,false);
         else if (op == Command::set_parent || op == Command::clear_parent || op == Command::set_parent_keep_world || op == Command::clear_parent_keep_world || op == Command::bake_parent)
             update_parent(project,op==Command::set_parent || op==Command::set_parent_keep_world,op==Command::bake_parent);
@@ -2974,15 +2934,36 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             if (op==Command::uncompose && CountTakes(item)>1)
                 throw std::runtime_error("Move alternate takes to another item before uncomposing");
             if (members.empty()) throw std::runtime_error("No linked items");
-            SelectAllMediaItems(project,false);
-            for (auto* member : members) {
-                SetMediaItemSelected(member,true);
-                if (op==Command::uncompose) set_item_text(member,owner_key,item_text(item,owner_key));
+            clear_scope_selection(project);
+            if(op==Command::uncompose) {
+                const auto parent=item_text(item,owner_key);
+                std::map<std::string,MediaTrack*> targets;
+                for(int i=0;i<CountTracks(project);++i) {
+                    auto* t=GetTrack(project,i);
+                    if(video_track(t) && track_scope(t)==parent)targets[guid(GetTrackGUID(t))]=t;
+                }
+                std::vector<std::pair<MediaItem*,MediaTrack*>> moved;
+                try {
+                    for(auto* member:members) {
+                        auto* src=GetMediaItemTrack(member);
+                        auto dest=targets.find(track_text(src,"P_EXT:ReaMier.origin"));
+                        auto* target=dest==targets.end()?GetMediaItemTrack(item):dest->second;
+                        if(track_scope(src)==id && !MoveMediaItemToTrack(member,target))
+                            throw std::runtime_error("Cannot restore composition track");
+                        moved.emplace_back(member,src);
+                        set_item_text(member,owner_key,parent);
+                    }
+                    if(!DeleteTrackMediaItem(GetMediaItemTrack(item),item))
+                        throw std::runtime_error("Cannot remove composition item");
+                } catch(...) {
+                    for(auto [member,src]:moved) {
+                        if(GetMediaItemTrack(member)!=src)MoveMediaItemToTrack(member,src);
+                        set_item_text(member,owner_key,id);
+                    }
+                    throw;
+                }
             }
-            if (op == Command::uncompose && !DeleteTrackMediaItem(GetMediaItemTrack(item),item)) {
-                for (auto* member : members) set_item_text(member,owner_key,id);
-                throw std::runtime_error("Cannot remove composition item");
-            }
+            for(auto* member:members)SetMediaItemSelected(member,true);
         } else if (op == Command::bypass_adjustment || op == Command::toggle_adjustment || op == Command::set_solid_color ||
                    op == Command::add_mask_transform || op == Command::reverse_comp) {
             const auto items = video_selection(project);
@@ -3021,11 +3002,15 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             InsertTrackAtIndex(index, true);
             auto* track = GetTrack(project, index);
             set_track_text(track, "P_EXT:ReaMier.kind", "video");
+            set_scope(track,active_scope(project));
             set_track_text(track, "P_NAME", "Video");
             SetOnlyTrackSelected(track);
         } else if (action->command == Command::mark_video || action->command == Command::mark_sound) {
             const bool video = action->command == Command::mark_video;
             if (!CountSelectedTracks(project)) throw std::runtime_error("Select one or more tracks first");
+            for(int i=0;i<CountSelectedTracks(project);++i)
+                if(track_scope(GetSelectedTrack(project,i))!=active_scope(project))
+                    throw std::runtime_error("Select tracks in the current composition");
             if (video) {
                 // Validate the entire selection before parking any audio.
                 std::set<MediaTrack*> selected;
@@ -3046,6 +3031,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             for (int i = 0; i < CountSelectedTracks(project); ++i) {
                 auto* track = GetSelectedTrack(project, i);
                 set_track_text(track, "P_EXT:ReaMier.kind", video ? "video" : "sound");
+                if(video)set_scope(track,active_scope(project));
                 if (!video) {
                     set_track_text(track, "P_EXT:ReaMier.solo", "");
                     park_native_fx(track, nullptr, false);
@@ -3149,7 +3135,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         } else if (action->command == Command::clear_solo) {
             for (int i = 0; i < CountTracks(project); ++i) {
                 auto* track = GetTrack(project, i);
-                if (video_track(track)) {
+                if (video_track(track) && track_scope(track)==active_scope(project)) {
                     set_track_text(track, "P_EXT:ReaMier.solo", "");
                     SetMediaTrackInfo_Value(track, "I_SOLO", 0);
                 }
@@ -3162,7 +3148,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         } else if (action->command == Command::solo) {
             for (int i = 0; i < CountSelectedTracks(project); ++i) {
                 auto* track = GetSelectedTrack(project, i);
-                if (video_track(track))
+                if (video_track(track) && track_scope(track)==active_scope(project))
                     set_track_text(track, "P_EXT:ReaMier.solo", track_text(track, "P_EXT:ReaMier.solo") == "1" ? "0" : "1");
             }
         } else if (action->command == Command::associate_video) {
@@ -3191,14 +3177,14 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             for (int i = 0; i < CountSelectedMediaItems(project); ++i) {
                 auto* item = GetSelectedMediaItem(project, i);
                 auto* take = GetActiveTake(item);
-                if (!take || !video_track(GetMediaItemTrack(item))) continue;
+                if (!take || !video_track(GetMediaItemTrack(item)) || item_text(item,owner_key)!=active_scope(project)) continue;
                 handled = true;
                 if (show) { TakeFX_Show(take, 0, 1); break; }
                 append_video(nullptr,take,plugin);
             }
             if (!handled) for (int i = 0; i < CountSelectedTracks(project); ++i) {
                 auto* track = GetSelectedTrack(project, i);
-                if (!video_track(track)) continue;
+                if (!video_track(track) || track_scope(track)!=active_scope(project)) continue;
                 handled = true;
                 if (show) { TrackFX_Show(track, 0, 1); break; }
                 append_video(track,nullptr,plugin);
@@ -3233,17 +3219,6 @@ bool native_split_action(int command) {
     }
 }
 bool on_main_action(int command, int flag) {
-    if (command==40026 && save_root()) return true;
-    if (command==40860) {
-        auto* tab=EnumProjects(-1,nullptr,0);
-        if (editing.count(tab)) {
-            try { sync_editor(tab,editing.at(tab)); }
-            catch (const std::exception& e) {
-                MarkProjectDirty(tab);
-                worker->error(tab,e.what());
-            }
-        }
-    }
     if (on_action(nullptr, command, 0, 0, 0, nullptr)) return true;
     const bool splitting = native_split_action(command);
     if ((splitting && in_native_split_command) || (!splitting &&
@@ -3323,15 +3298,14 @@ const char* color_ramp_preview(ReaProject* project,const char* packed,int count,
            std::strlen(packed)>65536 || count<1 || count>512 || !(position>=0 && position<=1)) return "";
         auto* root=project_root(project);
         if(!root) return "";
-        const auto owner=editing.find(project);
-        if(root!=project && owner==editing.end()) return "";
+        const auto owner=active_scope(project);
         auto load=[&](const std::string& id,Working& w) {
             char raw[4096]{};
             return GetProjExtState(root,"ReaMier",("working."+id).c_str(),raw,sizeof(raw))<=0 ||
                 parse_working(raw,w,id.empty());
         };
         Working root_work{1,1},local_work;
-        if(!load("",root_work) || (owner!=editing.end() && !load(owner->second.source,local_work))) return "";
+        if(!load("",root_work) || (!owner.empty() && !load(owner,local_work))) return "";
         const auto space=resolve_working(root_work,local_work).space;
         std::istringstream in(packed);
         in.imbue(std::locale::classic());
@@ -3384,7 +3358,7 @@ std::string timeline_coverage(ReaProject* project,double left,double right,int p
     try {
         if(!project || audio_workspace || project!=EnumProjects(-1,nullptr,0))return "unavailable";
         const auto route=std::atomic_load(&preview_route);
-        if(route && route->editor==project && (route->viewer!=project || route->scale!=1 || route->offset!=0))
+        if(route && route->editor==project && (route->different || route->scale!=1 || route->offset!=0))
             return "locked";
         const auto seen=observed_changes.find(project);
         if(seen==observed_changes.end() || seen->second!=GetProjectStateChangeCount(project) ||
@@ -3627,6 +3601,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
             viewer_input.clear();
             ruler_bar.clear();
             native_tabs::strip.clear();
+            rv::scoped_view(nullptr,"");
             reaper_host->Register("-toggleaction",reinterpret_cast<void*>(native_toolbar::toggle));
 #ifdef _WIN32
             release_updater().stop();

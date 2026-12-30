@@ -28,6 +28,8 @@ lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tm
 "$tmp/ruler"
 "${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/tab_strip.cpp -o "$tmp/tab-strip"
 "$tmp/tab-strip"
+"${CXX:-c++}" -std=c++17 -I../include -I../src/host ../tests/host/viewer_scope.cpp ../src/core/model.cpp -o "$tmp/viewer-scope"
+"$tmp/viewer-scope"
 for part in store settings key; do
   "${CXX:-c++}" -std=c++17 -I../include -I../src/host "../tests/host/viewer_disk_$part.cpp" ../src/core/model.cpp -o "$tmp/disk-$part"
   "$tmp/disk-$part"

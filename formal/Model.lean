@@ -3866,3 +3866,78 @@ theorem tab_take_current (t f : String) (named : t ≠ "") (specific : t ≠ "Co
 theorem tab_take_fallback (f : String) :
     tabName "" "" f = f ∧ tabName "" "Composition" f = f := ⟨rfl,rfl⟩
 end ReaMier
+
+namespace ReaMier
+-- One RPP is the sole owner of content and history. Navigation stores
+-- only a per-scope view. Zero is Root, distinct from no Viewer pin.
+structure EditorBook (α β : Type) where
+  document : Nat
+  history : α
+  active : Nat
+  views : Nat → β
+  pin : Option Nat
+
+def tabAllowed (sameDoc present loading busy : Bool) :=
+  sameDoc && present && !loading && !busy
+
+def EditorBook.selectScope (s : EditorBook α β) (id : Nat) (old : β) (ok : Bool) :=
+  if ok then { s with active := id, views := fun i => if i == s.active then old else s.views i }
+  else s
+
+theorem scope_keeps_rpp_history (s : EditorBook α β) (i : Nat) (x : β) (ok : Bool) :
+    (s.selectScope i x ok).document = s.document ∧ (s.selectScope i x ok).history = s.history ∧
+    (s.selectScope i x ok).pin = s.pin := by cases ok <;> simp [EditorBook.selectScope]
+theorem scope_preserves_other_view (s : EditorBook α β) (i : Nat) (x : β) (ne : i ≠ s.active) :
+    (s.selectScope i x true).views i = s.views i := by simp [EditorBook.selectScope,ne]
+theorem scope_roundtrip (s : EditorBook α β) (i : Nat) (x y : β) (ne : i ≠ s.active) :
+    ((s.selectScope i x true).selectScope s.active y true).views s.active = x := by
+  simp [EditorBook.selectScope, Ne.symm ne]
+theorem scope_reject (s : EditorBook α β) (i : Nat) (x : β) (d e l b : Bool)
+    (bad : d = false ∨ e = false ∨ l = true ∨ b = true) :
+    s.selectScope i x (tabAllowed d e l b) = s := by
+  rcases bad with h|h|h|h <;> simp [EditorBook.selectScope,tabAllowed,h]
+
+def afterTabClose (current closed parent : Nat) (parentLive : Bool) :=
+  if closed != 0 && current == closed then (if parentLive then parent else 0) else current
+def afterPinClose (pin : Option Nat) (closed : Nat) :=
+  if closed != 0 && pin == some closed then none else pin
+theorem root_never_closed (a p : Nat) (l : Bool) (q : Option Nat) :
+    afterTabClose a 0 p l = a ∧ afterPinClose q 0 = q := by simp [afterTabClose,afterPinClose]
+theorem close_releases_only_target (c : Nat) (ne : c ≠ 0) :
+    afterPinClose (some c) c = none ∧ ∀ p, p ≠ c → afterPinClose (some p) c = some p := by
+  refine ⟨by simp [afterPinClose,ne], ?_⟩
+  intro p h
+  simp [afterPinClose,h]
+theorem close_missing_parent (c p : Nat) : afterTabClose c c p false = 0 := by
+  by_cases h : c = 0 <;> simp [afterTabClose,h]
+
+def viewerScopeDecision (present root sameSnapshot sameOwner : Bool) : Nat :=
+  if !present || root then 0 else if sameSnapshot && sameOwner then 1 else 2
+theorem scope_cache_pair (a b c d : Bool) : viewerScopeDecision a b c d = 1 ↔ a ∧ b = false ∧ c ∧ d := by
+  cases a <;> cases b <;> cases c <;> cases d <;> decide
+def scopeRow (percent : Nat) := (24 * min 400 (max 75 percent) + 50) / 100
+theorem scope_row_bounds (p : Nat) : 18 ≤ scopeRow p ∧ scopeRow p ≤ 96 := by unfold scopeRow; omega
+
+def scopeVisible (root same mixed visible : Bool) :=
+  if root then visible && (same || mixed) else same || mixed
+theorem scope_hidden_other (r v : Bool) : scopeVisible r false false v = false := by
+  cases r <;> cases v <;> rfl
+def restoreTransport (playing recording : Bool) := !playing && !recording
+theorem scope_no_seek (a : Bool) : restoreTransport true a = false ∧ restoreTransport a true = false := by
+  cases a <;> decide
+end ReaMier
+
+namespace ReaMier
+-- A full native Undo can remove an entire definition or restore an older
+-- selection, even after closing its last page. Root is always a valid scope.
+def keepScope (root defined : Bool) := root || defined
+def keepSelection (same mixed : Bool) := same || mixed
+def captureAllowed (loading recording : Bool) := !loading && !recording
+def rememberTransport (borrowed seen : Bool) := !borrowed || !seen
+theorem undo_keeps_root (a : Bool) : keepScope true a = true ∧ keepScope false a = a := by
+  cases a <;> decide
+theorem undo_rejects_foreign : keepSelection false false = false := rfl
+theorem capture_outside_record (a : Bool) : captureAllowed a true = false ∧ captureAllowed true a = false := by
+  cases a <;> decide
+theorem playing_view_unchanged : rememberTransport true true = false := rfl
+end ReaMier

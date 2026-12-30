@@ -6,7 +6,11 @@ import sys
 
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
-required = set("""toolbar_skips_occupied toolbar_full native_tab_select native_tab_preserved tab_link_valid tab_reload_clears_pin
+required = set("""scope_keeps_rpp_history scope_preserves_other_view scope_roundtrip scope_reject
+root_never_closed close_releases_only_target close_missing_parent scope_cache_pair scope_row_bounds
+scope_hidden_other scope_no_seek
+undo_keeps_root undo_rejects_foreign capture_outside_record playing_view_unchanged
+toolbar_skips_occupied toolbar_full native_tab_select native_tab_preserved tab_link_valid tab_reload_clears_pin
 tab_alias_first tab_take_current tab_take_fallback tab_label_safe tab_label_occupied tab_handoff_exact tab_handoff_loading native_toolbar_guard native_toolbar_custom
 pipeline_cache_stable pipeline_cache_fusion pipeline_cache_separate pipeline_cache_distinct
 pipeline_show_exact pipeline_show_stale pipeline_permit_exact pipeline_permit_transport

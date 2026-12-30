@@ -35,7 +35,7 @@ int state(Command cmd) {
         case Command::lock_viewer: {
             auto* root=project_root(EnumProjects(-1,nullptr,0));
             const auto it=workspaces.find(root);
-            return root && !audio_workspace && it!=workspaces.end() && in_family(root,it->second.viewer);
+            return root && !audio_workspace && it!=workspaces.end() && it->second.viewer.has_value();
         }
         case Command::viewer:return rv::active() && !audio_workspace;
         case Command::ram_preview:return !rv::ram_preview_status().empty();

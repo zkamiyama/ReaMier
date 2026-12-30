@@ -205,6 +205,20 @@ def emitCoreCases : IO Unit := do
       IO.println s!"bits {d} {s} {proxyBits d s}"
 
 def emitWorkspaceCases : IO Unit := do
+  for i in [0,50,74,75,99,100,125,150,175,200,250,300,400,401,800] do
+    IO.println s!"scopeRow {i} {scopeRow i}"
+  for i in [:16] do
+    let a := i.testBit 0
+    let b := i.testBit 1
+    let c := i.testBit 2
+    let d := i.testBit 3
+    IO.println s!"scopeGate {i} {bit (tabAllowed a b c d)} {viewerScopeDecision a b c d} {bit (scopeVisible a b c d)} {bit (restoreTransport a b)}"
+    IO.println s!"scopeRestore {i} {bit (keepScope a b)} {bit (keepSelection c d)} {bit (captureAllowed a d)} {bit (rememberTransport b c)}"
+  for i in [:3] do
+    for j in [:3] do
+      for l in [false,true] do
+        let pin := afterPinClose (some i) j
+        IO.println s!"scopeClose {i} {j} {bit l} {afterTabClose i j 3 l} {pin.getD 99}"
   for aliasName in ["", "煙"] do
     for takeName in ["", "Composition", "Intro", "変更"] do
       let a := if aliasName.isEmpty then "-" else aliasName

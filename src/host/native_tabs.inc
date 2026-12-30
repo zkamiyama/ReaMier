@@ -1,43 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// All tab and menu state lives on the REAPER UI thread. A menu may stay
-// open through a project reload. Its row numbers are never action targets.
+// UI-thread only. A row index is never an action target.
 namespace native_tabs {
-struct Choice {
-    ReaProject* from;
-    ReaProject* root;
-    ReaProject* to;
-};
+using Action=rm_workspace::strip::Action;
+struct Choice { ReaProject* project; std::uint64_t epoch; std::string id; };
 std::map<std::string,Choice> popup;
-std::uint64_t serial=0;
-ReaProject* previous=nullptr;
+std::uint64_t serial=0,shown_epoch=0;
 rm_workspace::TabStrip strip;
-
-// Match Project's first-reference rule, including inactive takes. A native
-// name edit can precede the next timer, so refresh the menu on demand too.
-void refresh_names(ReaProject* root,bool force) {
-    const auto revision=GetProjectStateChangeCount(root);
-    if(std::none_of(editing.begin(),editing.end(),[&](const auto& pair){
-        return pair.second.root==root && (force || pair.second.name_revision!=revision);
-    }))return;
-    Catalog catalog;
-    try { catalog.scan(root); }
-    catch(const std::exception&) { return; } // Keep the last good names on malformed input.
-    for(auto& [tab,edit]:editing) if(edit.root==root) {
-        const auto found=catalog.definitions.find(edit.source);
-        edit.display=found==catalog.definitions.end() ? "" : found->second.name;
-        for(auto& ch:edit.display)if(ch=='\r' || ch=='\n' || ch=='\t')ch=' ';
-        edit.name_revision=revision;
-    }
+void invalidate(ReaProject* p) {
+    popup.clear();
+    strip.poll();
+    workspaces.erase(p);
+    observed_changes.erase(p);
+    shown_epoch=0;
 }
-
-// Project panel aliases live in Root, separate from take names and file names.
-std::string label(ReaProject* p) {
-    const auto entry=editing.find(p);
-    if(entry==editing.end()) return "Root";
-    const auto& edit=entry->second;
+void refresh_names(ReaProject* p,Workspace& ws,bool force) {
+    const int revision=GetProjectStateChangeCount(p);
+    if(ws.order.size()<2 || (!force && ws.revision==revision))return;
+    Catalog catalog;
+    catalog.scan(p);
+    for(auto& [id,page]:ws.pages) {
+        auto it=catalog.definitions.find(id);
+        if(it==catalog.definitions.end())continue;
+        page.display=it->second.name;
+        for(auto& ch:page.display)if(ch=='\t' || ch=='\r' || ch=='\n')ch=' ';
+    }
+    ws.revision=revision;
+}
+std::string label(ReaProject* p,const Workspace& ws,const std::string& id) {
+    if(id.empty())return "Root";
     std::string alias;
     char raw[4096]{};
-    if(GetProjExtState(edit.root,"ReaMier.Project",edit.source.c_str(),raw,sizeof(raw))>0) {
+    if(GetProjExtState(p,"ReaMier.Project",id.c_str(),raw,sizeof(raw))>0) {
         std::string_view row=raw;
         if(row.substr(0,2)=="C\t") {
             const auto parent=row.find('\t',2);
@@ -52,105 +45,96 @@ std::string label(ReaProject* p) {
             }
         }
     }
-    return rm_workspace::tab_name(alias,edit.display,"Comp "+edit.source.substr(edit.source.empty()?0:1,6));
+    return rm_workspace::tab_name(alias,ws.pages.at(id).display,"Comp "+id.substr(1,6));
 }
-
-void invalidate(ReaProject* project) {
-    popup.clear();
-    if(previous==project)previous=nullptr;
-    workspaces.erase(project);
-    for(auto& [root,ws]:workspaces) {
-        if(ws.viewer==project)ws.viewer=nullptr;
-        if(ws.saved==project)ws.saved=nullptr;
-    }
-}
-
-std::string choices(ReaProject* tab,ReaProject* root) {
-    popup.clear();
-    refresh_names(root,true);
+std::string choices(ReaProject* p,bool names) {
+    auto& ws=workspaces[p];
+    if(names){popup.clear();refresh_names(p,ws,true);}
     std::string text;
-    const auto state=workspaces.find(root);
-    for(int i=0;;++i) {
-        auto* p=EnumProjects(i,nullptr,0);
-        if(!p)break;
-        if(project_root(p)!=root)continue;
-        const bool locked=!audio_workspace && state!=workspaces.end() && state->second.viewer==p;
-        const auto token=std::to_string(++serial);
-        popup.emplace(token,Choice{tab,root,p});
-        text+=std::to_string(i)+"\t"+(locked?"1":"0")+"\t"+
-              (p==root?"@root":editing.at(p).source)+"\t"+label(p)+"\t"+token+"\n";
+    int n=0;
+    for(const auto& id:ws.order) {
+        text+=std::to_string(n++)+"\t"+(!audio_workspace && ws.viewer==id?"1":"0")+"\t"+scope_token(id);
+        if(names) {
+            const auto token=std::to_string(++serial);
+            popup.emplace(token,Choice{p,ws.epoch,id});
+            text+="\t"+label(p,ws,id)+"\t"+token+"\t"+(id==ws.active?"1":"0");
+        }
+        text+="\n";
     }
     return text;
 }
-
-void choose(const char* token) {
-    const auto it=popup.find(token);
-    if(it==popup.end())throw std::runtime_error("Tab list changed. Reopen Compositions.");
-    const auto choice=it->second;
-    const auto valid=[&] {
-        return popup.count(token) && EnumProjects(-1,nullptr,0)==choice.from &&
-               project_open(choice.root) && project_root(choice.from)==choice.root;
-    };
-    if(!valid() || !in_family(choice.root,choice.to))
-        throw std::runtime_error("Project or tab changed. Reopen Compositions.");
-    flush_editors(choice.root); // Throws on conflict; never select on failure.
-    const bool live=project_open(choice.to);
-    auto* dest=rm_workspace::destination(choice.from,choice.to,valid(),
-        live && project_root(choice.to)==choice.root,live,true);
-    popup.clear();
-    if(dest!=choice.to)throw std::runtime_error("Tab closed while syncing edits.");
-    if(dest!=choice.from) SelectProjectInstance(dest);
-}
-
-// A click on a native project tab is not an action. Observe the switch on
-// the host timer. Prioritize the outgoing document before picking a frame.
-void sync_changed(ReaProject* priority,bool first) {
-    for(auto& [tab,edit]:editing) {
-        if((edit.root==priority)!=first)continue;
-        if(GetProjectStateChangeCount(tab)==edit.observed && !IsProjectDirty(tab))continue;
-        try { sync_editor(tab,edit); }
-        catch(const std::exception& error) {
-            worker->error(tab,error.what());
-            if(first)clog::emit(LogLevel::error,"tabs","sync failed","pending edits retained");
-        }
+void perform(const Choice& target,Action action) {
+    auto* p=target.project;
+    auto it=workspaces.find(p);
+    if(p!=EnumProjects(-1,nullptr,0) || it==workspaces.end() || audio_workspace ||
+       it->second.epoch!=target.epoch || !it->second.pages.count(target.id))
+        throw std::runtime_error("Tab list changed. Reopen Compositions.");
+    auto& ws=it->second;
+    check_navigation(p);
+    const auto id=target.id;
+    if(action==Action::select)activate_scope(p,ws,id);
+    else if(action==Action::pin)pin_scope(p,ws,id);
+    else {
+        if(id.empty())throw std::runtime_error("Root cannot be closed.");
+        const auto parent=ws.pages.at(id).parent;
+        const auto dest=rm_tabs::after_close(ws.active,id,parent,parent!=id && ws.pages.count(parent));
+        activate_scope(p,ws,dest);
+        ws.viewer=rm_tabs::after_pin_close(ws.viewer,id);
+        ws.pages.erase(id);
+        ws.order.erase(std::remove(ws.order.begin(),ws.order.end(),id),ws.order.end());
+        ws.epoch=++next_epoch;
+        publish_viewer();
     }
+    popup.clear();
 }
-
-ReaProject* handoff(const std::set<ReaProject*>& live) {
-    auto* now=EnumProjects(-1,nullptr,0);
-    const bool loading=GetCurrentProjectInLoadSave()!=nullptr;
-    const bool changed=rm_workspace::handoff(now!=previous,live.count(previous)!=0,!editing.empty(),loading);
-    auto* root=changed ? project_root(previous) : nullptr;
-    if(!loading)previous=now;
-    if(root && live.count(root))sync_changed(root,true);
-    return root;
+void choose(const char* token,const std::string& op) {
+    auto it=popup.find(token);
+    if(it==popup.end())throw std::runtime_error("Tab list changed. Reopen Compositions.");
+    const auto target=it->second;
+    perform(target,op=="pintab"?Action::pin:op=="closetab"?Action::close:Action::select);
 }
-
 void refresh() {
-    auto* editor=EnumProjects(-1,nullptr,0);
-    auto* root=project_root(editor);
-    const auto state=workspaces.find(root);
-    auto* pinned=state!=workspaces.end() && !audio_workspace ? state->second.viewer : nullptr;
-    // React to navigation and pin changes immediately. Also pick up aliases
-    // set without a project revision, without reading metadata on every frame.
     using Clock=std::chrono::steady_clock;
     static Clock::time_point next{};
-    static ReaProject *lastEditor=nullptr,*lastPinned=nullptr;
-    static std::string caption;
-    if(!root || audio_workspace || (!pinned && !editing.count(editor))) {
-        caption.clear();
-    } else if(caption.empty() || editor!=lastEditor || pinned!=lastPinned || Clock::now()>=next) {
-        next=Clock::now()+std::chrono::milliseconds(250);
-        refresh_names(root,false);
-        lastEditor=editor;
-        lastPinned=pinned;
-        caption=pinned ? "Viewer: "+label(pinned)+" [locked]" : "";
-        if(!pinned || editor!=pinned) {
-            if(pinned)caption+="   |   ";
-            caption+="Edit: "+label(editor);
-        }
+    static ReaProject* last=nullptr;
+    static std::vector<rm_workspace::strip::Tab> rows;
+    auto* p=EnumProjects(-1,nullptr,0);
+    if(auto event=strip.poll();event && event->project==p) {
+        const auto id=event->id=="@root"?"":event->id;
+        perform({p,shown_epoch,id},event->action);
     }
-    strip.update(reaper_host->hwnd_main,caption);
-    rv::set_tab_label(caption);
+    const char* raw=GetExtState("ReaMier.UI","mode");
+    const int mode=rm_workspace::menu_workspace(raw?raw:"");
+    auto it=workspaces.find(p);
+    if(p && it!=workspaces.end() && !(GetPlayStateEx(p)&4)) {
+        auto& state=it->second;
+        if(state.restore)restore_pending_scope(p);
+        if(state.borrowed && !(GetPlayStateEx(p)&5))state.borrowed=false;
+        if(state.suspended!=audio_workspace && !pending_render && !in_native_render_command)
+            sync_audio_view(p,state,audio_workspace);
+    }
+    if(!p || audio_workspace || (mode<2 && (it==workspaces.end() ||
+       (it->second.order.size()==1 && !it->second.viewer)))) {
+        if(last){last=nullptr;rows.clear();strip.clear();rv::set_tab_label("");}
+        return;
+    }
+    auto& ws=workspaces[p];
+    if(p!=last || shown_epoch!=ws.epoch || Clock::now()>=next) {
+        next=Clock::now()+std::chrono::milliseconds(250);
+        if(!(GetPlayStateEx(p)&5))refresh_names(p,ws,false);
+        rows.clear();
+        for(const auto& id:ws.order)
+            rows.push_back({scope_token(id),label(p,ws,id),ws.active==id,ws.viewer==id});
+        std::string caption;
+        if(ws.viewer)caption="Viewer: "+label(p,ws,*ws.viewer)+" [locked]";
+        if(!ws.viewer || *ws.viewer!=ws.active) {
+            if(ws.viewer)caption+="   |   ";
+            caption+="Edit: "+label(p,ws,ws.active);
+        }
+        rv::set_tab_label(caption);
+        last=p;
+        shown_epoch=ws.epoch;
+    }
+    strip.update(reaper_host->hwnd_main,p,rows,ui_scale,appearance::parse(appearance_state()));
 }
 } // namespace native_tabs

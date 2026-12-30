@@ -268,15 +268,27 @@ end
 function Panel.syncOffset(v,vo,vr,a,ao,ar)
   return (v-vo/vr)-(a-ao/ar)
 end
-local function rootActive()
-  return r.EnumProjects(-1,"")==r.ReaMier_ProjectRoot(0)
+-- Root is explicit in the host API and implicit on existing REAPER objects.
+local function editorScope()
+  local scope=command("scope")
+  if scope and scope~="" then return scope=="@root" and "" or scope end
+end
+local function itemScope(item)
+  local _,owner=r.GetSetMediaItemInfo_String(item,"P_EXT:ReaMier.composition","",false)
+  return owner or ""
+end
+local function destination(track,scope)
+  if not video(track) then return false end
+  local _,owner=r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.scope","",false)
+  return (owner or "")==scope
 end
 local function pairCommand(op)
-  if not rootActive() then return "Edit sound in Root" end
+  if editorScope()~="" then return "Edit sound in Root" end
   if r.CountSelectedMediaItems(0)~=2 then return "Select a Video and Sound item" end
   local v,a=r.GetSelectedMediaItem(0,0),r.GetSelectedMediaItem(0,1)
   if not video(r.GetMediaItemTrack(v)) then v,a=a,v end
   if not video(r.GetMediaItemTrack(v)) or video(r.GetMediaItemTrack(a)) then return "Choose one item of each kind" end
+  if itemScope(v)~="" or itemScope(a)~="" then return "Select a pair in Root" end
   local function get(i,k) return r.GetMediaItemInfo_Value(i,k) end
   local function set(i,k,n) r.SetMediaItemInfo_Value(i,k,n) end
   local vg,ag=get(v,"I_GROUPID"),get(a,"I_GROUPID")
@@ -308,14 +320,25 @@ local function pairCommand(op)
 end
 local function insertFile(e,index,time,mode)
   mode=mode or 1
-  if mode~=1 and not rootActive() then return "Insert sound in Root" end
-  local track=index>0 and r.GetTrack(0,index-1) or r.GetSelectedTrack(0,0)
-  if index==0 and not video(track) and mode~=3 then
-    for i=0,r.CountTracks(0)-1 do
-      if video(r.GetTrack(0,i)) then track=r.GetTrack(0,i) break end
+  local scope=editorScope()
+  if not scope then return "No active composition" end
+  if mode~=1 and scope~="" then return "Insert sound in Root" end
+  local track
+  if mode~=3 then
+    if index~=0 then
+      track=r.GetTrack(0,index-1)
+      if not destination(track,scope) then return "Drop on a Video track in the active composition" end
+    else
+      local selected=r.GetSelectedTrack(0,0)
+      if destination(selected,scope) then track=selected
+      else
+        for i=0,r.CountTracks(0)-1 do
+          local candidate=r.GetTrack(0,i)
+          if destination(candidate,scope) then track=candidate break end
+        end
+      end
     end
   end
-  if mode~=3 and not video(track) then return "Choose a Video track first" end
   if not r.file_exists(e.path) then return "Media offline: "..e.path end
   local sound
   if mode~=1 then
@@ -328,7 +351,20 @@ local function insertFile(e,index,time,mode)
     end
     if not sound then return "Select a Sound track (and optional Video track)" end
   end
-  local created={}
+  local created,newTrack={}
+  local function ensureVideo()
+    if track then return true end
+    local n=r.CountTracks(0)
+    r.InsertTrackInProject(0,n,0)
+    if r.CountTracks(0)~=n+1 then return false end
+    track=r.GetTrack(0,n)
+    newTrack=track
+    -- Keep a new lane silent even before the host's next routing pass.
+    return track and r.SetMediaTrackInfo_Value(track,"B_MAINSEND",0)
+      and r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.kind","video",true)
+      and (scope=="" or r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.scope",scope,true))
+      and r.GetSetMediaTrackInfo_String(track,"P_NAME","Video",true)
+  end
   local function add(tr)
     local src=r.PCM_Source_CreateFromFile(e.path)
     if not src then return false end
@@ -339,25 +375,34 @@ local function insertFile(e,index,time,mode)
       r.PCM_Source_Destroy(src)
       return false
     end
+    if scope~="" and not r.GetSetMediaItemInfo_String(item,"P_EXT:ReaMier.composition",scope,true) then
+      return false
+    end
     r.SetMediaItemInfo_Value(item,"D_POSITION",math.max(0,time))
     r.SetMediaItemInfo_Value(item,"D_LENGTH",e.duration)
     r.GetSetMediaItemTakeInfo_String(take,"P_NAME",e.name,true)
     return true
   end
   r.Undo_BeginBlock2(0)
-  if (mode~=3 and not add(track)) or (sound and not add(sound)) then
+  if (mode~=3 and (not ensureVideo() or not add(track))) or (sound and not add(sound)) then
     for _,item in ipairs(created) do r.DeleteTrackMediaItem(r.GetMediaItemTrack(item),item) end
+    if newTrack then r.DeleteTrack(newTrack) end
     r.Undo_EndBlock2(0,"Cancel footage insertion",-1)
     if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(9) end
     return "Cannot place footage"
   end
   local group=mode==2 and freshGroup() or 0
-  r.SelectAllMediaItems(0,false)
+  -- Bulk unselect can keep hidden selections and add a separate native
+  -- Undo point. Clear each item inside this insertion's own undo block.
+  for i=r.CountSelectedMediaItems(0)-1,0,-1 do
+    r.SetMediaItemSelected(r.GetSelectedMediaItem(0,i),false)
+  end
   for _,item in ipairs(created) do
     r.SetMediaItemInfo_Value(item,"I_GROUPID",group)
     r.SetMediaItemSelected(item,true)
   end
   r.Undo_EndBlock2(0,"Insert Project footage",-1)
+  if newTrack then r.TrackList_AdjustWindows(false) end
   if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(3) end
   r.UpdateArrange()
   return ""
@@ -705,8 +750,10 @@ function UI:createFolder(parent)
 end
 function UI:context(e,x,y)
   self.rowsOwned=false
+  local epoch=command("scopeepoch")
   local pick=menu(x,y,"Open|"..(e.folder and "#" or "").."Insert at cursor|Rename|Label|Move to Root|"..
     (e.path and "Remove footage" or e.folder and "Delete empty folder|New folder inside" or "#Delete empty folder|Show composition uses")..(e.path and "|Show Root uses|Replace panel source for future insertions|Apply label to matching items|Insert linked Video + Sound|Insert native Sound" or ""))
+  if self.root~=r.ReaMier_ProjectRoot(0) or epoch~=command("scopeepoch") then return end
   if e.folder and pick==7 then self:createFolder(folderTarget(self.path,e))
   elseif pick==1 then self:open(e)
   elseif pick==2 then self:insert(e)
@@ -777,17 +824,20 @@ function UI:sortMenu(x,y)
 end
 function UI:av(x,y)
   self.rowsOwned=false
+  local epoch=command("scopeepoch")
   local n=menu(x,y,"Link selected pair|Unlink selected pair|Show sync offset|Sync Sound to Video||Attach preview proxy to selected Video|Detach preview proxy|Toggle automatic dissolves|Show status")
+  if self.root~=r.ReaMier_ProjectRoot(0) or epoch~=command("scopeepoch") then return end
   if n>=1 and n<=4 then self:show(pairCommand(n))
   elseif n==5 or n==6 then
     local item=r.GetSelectedMediaItem(0,0)
     local take=item and r.GetActiveTake(item)
-    if r.CountSelectedMediaItems(0)~=1 or not take or not video(r.GetMediaItemTrack(item)) then
+    if r.CountSelectedMediaItems(0)~=1 or not take or not video(r.GetMediaItemTrack(item)) or itemScope(item)~=editorScope() then
       self:show("Select one Video item") return
     end
     local ok,path=true,""
     if n==5 then ok,path=r.GetUserFileNameForRead("","Choose matching proxy (timing and aspect must match)","") end
-    if ok then
+    if ok and self.root==r.ReaMier_ProjectRoot(0) and epoch==command("scopeepoch")
+      and item==r.GetSelectedMediaItem(0,0) and take==r.GetActiveTake(item) then
       r.Undo_BeginBlock2(0)
       r.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.preview_proxy",path,true)
       r.Undo_EndBlock2(0,"Change preview proxy",-1)
@@ -858,6 +908,12 @@ function UI:draw()
   local root=r.ReaMier_ProjectRoot(0)
   if not root then gfx.quit() return false end
   local now=r.time_precise()
+  local epoch=command("scopeepoch")
+  if self.scopeEpoch~=epoch or self.root~=root then
+    -- Scope navigation need not change the RPP pointer or project revision.
+    self.scopeEpoch=epoch
+    self.drag,self.click,self.status=nil,nil,nil
+  end
   if root~=self.root then self:go("") self.drag=nil self.root=root self.nextRead=0 self.expanded={} end
   if now>=self.nextRead then
     local change=r.GetProjectStateChangeCount(root)
@@ -935,7 +991,6 @@ function UI:draw()
   elseif h>=folderBar then
     text(8,topBar+5,(folder and "<  " or "")..folderPath(self.data,self.path),style.text_secondary,w-16)
   end
-  local editor=r.EnumProjects(-1,"")~=root
   if h>=rowsTop then
     rect(0,folderBar,w,rowsTop-folderBar,style.surface_raised)
     rect(0,rowsTop-1,w,1,style.line_divider)
@@ -1040,7 +1095,7 @@ function UI:draw()
     local create=folderFooter(w,h)
     local overCreate=inside(create,x,y)
     if not info and overCreate then info="New folder in "..folderPath(self.data,self.path) end
-    text(8,h-statusH+3,self.status or info or (#rows.." items"..(editor and " / Editor: save Root" or "")),
+    text(8,h-statusH+3,self.status or info or (#rows.." items"),
       (self.status and self.statusIsError or target and not target.allowed) and style.status_error or style.text_secondary,w-(create and 44 or 16))
     if create then
       rect(create.x,create.y,create.w,create.h,overCreate and style.state_selected or style.surface_panel)

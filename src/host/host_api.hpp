@@ -25,10 +25,14 @@
 #define REAPERAPI_WANT_CreateNewMIDIItemInProj
 #define REAPERAPI_WANT_DeleteTrackMediaItem
 #define REAPERAPI_WANT_DeleteTrack
-#define REAPERAPI_WANT_SelectAllMediaItems
 #define REAPERAPI_WANT_SetMediaItemSelected
 #define REAPERAPI_WANT_GetSet_LoopTimeRange2
 #define REAPERAPI_WANT_GetSet_ArrangeView2
+#define REAPERAPI_WANT_SetEditCurPos2
+#define REAPERAPI_WANT_SetTrackSelected
+#define REAPERAPI_WANT_MoveMediaItemToTrack
+#define REAPERAPI_WANT_IsMediaItemSelected
+#define REAPERAPI_WANT_IsTrackSelected
 #define REAPERAPI_WANT_GetCursorPositionEx
 #define REAPERAPI_WANT_CountTracks
 #define REAPERAPI_WANT_GetTrack
@@ -160,5 +164,4 @@
 #define REAPERAPI_WANT_SetItemStateChunk
 #define REAPERAPI_WANT_AddMediaItemToTrack
 #define REAPERAPI_WANT_InsertTrackInProject
-#define REAPERAPI_WANT_SelectProjectInstance
 #include "reaper_plugin_functions.h"
