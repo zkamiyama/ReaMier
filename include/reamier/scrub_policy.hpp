@@ -3,6 +3,10 @@
 #include <cstdint>
 
 namespace reamier::scrub_policy {
+constexpr bool mapped_view(bool transformed,bool interactive,bool exact_extent,bool ready) noexcept {
+    return transformed || (interactive && exact_extent && ready);
+}
+
 // Do not charge the first input an extra refresh. Even a busy first
 // attempt must honor the clock before retrying.
 constexpr bool wait_for_sample(bool initial,std::uint64_t now,std::uint64_t due) noexcept {

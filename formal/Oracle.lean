@@ -662,6 +662,9 @@ def emitPipelineCases : IO Unit := do
         IO.println s!"pipelinePublish {bit a} {bit b} {bit c} {bit (pipelinePublish a b c)} {result}"
 
 def emitDragCases : IO Unit := do
+  for flags in [:16] do
+    let b := fun i => flags.testBit i
+    IO.println s!"dragMappedView {flags} {bit (dragMappedView (b 0) (b 1) (b 2) (b 3))}"
   for initial in [false,true] do
     for now in [0,1,18446744073709551615] do
       for due in [0,1,18446744073709551615] do

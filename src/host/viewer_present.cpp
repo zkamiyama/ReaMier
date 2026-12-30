@@ -258,7 +258,13 @@ struct Swap {
         check(vkCreateFence(d,&fence,nullptr,&transfer));
     }
     bool draw(VkBuffer pixels,const Guide& guide,const Settings& s,const PresentAdmission& admission){
-        const bool mapped=s.roi || s.zoom!=1 || s.overscan || s.panX || s.panY;
+        // A faster one-off blit at 100% can displace the preceding frame
+        // and leave a refresh empty on the return to 125%. Keep the warm
+        // mapping for an exact 1:1 interactive canvas, without allocating
+        // anything for an ordinary fit or changing scaled fit rounding.
+        const bool mapped=reamier::scrub_policy::mapped_view(
+            s.roi || s.zoom!=1 || s.overscan || s.panX || s.panY,
+            t.interactive,t.w==w && t.h==h,viewport.pipeline!=VK_NULL_HANDLE);
         if(mapped && !viewport.pipeline) {
             if(!sampleable)throw std::runtime_error("Cannot sample viewport image");
             viewport.init(d,physical,src,sourceFormat,uint32_t(t.w),uint32_t(t.h));

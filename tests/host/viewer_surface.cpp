@@ -1322,11 +1322,14 @@ void viewportMoves(Window& window,const Snapshot& snap,RendererOptions opt,const
            !std::move(frame.completed).consume([&](VulkanPreview gpu,int width,int height) {
             if(gpu.packed_rgba8!=packed || width!=window.w || height!=window.h)return false;
             auto& s=w.target.viewport;
-            for(int step=0;step<5;++step) {
+            for(int step=0;step<7;++step) {
                 if(step==1) {s.zoom=.75;s.panY=-13;s.overscan=.15;}
                 if(step==2) {s.roi=true;s.x0=17;s.x1=76;s.y0=5;s.y1=32;}
                 if(step==3) {s.zoom=12;s.panX=4;w.target.guide.points={{21,17}};}
                 if(step==4) {s.x1=s.x0;w.target.guide={};}
+                // Return through 100% on the existing surface and zoom again.
+                if(step==5)s=Settings{};
+                if(step==6)s.zoom=1.25;
                 const View view{window.w,window.h,width,height,s.zoom,s.panX,s.panY,s.overscan};
                 std::vector<unsigned> expected(reference.size(),0x121417);
                 for(int y=0;y<window.h;++y)for(int x=0;x<window.w;++x) {

@@ -134,6 +134,9 @@ int main() {
         } else if (op=="dragGuide") {
             std::cin>>a>>v;
             ok=scrub_policy::guide_action(a&1,a&2,a&4,a&8)==unsigned(v);
+        } else if (op=="dragMappedView") {
+            std::cin>>a>>v;
+            ok=scrub_policy::mapped_view(a&1,a&2,a&4,a&8)==bool(v);
         } else if (op=="dragReuseImage") {
             std::cin>>a>>v;
             ok=scrub_policy::reuse_image(a&1,a&2,a&4)==bool(v);
@@ -1006,5 +1009,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=30784;
+    return errors || cases!=30800;
 }

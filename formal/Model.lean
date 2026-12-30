@@ -4098,6 +4098,19 @@ theorem drag_repress_preserves (q : Bool) (old next : Nat) :
 theorem drag_release_after_press (old next : Nat) :
     dragSaved old next (dragAcceptRelease true false) false true false = next := rfl
 
+-- Stay on the mapped GPU path across exact 1:1 zoom only when it is
+-- already warm. Ordinary fit must not create a pipeline or resample.
+def dragMappedView (transformed interactive exactExtent ready : Bool) :=
+  transformed || (interactive && exactExtent && ready)
+theorem drag_mapped_transformed (i e r : Bool) : dragMappedView true i e r = true := rfl
+theorem drag_mapped_identity (i e r : Bool) :
+    dragMappedView false i e r = true ↔ i ∧ e ∧ r := by
+  simp [dragMappedView, and_assoc]
+theorem drag_mapped_no_setup (i e : Bool) : dragMappedView false i e false = false := by
+  simp [dragMappedView]
+theorem drag_mapped_preserves_fit (i r : Bool) : dragMappedView false i false r = false := by
+  simp [dragMappedView]
+
 -- Startup samples do not wait for the first display boundary. A retry
 -- (including a busy renderer) waits just like any other later sample.
 def dragWait (initial : Bool) (now due : Nat) := !initial && decide (now < due)
