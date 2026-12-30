@@ -3,6 +3,7 @@
 #include "ruler_coverage.hpp"
 #include "ui_scale.hpp"
 #include "reamier/idle_policy.hpp"
+#include "reamier/pipeline_policy.hpp"
 #include "reamier/transport_policy.hpp"
 #include "reamier/scrub_policy.hpp"
 #include "../src/render/playback_policy.hpp"
@@ -99,7 +100,26 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="scrubStable") {
+        if (op=="pipelineCacheId") {
+            std::cin>>a>>b>>c>>d>>v;
+            const auto first=pipeline::cache_id(a), second=pipeline::cache_id(b);
+            ok=first==c && second==d && (first==second)==bool(v);
+        } else if (op=="pipelineShow") {
+            std::uint64_t elapsed;
+            std::cin>>a>>b>>elapsed>>v;
+            ok=pipeline::show(a,b,elapsed)==bool(v);
+        } else if (op=="pipelinePermit") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=pipeline::permit(a,b,c,d)==bool(v);
+        } else if (op=="pipelineReusable") {
+            std::uint64_t bytes;
+            std::cin>>a>>b>>c>>bytes>>v;
+            ok=pipeline::reusable(a,b,c,bytes)==bool(v);
+        } else if (op=="pipelinePublish") {
+            std::cin>>a>>b>>c>>v>>w;
+            const bool publish=pipeline::publish(a,b,c);
+            ok=publish==bool(v) && (publish ? 17 : (c ? 42 : 0))==w;
+        } else if (op=="scrubStable") {
             std::uint64_t before,after;
             std::cin>>before>>after>>v;
             ok=scrub_policy::stable(before,after)==bool(v);
@@ -863,5 +883,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=28638;
+    return errors || cases!=28930;
 }

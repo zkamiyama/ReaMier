@@ -97,7 +97,7 @@ public:
         stats=&info;
         vk.configure_ram(config.ram_limit,config.preview_quota,config.heap_quota);
         vk.configure_coverage(config.coverage);
-        vk.initialize(info,config.allow_software,config.force_software,config.surface);
+        vk.initialize(info,config.allow_software,config.force_software,config.surface,config.pipeline_activity);
     }
     void prepare_canvas(int w,int h){
         if(w!=width){
@@ -895,6 +895,24 @@ public:
 void inject_gpu_failure_for_testing(int passes_before_failure) { test_passes_until_failure = passes_before_failure; }
 void hold_ram_fence_observation_for_testing(bool hold) noexcept {hold_ram_fence_probe.store(hold,std::memory_order_relaxed);}
 #endif
+
+bool warm_effect_cache() noexcept {
+    try {
+        const auto dir=std::getenv("REAMIER_KERNEL_CACHE");
+        if(dir && !std::filesystem::u8path(dir).is_absolute())return false;
+        for(bool force:{false,true}) {
+            try {
+                GpuInfo info;
+                Compute vk;
+                vk.initialize(info,force,force,false,{},true);
+                return vk.warm_all();
+            } catch(const std::exception&) {
+                // Match the runtime's private software fallback on hosts without a hardware device.
+            }
+        }
+    } catch(...) {}
+    return false;
+}
 
 class GpuCompositor::Impl {
 public:

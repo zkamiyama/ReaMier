@@ -16,7 +16,7 @@ constexpr bool sibling_stage(bool sameFolder,std::size_t consumer,std::size_t so
 constexpr bool replay_layer(std::size_t target,std::size_t candidate,bool adjustment) {
     return target==candidate || (adjustment && target<candidate);
 }
-// Compile spatial kernels lazily, once per ID, never per slider value.
+// Prepare spatial kernels once per ID, never per slider value.
 inline constexpr int catalog_first=int(PointId::box_blur);
 inline constexpr int catalog_last=int(PointId::lens_reveal);
 constexpr int stabilization_pass(bool similarity,int blocks) {

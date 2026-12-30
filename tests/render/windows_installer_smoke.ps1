@@ -38,12 +38,32 @@ function Test-CacheDefault([string]$Root) {
         throw 'Setup stored an unknown RAM size.'
     }
 }
-function Invoke-Setup([string]$Destination = '') {
+function Invoke-Setup([string]$Destination = '', [switch]$WarmFx) {
     $script:Pass++
     $Log = Join-Path $Temp.FullName ("setup-{0}.log" -f $script:Pass)
     $SetupArgs = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="{0}"' -f $Log))
     if ($Destination) { $SetupArgs += ('/DIR="{0}"' -f $Destination) }
-    $Process = Start-Process -FilePath $Installer -ArgumentList $SetupArgs -Wait -PassThru
+    if ($WarmFx) { $SetupArgs += '/TASKS=warmfx' }
+    # A relative cache path deliberately disables persistence. The helper
+    # must enter the plug-in and report that no cache was saved without
+    # failing the installation or launching software compilation in CI.
+    $Previous = $env:REAMIER_KERNEL_CACHE
+    try {
+        $env:REAMIER_KERNEL_CACHE = 'relative-cache-disabled'
+        $Process = Start-Process -FilePath $Installer -ArgumentList $SetupArgs -Wait -PassThru
+    } finally {
+        $env:REAMIER_KERNEL_CACHE = $Previous
+    }
+    if ($Process.ExitCode -eq 0) {
+        $Records = @(Select-String -LiteralPath $Log -SimpleMatch 'ReaMier effect warmup result')
+        if ($WarmFx) {
+            if ($Records.Count -ne 1 -or $Records[0].Line -notmatch 'ReaMier effect warmup result: 1$') {
+                throw 'Expected one optional warmup attempt with cache disabled.'
+            }
+        } elseif ($Records.Count -ne 0) {
+            throw 'Setup ran the optional warmup without consent.'
+        }
+    }
     if (Test-Path -LiteralPath $Log) { Get-Content -LiteralPath $Log -Tail 6 | Write-Host }
     return $Process.ExitCode
 }
@@ -125,6 +145,13 @@ try {
     if ((Invoke-Setup $Portable) -ne 0) { throw 'Portable install failed.' }
     Test-Payload $Portable
 
+    # A helper with no extension next to its parent must not find a copy
+    # through the current working directory.
+    $Isolated = New-Item -ItemType Directory -Path (Join-Path $Temp.FullName 'isolated/ReaMier') -Force
+    $Helper = Copy-Item -LiteralPath (Join-Path $Portable 'UserPlugins/ReaMier/reamier_warmup.exe') -Destination $Isolated.FullName -PassThru
+    $Missing = Start-Process -FilePath $Helper.FullName -WorkingDirectory (Join-Path $Portable 'UserPlugins') -PassThru -Wait
+    if ($Missing.ExitCode -ne 2) { throw 'Warmup failed to isolate the installed extension.' }
+
     Test-CacheDefault $Portable
     Set-Content -LiteralPath $Cap -Value '12345' -NoNewline -Encoding ascii
     # A previous release might have installed sources here. Never overwrite
@@ -137,7 +164,7 @@ try {
     # Reinstall into the same resource directory with an earlier placeholder
     # extension but unchanged preferences and another plug-in.
     Set-Content -LiteralPath (Join-Path $Portable 'UserPlugins/reaper_reamier.dll') -Value 'Previously installed extension'
-    if ((Invoke-Setup $Portable) -ne 0) { throw 'Portable update failed.' }
+    if ((Invoke-Setup $Portable -WarmFx) -ne 0) { throw 'Portable update failed.' }
     Test-Payload $Portable -Upgrade
     if ((Get-FileHash -LiteralPath $OldSource).Hash -ne $OldSourceHash -or
         (Get-ChildItem -LiteralPath $Legacy -Recurse -Force | Measure-Object).Count -ne 1) {

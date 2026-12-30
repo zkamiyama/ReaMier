@@ -102,13 +102,30 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
     }
     std::string message=!state.issue && !state.pin_status && !hoverHelp.empty()?hoverHelp:state.status;
     const int margin=px(10);
-    const auto meta=fitText(
-        state.pin_status?"":hoverHelp.empty()?state.meta:state.issue?hoverHelp:"",
-        w/2-margin*2);
-    int location=w-margin-draw.width(meta);
-    if(!meta.empty())draw.text(location,bar+h+bar/2,meta,style.text_secondary);
-    message=fitText(std::move(message),location-margin-(meta.empty()?0:margin));
-    if(!message.empty())draw.text(margin,bar+h+bar/2,message,state.issue?style.status_warning:style.text_primary);
+    if(state.spinner>=0) {
+        // Keep the advancing dots and their label in the footer, outside the
+        // native canvas. Very short dockers have no footer at all.
+        const int size=px(3),cx=w-px(17),cy=bar+h+bar/2;
+        if(cx>=px(8)) {
+            constexpr int dx[]={0,4,6,4,0,-4,-6,-4},dy[]={-6,-4,0,4,6,4,0,-4};
+            const auto offset=[&](int d) {return d<0?-px(-d):px(d);};
+            for(int i=0;i<8;++i) {
+                const int age=(state.spinner+8-i)%8;
+                const auto ink=chrome::blend(style.accent_action,style.surface_app,255-28*age);
+                draw.rect(cx+offset(dx[i])-size/2,cy+offset(dy[i])-size/2,size,size,ink);
+            }
+            message=fitText(std::move(message),cx-px(14)-margin);
+            if(!message.empty())draw.text(cx-px(14)-draw.width(message),cy,message,style.text_primary);
+        }
+    } else {
+        const auto meta=fitText(
+            state.pin_status?"":hoverHelp.empty()?state.meta:state.issue?hoverHelp:"",
+            w/2-margin*2);
+        int location=w-margin-draw.width(meta);
+        if(!meta.empty())draw.text(location,bar+h+bar/2,meta,style.text_secondary);
+        message=fitText(std::move(message),location-margin-(meta.empty()?0:margin));
+        if(!message.empty())draw.text(margin,bar+h+bar/2,message,state.issue?style.status_warning:style.text_primary);
+    }
     // This stripe reflects native window focus, not the A/B selection.
     if(window.focused)draw.rect(0,0,w,px(2),style.state_focus);
 }

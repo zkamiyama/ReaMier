@@ -208,6 +208,23 @@ void smoke(){
         return rgb;
     };
     captureChrome("-wide");
+    // The animated status changes only the footer. The last Vulkan image
+    // must remain visible without setting a new rendering request.
+    auto compiling=state;
+    compiling.status="Compiling Gaussian Blur...";compiling.pin_status=true;
+    const auto spoke=[&] {
+        return toolbarPixel(window.w-chrome::scaled(17,window.dpi),
+                            window.bar()+window.h+window.bar()/2-chrome::scaled(6,window.dpi));
+    };
+    compiling.spinner=0;
+    window.paint({},"Viewer smoke",compiling);
+    const auto firstSpoke=spoke();
+    compiling.spinner=1;
+    window.paint({},"Viewer smoke",compiling);
+    if(firstSpoke==spoke() || window.dirty || center()!=0xff0000)
+        throw std::runtime_error("Effect spinner did not animate independently of the Vulkan canvas");
+    window.paint({},"Viewer smoke",state);
+    if(firstSpoke==spoke())throw std::runtime_error("Effect spinner did not clear");
     const auto selected=toolbarPixel(firstButton.x+1,firstButton.y+1);
     const auto idle=toolbarPixel(secondButton.x+1,secondButton.y+1);
     window.pointer(secondButton.x+1,secondButton.y+1,0);
@@ -732,6 +749,7 @@ void viewerRails(bool ram=false){
     const char* variable=ram?"REAMIER_VIEWER_RAM_HISTORY":"REAMIER_VIEWER_GPU_HISTORY";
     setenv(variable,"1",1);
     show();
+    if(!ram)session->pipelines.enabled=false;
     const auto visible=[&](const Snapshot& snap,int frame,unsigned long rgb){
         const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(12);
         do {
@@ -791,6 +809,26 @@ void viewerRails(bool ram=false){
     if(find_cell(stale_coverage,'g') || find_cell(stale_coverage,'r'))
         throw std::runtime_error("Old snapshot frame survived native viewport coverage");
     if(session->last_ram_replay)throw std::runtime_error("Production Viewer accepted stale RAM after revision");
+    if(!ram) {
+        // Exercise the real Viewer -> foreground Engine -> Vulkan route.
+        // Give the driver no speculative preparation before this edit.
+        auto filtered=std::make_shared<host::PreparedProject>(*changed);
+        filtered->scene.tracks[0].effects={Effect{"soft","reamier.gaussian_blur",true,
+            {{"radius",2},{"sigma",1.35}}, {}}};
+        auto& progress=session->pipelines;
+        visible(filtered,0,0x00ff00);
+        if(progress.rendering!=session->wanted.id || !progress.activity->demanded ||
+           progress.activity->effect || progress.phase>=0 || progress.activity->allowed())
+            throw std::runtime_error("Foreground effect progress missing or left active");
+        progress.enabled=true;
+        // No Viewer RAM quota or automatic frame caching in this fixture.
+        progress.quiet_since=perf::ns()-900'000'000;
+        tick(&owner,&owner,filtered,0,opt,false,false);
+        if(!progress.activity->allowed())throw std::runtime_error("Idle effect preparation depends on frame cache");
+        IdleInput busy;busy.busy=true;
+        tick(&owner,&owner,filtered,0,opt,false,false,{},nullptr,false,{},{},busy);
+        if(progress.activity->allowed())throw std::runtime_error("Busy host still grants effect preparation");
+    }
     toggle();
     const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(4);
     while(active() && std::chrono::steady_clock::now()<limit){

@@ -318,6 +318,12 @@ def outputs(records):
                     ",".join(quote(c) for c in (choices[0] if choices else [])) + "} },"]
         lua += ["  } },"]
     cpp += ["};", "inline constexpr PointEffect point_effects[] = {", *entries, "};",
+            "inline constexpr const char* point_name(PointId id) {",
+            "    switch (id) {",
+            *[f"    case PointId::{e['key']}: return {quote(e['name'])};" for e in records],
+            '    default: return "effect";',
+            "    }",
+            "}",
             "inline constexpr const PointEffect* point_effect(std::string_view service) {",
             "    for (const auto& e : point_effects) if (service == e.service) return &e;",
             "    return nullptr;",

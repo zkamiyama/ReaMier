@@ -48,6 +48,9 @@ void hold_ram_fence_observation_for_testing(bool hold) noexcept;
 struct GpuRamOffer { std::uint64_t scope=0; Time time{}; int w=0,h=0; };
 struct GpuReplay { VulkanPreview view{}; bool ram=false; };
 
+// Standalone installer path. Never borrows a host or MLT device.
+bool warm_effect_cache() noexcept;
+
 struct GpuConfig {
     bool allow_software=false,force_software=false,surface=false;
     int rows=0;
@@ -56,6 +59,7 @@ struct GpuConfig {
     std::shared_ptr<gpu_memory::Pool> heap_quota;
     std::shared_ptr<native_coverage::Mailbox> coverage{};
     void (*worker_start)() noexcept=nullptr;
+    std::shared_ptr<pipeline::Activity> pipeline_activity{};
 };
 
 class GpuCompositor {
