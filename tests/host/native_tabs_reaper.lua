@@ -121,7 +121,12 @@ local function test()
   assert(active()==root and not r.EnumProjects(1,""),"opening a comp created a native project tab")
   guard(root)
   assert(command("scope")==id and tabs()[id].active)
-  local function switch(target) expect("switchtab",tabs()[target].token) guard(root) end
+  local function switch(target)
+    local undo,redo=r.Undo_CanUndo2(root),r.Undo_CanRedo2(root)
+    expect("switchtab",tabs()[target].token)
+    guard(root)
+    assert(undo==r.Undo_CanUndo2(root) and redo==r.Undo_CanRedo2(root),"switch changed native history")
+  end
   local function visible(t) return r.GetMediaTrackInfo_Value(t,"B_SHOWINTCP")~=0 end
   local function chosen() return r.GetSelectedMediaItem(root,0) end
   local function region()
@@ -155,7 +160,11 @@ local function test()
     r.SetEditCurPos2(root,t,false,false)
     r.GetSet_LoopTimeRange2(root,true,false,a,b,false)
     r.GetSet_ArrangeView2(root,true,0,0,a,b+3)
-    r.SelectAllMediaItems(root,false)
+    -- Calling the bulk action in the fixture adds an Undo record of its
+    -- own between switches, even with an unmodified project on Windows.
+    for i=r.CountSelectedMediaItems(root)-1,0,-1 do
+      r.SetMediaItemSelected(r.GetSelectedMediaItem(root,i),false)
+    end
     r.SetMediaItemSelected(selectItem,true)
     r.SetOnlyTrackSelected(r.GetMediaItemTrack(selectItem))
   end
