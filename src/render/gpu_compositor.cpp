@@ -613,11 +613,7 @@ public:
             for(const auto& fx:effects) if(fx.enabled && fx.service.rfind("reamier.",0)!=0) return false;
             return true;
         };
-        // A vertical still-image pan otherwise forces overlapping dirty
-        // strips, making both full-plane RAW bindings unusable.
-        const bool fullEdit=sink && !rowLimit && scene.raw_graph && scene.raw_graph->interactive &&
-                            canvas_fits(scene.width,scene.height,false);
-        const bool bands=!fullEdit && vk.raw_active() && !work.display.replay && raw::tiles(scene,time);
+        const bool bands=vk.raw_active() && !work.display.replay && raw::tiles(scene,time);
         bool local=(!sink || bands) && !scene.placebo_finish && scene.ocio_config.empty();
         auto bounded=[](const auto& effects){
             return std::all_of(effects.begin(),effects.end(),[](const auto& fx){
@@ -644,6 +640,15 @@ public:
         int step=stripe_rows(fullHeight,limit,local);
         if(local && bands)
             step=std::min(step,std::max(1,std::min(256,fullHeight/4)));
+        // A vertical still pan can borrow both full RAW planes. Keep the
+        // strip plan if five working planes and an FP32 display do not fit.
+        // Staging, alignment and shared-heap pressure can still force a retry.
+        const int stripRows=step;
+        const auto pixels=VkDeviceSize(scene.width)*fullHeight;
+        bool fullEdit=sink && !rowLimit && bands && stripRows<fullHeight && scene.raw_graph->interactive &&
+                      canvas_fits(scene.width,fullHeight,false) &&
+                      can_reserve(5*pixels*pixel_bytes(format),16*pixels,vk.limit);
+        if(fullEdit)step=fullHeight;
         assemble=sink && step<fullHeight;
         Frame result;
         if(work.capture) {
@@ -705,12 +710,16 @@ public:
                 outputRow+=outputRows;
             } catch(const GpuCapacity&){
                 discard_hits();
-                if(assemble || vk.has_prefix() || vk.has_raw()) {
-                    // Optional storage must not force smaller tiles or
-                    // disable the GPU. Retry this strip without it first.
+                if(fullEdit || assemble || vk.has_prefix() || vk.has_raw()) {
+                    // Retire optional storage before retrying. A failed
+                    // full-plane edit returns to its original strip plan.
                     saved_prefix.reset();
                     save_prefix=false;
-                    if(assemble) {
+                    if(fullEdit) {
+                        fullEdit=false;
+                        assemble=true;
+                        step=stripRows;outputRow=0;halo=0;
+                    } else if(assemble) {
                         // Allocation pressure can invalidate the already
                         // copied bands. Restart the entire unpresented image.
                         assemble=false;

@@ -240,6 +240,29 @@ void test_paused_inputs(const std::filesystem::path& root,bool software,detail::
     warm.render(s,0,decode,{},sink);
     require(!reads && warm.info().tiles==1 && warm.info().dispatches<=6,
             "vertical still drag lost its full-plane reads");
+    // At the minimum GPU budget the full FP32 working set exceeds the cap,
+    // while the output and a strip at a time fit. Never expose partial strips.
+    cfg.working_limit=16u<<20;
+    detail::GpuCompositor limited(cfg);
+    s.width=640;s.height=384;
+    int delivered=0;
+    auto assembled=[&](VulkanPreview view,int w,int h) {
+        require(view.buffer && w==s.width && h==s.height,"partial edit under GPU pressure");
+        ++delivered;
+    };
+    limited.render(s,0,decode,{},assembled);
+    require(delivered==1 && limited.info().tiles>1 && limited.info().peak_bytes<=cfg.working_limit,
+            "a budget-limited edit needs one assembled GPU frame");
+    // Here the working planes alone fit. Source staging makes the full
+    // attempt fail after recording starts, before a frame can be published.
+    s.width=512;s.height=320;
+    auto large=std::make_shared<DecodedFrame>();
+    large->width=1536;large->height=1024;
+    large->rgba.resize(1536*1024*4,255);
+    for(auto& m:s.media){m.width=large->width;m.height=large->height;}
+    limited.render(s,0,[&](const Clip&,Time){return large;},{},assembled);
+    require(delivered==2 && limited.info().retries==1 && limited.info().tiles>1 &&
+            limited.info().peak_bytes<=cfg.working_limit,"failed to retry a large upload in strips");
 }
 }
 
