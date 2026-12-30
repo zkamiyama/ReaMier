@@ -61,6 +61,8 @@ python tests/host/native_tabs_reaper.py build/package "C:\Program Files\REAPER (
 
 ### 共有コンポジションの映像と音声を確認する
 
+`run_audio_isolation.py` は音声だけの状態、Videoの追加、送信経路の修復、Videoのソロ、コンポジションの編集、Viewerの固定でステレオ出力を比較します。Windowsの新規プロファイルでは同じMKVの初回読み出しと2回目で音声が1サンプルずれる場合があります。初回のWAVを別に保存し、音声だけの基準出力を2回、残りの5条件を各1回書き出します。7本すべてのPCMが一致すれば合格です。
+
 下の `run_video_reference.py` はコンポジションを複数の箇所から参照し、編集後や Undo・Redo 後の画素を比較します。Viewer を固定したまま Root の書き出しに両方の参照が反映されるか、別のコンポジションの Video トラックや Sound トラックへの素材のドロップを拒否するかも検査します。編集していない Sound アイテムは波形ファイルのパス、音量、フェード、再生速度などを元の値と比較します。
 
 ## 再実行

@@ -213,6 +213,7 @@ def emitWorkspaceCases : IO Unit := do
     let c := i.testBit 2
     let d := i.testBit 3
     IO.println s!"scopeGate {i} {bit (tabAllowed a b c d)} {viewerScopeDecision a b c d} {bit (scopeVisible a b c d)} {bit (restoreTransport a b)}"
+    IO.println s!"scopeRestore {i} {bit (keepScope a b)} {bit (keepSelection c d)} {bit (captureAllowed a d)} {bit (rememberTransport b c)}"
   for i in [:3] do
     for j in [:3] do
       for l in [false,true] do

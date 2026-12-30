@@ -58,6 +58,8 @@ local function begin()
     finish("{}")
     return
   end
+  -- Exercise the cache overlay with the composition row using the same ruler.
+  r.SetExtState("ReaMier.UI","mode","Video",false)
   r.Main_openProject("noprompt:"..fixture)
   project=own(fixture)
   track=assert(r.GetTrack(project,0))

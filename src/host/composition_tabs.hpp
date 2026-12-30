@@ -2,6 +2,10 @@
 #pragma once
 #include <optional>
 namespace rm_tabs {
+constexpr bool keep_scope(bool root,bool defined) {return root || defined;}
+constexpr bool keep_selection(bool same,bool mixed) {return same || mixed;}
+constexpr bool capture_allowed(bool loading,bool recording) {return !loading && !recording;}
+constexpr bool remember_transport(bool borrowed,bool seen) {return !borrowed || !seen;}
 constexpr bool allowed(bool sameDoc,bool present,bool loading,bool busy) {
     return sameDoc && present && !loading && !busy;
 }

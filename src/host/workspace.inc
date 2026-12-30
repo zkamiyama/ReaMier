@@ -2,9 +2,13 @@
 // REAPER UI thread. Scope changes never clone or replace native project data.
 void remember_view(ReaProject* p,Workspace& ws) {
     auto& page=ws.pages.at(ws.active);
-    page.cursor=GetCursorPositionEx(p);
-    GetSet_LoopTimeRange2(p,false,false,&page.left,&page.right,false);
-    if(p==EnumProjects(-1,nullptr,0))GetSet_ArrangeView2(p,false,0,0,&page.first,&page.last);
+    // During playback the native transport belongs to the outgoing view.
+    // A second switch must not copy that cursor and selection into this page.
+    if(rm_tabs::remember_transport(ws.borrowed,page.seen)) {
+        page.cursor=GetCursorPositionEx(p);
+        GetSet_LoopTimeRange2(p,false,false,&page.left,&page.right,false);
+        if(p==EnumProjects(-1,nullptr,0))GetSet_ArrangeView2(p,false,0,0,&page.first,&page.last);
+    }
     page.tracks.clear();
     page.items.clear();
     page.hidden.clear();
@@ -14,7 +18,7 @@ void remember_view(ReaProject* p,Workspace& ws) {
         if(track_scope(t)==ws.active && !GetMediaTrackInfo_Value(t,"B_SHOWINTCP"))
             page.hidden.insert(guid(GetTrackGUID(t)));
     }
-    for(int i=0;i<CountSelectedMediaItems(p);++i)
+    for(int i=0,n=CountSelectedMediaItems(p);i<n;++i)
         page.items.insert(item_text(GetSelectedMediaItem(p,i),"GUID"));
     page.seen=true;
 }
@@ -30,7 +34,14 @@ void show_scope(ReaProject* p,Workspace& ws,bool selection) {
     bool needsLayout=false;
     {
         ScopePaint guard;
-        if(selection)SelectAllMediaItems(p,false);
+        if(selection)clear_scope_selection(p);
+        else {
+            // Undo can restore selected native media from a different page.
+            for(int i=CountSelectedMediaItems(p)-1;i>=0;--i) {
+                auto* item=GetSelectedMediaItem(p,i);
+                if(item_text(item,owner_key)!=ws.active)SetMediaItemSelected(item,false);
+            }
+        }
         bool first=true;
         for(int i=0;i<CountTracks(p);++i) {
             auto* t=GetTrack(p,i);
@@ -48,7 +59,10 @@ void show_scope(ReaProject* p,Workspace& ws,bool selection) {
                 SetMediaTrackInfo_Value(t,"B_SHOWINTCP",visible?1:0);
                 needsLayout=true;
             }
-            if(!selection)continue;
+            if(!selection) {
+                if(!rm_tabs::keep_selection(same,mixed) && IsTrackSelected(t))SetTrackSelected(t,false);
+                continue;
+            }
             const bool select=page.seen ? page.tracks.count(id)!=0 : visible && first;
             if(IsTrackSelected(t)!=select)SetTrackSelected(t,select);
             if(visible)first=false;
@@ -60,7 +74,8 @@ void show_scope(ReaProject* p,Workspace& ws,bool selection) {
                 }
         }
         const int state=GetPlayStateEx(p);
-        if(selection && page.seen && rm_tabs::restore_transport(state&1,state&4)) {
+        if(selection)ws.borrowed=!rm_tabs::restore_transport(state&1,state&4);
+        if(selection && page.seen && !ws.borrowed) {
             SetEditCurPos2(p,page.cursor,false,false);
             GetSet_LoopTimeRange2(p,true,false,&page.left,&page.right,false);
             if(page.last>page.first)GetSet_ArrangeView2(p,true,0,0,&page.first,&page.last);
@@ -77,14 +92,14 @@ struct PreviewRoute {
     void* viewer;
     double scale,offset;
     bool different;
+    std::uint64_t epoch=0,revision=0;
 };
 std::shared_ptr<const PreviewRoute> preview_route;
-PreviewRoute make_route(ReaProject* p,const Workspace& ws) {
-    const PreviewRoute identity{p,p,1,0,ws.active!=*ws.viewer};
+PreviewRoute make_route(ReaProject* p,const Workspace& ws,const std::shared_ptr<const PreparedProject>& snapshot) {
+    const PreviewRoute identity{p,p,1,0,ws.active!=*ws.viewer,ws.epoch,snapshot?snapshot->revision:0};
     auto result=identity;
     auto id=ws.active;
     if(!identity.different)return identity;
-    const auto snapshot=worker->snapshot(p);
     if(!snapshot)return identity;
     for(int depth=0;depth<32 && id!=*ws.viewer;++depth) {
         if(id.empty() || !ws.pages.count(id))return identity;
@@ -122,20 +137,43 @@ void publish_viewer() {
         return;
     }
     auto& ws=it->second;
-    const auto route=make_route(p,ws);
-    if(!old || old->editor!=p || old->different!=route.different ||
-            old->scale!=route.scale || old->offset!=route.offset)
-        std::atomic_store(&preview_route,std::make_shared<const PreviewRoute>(route));
+    // One scan of the parent chain per edit or navigation, never per playback tick.
+    const auto snapshot=worker->snapshot(p);
+    if(old && old->editor==p && old->epoch==ws.epoch && old->revision==(snapshot?snapshot->revision:0))
+        return;
+    std::atomic_store(&preview_route,std::make_shared<const PreviewRoute>(make_route(p,ws,snapshot)));
 }
 void check_navigation(ReaProject* p,bool valid=true) {
     if(!rm_tabs::allowed(p && p==EnumProjects(-1,nullptr,0),valid,GetCurrentProjectInLoadSave()!=nullptr,
            pending_render.has_value() || in_native_render_command || (p && (GetPlayStateEx(p)&4))))
         throw std::runtime_error("Composition unavailable. Check the current project and transport.");
 }
+void reconcile_scope(ReaProject* p,Workspace& ws) {
+    if(!ws.restore)return;
+    if(ws.order.size()>1) {
+        Catalog catalog;
+        catalog.scan(p);
+        for(auto i=ws.order.begin();i!=ws.order.end();) {
+            const auto id=*i;
+            if(rm_tabs::keep_scope(id.empty(),catalog.definitions.count(id))) {++i;continue;}
+            if(ws.active==id){ws.active.clear();ws.borrowed=false;}
+            ws.viewer=rm_tabs::after_pin_close(ws.viewer,id);
+            ws.pages.erase(id);
+            i=ws.order.erase(i);
+            ws.epoch=++next_epoch;
+        }
+    }
+    show_scope(p,ws,false);
+    publish_viewer();
+}
 void activate_scope(ReaProject* p,Workspace& ws,const std::string& dest) {
     check_navigation(p,ws.pages.count(dest)!=0);
     if(ws.active!=dest) {
         cancel_scope_gestures();
+        if(ws.restore) {
+            reconcile_scope(p,ws);
+            if(!ws.pages.count(dest))throw std::runtime_error("Composition no longer exists");
+        }
         remember_view(p,ws);
         ws.active=dest;
         show_scope(p,ws,true);
@@ -151,10 +189,12 @@ void open_source(ReaProject* p,const std::string& id,const std::string& instance
     auto& ws=workspaces[p];
     auto [it,fresh]=ws.pages.try_emplace(id);
     if(fresh)ws.order.push_back(id);
+    ws.used=true;
     auto& page=it->second;
     if(!instance.empty() && ws.active!=id) {
         page.parent=ws.active;
         page.instance=instance;
+        ws.epoch=++next_epoch;
     }
     page.display=catalog.definitions.at(id).name;
     activate_scope(p,ws,id);
@@ -164,15 +204,18 @@ void return_to_parent(ReaProject* p) {
     const auto parent=ws.pages.at(ws.active).parent;
     activate_scope(p,ws,ws.pages.count(parent)?parent:"");
 }
+void sync_audio_view(ReaProject* p,Workspace& ws,bool audio) {
+    if(ws.suspended==audio)return;
+    if(audio)ws.saved=ws.active;
+    activate_scope(p,ws,audio || !ws.pages.count(ws.saved)?"":ws.saved);
+    ws.suspended=audio;
+    ws.epoch=++next_epoch;
+}
 void switch_workspace(ReaProject* p,bool audio) {
     check_navigation(p);
     auto& ws=workspaces[p];
-    if(audio!=audio_workspace) {
-        if(audio)ws.saved=ws.active;
-        activate_scope(p,ws,audio || !ws.pages.count(ws.saved)?"":ws.saved);
-        audio_workspace=audio;
-        ws.epoch=++next_epoch;
-    }
+    sync_audio_view(p,ws,audio);
+    audio_workspace=audio;
     publish_viewer();
     UpdateArrange();
 }

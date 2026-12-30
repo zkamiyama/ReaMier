@@ -29,9 +29,11 @@ local function json(value)
   return '{' .. table.concat(parts, ',') .. '}'
 end
 local function write_report()
-  local temporary = report_path .. ".tmp"
-  local file = assert(io.open(temporary, "wb"))
-  file:write(json(report), "\n"); file:close(); assert(os.rename(temporary, report_path))
+  -- The runner reads only after REAPER exits. Windows rename cannot
+  -- replace a previous progress report in the same run directory.
+  local file = assert(io.open(report_path, "wb"))
+  assert(file:write(json(report), "\n"))
+  assert(file:close())
 end
 local function check(value, name)
   assert(value, name)
@@ -114,7 +116,13 @@ local function test()
   check(reaper.ReaMier_SetVideoSize(0, 16, 16), "Native canvas is fixed")
   local sound = new_track("Sound A/V original", media_path, false)
   prepare()
+  -- REAPER's first read of this MKV in a fresh profile differs by a
+  -- sample even across two Sound-only renders. Keep that WAV as evidence,
+  -- then require two identical Sound controls before adding any Video.
+  render("sound_decoder_startup")
+  report.decoder_startup=table.remove(report.cases)
   render("sound_baseline")
+  render("sound_repeat")
 
   local video = new_track("Video same A/V original", media_path, true)
   prepare()
@@ -137,7 +145,7 @@ local function test()
   reaper.TrackFX_SetEnabled(video, gate, false)
   reaper.TrackFX_SetOffline(video, gate, true)
   reaper.TrackFX_SetPinMappings(video, gate, 1, 63, 0, 0)
-  check(reaper.TrackFX_AddByName(video, "JS: ReaMier Brightness", false, -1) > gate,
+  check(reaper.TrackFX_AddByName(video, "JS: ReaMier Video Control", false, -1) > gate,
         "A native parameter FX was placed after the gate")
   reaper.SetMediaTrackInfo_Value(video, "I_FXEN", 0)
   prepare()
@@ -161,6 +169,27 @@ local function test()
     local _, background = reaper.GetProjExtState(0,"ReaMier","native_background")
     check(background == expected, "Toggle background persists per project")
   end
+  -- Compare the same stereo Master with the Sound track hidden by a
+  -- composition, then with Root active and the Viewer pinned to that child.
+  local root=reaper.EnumProjects(-1,"")
+  reaper.SelectAllMediaItems(0,false)
+  reaper.SetMediaItemSelected(assert(reaper.GetTrackMediaItem(video,0)),true)
+  reaper.Main_OnCommand(reaper.NamedCommandLookup("_REAMIER_PRECOMPOSE"),0)
+  reaper.Main_OnCommand(reaper.NamedCommandLookup("_REAMIER_OPEN_COMPOSITION"),0)
+  local function query(op,id) return reaper.ReaMier_ProjectCommand(op,id or "",0,0) end
+  local child=query("scope")
+  check(child:match("^%{.-%}$") and root==reaper.EnumProjects(-1,"") and not reaper.EnumProjects(1,""),
+        "A composition edits the same native RPP")
+  check(reaper.GetMediaTrackInfo_Value(sound,"B_SHOWINTCP")==0,"Sound is hidden only in Arrange")
+  prepare()
+  render("composition_active")
+  reaper.Main_OnCommand(reaper.NamedCommandLookup("_REAMIER_LOCK_VIEWER"),0)
+  reaper.Main_OnCommand(reaper.NamedCommandLookup("_REAMIER_APPLY_COMPOSITION"),0)
+  check(query("scope")=="@root" and query("tabs"):find("\t1\t"..child.."\n",1,true),
+        "Viewer stays on the composition when returning to Root")
+  check(reaper.GetMediaTrackInfo_Value(sound,"B_SHOWINTCP")==1,"Root restores Sound visibility")
+  prepare()
+  render("composition_pinned")
   report.passed = true
 end
 local ok, err = xpcall(test, debug.traceback)

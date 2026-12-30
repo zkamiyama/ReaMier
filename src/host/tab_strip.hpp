@@ -4,6 +4,7 @@
 #include "ui_theme_tokens.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <cstdlib>
 #include <optional>
@@ -107,9 +108,9 @@ class TabStrip {
     std::optional<strip::Event> pending;
 public:
     std::optional<strip::Event> poll() {return std::exchange(pending,std::nullopt);}
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__linux__) && defined(_WDL_SWELL_H_) && defined(SWELL_PROVIDED_BY_APP))
 private:
-    HWND ruler=nullptr,bar=nullptr,tip=nullptr;
+    HWND ruler=nullptr,bar=nullptr;
     HFONT font=nullptr;
     void* owner=nullptr;
     Theme theme=reamier::appearance::fallback;
@@ -118,8 +119,10 @@ private:
     strip::Row row;
     strip::Hit hover,pressed;
     Tabs tabs;
-    std::vector<std::wstring> labels;
     std::vector<int> widths;
+#ifdef _WIN32
+    HWND tip=nullptr;
+    std::vector<std::wstring> labels;
     std::wstring hint;
 
     static int monitor(HWND h) {
@@ -127,11 +130,24 @@ private:
         static auto query=reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow"));
         return query?std::clamp(int((query(h)*100+48)/96),100,400):100;
     }
+#else
+    RECT reserved{};
+    static int monitor(HWND) {
+        return SWELL_GetScaling256?std::clamp((SWELL_GetScaling256()*100+128)/256,100,400):100;
+    }
+#endif
     static COLORREF rgb(unsigned color) {return RGB(color>>16,(color>>8)&255,color&255);}
     static void fill(HDC dc,int x,int y,int right,int bottom,unsigned color) {
         RECT r{x,y,right,bottom};
+#ifdef _WIN32
         SetDCBrushColor(dc,rgb(color));
         FillRect(dc,&r,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+#else
+        if(auto brush=CreateSolidBrush(rgb(color))) {
+            FillRect(dc,&r,brush);
+            DeleteObject(brush);
+        }
+#endif
     }
     // Use paths in device pixels. No symbol-font availability or emoji fallback.
     enum class Glyph {locked,unlock,close,left,right};
@@ -144,12 +160,19 @@ private:
             const int cx=x+(kind==Glyph::unlock?r:0);
             const int a=3*r/4;
             const int shoulder=y-r/2;
+#ifdef _WIN32
             Arc(dc,cx-a,shoulder-a,cx+a+1,shoulder+a+1,cx+a,shoulder,cx-a,shoulder);
+#else
+            MoveToEx(dc,cx-a,shoulder,nullptr);
+            LineTo(dc,cx-a,shoulder-a/2);LineTo(dc,cx-a/2,shoulder-a);
+            LineTo(dc,cx+a/2,shoulder-a);LineTo(dc,cx+a,shoulder-a/2);
+            LineTo(dc,cx+a,shoulder);
+#endif
             if(kind==Glyph::unlock) {
                 MoveToEx(dc,cx-a,shoulder,nullptr);
                 LineTo(dc,cx-a,y+u);
             }
-            auto brush=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));
+            auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
             Rectangle(dc,x-r,shoulder,x+r+1,y+r+1);
             SelectObject(dc,brush);
             fill(dc,x-u/2,y,x+(u+1)/2,y+r/2+u,color);
@@ -158,8 +181,7 @@ private:
             MoveToEx(dc,x-r,y+r,nullptr);LineTo(dc,x+r+1,y-r-1);
         } else {
             const int d=kind==Glyph::left ? r/2 : -r/2;
-            POINT points[]={{x+d,y-r},{x-d,y},{x+d,y+r}};
-            Polyline(dc,points,3);
+            MoveToEx(dc,x+d,y-r,nullptr);LineTo(dc,x-d,y);LineTo(dc,x+d,y+r);
         }
         SelectObject(dc,previous);
         DeleteObject(pen);
@@ -172,11 +194,13 @@ private:
         using strip::Part;
         const auto& c=reamier::appearance::palette(theme);
         const int h=height,width=row.width,line=(std::max)(1,(h+12)/24);
+#ifdef _WIN32
         const int saved=SaveDC(dc);
         if(!saved)return;
+#endif
         fill(dc,0,0,width,h,c.surface_panel);
         fill(dc,0,h-line,width,h,c.line_divider);
-        if(font)SelectObject(dc,font);
+        const auto old=font?SelectObject(dc,font):nullptr;
         SetBkMode(dc,TRANSPARENT);
         for(auto slot:row.slots) {
             const auto& tab=tabs[slot.index];
@@ -194,10 +218,17 @@ private:
                       tab.pinned || hover.part==Part::pin?c.accent_action:c.text_secondary);
             if(slot.index)glyph(dc,right-h/2,Glyph::close,hot?c.text_primary:c.text_disabled);
             RECT text{left+h,0,right-(slot.index?h:line),h-line};
-            const auto& name=labels[slot.index];
             SetTextColor(dc,rgb(tab.active || hot ? c.text_primary : c.text_secondary));
+#ifdef _WIN32
+            const auto& name=labels[slot.index];
             DrawTextW(dc,name.c_str(),int(name.size()),&text,
                 DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
+#else
+            // SWELL clips instead of adding ellipses. Keep the beginning of
+            // a wide UTF-8 label visible, even in the last partial slot.
+            DrawText(dc,tab.label.c_str(),-1,&text,
+                (widths[slot.index]>text.right-text.left?DT_LEFT:DT_CENTER)|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+#endif
         }
         if(row.overflow)for(int i=0;i<2;++i) {
             const auto part=i ? Part::next : Part::previous;
@@ -205,14 +236,21 @@ private:
             if(hover.part==part && enabled(part))fill(dc,left,0,left+h,h-line,c.state_hover);
             glyph(dc,left+h/2,i?Glyph::right:Glyph::left,enabled(part)?c.text_primary:c.text_disabled);
         }
+        if(old)SelectObject(dc,old);
+#ifdef _WIN32
         RestoreDC(dc,saved);
+#endif
     }
     void measure() {
-        labels.clear(); widths.clear();
+#ifdef _WIN32
+        labels.clear();
+#endif
+        widths.clear();
         HDC dc=GetDC(bar);
         auto old=dc && font ? SelectObject(dc,font) : nullptr;
         for(const auto& tab:tabs) {
             const auto& name=tab.label;
+#ifdef _WIN32
             const int n=int((std::min)(name.size(),std::size_t(4096)));
             std::wstring title(n,L'\0');
             title.resize(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name.data(),n,title.data(),n));
@@ -221,10 +259,16 @@ private:
             if(!dc || !GetTextExtentPoint32W(dc,title.c_str(),int(title.size()),&size))size.cx=5*height;
             widths.push_back(size.cx);
             labels.push_back(std::move(title));
+#else
+            RECT r{};
+            if(dc)DrawText(dc,name.c_str(),-1,&r,DT_SINGLELINE|DT_NOPREFIX|DT_CALCRECT);
+            widths.push_back(r.right>0?r.right:5*height);
+#endif
         }
         if(old)SelectObject(dc,old);
         if(dc)ReleaseDC(bar,dc);
     }
+#ifdef _WIN32
     void tooltip() {
         if(!tip)return;
         using strip::Part;
@@ -241,11 +285,14 @@ private:
         t.uFlags=TTF_IDISHWND|TTF_SUBCLASS;t.lpszText=hint.data();
         SendMessageW(tip,TTM_UPDATETIPTEXTW,0,reinterpret_cast<LPARAM>(&t));
     }
+#endif
     void scroll(int steps) {
         if(!steps || !row.overflow)return;
         row=strip::layout(row.width,height,widths,row.first+steps);
         hover={};
+#ifdef _WIN32
         if(tip)SendMessage(tip,TTM_POP,0,0);
+#endif
         InvalidateRect(bar,nullptr,FALSE);
     }
     void click(strip::Hit hit,bool middle) {
@@ -264,8 +311,8 @@ private:
         const auto hit=row.hit(x,y);
         if(msg==WM_MOUSEWHEEL || msg==WM_MOUSEHWHEEL) {
             wheel+=(msg==WM_MOUSEWHEEL?-1:1)*short(HIWORD(wp));
-            scroll(wheel/WHEEL_DELTA);
-            wheel%=WHEEL_DELTA;
+            scroll(wheel/120);
+            wheel%=120;
         } else if(msg==WM_LBUTTONDOWN || msg==WM_MBUTTONDOWN) {
             pressed=hit;drag=x;scrolling=false;
             SetCapture(bar);
@@ -276,22 +323,27 @@ private:
                 if(accept)click(hit,msg==WM_MBUTTONUP);
             }
         } else if(msg==WM_MOUSEMOVE) {
+#ifdef _WIN32
             if(!tracking) {
                 TRACKMOUSEEVENT event{sizeof(event),TME_LEAVE,bar,0};
                 tracking=TrackMouseEvent(&event)!=FALSE;
             }
+#endif
             if(pressed.part==strip::Part::select && row.overflow && GetCapture()==bar &&
                std::abs(x-drag)>=height) {
                 scrolling=true;
                 scroll((drag-x)/height);drag=x;
             } else if(!(hover==hit)) {
                 hover=hit;
+#ifdef _WIN32
                 tooltip();
+#endif
                 InvalidateRect(bar,nullptr,FALSE);
             }
         }
         return 0;
     }
+#ifdef _WIN32
     static LRESULT CALLBACK bar_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
         auto& self=*reinterpret_cast<TabStrip*>(data);
         switch(msg) {
@@ -355,6 +407,8 @@ private:
         SetWindowPos(h,nullptr,0,0,0,0,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOMOVE|SWP_NOSIZE|SWP_FRAMECHANGED);
     }
     bool attach(HWND main,HWND native) {
+        wchar_t cls[64]{};
+        if(!GetClassNameW(native,cls,64) || std::wcscmp(cls,L"REAPERTimeDisplay"))return false;
         bar=CreateWindowExW(WS_EX_NOPARENTNOTIFY,L"STATIC",L"ReaMier Compositions",
                 WS_CHILD|WS_CLIPSIBLINGS,0,0,0,0,main,nullptr,GetModuleHandleW(nullptr),nullptr);
         const auto data=reinterpret_cast<DWORD_PTR>(this);
@@ -371,42 +425,143 @@ private:
         }
         return true;
     }
-public:
-    void clear() {
-        if(tip && IsWindow(tip))DestroyWindow(tip);
-        tip=nullptr;
-        if(bar && IsWindow(bar))DestroyWindow(bar);
-        bar=nullptr;
+    void detach() {
+        labels.clear();
         auto h=std::exchange(ruler,nullptr);
         if(h && IsWindow(h) && RemoveWindowSubclass(h,frame_proc,key()))frame_change(h);
+    }
+#else
+    // A template-free SWELL dialog is our own child, with the callback
+    // receiving WM_CREATE directly. Never replace a native SWELL window proc.
+    static LRESULT bar_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
+        if(msg==WM_CREATE)SetWindowLong(h,GWL_USERDATA,lp);
+        auto self=reinterpret_cast<TabStrip*>(GetWindowLong(h,GWL_USERDATA));
+        if(self)switch(msg) {
+        case WM_DESTROY:
+            SetWindowLong(h,GWL_USERDATA,0);
+            self->bar=nullptr;
+            break;
+        case WM_NCHITTEST:return HTCLIENT;
+        case WM_ERASEBKGND:return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            if(auto dc=BeginPaint(h,&ps))self->paint(dc);
+            EndPaint(h,&ps);
+            return 0;
+        }
+        case WM_CAPTURECHANGED:self->pressed={};self->scrolling=false;return 0;
+        case WM_MOUSEMOVE:case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:
+        case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_MBUTTONDOWN:case WM_MBUTTONUP:
+            try {return self->pointer(msg,wp,lp);} catch(...) {return 0;}
+        }
+        return DefWindowProc(h,msg,wp,lp);
+    }
+    static constexpr auto key="ReaMier.Compositions";
+    // SWELL GetWindowRect for a child returns a screen origin. Retain
+    // parent-relative positions so dragging the main window never adds an inset.
+    static bool bounds(HWND h,RECT& r) {
+        if(!GetWindowRect(h,&r))return false;
+        POINT p{r.left,r.top};
+        ScreenToClient(GetParent(h),&p);
+        r={p.x,p.y,p.x+r.right-r.left,p.y+r.bottom-r.top};
+        return true;
+    }
+    static bool matches(RECT a,RECT b) {
+        return a.left==b.left && a.top==b.top && a.right==b.right && a.bottom==b.bottom;
+    }
+    static void position(HWND h,RECT r) {
+        SetWindowPos(h,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_NOZORDER);
+    }
+    bool attach(HWND main,HWND native) {
+        char cls[64]{};
+        if(!GetClassName(native,cls,64) || GetProp(native,key))return false;
+        if(std::strcmp(cls,"REAPERTimeDisplay")) {
+            // Unnamed SWELL controls default to "unknown". Require the
+            // matching edge of the native Arrange child as a second check.
+            auto arrange=GetDlgItem(main,1000);
+            RECT a{},b{};
+            if(std::strcmp(cls,"unknown") || !arrange || !bounds(arrange,a) || !bounds(native,b)
+               || a.top!=b.bottom || a.left!=b.left || a.right!=b.right)return false;
+        }
+        bar=SWELL_CreateDialog(nullptr,nullptr,main,bar_proc,reinterpret_cast<LPARAM>(this));
+        if(!bar || GetParent(bar)!=main || !SetProp(native,key,this))return false;
+        ruler=native;
+        return true;
+    }
+    void detach() {
+        auto h=std::exchange(ruler,nullptr);
+        if(!h || !IsWindow(h) || GetProp(h,key)!=this)return;
+        RemoveProp(h,key);
+        RECT r{};
+        if(inset && bounds(h,r) && matches(r,reserved)) {
+            r.top-=inset;
+            position(h,r);
+        }
+    }
+#endif
+public:
+    void clear() {
+#ifdef _WIN32
+        if(tip && IsWindow(tip))DestroyWindow(tip);
+        tip=nullptr;
+#endif
+        if(bar && IsWindow(bar))DestroyWindow(bar);
+        bar=nullptr;
+        detach();
         if(font)DeleteObject(font);
         font=nullptr;
-        owner=nullptr;tabs.clear();labels.clear();widths.clear();pending.reset();
+        owner=nullptr;tabs.clear();widths.clear();pending.reset();
         row={};height=inset=wheel=0;hover={};pressed={};tracking=scrolling=false;
     }
     void update(HWND main,void* project,const Tabs& next,int percent=100,
                 Theme style=reamier::appearance::fallback) {
+#ifndef _WIN32
+        if(!SWELL_CreateDialog || !GetDlgItem || !GetClassName || !GetProp || !SetProp || !RemoveProp)return;
+#endif
         auto h=main && project && !next.empty()?GetDlgItem(main,1005):nullptr;
         if(!h || !IsWindowVisible(h)) {if(bar || ruler)clear();return;}
-        if(h!=ruler || !bar) {
-            clear();
-            wchar_t cls[64]{};
-            if(GetParent(h)!=main || !GetClassNameW(h,cls,64) || std::wcscmp(cls,L"REAPERTimeDisplay"))return;
-            if(!attach(main,h)){clear();return;}
-        }
+        if((bar || ruler) && (h!=ruler || !bar))clear();
+        if(GetParent(h)!=main){clear();return;}
         const int dpi=monitor(h);
         const int px=strip::row_height(reamier::appearance::ui_percent(dpi,percent));
+        RECT r{};
+        POINT origin{};
+#ifndef _WIN32
+        if(ruler && GetProp(h,key)!=this)clear();
+        // REAPER may resize just the TCP or right docker. Preserve that
+        // horizontal change without applying a second vertical inset.
+        RECT native{};
+        if(!bounds(h,native)){clear();return;}
+        if(inset && native.top==reserved.top && native.bottom==reserved.bottom) {
+            reserved=native;
+            native.top-=inset;
+        } else inset=0;
+        if(GetCapture() && GetCapture()!=bar) {
+            if(!inset && bar && IsWindowVisible(bar))ShowWindow(bar,SW_HIDE);
+            return;
+        }
+        const int width=native.right-native.left,full=native.bottom-native.top;
+        GetClientRect(h,&r);
+        const bool room=strip::fits(width,full,px,dpi);
+        const bool clean=r.right==width && r.bottom==full-inset;
+        if(!strip::may_label(width>full,room,clean,!next.empty())){clear();return;}
+#endif
+        if(!bar && !attach(main,h)){clear();return;}
         const bool scaled=px!=height || device!=dpi;
         if(scaled) {
             height=px;device=dpi;
             if(font)DeleteObject(font);
+#ifdef _WIN32
             font=CreateFontW(-(height*13+12)/24,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
                              DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
                              CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
             frame_change(h);
+#else
+            font=CreateFont(-(height*13+12)/24,0,0,0,FW_NORMAL,0,0,0,0,0,0,0,0,"Sans");
+#endif
         }
-        RECT r{},outer{};
-        POINT origin{};
+#ifdef _WIN32
+        RECT outer{};
         if(h!=ruler || !bar || !GetClientRect(h,&r) || !GetWindowRect(h,&outer) ||
            !ClientToScreen(h,&origin))return;
         const bool room=strip::fits(r.right,r.bottom+inset,height,device);
@@ -415,13 +570,33 @@ public:
             if(IsWindowVisible(bar))ShowWindow(bar,SW_HIDE);
             return;
         }
+#else
+        if(inset!=height) {
+            reserved=native;
+            reserved.top+=height;
+            inset=height;
+            position(h,reserved);
+            RECT check{};
+            if(!bar || !IsWindow(h) || !bounds(h,check) || !matches(check,reserved)){clear();return;}
+        }
+        ClientToScreen(h,&origin);
+        if(hover.part!=strip::Part::none) {
+            POINT p{};
+            GetCursorPos(&p);ScreenToClient(bar,&p);
+            if(row.hit(p.x,p.y).part==strip::Part::none) {
+                hover={};InvalidateRect(bar,nullptr,FALSE);
+            }
+        }
+#endif
         const bool changed=owner!=project || tabs!=next;
         const bool resize=row.width!=r.right;
         const bool recolor=theme!=style;
         if(changed || scaled || resize) {
             if(GetCapture()==bar)ReleaseCapture();
             pressed={};hover={};
+#ifdef _WIN32
             if(tip)SendMessage(tip,TTM_POP,0,0);
+#endif
             if(owner!=project){row.first=1;pending.reset();}
             owner=project;
             if(changed || scaled) {tabs=next;measure();}
@@ -433,10 +608,14 @@ public:
         RECT current{};
         const int y=origin.y-height;
         if(!GetWindowRect(bar,&current) || current.left!=origin.x || current.top!=y ||
-           changed || scaled || resize || !IsWindowVisible(bar)) {
+           current.right-current.left!=row.width || current.bottom-current.top!=height ||
+           !IsWindowVisible(bar)) {
             origin.y=y;
             ScreenToClient(main,&origin);
             SetWindowPos(bar,HWND_TOP,origin.x,origin.y,row.width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+#ifndef _WIN32
+            if(!IsWindowVisible(bar))ShowWindow(bar,SW_SHOWNA);
+#endif
         }
         if(changed || scaled || resize || recolor)InvalidateRect(bar,nullptr,FALSE);
     }

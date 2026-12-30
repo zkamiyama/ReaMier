@@ -25,7 +25,6 @@
 #define REAPERAPI_WANT_CreateNewMIDIItemInProj
 #define REAPERAPI_WANT_DeleteTrackMediaItem
 #define REAPERAPI_WANT_DeleteTrack
-#define REAPERAPI_WANT_SelectAllMediaItems
 #define REAPERAPI_WANT_SetMediaItemSelected
 #define REAPERAPI_WANT_GetSet_LoopTimeRange2
 #define REAPERAPI_WANT_GetSet_ArrangeView2

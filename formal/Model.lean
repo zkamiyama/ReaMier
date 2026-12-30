@@ -3926,3 +3926,18 @@ def restoreTransport (playing recording : Bool) := !playing && !recording
 theorem scope_no_seek (a : Bool) : restoreTransport true a = false ∧ restoreTransport a true = false := by
   cases a <;> decide
 end ReaMier
+
+namespace ReaMier
+-- A full native Undo can remove an entire definition or restore an older
+-- selection, even after closing its last page. Root is always a valid scope.
+def keepScope (root defined : Bool) := root || defined
+def keepSelection (same mixed : Bool) := same || mixed
+def captureAllowed (loading recording : Bool) := !loading && !recording
+def rememberTransport (borrowed seen : Bool) := !borrowed || !seen
+theorem undo_keeps_root (a : Bool) : keepScope true a = true ∧ keepScope false a = a := by
+  cases a <;> decide
+theorem undo_rejects_foreign : keepSelection false false = false := rfl
+theorem capture_outside_record (a : Bool) : captureAllowed a true = false ∧ captureAllowed true a = false := by
+  cases a <;> decide
+theorem playing_view_unchanged : rememberTransport true true = false := rfl
+end ReaMier

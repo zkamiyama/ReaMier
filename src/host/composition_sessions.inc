@@ -15,7 +15,7 @@ struct Workspace {
     std::optional<std::string> viewer;
     std::uint64_t epoch=0;
     int revision=-1;
-    bool restore=false;
+    bool restore=false,suspended=false,used=false,borrowed=false;
 };
 std::map<ReaProject*,Workspace> workspaces;
 std::uint64_t next_epoch=0;
@@ -28,6 +28,13 @@ std::string scope_token(const std::string& s) {return s.empty()?"@root":s;}
 std::string track_scope(MediaTrack* t) {return track_text(t,scope_key);}
 void set_scope(MediaTrack* t,const std::string& id) {
     if(!id.empty())set_track_text(t,scope_key,id);
+}
+
+// REAPER's bulk unselect action adds an "Unselect all items" history
+// entry and can skip hidden tracks. The per-item setter does neither.
+void clear_scope_selection(ReaProject* p) {
+    for(int i=CountSelectedMediaItems(p)-1;i>=0;--i)
+        SetMediaItemSelected(GetSelectedMediaItem(p,i),false);
 }
 
 // Precompose and Make Unique create native Video lanes in the same undo

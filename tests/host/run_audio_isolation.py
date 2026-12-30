@@ -119,8 +119,11 @@ def main() -> int:
         comparison["maximum_sample_error"] = max((abs(a - b) for a, b in zip(baseline_values, samples(data))), default=0)
         if not comparison["identical_to_sound_baseline"]:
             failures.append(comparison["case"] + ": Video changed the Sound mix PCM")
-    if len(comparisons) != 4:
-        failures.append("Not all four native audio cases were verified")
+    if len(comparisons) != 7 or set(decoded) != {
+        "sound_baseline", "sound_repeat", "video_original_added", "receive_pre_fx_send_repaired",
+        "independent_video_solo", "composition_active", "composition_pinned"
+    }:
+        failures.append("Not all seven native audio renders were verified")
     final = {"passed": not failures, "run_id": result["run_id"], "host_result": str(result_path),
              "fixture_tools": {"ffmpeg": ffmpeg, "ffprobe": ffprobe,
                                "ffmpeg_version": command([ffmpeg, "-version"], env=environment).stdout.decode(errors="replace").splitlines()[0]},

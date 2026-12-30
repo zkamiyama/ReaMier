@@ -47,7 +47,7 @@ void insert_instance(ReaProject* tab,const Catalog& catalog,const std::string& s
         set_item_text(item,owner_key,owner);
         set_take_text(take,layer_key,data.dump());
         set_take_text(take,"P_NAME",def.name);
-        SelectAllMediaItems(tab,false);
+        clear_scope_selection(tab);
         SetMediaItemSelected(item,true);
         capture_project(tab);
     } catch (...) {

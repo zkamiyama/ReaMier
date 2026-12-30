@@ -880,14 +880,15 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
         if (parent_selected) set_item_text(child,parent_key,id);
     }
     if(composition) {
+        for(auto* child:items)SetMediaItemSelected(child,false);
         try { separate_members(project,items); }
         catch(...) {
-            for(auto* child:items)set_item_text(child,owner_key,owner);
+            for(auto* child:items){set_item_text(child,owner_key,owner);SetMediaItemSelected(child,true);}
             DeleteTrackMediaItem(track,item);
             throw;
         }
     }
-    SelectAllMediaItems(project,false);
+    clear_scope_selection(project);
     SetOnlyTrackSelected(track);
     SetMediaItemSelected(item,true);
 }
@@ -1816,21 +1817,26 @@ void timer() {
     rv::IdleInput idle{};
     idle.busy=pending_render.has_value() || in_native_render_command || GetCurrentProjectInLoadSave();
     bool playback_safe=!idle.busy;
+    const bool loading=GetCurrentProjectInLoadSave()!=nullptr;
+    static std::set<ReaProject*> deferred;
     std::set<ReaProject*> live;
     for (int index = 0;; ++index) {
         auto* project = EnumProjects(index, nullptr, 0);
         if (!project) break;
         live.insert(project);
-        if(rv::active()) {
-            const auto state=GetPlayStateEx(project);
-            if(state&5)idle.busy=true;
-            if(state&4)playback_safe=false;
-        }
+        const auto state=GetPlayStateEx(project);
+        if(state&5)idle.busy=true;
+        if(state&4)playback_safe=false;
+        // The timer must not convert media or repair routing while recording.
+        // Coalesce all project and preparation changes into one later capture.
+        if(!rm_tabs::capture_allowed(loading,state&4)) {deferred.insert(project);continue;}
         const int changed = GetProjectStateChangeCount(project);
-        if (observed_changes.find(project) == observed_changes.end() || observed_changes[project] != changed || generation != preparation_generation) {
+        if (deferred.erase(project) || observed_changes.find(project) == observed_changes.end() || observed_changes[project] != changed || generation != preparation_generation) {
             capture_project(project);
         }
     }
+    for(auto it=deferred.begin();it!=deferred.end();)
+        if(!live.count(*it))it=deferred.erase(it);else ++it;
     for (auto it = observed_changes.begin(); it != observed_changes.end();) {
         if (!live.count(it->first)) { watches_dirty = true; worker->forget(it->first); logged_media_layout.erase(it->first); it = observed_changes.erase(it); }
         else ++it;
@@ -1848,7 +1854,7 @@ void timer() {
                 (GetPlayStateEx(editor)&5) || GetProjectStateChangeCount(editor)!=viewer_pick->revision ||
                 GetCursorPositionEx(editor)!=viewer_pick->cursor) finish_viewer_pick("cancel");
     }
-    if(rv::active()) {
+    if(rv::active() && !loading && playback_safe) {
         auto* editor=EnumProjects(-1,nullptr,0);
         try {
             auto* root=project_root(editor);
@@ -2280,7 +2286,7 @@ Action actions[] = {
     {"REAMIER_PROJECT_PANEL", "ReaMier: Show Project panel", Command::project_panel},
     {"REAMIER_MAKE_UNIQUE", "ReaMier: Make selected composition unique", Command::make_unique},
     {"REAMIER_OPEN_COMPOSITION", "ReaMier: Open composition in editing tab", Command::open_composition},
-    {"REAMIER_APPLY_COMPOSITION", "ReaMier: Return to parent (sync pending edits)", Command::apply_composition},
+    {"REAMIER_APPLY_COMPOSITION", "ReaMier: Return to parent composition", Command::apply_composition},
     {"REAMIER_SET_PARENT_KEEP_WORLD", "ReaMier: Set parent and keep world transform", Command::set_parent_keep_world},
     {"REAMIER_CLEAR_PARENT_KEEP_WORLD", "ReaMier: Clear parent and keep world transform", Command::clear_parent_keep_world},
     {"REAMIER_BAKE_PARENT", "ReaMier: Bake parent transform to frame keys", Command::bake_parent},
@@ -2914,7 +2920,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             if (op==Command::uncompose && CountTakes(item)>1)
                 throw std::runtime_error("Move alternate takes to another item before uncomposing");
             if (members.empty()) throw std::runtime_error("No linked items");
-            SelectAllMediaItems(project,false);
+            clear_scope_selection(project);
             if(op==Command::uncompose) {
                 const auto parent=item_text(item,owner_key);
                 std::map<std::string,MediaTrack*> targets;
@@ -3115,7 +3121,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         } else if (action->command == Command::clear_solo) {
             for (int i = 0; i < CountTracks(project); ++i) {
                 auto* track = GetTrack(project, i);
-                if (video_track(track)) {
+                if (video_track(track) && track_scope(track)==active_scope(project)) {
                     set_track_text(track, "P_EXT:ReaMier.solo", "");
                     SetMediaTrackInfo_Value(track, "I_SOLO", 0);
                 }
@@ -3128,7 +3134,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         } else if (action->command == Command::solo) {
             for (int i = 0; i < CountSelectedTracks(project); ++i) {
                 auto* track = GetSelectedTrack(project, i);
-                if (video_track(track))
+                if (video_track(track) && track_scope(track)==active_scope(project))
                     set_track_text(track, "P_EXT:ReaMier.solo", track_text(track, "P_EXT:ReaMier.solo") == "1" ? "0" : "1");
             }
         } else if (action->command == Command::associate_video) {
@@ -3157,14 +3163,14 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             for (int i = 0; i < CountSelectedMediaItems(project); ++i) {
                 auto* item = GetSelectedMediaItem(project, i);
                 auto* take = GetActiveTake(item);
-                if (!take || !video_track(GetMediaItemTrack(item))) continue;
+                if (!take || !video_track(GetMediaItemTrack(item)) || item_text(item,owner_key)!=active_scope(project)) continue;
                 handled = true;
                 if (show) { TakeFX_Show(take, 0, 1); break; }
                 append_video(nullptr,take,plugin);
             }
             if (!handled) for (int i = 0; i < CountSelectedTracks(project); ++i) {
                 auto* track = GetSelectedTrack(project, i);
-                if (!video_track(track)) continue;
+                if (!video_track(track) || track_scope(track)!=active_scope(project)) continue;
                 handled = true;
                 if (show) { TrackFX_Show(track, 0, 1); break; }
                 append_video(track,nullptr,plugin);

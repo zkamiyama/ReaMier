@@ -11,7 +11,7 @@ void save_pages(ProjectStateContext* ctx,bool undo,project_config_extension_t*) 
         auto& ws=i->second;
         if(ws.order.size()==1 && !ws.viewer)return;
         if(!ws.restore)remember_view(p,ws);
-        Json data={{"active",ws.active},{"saved",ws.saved},{"pages",Json::array()}};
+        Json data={{"active",ws.active},{"saved",ws.saved},{"audio",ws.suspended},{"pages",Json::array()}};
         if(ws.viewer)data["pin"]=*ws.viewer;
         for(const auto& key:ws.order) {
             auto& v=ws.pages.at(key);
@@ -69,11 +69,13 @@ bool read_pages(const char* line,ProjectStateContext* ctx,bool undo,project_conf
         }
         ws.active=data.at("active").get<std::string>();
         ws.saved=data.at("saved").get<std::string>();
+        ws.suspended=data.value("audio",false);
         if(!ws.pages.count(ws.active))return true;
         if(data.contains("pin")) {
             auto key=data.at("pin").get<std::string>();
             if(ws.pages.count(key))ws.viewer=key;
         }
+        ws.used=ws.order.size()>1;
         ws.epoch=++next_epoch;
         ws.restore=true;
         workspaces[p]=std::move(ws);
@@ -85,7 +87,9 @@ project_config_extension_t document_events{read_pages,save_pages,
     [](bool undo,project_config_extension_t*) {
         if(auto* p=GetCurrentProjectInLoadSave()) {
             if(!undo)native_tabs::invalidate(p);
-            else if(auto it=workspaces.find(p);it!=workspaces.end() && it->second.order.size()>1)
+            else if(auto it=workspaces.find(p);it!=workspaces.end() && it->second.used) {
                 it->second.restore=true;
+                it->second.epoch=++next_epoch;
+            }
         }
     },nullptr};

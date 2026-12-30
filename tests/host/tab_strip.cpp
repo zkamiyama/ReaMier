@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#if defined(__linux__) && defined(SWELL_LOAD_SWELL_DYLIB)
+#include "swell.h"
+#endif
 #include "tab_strip.hpp"
 #ifdef NDEBUG
 #undef NDEBUG
@@ -98,10 +101,104 @@ static void test_native_ruler() {
     assert(UnregisterClassW(wc.lpszClassName,wc.hInstance));
     std::cout<<"Win32 ruler bounds, click routing, DPI changes and frame restoration passed\n";
 }
+#elif defined(__linux__) && defined(SWELL_LOAD_SWELL_DYLIB)
+// Optional native test against WDL built with "make NOGDK=1". Link WDL's
+// swell-modstub-generic.cpp with SWELL_PROVIDED_BY_APP and SWELL_LOAD_SWELL_DYLIB.
+extern "C" INT_PTR SWELLAppMain(int,INT_PTR,INT_PTR) {return 0;}
+static void test_native_ruler() {
+    using namespace rm_workspace::strip;
+    auto main=SWELL_CreateDialog(nullptr,nullptr,nullptr,DefWindowProc,0);
+    auto ruler=SWELL_CreateDialog(nullptr,nullptr,main,DefWindowProc,0);
+    assert(main && ruler);
+    SWELL_SetClassName(ruler,"REAPERTimeDisplay");
+    SetWindowLong(ruler,GWL_ID,1005);
+    SetWindowPos(main,nullptr,5,9,1400,800,SWP_NOZORDER);
+    SetWindowPos(ruler,nullptr,350,17,853,180,SWP_NOZORDER);
+    ShowWindow(main,SW_SHOWNA);
+    ShowWindow(ruler,SW_SHOWNA);
+    auto frame=[](HWND h) {
+        RECT r{};
+        assert(GetWindowRect(h,&r));
+        return r;
+    };
+    auto find_bar=[&]()->HWND {
+        for(auto h=GetWindow(main,GW_CHILD);h;h=GetWindow(h,GW_HWNDNEXT))
+            if(h!=ruler && IsWindowVisible(h))return h;
+        return nullptr;
+    };
+    const auto before=frame(ruler);
+    const auto proc=GetWindowLong(ruler,GWL_WNDPROC);
+    const std::vector<Tab> tabs{{"@root","Root",true,false},{"one",u8"Intro \u7159",false,true}};
+    rm_workspace::TabStrip strip;
+    int project=0;
+    SetCapture(ruler);
+    strip.update(main,&project,tabs);
+    assert(!find_bar() && frame(ruler).top==before.top);
+    ReleaseCapture();
+    for(int percent : {100,100,125,150,200,75,100}) {
+        strip.update(main,&project,tabs,percent);
+        auto bar=find_bar();
+        assert(bar && GetParent(bar)==main);
+        const auto row=frame(bar),after=frame(ruler);
+        const int h=row.bottom-row.top;
+        assert(h==row_height(percent));
+        assert(row.left==before.left && row.right==before.right && row.top==before.top);
+        assert(after.top==row.bottom && after.bottom==before.bottom);
+        assert(GetWindowLong(ruler,GWL_WNDPROC)==proc);
+        auto where=MAKELPARAM(3*h+h/2,h/2);
+        SendMessage(bar,WM_LBUTTONDOWN,0,where);
+        SendMessage(bar,WM_LBUTTONUP,0,where);
+        auto e=strip.poll();
+        assert(e && e->id=="one" && e->action==Action::pin && e->project==&project);
+    }
+    // A width-only resize must never apply a second inset.
+    const auto split=frame(ruler);
+    SetWindowPos(ruler,nullptr,0,0,790,split.bottom-split.top,SWP_NOZORDER|SWP_NOMOVE);
+    strip.update(main,&project,tabs);
+    assert(frame(ruler).top==split.top && frame(find_bar()).right==before.left+790);
+    // A native gesture must retain capture and its original coordinates.
+    SetCapture(ruler);
+    strip.update(main,&project,tabs,200);
+    assert(GetCapture()==ruler && frame(ruler).top==split.top);
+    ReleaseCapture();
+    // A replacement ruler must not leave its predecessor shrunk.
+    SetWindowLong(ruler,GWL_ID,0);
+    auto replacement=SWELL_CreateDialog(nullptr,nullptr,main,DefWindowProc,0);
+    SWELL_SetClassName(replacement,"REAPERTimeDisplay");
+    SetWindowLong(replacement,GWL_ID,1005);
+    SetWindowPos(replacement,nullptr,350,17,853,180,SWP_NOZORDER);
+    ShowWindow(replacement,SW_SHOWNA);
+    strip.update(main,&project,tabs);
+    assert(frame(ruler).top==before.top && frame(replacement).top==split.top);
+    DestroyWindow(replacement);
+    SetWindowLong(ruler,GWL_ID,1005);
+    strip.update(main,&project,tabs);
+    assert(frame(ruler).top==split.top);
+    // An intervening REAPER layout wins, even if the extension unloads before a tick.
+    SetWindowPos(ruler,nullptr,380,22,790,42,SWP_NOZORDER);
+    const auto tiny=frame(ruler);
+    strip.clear();
+    assert(frame(ruler).top==tiny.top && frame(ruler).bottom==tiny.bottom && !find_bar());
+    strip.update(main,&project,tabs);
+    assert(!find_bar() && frame(ruler).top==tiny.top);
+    SetWindowPos(ruler,nullptr,350,17,853,180,SWP_NOZORDER);
+    strip.update(main,&project,tabs);
+    assert(find_bar());
+    strip.clear();
+    assert(!find_bar() && frame(ruler).top==before.top && frame(ruler).bottom==before.bottom);
+    SWELL_SetClassName(ruler,"Unrelated");
+    strip.update(main,&project,tabs);
+    assert(!find_bar() && frame(ruler).top==before.top);
+    SWELL_SetClassName(ruler,"REAPERTimeDisplay");
+    strip.update(main,&project,tabs);
+    DestroyWindow(main);
+    strip.clear();
+    std::cout<<"SWELL ruler split, DPI changes, click routing and restoration passed\n";
+}
 #endif
 
 int main() {
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__linux__) && defined(SWELL_LOAD_SWELL_DYLIB))
     test_native_ruler();
 #endif
     using namespace rm_workspace::strip;

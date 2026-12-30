@@ -106,8 +106,13 @@ void refresh() {
     const char* raw=GetExtState("ReaMier.UI","mode");
     const int mode=rm_workspace::menu_workspace(raw?raw:"");
     auto it=workspaces.find(p);
-    if(p && it!=workspaces.end() && it->second.restore && !(GetPlayStateEx(p)&4))
-        show_scope(p,it->second,false);
+    if(p && it!=workspaces.end() && !(GetPlayStateEx(p)&4)) {
+        auto& state=it->second;
+        if(state.restore)reconcile_scope(p,state);
+        if(state.borrowed && !(GetPlayStateEx(p)&5))state.borrowed=false;
+        if(state.suspended!=audio_workspace && !pending_render && !in_native_render_command)
+            sync_audio_view(p,state,audio_workspace);
+    }
     if(!p || audio_workspace || (mode<2 && (it==workspaces.end() ||
        (it->second.order.size()==1 && !it->second.viewer)))) {
         if(last){last=nullptr;rows.clear();strip.clear();rv::set_tab_label("");}
