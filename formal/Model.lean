@@ -4098,6 +4098,53 @@ theorem drag_repress_preserves (q : Bool) (old next : Nat) :
 theorem drag_release_after_press (old next : Nat) :
     dragSaved old next (dragAcceptRelease true false) false true false = next := rfl
 
+-- Startup samples do not wait for the first display boundary. A retry
+-- (including a busy renderer) waits just like any other later sample.
+def dragWait (initial : Bool) (now due : Nat) := !initial && decide (now < due)
+theorem drag_initial_immediate (n d : Nat) : dragWait true n d = false := rfl
+theorem drag_retry_wait (n d : Nat) : dragWait false n d = true ↔ n < d := by
+  simp [dragWait]
+theorem drag_due_immediate (first : Bool) (n d : Nat) (ready : d ≤ n) :
+    dragWait first n d = false := by simp [dragWait, Nat.not_lt.mpr ready]
+
+-- A zoom burst may span multiple host ticks. A changed session ends it
+-- immediately, independently of the current host timeout.
+def dragWheelActive (current : Bool) (age : Nat) := current && decide (age < 500000000)
+theorem drag_wheel_canceled (age : Nat) : dragWheelActive false age = false := rfl
+theorem drag_wheel_continues (age : Nat) (recent : age < 500000000) :
+    dragWheelActive true age = true := by simp [dragWheelActive, recent]
+theorem drag_wheel_expires (current : Bool) (age : Nat) (old : 500000000 ≤ age) :
+    dragWheelActive current age = false := by simp [dragWheelActive, Nat.not_lt.mpr old]
+
+-- A Windows wheel message may contain a fraction or several detents.
+-- Divide the magnitude before restoring the sign, keeping the remainder.
+def dragWheelSteps (delta : Int) := if delta < 0 then -((-delta) / 120) else delta / 120
+def dragWheelRest (delta : Int) := delta - 120 * dragWheelSteps delta
+theorem drag_wheel_small (d : Int) : dragWheelSteps d = 0 ↔ -120 < d ∧ d < 120 := by
+  unfold dragWheelSteps
+  split <;> omega
+theorem drag_wheel_antisymmetric (d : Int) :
+    dragWheelSteps (-d) = -dragWheelSteps d := by
+  unfold dragWheelSteps
+  split <;> split <;> omega
+theorem drag_wheel_carry (d : Int) :
+    -120 < dragWheelRest d ∧ dragWheelRest d < 120 := by
+  unfold dragWheelRest dragWheelSteps
+  split <;> omega
+theorem drag_wheel_exact (d : Int) :
+    120 * dragWheelSteps d + dragWheelRest d = d := by
+  unfold dragWheelRest
+  omega
+theorem drag_wheel_conserves (a b : Int) :
+    120 * (dragWheelSteps a + dragWheelSteps (dragWheelRest a + b)) +
+      dragWheelRest (dragWheelRest a + b) = a + b := by
+  have h := drag_wheel_exact a
+  have k := drag_wheel_exact (dragWheelRest a + b)
+  omega
+theorem drag_wheel_no_overflow (carry msg : Int)
+    (old : -120 < carry ∧ carry < 120) (word : -32768 ≤ msg ∧ msg ≤ 32767) :
+    -32887 ≤ carry + msg ∧ carry + msg ≤ 32886 := by omega
+
 -- Pan uses the original press and a single latest position, even when
 -- intermediate samples are skipped. Wheel inputs are in hundredths of fit,
 -- with output in 1/2000 units to represent both 5/4 and 4/5 exactly.

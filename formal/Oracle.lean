@@ -662,6 +662,17 @@ def emitPipelineCases : IO Unit := do
         IO.println s!"pipelinePublish {bit a} {bit b} {bit c} {bit (pipelinePublish a b c)} {result}"
 
 def emitDragCases : IO Unit := do
+  for initial in [false,true] do
+    for now in [0,1,18446744073709551615] do
+      for due in [0,1,18446744073709551615] do
+        IO.println s!"dragWait {bit initial} {now} {due} {bit (dragWait initial now due)}"
+  for current in [false,true] do
+    for age in [0,149999999,150000000,150000001,499999999,500000000,500000001,18446744073709551615] do
+      IO.println s!"dragWheelActive {bit current} {age} {bit (dragWheelActive current age)}"
+  for carry in [(-119:Int),-90,-30,-1,0,1,30,90,119] do
+    for delta in [(-32768:Int),-240,-121,-120,-119,-30,-1,0,1,30,119,120,121,240,32767,32768] do
+      let total := carry + delta
+      IO.println s!"dragWheel {carry} {delta} {dragWheelSteps total} {dragWheelRest total}"
   for m in [:8] do
     let b := fun i => m.testBit i
     IO.println s!"dragReuseImage {m} {bit (dragReuseImage (b 0) (b 1) (b 2))}"

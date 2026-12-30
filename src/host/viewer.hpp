@@ -54,7 +54,8 @@ struct Window {
 #endif
     std::optional<std::pair<int,int>> leftPress,panPress,leftRelease,panRelease;
     std::weak_ptr<Scrub> gesture;
-    void wheel(bool up);
+    int wheelRemainder=0;
+    void wheel(std::int16_t delta);
     void open();
     void poll();
     void paint(const std::vector<unsigned>&,const std::string&,const chrome::State&);

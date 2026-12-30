@@ -133,11 +133,19 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
     if(window.focused)draw.rect(0,0,w,px(2),style.state_focus);
 }
 }
-void Window::wheel(bool up) {
-    keys+=up?'+':'-';
+void Window::wheel(std::int16_t delta) {
+    // Carry precision-wheel fractions and apply coalesced detents as
+    // one atomic update, using the same clamp order as the UI.
+    const int total=wheelRemainder+delta;
+    const int steps=reamier::scrub_policy::wheel_steps(total);
+    wheelRemainder=total-steps*120;
+    if(!steps)return;
+    keys.append(std::abs(steps),steps>0?'+':'-');
     if(auto input=gesture.lock();input && input->motion->kind==drag::Kind::zoom) {
         auto& zoom=input->motion->zoom;
-        zoom=drag::wheel(zoom.load(),up);
+        double next=zoom.load();
+        for(int i=0;i<std::abs(steps);++i)next=drag::wheel(next,steps>0);
+        zoom=next;
     }
 }
 void Window::pointer(int x,int y,int mask){
@@ -252,7 +260,7 @@ LRESULT CALLBACK handleMessage(HWND hwnd,UINT msg,WPARAM k,LPARAM a){
         if(k!=SIZE_MINIMIZED)s->resize(LOWORD(a),HIWORD(a));
         return 0;
     case WM_CHAR: if(k<128) s->keys+=char(k);return 0;
-    case WM_MOUSEWHEEL:s->wheel(GET_WHEEL_DELTA_WPARAM(k)>0);return 0;
+    case WM_MOUSEWHEEL:s->wheel(GET_WHEEL_DELTA_WPARAM(k));return 0;
     case WM_MOUSELEAVE:if(!s->pointerMask)s->pointer(-1,-1,0);return 0;
     case WM_CANCELMODE:
     case WM_CAPTURECHANGED:
@@ -461,7 +469,7 @@ void Window::poll(){
         if(e.type==LeaveNotify && !pointerMask)pointer(-1,-1,0);
         if(e.type==MotionNotify)pointer(e.xmotion.x,e.xmotion.y,pointerMask);
         if(e.type==ButtonPress || e.type==ButtonRelease){
-            if(e.xbutton.button==4 || e.xbutton.button==5){if(e.type==ButtonPress)wheel(e.xbutton.button==4);}
+            if(e.xbutton.button==4 || e.xbutton.button==5){if(e.type==ButtonPress)wheel(e.xbutton.button==4?120:-120);}
             if(e.xbutton.button>=1 && e.xbutton.button<=3){
                 const int bit=e.xbutton.button==1?1:2;
                 pointer(e.xbutton.x,e.xbutton.y,e.type==ButtonRelease?pointerMask&~bit:pointerMask|bit);

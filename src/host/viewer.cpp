@@ -1162,9 +1162,11 @@ Done run_scrub(Engine& engine,Work& work,requests::Admission& gate,TransportLog*
         auto due=scrub_policy::phase(perf::ns(),pulse.vblank,pulse.interval);
         std::optional<double> last;
         std::optional<std::pair<int,int>> position;
+        bool initial=true;
         while(due && gate.current(work.stamp) && input->fresh()) {
             const auto now=perf::ns();
-            if(now<due){wait.pause(due-now);continue;}
+            if(scrub_policy::wait_for_sample(initial,now,due)){wait.pause(due-now);continue;}
+            initial=false;
             // A long host update can leave WM_MOUSEMOVE queued across a
             // refresh. During a verified capture sample the pointer at draw
             // time, without messaging REAPER or extending the gesture.
@@ -1871,8 +1873,9 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     };
     const auto before=viewportState();
     const bool wheel=w.keys.find_first_of("+-=")!=std::string::npos;
-    if(wheel)v.zoomTick=now;
-    else if(!w.keys.empty() || w.buttons || playing || locked || picking || background.busy)v.zoomTick=0;
+    if(w.buttons || playing || locked || picking || background.busy)v.zoomTick=0;
+    else if(wheel)v.zoomTick=now;
+    else if(!w.keys.empty() || v.dirty || !v.wanted.id || !v.pointer || !v.pointer->fresh())v.zoomTick=0;
     const bool newPress=w.panPress || pressed;
     const auto released=w.leftRelease;
     v.input(snap->scene.width,snap->scene.height,picking);
@@ -1912,7 +1915,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         if(v.dragging && !background.guideBinding.empty())kind=drag::Kind::point;
         else if(w.buttons&2)kind=drag::Kind::pan;
         else if((w.buttons&1) && settingsRef.roi)kind=drag::Kind::roi;
-        else if(!w.buttons && v.zoomTick && perf::elapsed(v.zoomTick,now)<scrub_timeout_ns)
+        else if(!w.buttons && scrub_policy::wheel_active(v.zoomTick!=0,perf::elapsed(v.zoomTick,now)))
             kind=drag::Kind::zoom;
     }
     if(!kind || newPress || v.dirty || (v.pointer &&

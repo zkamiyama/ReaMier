@@ -76,10 +76,20 @@ void dragSurface(Window&,const Snapshot& source,RendererOptions opt) {
     pointer(44,30,0);step();
     if(session->settings.panX!=24 || session->settings.panY!=10 || pan->fresh())
         throw std::runtime_error("Missing final pan delta");
-    w.wheel(true);wait(showing);
+    w.wheel(30);w.wheel(60);w.wheel(-30);
+    if(!w.keys.empty())throw std::runtime_error("Partial wheel input changed zoom");
+    w.wheel(60);wait(showing);
     auto zoom=session->scrub;
-    w.wheel(false);wait([&]{return zoom->shown.load()>=2;});
+    // Time between detents is independent of the UI heartbeat.
+    session->zoomTick=perf::ns()-300'000'000;step();
+    if(session->scrub!=zoom)throw std::runtime_error("Reopened a live zoom burst");
+    w.wheel(-240);
+    if(w.keys!="--" || zoom->motion->zoom!=.8)throw std::runtime_error("Coalesced wheel steps");
+    wait([&]{return zoom->shown.load()>=2;});
+    w.wheel(120);wait([&]{return zoom->shown.load()>=3;});
     if(session->settings.zoom!=1)throw std::runtime_error("Zoom drift");
+    session->zoomTick=perf::ns()-500'000'000;step();
+    if(session->scrub)throw std::runtime_error("Zoom worker outlived burst");
     w.keys+="fr";step();
     pointer(2,3,1);pointer(24,28,1);wait(showing);
     auto roi=session->scrub;

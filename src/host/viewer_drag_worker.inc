@@ -33,7 +33,7 @@ bool navigate(Done& frame,Work& work,requests::Admission& gate,TransportLog* log
         bool first=true;
         while(live()) {
             const auto now=perf::ns();
-            if(!first && now<due){wait.pause(due-now);continue;}
+            if(scrub_policy::wait_for_sample(first,now,due)){wait.pause(due-now);continue;}
             if(!first)due=scrub_policy::advance(now,due,period);
             const auto p=sample_pointer(motion);
             auto& s=target.viewport;

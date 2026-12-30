@@ -140,6 +140,18 @@ int main() {
         } else if (op=="dragAcceptRelease") {
             std::cin>>a>>v;
             ok=scrub_policy::accept_release(a&1,a&2)==bool(v);
+        } else if (op=="dragWait") {
+            std::uint64_t now,due;
+            std::cin>>a>>now>>due>>v;
+            ok=scrub_policy::wait_for_sample(a,now,due)==bool(v);
+        } else if (op=="dragWheelActive") {
+            std::uint64_t age;
+            std::cin>>a>>age>>v;
+            ok=scrub_policy::wheel_active(a,age)==bool(v);
+        } else if (op=="dragWheel") {
+            std::cin>>a>>b>>v>>w;
+            const int steps=scrub_policy::wheel_steps(a+b);
+            ok=steps==v && a+b-120*steps==w;
         } else if (op=="dragZoom") {
             std::cin>>a>>b>>v;
             ok=std::abs(2000.*rv::drag::wheel(a/100.,b)-v)<1e-8;
@@ -988,5 +1000,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=30510;
+    return errors || cases!=30688;
 }

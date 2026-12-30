@@ -3,6 +3,18 @@
 #include <cstdint>
 
 namespace reamier::scrub_policy {
+// Do not charge the first input an extra refresh. Even a busy first
+// attempt must honor the clock before retrying.
+constexpr bool wait_for_sample(bool initial,std::uint64_t now,std::uint64_t due) noexcept {
+    return !initial && now<due;
+}
+constexpr int wheel_steps(int delta) noexcept {return delta/120;}
+// Adjacent wheel ticks share a stopped image. The shorter heartbeat
+// deadline still applies separately, including during a pause.
+constexpr bool wheel_active(bool current,std::uint64_t age) noexcept {
+    return current && age<500'000'000;
+}
+
 constexpr bool interactive(bool stopped,bool direct,bool safe,bool scalar,bool guide,bool navigation) noexcept {
     return stopped && direct && safe && (scalar || guide || navigation);
 }
