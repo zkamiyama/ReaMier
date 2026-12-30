@@ -1,3 +1,5 @@
+#include "ruler_coverage.hpp"
+#include "ui_scale.hpp"
 #include "reamier/idle_policy.hpp"
 #include "reamier/transport_policy.hpp"
 #include "../src/render/playback_policy.hpp"
@@ -743,6 +745,15 @@ int main() {
             std::string workspace;
             std::cin>>workspace>>v;
             ok=rm_workspace::menu_workspace(workspace)==v;
+        } else if (op=="uiScale") {
+            std::cin>>a>>b>>c>>v;
+            ok=appearance::ui_choice(125,b)==c && appearance::ui_percent(a,b)==v;
+        } else if (op=="rulerHeight") {
+            std::cin>>a>>b>>v;
+            ok=ruler::height(a,b)==v;
+        } else if (op=="rulerReusable") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=ruler::reusable(a,b,c,d)==bool(v);
         } else if (op=="viewerCoverage") {
             std::cin>>a>>b>>c>>v;
             ok=rv::chrome::coverage_channel(a,b,c)==v;
@@ -758,5 +769,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=27619;
+    return errors || cases!=27815;
 }

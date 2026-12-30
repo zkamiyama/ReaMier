@@ -8,6 +8,7 @@
 #include "video_stack.hpp"
 #include "workspace.hpp"
 #include "viewer.hpp"
+#include "ruler_overlay.hpp"
 #include "reamier/viewer_perf.hpp"
 #include "studio_status.hpp"
 #include "command_log.hpp"
@@ -1784,6 +1785,10 @@ void finish_viewer_pick(const std::string& result) {
     SetExtState("ReaMier.Controls","viewerPick","",false);
     viewer_pick.reset();
 }
+ruler::Overlay ruler_bar;
+bool show_ruler_bar=true;
+int ui_scale=100;
+void update_ruler() noexcept;
 void timer() {
     if (in_update || !worker || !preparation) return;
     in_update = true;
@@ -1916,6 +1921,7 @@ void timer() {
     for (auto it = curve_cache.begin(); it != curve_cache.end();) {
         if (it->second.values.expired()) it = curve_cache.erase(it); else ++it;
     }
+    update_ruler();
     if(worker->take_refresh() && !(GetPlayStateEx(nullptr)&1)) UpdateArrange();
     in_update = false;
 }
@@ -2228,10 +2234,12 @@ void bake_selected(ReaProject* project,bool toggle) {
     for(const auto& e:editing) if(e.second.root==project) observed_changes.erase(e.first);
 }
 
-enum class Command { ram_preview, trace_start, trace_save, command_log, ui_dark, ui_light, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { ram_preview, trace_start, trace_save, command_log, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
+    {"REAMIER_UI_SCALE","ReaMier: Set UI scale (75-200%)",Command::scale_ui},
+    {"REAMIER_RULER_CACHE","ReaMier: Toggle cache bar on Arrange ruler",Command::ruler_cache},
     {"REAMIER_APPEARANCE_DARK","ReaMier: Appearance: Studio Dark",Command::ui_dark},
     {"REAMIER_APPEARANCE_LIGHT","ReaMier: Appearance: Studio Light",Command::ui_light},
     {"REAMIER_RAM_PREVIEW","ReaMier: Toggle RAM preview of time selection",Command::ram_preview},
@@ -2435,6 +2443,7 @@ void on_custom_menu(const char* name,void* native,int phase) {
         const auto theme=appearance::parse(appearance_state());
         check(Command::ui_dark,theme==appearance::Theme::dark);
         check(Command::ui_light,theme==appearance::Theme::light);
+        check(Command::ruler_cache,show_ruler_bar);
         for(const auto command:backend_commands)check(command,studio_backend_choice(command)==backend);
         const auto it=workspaces.find(project_root(EnumProjects(-1,nullptr,0)));
         check(Command::lock_viewer,it!=workspaces.end() && it->second.viewer);
@@ -2474,6 +2483,8 @@ void on_custom_menu(const char* name,void* native,int phase) {
             if(const auto themes=CreatePopupMenu()) {
                 add(themes,Command::ui_dark,"Studio Dark");
                 add(themes,Command::ui_light,"Studio Light");
+                add(themes,Command::scale_ui,"UI scale...");
+                add(themes,Command::ruler_cache,"Cache bar on Arrange ruler",show_ruler_bar);
                 InsertMenu(settings,GetMenuItemCount(settings),MF_BYPOSITION|MF_POPUP,
                            reinterpret_cast<UINT_PTR>(themes),"Appearance");
             }
@@ -2595,6 +2606,27 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         if(!worker || (studio_status::changes_backend(worker->configuration().backend,*choice) &&
                        !set_renderer_backend(backend_name(*choice))))
             ShowMessageBox("Cannot apply the rendering backend.","ReaMier Settings",0);
+        return true;
+    }
+    if(cmd==Command::scale_ui) {
+        char input[32]{};
+        std::snprintf(input,sizeof(input),"%d",ui_scale);
+        if(!GetUserInputs("ReaMier UI scale",1,"Percent of system scale (75-200)",input,sizeof(input)))return true;
+        const int next=appearance::parse_percent(input);
+        if(!next) {
+            ShowMessageBox("Enter a whole number from 75 to 200. Use 100 for the system scale.","ReaMier UI scale",0);
+        } else if(next!=ui_scale) {
+            const std::string wire="1:"+std::to_string(next);
+            SetExtState(appearance::section,appearance::ui_scale_key,wire.c_str(),true);
+            ui_scale=next;
+            rv::set_ui_scale(next);
+        }
+        return true;
+    }
+    if(cmd==Command::ruler_cache) {
+        show_ruler_bar=!show_ruler_bar;
+        SetExtState(appearance::section,"rulerCache",show_ruler_bar?"1:on":"1:off",true);
+        if(!show_ruler_bar)ruler_bar.clear();
         return true;
     }
     if(cmd==Command::ui_dark || cmd==Command::ui_light) {
@@ -3257,8 +3289,8 @@ void* ramp_preview_vararg(void** args,int count) {
     return const_cast<char*>(color_ramp_preview(static_cast<ReaProject*>(args[0]),static_cast<const char*>(args[1]),
         int(reinterpret_cast<intptr_t>(args[2])),*static_cast<const double*>(args[3])));
 }
-const char* native_timeline_coverage(ReaProject* project,double left,double right,int pixels,const char* known) {
-    static thread_local std::string result;
+std::string timeline_coverage(ReaProject* project,double left,double right,int pixels,const char* known,
+                              ruler::Ranges* ranges) {
     try {
         if(!project || audio_workspace || project!=EnumProjects(-1,nullptr,0))return "unavailable";
         const auto route=std::atomic_load(&preview_route);
@@ -3267,9 +3299,28 @@ const char* native_timeline_coverage(ReaProject* project,double left,double righ
         const auto seen=observed_changes.find(project);
         if(seen==observed_changes.end() || seen->second!=GetProjectStateChangeCount(project) ||
            !preparation || preparation->generation()!=preparation_generation)return "waiting";
-        result=rv::native_history_coverage(project,left,right,pixels,known);
-        return result.c_str();
+        return rv::native_history_coverage(project,left,right,pixels,known,ranges);
     } catch(...) {return "unavailable";}
+}
+const char* native_timeline_coverage(ReaProject* project,double left,double right,int pixels,const char* known) {
+    static thread_local std::string result;
+    result=timeline_coverage(project,left,right,pixels,known,nullptr);
+    return result.c_str();
+}
+void update_ruler() noexcept {
+    try {
+        if(!show_ruler_bar || !rv::active() || audio_workspace || !reaper_host){ruler_bar.clear();return;}
+        auto* project=EnumProjects(-1,nullptr,0);
+        if(!project){ruler_bar.clear();return;}
+        ruler_bar.tick(reaper_host->hwnd_main,project,GetProjectStateChangeCount(project),
+            ui_scale,appearance::parse(appearance_state()),
+            [project](int x0,int x1,double* left,double* right){
+                GetSet_ArrangeView2(project,false,x0,x1,left,right);
+            },
+            [project](double left,double right,int columns,const char* token,ruler::Ranges* ranges){
+                return timeline_coverage(project,left,right,columns,token,ranges);
+            });
+    } catch(...) {ruler_bar.clear();}
 }
 void* native_timeline_coverage_vararg(void** args,int count) {
     if(count!=5 || !args[1] || !args[2])return const_cast<char*>("unavailable");
@@ -3481,6 +3532,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         }
         if (reaper_host) {
             reaper_host->Register("-timer", reinterpret_cast<void*>(timer));
+            ruler_bar.clear();
 #ifdef _WIN32
             release_updater().stop();
 #endif
@@ -3513,6 +3565,11 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
     );
     try {
         rv::set_theme(appearance::parse(appearance_state()));
+        const char* scale=GetExtState(appearance::section,appearance::ui_scale_key);
+        ui_scale=appearance::read_percent(scale?scale:"");
+        rv::set_ui_scale(ui_scale);
+        const char* bar=GetExtState(appearance::section,"rulerCache");
+        show_ruler_bar=!bar || std::strcmp(bar,"1:off")!=0;
         const auto resource = std::filesystem::u8path(GetResourcePath());
 #ifdef _WIN32
         std::vector<std::string> reaper_directories;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer.hpp"
 #include "viewer_icons.hpp"
+#include "ui_scale.hpp"
 #include <stdexcept>
 #include <cstdlib>
 #include <cstring>
@@ -16,13 +17,38 @@
 #endif
 namespace rv {
 namespace {
+static_assert(icons::data::low<=chrome::scaled(chrome::icon_logical_size,75) &&
+              icons::data::high>=chrome::scaled(chrome::icon_logical_size,400),
+              "The Viewer icon atlas must cover every supported UI scale");
+void cancelPointer(Window& window){
+    window.scaleChanged=true;
+    window.leftPress.reset();
+    window.buttons=0;window.mx=window.my=-1;
+    // Keep pointerMask until release so a held button cannot start a new drag.
+}
+bool updateScale(Window& window){
+    const int percent=reamier::appearance::ui_percent(window.nativePercent,window.userPercent);
+    if(window.dpi==percent)return false;
+    window.dpi=percent;
+    window.page=0;
+    cancelPointer(window);
+    return true;
+}
+void setGeometry(Window& window,int width,int height){
+    const int previousBar=window.bar();
+    window.clientHeight=height;
+    if(previousBar!=window.bar())cancelPointer(window);
+    window.w=width;window.h=std::max(0,height-2*window.bar());
+    window.dirty=window.chromeDirty=true;
+    window.hover=-1;
+}
 icons::Cache& iconMasks(){
     static icons::Cache cache;
     return cache;
 }
 template<class Paint> void chromePaint(Window& window,const chrome::State& state,Paint& draw){
     const int w=window.w,h=window.h,bar=window.bar(),dpi=window.dpi;
-    if(w<=0 || h<=0)return;
+    if(w<=0 || h<=0 || !bar)return;
     const auto& style=reamier::appearance::palette(window.theme);
     auto px=[&](int n){return chrome::scaled(n,dpi);};
     draw.rect(0,0,w,bar,style.surface_panel);
@@ -142,14 +168,18 @@ struct Paint {
         SetDIBitsToDevice(dc,x,y,size,size,0,0,0,size,tile.data(),&info,DIB_RGB_COLORS);
     }
 };
-void setDpi(Window& window,UINT dpi){
-    const auto normalized=std::clamp(int((dpi*100+48)/96),100,300);
-    if(window.font && window.dpi==normalized)return;
-    window.dpi=normalized;
-    if(window.font)DeleteObject(HFONT(window.font));
-    window.font=CreateFontW(-chrome::scaled(13,window.dpi),0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,
+void setFont(Window& window){
+    auto next=CreateFontW(-chrome::scaled(13,window.dpi),0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,
         DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,
         DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
+    if(next){
+        if(window.font)DeleteObject(HFONT(window.font));
+        window.font=next;
+    }
+}
+void setDpi(Window& window,UINT dpi){
+    window.nativePercent=std::clamp(int((dpi*100+48)/96),100,400);
+    if(updateScale(window) || !window.font)setFont(window);
 }
 LRESULT CALLBACK handleMessage(HWND hwnd,UINT msg,WPARAM k,LPARAM a){
     auto* s=reinterpret_cast<Window*>(GetWindowLongPtr(hwnd,GWLP_USERDATA));
@@ -199,9 +229,8 @@ LRESULT CALLBACK handleMessage(HWND hwnd,UINT msg,WPARAM k,LPARAM a){
 }
 }
 void Window::resize(int width,int height){
-    w=width;h=std::max(0,height-2*bar());
+    setGeometry(*this,width,height);
     if(canvas)MoveWindow(HWND(canvas),0,bar(),std::max(1,w),std::max(1,h),TRUE);
-    dirty=chromeDirty=true;hover=-1;
 }
 void Window::open(){
     HMODULE module=nullptr;
@@ -235,7 +264,14 @@ void Window::place(int mode){
     }
     ShowWindow(hwnd,mode?SW_SHOW:SW_HIDE);
 }
-void Window::poll(){} // REAPER dispatches on the owning UI thread.
+void Window::poll(){
+    // REAPER dispatches native DPI notifications. The profile preference
+    // also changes while docked, without any WM_SIZE or WM_DPICHANGED.
+    if(updateScale(*this)){
+        setFont(*this);
+        resize(w,clientHeight);
+    }
+}
 void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const chrome::State& state){
     auto hwnd=HWND(handle);
     if(placement!=2 && caption!=title){caption=title;SetWindowTextW(hwnd,wide(title).c_str());}
@@ -265,6 +301,20 @@ Window::~Window(){
 }
 #else
 namespace {
+void setFont(Window& window){
+    auto d=static_cast<Display*>(window.platform);
+    const int size=chrome::scaled(13,window.dpi);
+    const std::string name="-*-helvetica-medium-r-normal--"+std::to_string(size)+"-*-*-*-*-*-iso8859-1";
+    auto next=XLoadQueryFont(d,name.c_str());
+    if(!next && size>=22)next=XLoadQueryFont(d,"12x24");
+    if(!next && size>=18)next=XLoadQueryFont(d,"10x20");
+    if(!next && size>=15)next=XLoadQueryFont(d,"9x15");
+    if(!next)next=XLoadQueryFont(d,"fixed");
+    if(next){
+        if(window.font)XFreeFont(d,static_cast<XFontStruct*>(window.font));
+        window.font=next;
+    }
+}
 struct Paint {
     Display* d;::Window window; GC gc; XFontStruct* font;
     int width(const std::string& s){return s.empty()?0:font?XTextWidth(font,s.c_str(),int(s.size())):int(s.size())*6;}
@@ -296,9 +346,8 @@ struct Paint {
 };
 }
 void Window::resize(int width,int height){
-    w=width;h=std::max(0,height-2*bar());
-    if(canvas)XResizeWindow(static_cast<Display*>(platform),canvas,std::max(1,w),std::max(1,h));
-    dirty=chromeDirty=true;hover=-1;
+    setGeometry(*this,width,height);
+    if(canvas)XMoveResizeWindow(static_cast<Display*>(platform),canvas,0,bar(),std::max(1,w),std::max(1,h));
 }
 void Window::open(){
     auto d=XOpenDisplay(nullptr);
@@ -310,14 +359,14 @@ void Window::open(){
         XrmValue value{};char* type=nullptr;
         if(db && XrmGetResource(db,"Xft.dpi","Xft.Dpi",&type,&value) && value.addr){
             const double configured=std::strtod(value.addr,nullptr);
-            if(configured>=96 && configured<=288)dpi=int(configured*100/96+.5);
+            if(configured>=96)nativePercent=int(std::min(400.,configured*100/96)+.5);
         }
         if(db)XrmDestroyDatabase(db);
     }
-    const std::string name="-*-helvetica-medium-r-normal--"+std::to_string(chrome::scaled(13,dpi))+"-*-*-*-*-*-iso8859-1";
-    font=XLoadQueryFont(d,name.c_str());
-    if(!font)font=XLoadQueryFont(d,dpi>=150?"9x15":"fixed");
-    handle=XCreateSimpleWindow(d,DefaultRootWindow(d),0,0,w,h+2*bar(),0,0,reamier::appearance::palette(theme).surface_panel);
+    updateScale(*this);
+    setFont(*this);
+    clientHeight=h+2*bar();
+    handle=XCreateSimpleWindow(d,DefaultRootWindow(d),0,0,w,clientHeight,0,0,reamier::appearance::palette(theme).surface_panel);
     canvas=XCreateSimpleWindow(d,handle,0,bar(),w,h,0,0,0x111318);
     XSelectInput(d,handle,ExposureMask|StructureNotifyMask|FocusChangeMask|KeyPressMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask|LeaveWindowMask);
     auto del=XInternAtom(d,"WM_DELETE_WINDOW",False);XSetWMProtocols(d,handle,&del,1);
@@ -362,6 +411,11 @@ void Window::poll(){
                 pointer(e.xbutton.x,e.xbutton.y,e.type==ButtonRelease?pointerMask&~bit:pointerMask|bit);
             }
         }
+    }
+    // Already queued events refer to the previous canvas and toolbar bounds.
+    if(updateScale(*this)){
+        setFont(*this);
+        resize(w,clientHeight);
     }
 }
 void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const chrome::State& state){

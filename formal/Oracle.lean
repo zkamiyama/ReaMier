@@ -651,3 +651,14 @@ def main : IO Unit := do
       for identical in [false,true] do
         let reopen := staticReopenDecoder warm verified identical
         IO.println s!"staticDecoder {bit warm} {bit verified} {bit identical} {bit reopen}"
+  for device in [100,125,150,175,200,250,300,400,500] do
+    for request in [0,74,75,76,99,100,115,125,150,199,200,201,999] do
+      IO.println s!"uiScale {device} {request} {uiChoice 125 request} {uiPercent device request}"
+  for height in [0,3,4,7,8,16,32,64,100] do
+    for scale in [75,100,125,150,200,300,400] do
+      IO.println s!"rulerHeight {height} {scale} {rulerHeight height scale}"
+  for a in [false,true] do
+    for v in [false,true] do
+      for p in [false,true] do
+        for r in [false,true] do
+          IO.println s!"rulerReusable {bit a} {bit v} {bit p} {bit r} {bit (rulerReusable a v p r)}"

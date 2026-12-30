@@ -5,6 +5,7 @@
 #include "viewer_chrome.hpp"
 #include "ui_theme_tokens.hpp"
 #include <functional>
+namespace reamier::ruler { struct Ranges; }
 namespace rv {
 struct Settings {
     std::string overlayId;
@@ -28,11 +29,16 @@ struct Window {
     void release();
     bool arrange(bool audio,bool enabled,bool flip);
     int w=0,h=0,mx=0,my=0,buttons=0;
-    int dpi=100,hover=-1,page=0,pointerMask=0;
-    bool chromeDirty=true,focused=false;
+    int nativePercent=100,userPercent=100,dpi=100;
+    int clientHeight=0,hover=-1,page=0,pointerMask=0;
+    bool chromeDirty=true,focused=false,scaleChanged=false;
     reamier::appearance::Theme theme=reamier::appearance::fallback;
     void setFocus(bool focus) {if(focused!=focus){focused=focus;chromeDirty=true;}}
-    int bar() const {return chrome::scaled(chrome::toolbar_height,dpi);}
+    int bar() const {
+        const int size=chrome::scaled(chrome::toolbar_height,dpi);
+        // If both bars cannot fit, keep the canvas usable in the short docker.
+        return clientHeight>0 && clientHeight<=2*size ? 0 : size;
+    }
     void resize(int width,int height);
     void pointer(int x,int y,int mask);
     bool close=false,dirty=true;
@@ -53,12 +59,14 @@ bool toggle_ram_preview(double left,double right,void* project=nullptr,
 std::string ram_preview_status();
 void show(bool flip=false);
 void set_theme(reamier::appearance::Theme);
+void set_ui_scale(int percent);
 void disposePanel(Window&);
 bool active();
 std::string hdr_color_chips(void* project,const std::array<double,6>& working);
 void interrupt_idle();
 void shutdown();
-std::string native_history_coverage(void* project,double left,double right,int pixels,const char* known);
+std::string native_history_coverage(void* project,double left,double right,int pixels,const char* known,
+                                    reamier::ruler::Ranges* ranges=nullptr);
 void start_performance_capture();
 std::string save_performance_capture(const char* resource);
 struct IdleInput {

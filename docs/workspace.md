@@ -6,6 +6,12 @@ REAPER のメニューバーから **ReaMier → Workspace → Video** を選ぶ
 
 メニューバーへの追加が利用できない場合は **Extensions → ReaMier** を開きます。カスタマイズしたメニューに項目が見つからない場合は、Action List で `ReaMier: Workspace` または `ReaMier: Create Video track` を検索できます。
 
+## 文字やボタンの大きさを変える
+
+**ReaMier → Settings → Appearance → UI scale...** で、75〜200の整数を入力します。100でシステムの表示倍率に合わせます。例えば、システムが150%のときに120を入力すると、180%で表示します。合成後の倍率は最大400%です。
+
+変更は開いている Project、Effect Controls、Timeline、Command Log と Viewer の操作部分に反映され、次回の起動後も有効です。映像のズームや書き出し解像度は変わりません。パネルが狭くて操作が隠れるときは、Docker の幅や高さを広げてください。
+
 ## パネルの配置を変更する
 
 初回は Project、Effect Controls、Viewer、Timeline を自動でドッキングします。Video では Project を左、Effect Controls を右に置きます。Compositing では左右が入れ替わります。Viewer と Timeline は上部を優先し、できるだけ別々の Docker に置きます。

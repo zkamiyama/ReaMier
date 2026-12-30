@@ -3357,3 +3357,42 @@ theorem slot_invalidated (c p : Bool) (n t d : Nat)
   rcases stop with h|h|h|h|h <;> simp [h] at ok <;> omega
 
 end ReaMier
+
+namespace ReaMier
+-- UI preferences never enter project data or frame coordinates.
+def uiChoice (previous requested : Nat) : Nat :=
+  if 75 ≤ requested ∧ requested ≤ 200 then requested else previous
+
+def uiPercent (device custom : Nat) : Nat :=
+  min 400 (max 75 ((min 400 device * uiChoice 100 custom + 50) / 100))
+
+theorem ui_choice_valid (p n : Nat) (h : 75 ≤ n ∧ n ≤ 200) : uiChoice p n = n := by
+  simp [uiChoice, h]
+theorem ui_choice_invalid (p n : Nat) (h : n < 75 ∨ n > 200) : uiChoice p n = p := by
+  unfold uiChoice
+  split <;> omega
+theorem ui_scale_bounded (d n : Nat) : 75 ≤ uiPercent d n ∧ uiPercent d n ≤ 400 := by
+  unfold uiPercent
+  omega
+theorem ui_scale_default (d : Nat) (h : 100 ≤ d ∧ d ≤ 400) : uiPercent d 100 = d := by
+  simp [uiPercent, uiChoice, Nat.min_eq_right h.2]
+  omega
+
+-- A native ruler may be hidden or almost collapsed. Keep at least 3/4
+-- of its height clear for REAPER. A zero width/height removes the strip.
+def rulerHeight (height percent : Nat) := min (height / 4) ((4 * percent + 50) / 100)
+theorem ruler_height_bound (height percent : Nat) :
+    4 * rulerHeight height percent ≤ height := by
+  unfold rulerHeight
+  omega
+theorem ruler_hidden (percent : Nat) : rulerHeight 0 percent = 0 := by
+  simp [rulerHeight]
+
+def rulerReusable (active sameView sameProject sameRevision : Bool) :=
+  active && sameView && sameProject && sameRevision
+theorem ruler_stale (a v p r : Bool) (stale : v = false ∨ p = false ∨ r = false) :
+    rulerReusable a v p r = false := by
+  rcases stale with h|h|h <;> simp [rulerReusable, h]
+theorem ruler_disabled (v p r : Bool) : rulerReusable false v p r = false := by
+  simp [rulerReusable]
+end ReaMier

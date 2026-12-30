@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer.hpp"
+#include "ui_scale.hpp"
 #include "viewer_archive.hpp"
 #include "command_log.hpp"
 #include "viewer_decode_trace.hpp"
@@ -13,6 +14,7 @@
 #include "reamier/idle_policy.hpp"
 #include "reamier/transport_policy.hpp"
 #include "reamier/native_coverage.hpp"
+#include "ruler_coverage.hpp"
 #include "reamier/raw_policy.hpp"
 #include <cstdlib>
 #include <limits>
@@ -1241,6 +1243,7 @@ struct Session {
 };
 std::unique_ptr<Session> session;
 appearance::Theme theme=appearance::fallback;
+int profileScale=100;
 }
 bool active(){return bool(session);}
 std::string ram_preview_status() {
@@ -1268,6 +1271,11 @@ void set_theme(appearance::Theme new_theme){
         // A palette change is a chrome repaint, not a new Viewer frame.
         session->window.chromeDirty=true;
     }
+}
+
+void set_ui_scale(int percent){
+    profileScale=appearance::ui_choice(profileScale,percent);
+    if(session)session->window.userPercent=profileScale;
 }
 
 std::string hdr_color_chips(void* project,const std::array<double,6>& working) {
@@ -1327,6 +1335,7 @@ void toggle(){
     if(session){session->forget();session->window.close=true;return;}
     auto v=std::make_unique<Session>();
     v->window.theme=theme;
+    v->window.userPercent=profileScale;
     v->window.open();
     session=std::move(v);
 }
@@ -1403,6 +1412,12 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
 #else
     if(hidden) w.close=true;
 #endif
+    // A button release from the old viewport must never commit a guide edit
+    // or make a pending picker sample a different pixel after a DPI change.
+    if(std::exchange(w.scaleChanged,false)){
+        v.dragging=false;v.dragIndex=-1;v.buttons=0;
+        pressed.reset();
+    }
     if(w.close){
         v.coverage_context.reset();
         event(perf::Event::closing);
@@ -1910,8 +1925,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }else event(v.lastAccepted==v.wanted.id?perf::Event::repeat:perf::Event::busy);
 
 }
-std::string native_history_coverage(void* project,double left,double right,int pixels,const char* known) {
+std::string native_history_coverage(void* project,double left,double right,int pixels,const char* known,
+                                    reamier::ruler::Ranges* ranges) {
     namespace coverage=native_coverage;
+    static_assert(coverage::max_width==8192);
     if(!session || session->closing || session->window.close)return "closed";
     const auto& v=*session;
     if(!v.coverage_enabled && !v.use_display && !v.idle.active)return "off";
@@ -1937,12 +1954,18 @@ std::string native_history_coverage(void* project,double left,double right,int p
     auto token=std::to_string(key.epoch)+":"+std::to_string(gpu?live->serial:0);
     if(display)token+=":"+std::to_string(report->serial);
     if(known && token==known)return "same";
-    std::string result="N1 "+token+" "+(display?"ready":live->ramPending?"copying":live->ramEnabled?"ready":"off")+"\n";
+    std::string result=ranges ? token : "N1 "+token+" "+(display?"ready":live->ramPending?"copying":live->ramEnabled?"ready":"off")+"\n";
     // Each producer owns sorted disjoint ranges. Merge them again after
     // projection, since two frames can cover the same timeline pixel.
     auto tier=[&](char discriminator,const auto& visit) {
         std::optional<coverage::Span> pending;
         const auto output=[&] {
+            // The native ruler consumes the exact same projected runs as
+            // the Lua API, without serializing or reparsing a text packet.
+            if(ranges) {
+                (discriminator=='g'?ranges->gpu:ranges->ram).emplace_back(pending->a,pending->b);
+                return;
+            }
             result+=discriminator;
             result+='\t';result+=std::to_string(pending->a);
             result+='\t';result+=std::to_string(pending->b);result+='\n';

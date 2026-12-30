@@ -1,35 +1,58 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Scope: the Effect Controls canvas only. REAPER keeps ownership of DPI, dock
--- placement, native menus and dialogs. Other panels keep their original gfx.
+-- One logical coordinate space for ReaMier panels. Native menus, media
+-- source pixels and dock placement stay in REAPER's coordinate space.
 local M={}
+local function preference(host)
+  return host and host.GetExtState and host.GetExtState("ReaMier.Appearance","uiScale")
+end
+function M.percent(retina,wire)
+  local n=type(wire)=="string" and tonumber(wire:match("^1:([1-9]%d%d?)$"))
+  if not n or n<75 or n>200 then n=100 end
+  local device=type(retina)=="number" and retina>=1 and math.min(400,math.floor(retina*100+.5)) or 100
+  return math.min(400,math.floor((device*n+50)/100))
+end
+function M.prepare(raw,host,width,height)
+  raw.ext_retina=1
+  local percent=M.percent(1,preference(host))
+  return math.floor(width*percent/100+.5),math.floor(height*percent/100+.5)
+end
 function M.viewport(w,h)
   if w>=220 and w<270 then return 270,math.floor(h*270/w),w,270 end
   return w,h,1,1
 end
 
-function M.new(raw)
+function M.new(raw,host,slim)
   local w,h,num,den=0,0,1,1
-  local lastW,lastH,fontName,fontSize,fontSlot,fontFlags
+  local lastW,lastH,lastPercent
+  local fonts,active={},nil
   local function paint(v) return v*num/den end
   local function logical(v) return v*den/num end
-  local function setFont()
-    if fontName then
-      local size=math.max(1,math.floor(paint(fontSize)+.5))
-      if fontFlags~=nil then raw.setfont(fontSlot,fontName,size,fontFlags)
-      else raw.setfont(fontSlot,fontName,size) end
-    end
+  local function setFont(slot,font)
+    local size=math.max(1,math.floor(paint(font.size)+.5))
+    if font.flags~=nil then raw.setfont(slot,font.name,size,font.flags)
+    else raw.setfont(slot,font.name,size) end
   end
   local function refresh()
     local pw,ph=raw.w or 0,raw.h or 0
-    if pw==lastW and ph==lastH then return false end
-    lastW,lastH=pw,ph
+    local percent=M.percent(raw.ext_retina,preference(host))
+    if pw==lastW and ph==lastH and percent==lastPercent then return false end
+    lastW,lastH,lastPercent=pw,ph,percent
     local oldNum,oldDen=num,den
-    w,h,num,den=M.viewport(pw,ph)
-    if oldNum~=num or oldDen~=den then setFont() end
+    num,den=percent,100
+    w,h=math.floor(logical(pw)),math.floor(logical(ph))
+    -- Preserve Effect Controls' narrow-dock fit after applying display scale.
+    if slim~=false and w>=220 and w<270 then
+      num,den=pw,270
+      w,h=270,math.floor(logical(ph))
+    end
+    if oldNum*den~=num*oldDen then
+      for slot,font in pairs(fonts) do if slot~=active then setFont(slot,font) end end
+      if fonts[active] then setFont(active,fonts[active]) elseif active then raw.setfont(active) end
+    end
     return true
   end
 
-  local ops={}
+  local ops={uiScale=function() return num/den end}
   local function box(x,y,width,height)
     -- Integer physical pixel positions are included exactly when their inverse
     -- lies inside the half-open logical hit box. Adjacent fills share an edge.
@@ -64,8 +87,13 @@ function M.new(raw)
     return raw.triangle(table.unpack(points))
   end
   function ops.setfont(slot,name,size,flags)
-    fontSlot,fontName,fontSize,fontFlags=slot,name,size,flags
-    setFont()
+    active=slot
+    if not name then return raw.setfont(slot) end
+    fonts[slot]={name=name,size=size,flags=flags}
+    setFont(slot,fonts[slot])
+  end
+  function ops.blit(image,scale,rotation,sx,sy,sw,sh,x,y,width,height,...)
+    return raw.blit(image,scale,rotation,sx,sy,sw,sh,paint(x),paint(y),paint(width),paint(height),...)
   end
   function ops.drawstr(str,flags,right,bottom)
     if right then return raw.drawstr(str,flags,paint(right),paint(bottom)) end
@@ -81,6 +109,7 @@ function M.new(raw)
   end
   local scaled=setmetatable({},{
     __index=function(_,k)
+      if k=="uiScale" then return ops.uiScale end
       if k=="w" then return w end
       if k=="h" then return h end
       local native=raw[k]

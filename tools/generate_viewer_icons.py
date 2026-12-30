@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 
 NAMES = ("fit", "store", "wipe", "difference", "roi", "picker", "display",
          "lock", "overscan", "more")
-MIN, MAX, SS = 16, 48, 8
+MIN, MAX, SS = 12, 64, 8
 NS = "{http://www.w3.org/2000/svg}"
 TOKEN = re.compile(r"[A-Za-z]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 

@@ -776,10 +776,12 @@ local function clearGuide()
     guide=nil
   end
 end
-local openPanel=assert(loadfile(directory.."workspace.lua"))("layout")
+local openPanel,scaling=assert(loadfile(directory.."workspace.lua"))("layout")
 local panelVisible,savePanel=openPanel("controls","ReaMier Effect Controls",490,520)
 local refreshScale
-gfx,refreshScale=assert(loadfile(directory.."effect_panel_scale.lua"))().new(nativeGfx)
+scaling=scaling or assert(loadfile(directory.."effect_panel_scale.lua"))()
+gfx,refreshScale=scaling.new(nativeGfx,r,true)
+refreshScale()
 gfx.setfont(1,"Arial",14)
 r.SetExtState("ReaMier.UI","controls","1",false)
   r.atexit(function() cancelColorPick() hoverTip(nil) scrub("") clearOverlay() clearGuide() r.SetExtState("ReaMier.UI","controls","",false) savePanel() gfx.quit() end)

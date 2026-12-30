@@ -1,5 +1,7 @@
 -- @description ReaMier Workspaces and composition tabs
 local r,section=reaper,"ReaMier.UI"
+local dir=debug.getinfo(1,"S").source:sub(2):match("^(.*[/\\])") or ""
+local scaling=assert(loadfile(dir.."effect_panel_scale.lua"))()
 local function get(k) return r.GetExtState(section,k) end
 local function put(k,v,p) r.SetExtState(section,k,v,p or false) end
 local function action(k)
@@ -51,7 +53,11 @@ local function panel(role,title,width,height)
     if nextMode~=mode or nextEpoch~=epoch then
       save()
       local state=docked(role,nextMode)
-      if mode then gfx.dock(state) else gfx.init(title,width,height,state) end
+      if mode then gfx.dock(state)
+      else
+        local w,h=scaling.prepare(gfx,r,width,height)
+        gfx.init(title,w,h,state)
+      end
       mode,epoch,last=nextMode,nextEpoch,state
     else
       save()
@@ -61,7 +67,7 @@ local function panel(role,title,width,height)
   sync()
   return sync,save
 end
-if ...=="layout" then return panel end
+if ...=="layout" then return panel,scaling end
 local function showLogInWorkspace(mode,slot)
   return r.ReaMier_ReadCommandLog and mode~="Audio" and
     not (slot and slot>=1 and slot<=3) and get("running.log")=="" and get(prefix(mode).."log.hidden")==""
@@ -79,14 +85,16 @@ local function rows(data,names)
 end
 if ...=="test" then return {rows=rows,dock=dock,docked=docked,panel=panel,showLogInWorkspace=showLogInWorkspace} end
 if get("running")=="1" then return end
-local coverageRow
+local coverage,readPalette
 if r.ReaMier_GetNativeViewerCoverage or r.ReaMier_GetBridgePreviewCoverage then
-  local dir=debug.getinfo(1,"S").source:sub(2):match("^(.*[/\\])") or ""
   local loadTheme,loadCoverage=loadfile(dir.."ui_theme_tokens.lua"),loadfile(dir.."timeline_coverage.lua")
-  if loadTheme and loadCoverage then coverageRow=loadCoverage().panel(r,gfx,loadTheme().read) end
+  if loadTheme and loadCoverage then coverage,readPalette=loadCoverage(),loadTheme().read end
 end
 local syncTimeline,saveTimeline=panel("timeline","ReaMier Timeline",880,
-  coverageRow and (r.ReaMier_GetBridgePreviewCoverage and 76 or 64) or 42)
+  coverage and (r.ReaMier_GetBridgePreviewCoverage and 76 or 64) or 42)
+local gfx,refreshScale=scaling.new(gfx,r,false)
+local coverageRow=coverage and coverage.panel(r,gfx,readPalette)
+refreshScale()
 gfx.setfont(1,"Arial",15)
 put("running","1")
 r.atexit(function()
@@ -134,6 +142,7 @@ local function loop()
   if nextMode=="" then nextMode="Video" put("mode",nextMode) end
   syncTimeline()
   if mode~=nextMode or layoutEpoch~=get(prefix(nextMode).."epoch") then change(nextMode) end
+  if refreshScale() then drag=nil down=gfx.mouse_cap&1~=0 end
   local root=r.ReaMier_ProjectRoot(0)
   local active=r.EnumProjects(-1,"")
   if root~=lastRoot then order={} offset=0 refresh=0 lastRoot=root end
@@ -172,8 +181,9 @@ local function loop()
   end
   if button("Layout",false) and click then
     gfx.x=gfx.mouse_x gfx.y=gfx.mouse_y
-    local n=gfx.showmenu("Built-in|Window set 01|Window set 02|Window set 03|Dock or float|Reset Workspace")
-    if n==6 then action("RESET_WORKSPACE")
+    local n=gfx.showmenu("Built-in|Window set 01|Window set 02|Window set 03|Dock or float|Reset Workspace|UI scale...")
+    if n==7 then action("UI_SCALE")
+    elseif n==6 then action("RESET_WORKSPACE")
     elseif n==5 then gfx.dock(gfx.dock(-1)~1)
     elseif n>0 then put(mode..".slot",tostring(n-1),true) change(mode) end
   end
