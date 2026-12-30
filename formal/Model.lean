@@ -3639,33 +3639,56 @@ theorem scrub_mailbox_exact (i s : Bool) : scrubMailbox i s = true ↔ i ∧ s :
   simp [scrubMailbox]
 theorem scrub_fifo_playback (s : Bool) : scrubMailbox false s = false := by rfl
 
--- A recent vblank must be on the same monotonic clock. If the prediction is
--- unusable start immediately, without delaying the first input sample.
+-- QPC can refer to the next vblank. A phase modulo one period covers past
+-- and future samples and leaves one sixth of a refresh for rendering.
+def scrubOrigin (v p : Nat) := (v + (p - p / 6)) % p
+theorem scrub_origin_reduced (v p : Nat) :
+    scrubOrigin v p = (v % p + (p - p / 6)) % p := by
+  rw [Nat.mod_add_mod, scrubOrigin]
+theorem scrub_grid_aligned (n v p : Nat) :
+    (scrubNext n (scrubOrigin v p) p + p / 6) % p = v % p := by
+  have grid : scrubNext n (scrubOrigin v p) p % p = scrubOrigin v p % p := by
+    unfold scrubNext
+    split
+    · rfl
+    · rw [Nat.add_mul_mod_self_left]
+  rw [← Nat.mod_add_mod, grid, Nat.mod_add_mod, scrubOrigin, Nat.mod_add_mod,
+      Nat.add_assoc, Nat.sub_add_cancel (by omega), Nat.add_mod_right]
+theorem scrub_grid_bound (n v p : Nat) (pos : 0 < p) :
+    n < scrubNext n (scrubOrigin v p) p ∧ scrubNext n (scrubOrigin v p) p ≤ n + p := by
+  by_cases early : n < scrubOrigin v p
+  · have bound : scrubOrigin v p < p := Nat.mod_lt _ pos
+    rw [scrubNext, if_pos early]
+    omega
+  exact (scrub_clock_due n _ p (Nat.le_of_not_gt early) pos).2
+
 def scrubPhase (now vblank period : Nat) :=
-  if 0 < vblank ∧ vblank ≤ now ∧ now ≤ vblank + 2 * period ∧
-      8333333 ≤ period ∧ period ≤ 25000000 ∧ scrubNext now vblank period ≤ maxSignal
-  then scrubNext now vblank period else now
+  let next := scrubNext now (scrubOrigin vblank period) period
+  if 0 < vblank ∧ vblank ≤ now + 2 * period ∧ now ≤ vblank + 2 * period ∧
+      8333333 ≤ period ∧ period ≤ 25000000 ∧ next ≤ maxSignal
+  then next else now
 theorem scrub_phase_exact (n v p : Nat) :
-    n < scrubPhase n v p ↔ 0 < v ∧ v ≤ n ∧ n - v ≤ 2 * p ∧
-      8333333 ≤ p ∧ p ≤ 25000000 ∧ scrubNext n v p ≤ maxSignal := by
-  unfold scrubPhase
+    n < scrubPhase n v p ↔ 0 < v ∧ n - v + (v - n) ≤ 2 * p ∧
+      8333333 ≤ p ∧ p ≤ 25000000 ∧ scrubNext n (scrubOrigin v p) p ≤ maxSignal := by
+  dsimp [scrubPhase]
   split
   · rename_i valid
-    have future := (scrub_clock_due n v p valid.2.1 (by omega)).2.1
+    have future := (scrub_grid_bound n v p (by omega)).1
     omega
   · omega
 theorem scrub_phase_valid (n v p : Nat) (wait : n < scrubPhase n v p) :
-    scrubPhase n v p = scrubAdvance n v p ∧ scrubPhase n v p ≤ n + p := by
-  unfold scrubPhase at *
+    scrubPhase n v p = scrubAdvance n (scrubOrigin v p) p ∧ scrubPhase n v p ≤ n + p := by
+  dsimp [scrubPhase] at *
   split <;> rename_i h
   · have pos : 0 < p := by omega
-    have fits : scrubNext n v p ≤ maxSignal := by omega
+    have fits : scrubNext n (scrubOrigin v p) p ≤ maxSignal := by omega
     rw [scrubAdvance, if_pos (And.intro pos fits)]
-    exact ⟨rfl,(scrub_clock_due n v p h.2.1 pos).2.2⟩
+    exact ⟨rfl,(scrub_grid_bound n v p pos).2⟩
   · simp [h] at wait
-theorem scrub_phase_fallback (n v p : Nat) (bad : v = 0 ∨ n < v ∨ 2 * p < n - v ∨
-    p < 8333333 ∨ 25000000 < p ∨ maxSignal < scrubNext n v p) : scrubPhase n v p = n := by
-  unfold scrubPhase
+theorem scrub_phase_fallback (n v p : Nat) (bad : v = 0 ∨ 2 * p < n - v + (v - n) ∨
+    p < 8333333 ∨ 25000000 < p ∨ maxSignal < scrubNext n (scrubOrigin v p) p) :
+    scrubPhase n v p = n := by
+  dsimp [scrubPhase]
   split <;> omega
 end ReaMier
 

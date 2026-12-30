@@ -114,7 +114,10 @@ int main() {
         } else if (op=="scrubPhase") {
             std::uint64_t now,vblank,period,expected;
             std::cin>>now>>vblank>>period>>expected;
-            ok=scrub_policy::phase(now,vblank,period)==expected;
+            const auto actual=scrub_policy::phase(now,vblank,period);
+            ok=actual==expected;
+            if(!ok && errors<5) std::cerr<<"phase("<<now<<","<<vblank<<","<<period
+                                       <<") returned "<<actual<<", expected "<<expected<<"\n";
         } else if (op=="scrubMailbox") {
             std::cin>>a>>b>>v;
             ok=scrub_policy::mailbox(a,b)==bool(v);
@@ -857,8 +860,8 @@ int main() {
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
-        if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
+        if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=28618;
+    return errors || cases!=28638;
 }

@@ -7,7 +7,7 @@ import sys
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
 required = set("""scrub_stable_exact scrub_sample_exact scrub_cursor_invalid scrub_cursor_valid
-scrub_mailbox_exact scrub_fifo_playback scrub_phase_exact scrub_phase_valid scrub_phase_fallback
+scrub_mailbox_exact scrub_fifo_playback scrub_origin_reduced scrub_grid_aligned scrub_grid_bound scrub_phase_exact scrub_phase_valid scrub_phase_fallback
 scrub_anchor scrub_clamp scrub_ctrl_priority scrub_reuse_exact scrub_released
 raw_direct_exact raw_direct_no_alias raw_direct_completed
 raw_source_exact raw_uncertified_source raw_moving_key

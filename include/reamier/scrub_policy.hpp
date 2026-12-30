@@ -55,13 +55,16 @@ constexpr bool mailbox(bool interactive,bool supported) noexcept {
     return interactive && supported;
 }
 
-// Align to a recent refresh only when the prediction is trustworthy.
-// A missing or expired sample must not delay the first rendered frame.
+// QPC may report the previous or the upcoming vblank. Start rendering
+// one sixth of a period ahead. Reduce the origin before shifting it so
+// both ends of a 64-bit clock are safe, even near the initial epoch.
 constexpr std::uint64_t phase(std::uint64_t now,std::uint64_t vblank,
                               std::uint64_t period) noexcept {
-    if(!vblank || vblank>now || period<8'333'333 || period>25'000'000 ||
-       now-vblank>2*period) return now;
-    const auto next=advance(now,vblank,period);
+    if(!vblank || period<8'333'333 || period>25'000'000) return now;
+    const auto distance=now>=vblank ? now-vblank : vblank-now;
+    if(distance>2*period) return now;
+    const auto origin=(vblank%period+(period-period/6))%period;
+    const auto next=advance(now,origin,period);
     return next ? next : now;
 }
 }

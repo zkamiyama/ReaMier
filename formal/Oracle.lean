@@ -451,14 +451,24 @@ def emitTransportCases : IO Unit := do
                  (last,last),(last,0),(last-1,0)]
   for (before,after) in stamps do
     IO.println s!"scrubStable {before} {after} {bit (scrubStable before after)}"
-  -- Fallback to now on absent, future, stale, out-of-range or overflowing
-  -- clocks. Both refresh bounds and exactly two periods old remain valid.
+  -- QPC may report the next vblank. Probe the lead boundary, exact grid
+  -- hits, samples up to two periods in either direction and both clock ends.
   let step := 16666667
+  let lead := step / 6
+  let clock := 100000000
   for (n,v,p) in [(0,0,step),(1,0,step),(1,2,step),(1,1,0),
                   (1,1,8333332),(1,1,8333333),(1,1,25000000),(1,1,25000001),
                   (1,1,step),(step,1,step),(step+1,1,step),(2*step,1,step),
                   (2*step+1,1,step),(2*step+2,1,step),(last,last,step),
-                  (last-1,last-step,step),(last-1,last-step+1,step),(last,1,last)] do
+                  (last-1,last-step,step),(last-1,last-step+1,step),(last,1,last),
+                  (0,1,step),(0,lead-1,step),(0,lead,step),(0,lead+1,step),
+                  (clock,clock+8000000,step),(clock,clock+15000000,step),
+                  (clock,clock+lead-1,step),(clock,clock+lead,step),(clock,clock+lead+1,step),
+                  (clock,clock+step+lead,step),(clock,clock+2*step,step),(clock,clock+2*step+1,step),
+                  (clock,clock-2*step,step),(clock,clock-2*step-1,step),
+                  (last-lead-1,last,step),(last-lead,last,step),
+                  (last-1,last-step+lead,step),(last-1,last-step+lead+1,step),
+                  (last-2*step,last,step),(last-2*step-1,last,step)] do
     IO.println s!"scrubPhase {n} {v} {p} {scrubPhase n v p}"
   for a in [false,true] do
     for b in [false,true] do
