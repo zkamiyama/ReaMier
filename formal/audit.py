@@ -7,7 +7,8 @@ import sys
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
 required = set("""scope_keeps_rpp_history scope_preserves_other_view scope_roundtrip scope_reject
-root_never_closed close_releases_only_target close_missing_parent scope_cache_pair scope_row_bounds
+root_never_closed close_releases_only_target close_missing_parent scope_cache_pair scope_row_bounds scope_row_native tab_color_host tab_color_missing
+move_root_fixed move_root_refused move_missing move_others_ordered move_id_at_target
 scope_hidden_other scope_no_seek
 undo_keeps_root undo_rejects_foreign capture_outside_record playing_view_unchanged
 toolbar_skips_occupied toolbar_full native_tab_select native_tab_preserved tab_link_valid tab_reload_clears_pin

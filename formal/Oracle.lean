@@ -206,7 +206,14 @@ def emitCoreCases : IO Unit := do
 
 def emitWorkspaceCases : IO Unit := do
   for i in [0,50,74,75,99,100,125,150,175,200,250,300,400,401,800] do
-    IO.println s!"scopeRow {i} {scopeRow i}"
+    for h in [0,13,14,16,17,24,32,96,97,4096] do
+      IO.println s!"scopeRow {i} {h} {scopeRow i h}"
+  for rgb in [(-1 : Int),0,1,1122867,16777215,16777216] do
+    IO.println s!"tabColor {rgb} {tabColor rgb 35}"
+  for i in [:5] do
+    for j in [:5] do
+      let out := (moveRow [1,2,3] i j).foldl (fun n x => n*10+x) 0
+      IO.println s!"moveRow {i} {j} {out}"
   for i in [:16] do
     let a := i.testBit 0
     let b := i.testBit 1

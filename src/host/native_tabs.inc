@@ -63,7 +63,7 @@ std::string choices(ReaProject* p,bool names) {
     }
     return text;
 }
-void perform(const Choice& target,Action action) {
+void perform(const Choice& target,Action action,const std::string& drop={}) {
     auto* p=target.project;
     auto it=workspaces.find(p);
     if(p!=EnumProjects(-1,nullptr,0) || it==workspaces.end() || audio_workspace ||
@@ -72,7 +72,10 @@ void perform(const Choice& target,Action action) {
     auto& ws=it->second;
     check_navigation(p);
     const auto id=target.id;
-    if(action==Action::select)activate_scope(p,ws,id);
+    if(action==Action::move) {
+        if(!ws.pages.count(drop) || !rm_workspace::strip::move_tab(ws.order,id,drop))return;
+        ws.epoch=++next_epoch;
+    } else if(action==Action::select)activate_scope(p,ws,id);
     else if(action==Action::pin)pin_scope(p,ws,id);
     else {
         if(id.empty())throw std::runtime_error("Root cannot be closed.");
@@ -98,10 +101,11 @@ void refresh() {
     static Clock::time_point next{};
     static ReaProject* last=nullptr;
     static std::vector<rm_workspace::strip::Tab> rows;
+    static auto colors=rm_workspace::strip::defaults();
     auto* p=EnumProjects(-1,nullptr,0);
     if(auto event=strip.poll();event && event->project==p) {
         const auto id=event->id=="@root"?"":event->id;
-        perform({p,shown_epoch,id},event->action);
+        perform({p,shown_epoch,id},event->action,event->target);
     }
     const char* raw=GetExtState("ReaMier.UI","mode");
     const int mode=rm_workspace::menu_workspace(raw?raw:"");
@@ -121,6 +125,14 @@ void refresh() {
     auto& ws=workspaces[p];
     if(p!=last || shown_epoch!=ws.epoch || Clock::now()>=next) {
         next=Clock::now()+std::chrono::milliseconds(250);
+        // Read live, adjusted colors on the UI timer, never from WM_PAINT.
+        colors=rm_workspace::strip::colors([](const char* key) {
+            const int value=GetThemeColor(key,0);
+            if(value==-1)return -1;
+            int r=0,g=0,b=0;
+            ColorFromNative(value,&r,&g,&b);
+            return (r<<16)|(g<<8)|b;
+        },appearance::parse(appearance_state()));
         if(!(GetPlayStateEx(p)&5))refresh_names(p,ws,false);
         rows.clear();
         for(const auto& id:ws.order)
@@ -135,6 +147,6 @@ void refresh() {
         last=p;
         shown_epoch=ws.epoch;
     }
-    strip.update(reaper_host->hwnd_main,p,rows,ui_scale,appearance::parse(appearance_state()));
+    strip.update(reaper_host->hwnd_main,p,rows,colors);
 }
 } // namespace native_tabs

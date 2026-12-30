@@ -590,8 +590,20 @@ int main() {
             int tick,expected; std::cin>>tick>>expected;
             ok=rm_workspace::parent_time(10,3,1,tick)==expected;
         } else if(op=="scopeRow") {
-            std::cin>>a>>v;
-            ok=rm_workspace::strip::row_height(a)==v;
+            std::cin>>a>>b>>v;
+            ok=rm_workspace::strip::row_height(a,b)==v;
+        } else if(op=="tabColor") {
+            int rgb;
+            std::cin>>rgb>>v;
+            ok=rm_workspace::strip::tab_color(rgb,35)==unsigned(v);
+        } else if(op=="moveRow") {
+            std::cin>>a>>b>>v;
+            std::vector<std::string> ids{"","1","2","3"};
+            auto id=[](int n){return n?std::to_string(n):std::string{};};
+            const bool moved=rm_workspace::strip::move_tab(ids,id(a),id(b));
+            int result=0;
+            for(const auto& key:ids)result=result*10+(key.empty()?0:std::stoi(key));
+            ok=ids.size()==4 && ids.front().empty() && result==v && moved==(v!=123);
         } else if(op=="scopeGate") {
             std::cin>>a>>b>>c>>d>>v;
             ok=rm_tabs::allowed(a&1,a&2,a&4,a&8)==bool(b) &&
@@ -921,5 +933,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=29103;
+    return errors || cases!=29269;
 }

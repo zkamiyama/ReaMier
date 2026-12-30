@@ -28,17 +28,52 @@ struct Tab {
         return active==t.active && pinned==t.pinned && id==t.id && label==t.label;
     }
 };
-enum class Action {select,pin,close};
-struct Event {void* project;std::string id;Action action;};
+enum class Action {select,pin,close,move};
+struct Event {void* project;std::string id;Action action;std::string target={};};
 constexpr bool may_label(bool horizontal,bool room,bool clean,bool named) {
     return horizontal && room && clean && named;
 }
-constexpr int row_height(int percent) {
-    return (24*std::clamp(percent,75,400)+50)/100;
+// REAPER has no project tab control when only one RPP is open. In that
+// case scale the standard 16-pixel row once, using the monitor DPI.
+constexpr int row_height(int dpi,int native=0) {
+    return native>=14 && native<=96 ? native : (16*std::clamp(dpi,100,400)+50)/100;
 }
-// Keep a usable native ruler even if the custom scale exceeds the OS scale.
+constexpr unsigned tab_color(int rgb,unsigned fallback) {
+    return rgb>=0 && rgb<=0xffffff ? unsigned(rgb) : fallback;
+}
+struct Colors {
+    unsigned background,selected,face,selected_text,text;
+    bool operator!=(const Colors& b) const {
+        return background!=b.background || selected!=b.selected || face!=b.face ||
+               selected_text!=b.selected_text || text!=b.text;
+    }
+};
+template<class Read>
+inline Colors colors(Read read,reamier::appearance::Theme theme) {
+    const auto& f=reamier::appearance::palette(theme);
+    return {tab_color(read("docker_bg"),f.surface_panel),
+            tab_color(read("docker_selface"),f.state_selected),
+            tab_color(read("docker_unselface"),f.surface_raised),
+            tab_color(read("docker_text_sel"),f.text_primary),
+            tab_color(read("docker_text"),f.text_secondary)};
+}
+inline Colors defaults() {
+    return colors([](const char*){return -1;},reamier::appearance::fallback);
+}
+// Stable IDs are resolved again only at drop. Never move the Root sentinel,
+// switch edit scope, touch project content or create an Undo step.
+inline bool move_tab(std::vector<std::string>& order,const std::string& id,const std::string& target) {
+    if(order.empty() || !order.front().empty() || id.empty() || target.empty() || id==target)return false;
+    const auto from=std::find(order.begin()+1,order.end(),id);
+    const auto to=std::find(order.begin()+1,order.end(),target);
+    if(from==order.end() || to==order.end())return false;
+    if(from<to)std::rotate(from,from+1,to+1);
+    else std::rotate(to,from,from+1);
+    return true;
+}
+// Keep at least 32 logical pixels of the native ruler available.
 constexpr bool fits(int width,int height,int row,int device) {
-    return row>=18 && row<=96 && width>=8*row && width<=32768 &&
+    return row>=14 && row<=96 && width>=8*row && width<=32768 &&
            height>=row+(32*std::clamp(device,100,400)+50)/100;
 }
 
@@ -68,7 +103,7 @@ struct Row {
 // Natural text extents are measured in the actual GDI font at monitor DPI.
 inline Row layout(int width,int height,const std::vector<int>& titles,int first=1,int reveal=-1) {
     Row row;
-    if(height<18 || height>96 || width<8*height || width>32768 || titles.empty())return row;
+    if(height<14 || height>96 || width<8*height || width>32768 || titles.empty())return row;
     const int n=int(titles.size()),root=3*height;
     auto preferred=[&](int i) {
         return std::clamp(std::clamp(titles[i],0,10*height)+5*height/2,
@@ -103,7 +138,6 @@ inline Row layout(int width,int height,const std::vector<int>& titles,int first=
 }
 
 class TabStrip {
-    using Theme=reamier::appearance::Theme;
     using Tabs=std::vector<strip::Tab>;
     std::optional<strip::Event> pending;
 public:
@@ -113,9 +147,9 @@ private:
     HWND ruler=nullptr,bar=nullptr;
     HFONT font=nullptr;
     void* owner=nullptr;
-    Theme theme=reamier::appearance::fallback;
+    strip::Colors theme=strip::defaults();
     int device=100,height=0,inset=0,wheel=0,drag=0;
-    bool tracking=false,scrolling=false;
+    bool tracking=false,moving=false,middle_down=false;
     strip::Row row;
     strip::Hit hover,pressed;
     Tabs tabs;
@@ -190,35 +224,40 @@ private:
         return part==strip::Part::previous ? row.first>1 :
                !row.slots.empty() && row.slots.back().index+1<int(tabs.size());
     }
+    static unsigned blend(unsigned a,unsigned b) {
+        return (a&b)+(((a^b)&0xfefefe)>>1);
+    }
     void paint(HDC dc) const {
         using strip::Part;
-        const auto& c=reamier::appearance::palette(theme);
+        const auto& c=theme;
         const int h=height,width=row.width,line=(std::max)(1,(h+12)/24);
 #ifdef _WIN32
         const int saved=SaveDC(dc);
         if(!saved)return;
 #endif
-        fill(dc,0,0,width,h,c.surface_panel);
-        fill(dc,0,h-line,width,h,c.line_divider);
+        fill(dc,0,0,width,h,c.background);
         const auto old=font?SelectObject(dc,font):nullptr;
         SetBkMode(dc,TRANSPARENT);
         for(auto slot:row.slots) {
             const auto& tab=tabs[slot.index];
-            const bool hot=hover.index==slot.index;
+            const bool hot=!moving && hover.index==slot.index;
             const int left=slot.left,right=slot.right;
-            fill(dc,left,0,right-line,h-line,tab.active?c.state_selected:hot?c.state_hover:c.surface_raised);
-            fill(dc,right-line,0,right,h,c.line_divider);
-            if(tab.active)fill(dc,left,h-line*2,right-line,h,c.accent_action);
+            const auto fg=tab.active?c.selected_text:c.text;
+            const auto bg=tab.active?c.selected:c.face;
+            const auto mid=blend(fg,bg);
+            const int top=tab.active?line:2*line;
+            const auto face=hot?blend(bg,blend(bg,mid)):bg;
+            fill(dc,left,top+line,right-line,h,face);
+            fill(dc,left+line,top,right-2*line,top+line,face);
             if(hot && (hover.part==Part::close || hover.part==Part::pin)) {
                 const int x=hover.part==Part::pin ? left : right-h;
-                fill(dc,x+2*line,2*line,x+h-2*line,h-2*line,c.surface_input);
+                fill(dc,x+2*line,2*line,x+h-2*line,h-2*line,blend(bg,mid));
             }
             if(tab.pinned || hot)
-                glyph(dc,left+h/2,tab.pinned?Glyph::locked:Glyph::unlock,
-                      tab.pinned || hover.part==Part::pin?c.accent_action:c.text_secondary);
-            if(slot.index)glyph(dc,right-h/2,Glyph::close,hot?c.text_primary:c.text_disabled);
-            RECT text{left+h,0,right-(slot.index?h:line),h-line};
-            SetTextColor(dc,rgb(tab.active || hot ? c.text_primary : c.text_secondary));
+                glyph(dc,left+h/2,tab.pinned?Glyph::locked:Glyph::unlock,fg);
+            if(slot.index)glyph(dc,right-h/2,Glyph::close,hot?fg:blend(mid,fg));
+            RECT text{left+h,line,right-(slot.index?h:line),h};
+            SetTextColor(dc,rgb(fg));
 #ifdef _WIN32
             const auto& name=labels[slot.index];
             DrawTextW(dc,name.c_str(),int(name.size()),&text,
@@ -229,12 +268,17 @@ private:
             DrawText(dc,tab.label.c_str(),-1,&text,
                 (widths[slot.index]>text.right-text.left?DT_LEFT:DT_CENTER)|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
 #endif
+            if(can_drop(hover) && hover.index==slot.index) {
+                // Moving right inserts after the target, moving left before it.
+                const int edge=slot.index>pressed.index ? right-2*line : left;
+                fill(dc,edge,0,edge+2*line,h,fg);
+            }
         }
         if(row.overflow)for(int i=0;i<2;++i) {
             const auto part=i ? Part::next : Part::previous;
             const int left=width-(2-i)*h;
-            if(hover.part==part && enabled(part))fill(dc,left,0,left+h,h-line,c.state_hover);
-            glyph(dc,left+h/2,i?Glyph::right:Glyph::left,enabled(part)?c.text_primary:c.text_disabled);
+            if(hover.part==part && enabled(part))fill(dc,left,0,left+h,h,c.face);
+            glyph(dc,left+h/2,i?Glyph::right:Glyph::left,enabled(part)?c.text:blend(c.text,c.background));
         }
         if(old)SelectObject(dc,old);
 #ifdef _WIN32
@@ -306,7 +350,19 @@ private:
                                  hit.part==Part::pin ? strip::Action::pin : strip::Action::select};
         }
     }
+    bool can_drop(strip::Hit hit) const {
+        return moving && hit.index>0 && hit.index!=pressed.index;
+    }
+    void cancel_gesture() {
+        if(moving) {
+            moving=false;
+            hover={};
+            InvalidateRect(bar,nullptr,FALSE);
+        }
+        pressed={};
+    }
     LRESULT pointer(UINT msg,WPARAM wp,LPARAM lp) {
+        using strip::Part;
         const int x=short(LOWORD(lp)),y=short(HIWORD(lp));
         const auto hit=row.hit(x,y);
         if(msg==WM_MOUSEWHEEL || msg==WM_MOUSEHWHEEL) {
@@ -314,13 +370,18 @@ private:
             scroll(wheel/120);
             wheel%=120;
         } else if(msg==WM_LBUTTONDOWN || msg==WM_MBUTTONDOWN) {
-            pressed=hit;drag=x;scrolling=false;
+            if(GetCapture()==bar)return 0;
+            pressed=hit;drag=x;moving=false;middle_down=msg==WM_MBUTTONDOWN;
             SetCapture(bar);
         } else if(msg==WM_LBUTTONUP || msg==WM_MBUTTONUP) {
-            if(GetCapture()==bar) {
-                const bool accept=!scrolling && pressed==hit;
+            if(GetCapture()==bar && middle_down==(msg==WM_MBUTTONUP)) {
+                const bool accept=!moving && pressed==hit;
+                const int source=can_drop(hit)?pressed.index:-1;
+                cancel_gesture();
                 ReleaseCapture();
                 if(accept)click(hit,msg==WM_MBUTTONUP);
+                else if(source>0 && !pending)
+                    pending=strip::Event{owner,tabs[source].id,strip::Action::move,tabs[hit.index].id};
             }
         } else if(msg==WM_MOUSEMOVE) {
 #ifdef _WIN32
@@ -329,14 +390,21 @@ private:
                 tracking=TrackMouseEvent(&event)!=FALSE;
             }
 #endif
-            if(pressed.part==strip::Part::select && row.overflow && GetCapture()==bar &&
-               std::abs(x-drag)>=height) {
-                scrolling=true;
-                scroll((drag-x)/height);drag=x;
-            } else if(!(hover==hit)) {
+            if(!moving && !middle_down && pressed.index>0 && pressed.part==Part::select &&
+               GetCapture()==bar && std::abs(x-drag)>=(std::max)(3,height/4)) {
+                moving=true;
+#ifdef _WIN32
+                if(tip)SendMessage(tip,TTM_POP,0,0);
+#endif
+                InvalidateRect(bar,nullptr,FALSE);
+            }
+            if(!(hover==hit)) {
+                // Wheel and arrow entry scroll the viewport, never the source index.
+                if(moving && (hit.part==Part::previous || hit.part==Part::next) && enabled(hit.part))
+                    scroll(hit.part==Part::next ? 1 : -1);
                 hover=hit;
 #ifdef _WIN32
-                tooltip();
+                if(!moving)tooltip();
 #endif
                 InvalidateRect(bar,nullptr,FALSE);
             }
@@ -372,7 +440,10 @@ private:
             EndPaint(h,&ps);
             return 0;
         }
-        case WM_CAPTURECHANGED:self.pressed={};self.scrolling=false;return 0;
+        case WM_CANCELMODE:
+            if(GetCapture()==h)ReleaseCapture();
+            self.cancel_gesture();return 0;
+        case WM_CAPTURECHANGED:self.cancel_gesture();return 0;
         case WM_MOUSELEAVE:
             self.tracking=false;self.hover={};InvalidateRect(h,nullptr,FALSE);return 0;
         case WM_MOUSEMOVE:case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:
@@ -449,7 +520,7 @@ private:
             EndPaint(h,&ps);
             return 0;
         }
-        case WM_CAPTURECHANGED:self->pressed={};self->scrolling=false;return 0;
+        case WM_CAPTURECHANGED:self->cancel_gesture();return 0;
         case WM_MOUSEMOVE:case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:
         case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_MBUTTONDOWN:case WM_MBUTTONUP:
             try {return self->pointer(msg,wp,lp);} catch(...) {return 0;}
@@ -511,10 +582,9 @@ public:
         if(font)DeleteObject(font);
         font=nullptr;
         owner=nullptr;tabs.clear();widths.clear();pending.reset();
-        row={};height=inset=wheel=0;hover={};pressed={};tracking=scrolling=false;
+        row={};height=inset=wheel=0;hover={};pressed={};tracking=moving=middle_down=false;
     }
-    void update(HWND main,void* project,const Tabs& next,int percent=100,
-                Theme style=reamier::appearance::fallback) {
+    void update(HWND main,void* project,const Tabs& next,strip::Colors style=strip::defaults()) {
 #ifndef _WIN32
         if(!SWELL_CreateDialog || !GetDlgItem || !GetClassName || !GetProp || !SetProp || !RemoveProp)return;
 #endif
@@ -523,7 +593,10 @@ public:
         if((bar || ruler) && (h!=ruler || !bar))clear();
         if(GetParent(h)!=main){clear();return;}
         const int dpi=monitor(h);
-        const int px=strip::row_height(reamier::appearance::ui_percent(dpi,percent));
+        auto projects=GetDlgItem(main,999);
+        RECT tabs_rect{};
+        if(projects && IsWindowVisible(projects))GetClientRect(projects,&tabs_rect);
+        const int px=strip::row_height(dpi,tabs_rect.bottom-tabs_rect.top);
         RECT r{};
         POINT origin{};
 #ifndef _WIN32
@@ -552,12 +625,12 @@ public:
             height=px;device=dpi;
             if(font)DeleteObject(font);
 #ifdef _WIN32
-            font=CreateFontW(-(height*13+12)/24,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
+            font=CreateFontW(-(height*12+8)/16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
                              DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
                              CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
             frame_change(h);
 #else
-            font=CreateFont(-(height*13+12)/24,0,0,0,FW_NORMAL,0,0,0,0,0,0,0,0,"Sans");
+            font=CreateFont(-(height*12+8)/16,0,0,0,FW_NORMAL,0,0,0,0,0,0,0,0,"Sans");
 #endif
         }
 #ifdef _WIN32
@@ -593,7 +666,7 @@ public:
         const bool recolor=theme!=style;
         if(changed || scaled || resize) {
             if(GetCapture()==bar)ReleaseCapture();
-            pressed={};hover={};
+            cancel_gesture();hover={};
 #ifdef _WIN32
             if(tip)SendMessage(tip,TTM_POP,0,0);
 #endif
@@ -621,7 +694,7 @@ public:
     }
 #else
     void clear() {pending.reset();}
-    void update(void*,void*,const Tabs&,int=100,Theme=reamier::appearance::fallback) {}
+    void update(void*,void*,const Tabs&,strip::Colors=strip::defaults()) {}
 #endif
 };
 }

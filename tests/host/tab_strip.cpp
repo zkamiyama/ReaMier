@@ -28,6 +28,9 @@ static void test_native_ruler() {
     auto main=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"test",
                 WS_POPUP|WS_CLIPCHILDREN,-12000,-12000,2600,640,nullptr,nullptr,wc.hInstance,nullptr);
     assert(main);
+    auto projects=CreateWindowExW(0,L"STATIC",nullptr,WS_CHILD|WS_VISIBLE,
+                    0,0,2500,16,main,reinterpret_cast<HMENU>(INT_PTR(999)),wc.hInstance,nullptr);
+    assert(projects);
     auto ruler=CreateWindowExW(0,wc.lpszClassName,nullptr,WS_CHILD|WS_VISIBLE,
                  350,17,2200,400,main,reinterpret_cast<HMENU>(INT_PTR(1005)),wc.hInstance,nullptr);
     assert(ruler);
@@ -48,13 +51,14 @@ static void test_native_ruler() {
                                 {"two",u8"\u7159",false,false}};
     rm_workspace::TabStrip strip;
     int project=0,other=1;
-    for(int percent : {100,125,150,200,75,100}) {
-        strip.update(main,&project,tabs,percent);
+    for(int native : {16,17,24,32,48,16}) {
+        SetWindowPos(projects,nullptr,0,0,2500,native,SWP_NOZORDER|SWP_NOACTIVATE);
+        strip.update(main,&project,tabs);
         auto bar=FindWindowExW(main,nullptr,L"STATIC",L"ReaMier Compositions");
         assert(bar && IsWindowVisible(bar));
         const auto after=client(ruler),outer=frame(ruler),row=client(bar);
         const int h=row.bottom-row.top;
-        assert(h>=18 && h<=96);
+        assert(h==native);
         assert(EqualRect(&bounds,&outer));
         assert(before.top==row.top && before.left==row.left && before.right==row.right);
         assert(after.top==row.bottom && after.left==before.left && after.right==before.right);
@@ -81,8 +85,72 @@ static void test_native_ruler() {
         e=strip.poll();
         assert(e && e->id=="one" && e->action==Action::close);
         press(2*h);
-        strip.update(main,&other,tabs,percent);
+        strip.update(main,&other,tabs);
         assert(!strip.poll());
+    }
+    {
+        std::vector<Tab> items{{"@root","Root"},{"a","A",false,true},{"b","B",true},{"c","C"}};
+        strip.update(main,&project,items);
+        auto bar=FindWindowExW(main,nullptr,L"STATIC",L"ReaMier Compositions");
+        assert(bar);
+        const auto bar_bounds=client(bar);
+        const int h=bar_bounds.bottom-bar_bounds.top;
+        const auto slots=layout(bar_bounds.right-bar_bounds.left,h,{1,1,1,1}).slots;
+        assert(slots.size()==4);
+        auto center=[&](int i){return (slots[i].left+slots[i].right)/2;};
+        auto send=[&](UINT msg,int x){SendMessageW(bar,msg,0,MAKELPARAM(x,h/2));};
+        auto drag=[&](int from,int to) {
+            send(WM_LBUTTONDOWN,from);
+            send(WM_MOUSEMOVE,to);
+            assert(!strip.poll()); // No host changes until button up.
+            send(WM_LBUTTONUP,to);
+            return strip.poll();
+        };
+        const int a=center(1),b=center(2),c=center(3);
+        auto e=drag(a,c);
+        assert(e && e->action==Action::move && e->project==&project && e->id=="a" && e->target=="c");
+        e=drag(c,a);
+        assert(e && e->action==Action::move && e->id=="c" && e->target=="a");
+        e=drag(a,a+1);
+        assert(e && e->action==Action::select && e->id=="a");
+        assert(!drag(2*h,a) && !drag(a,2*h) && !drag(a,-1));
+        assert(!drag(slots[1].left+h/2,b) && !drag(slots[1].right-h/2,b));
+        send(WM_LBUTTONDOWN,a);
+        send(WM_MOUSEMOVE,b);
+        send(WM_LBUTTONUP,a);
+        assert(!strip.poll()); // Returning to the start cancels the move and the click.
+        send(WM_LBUTTONDOWN,a);
+        send(WM_MOUSEMOVE,c);
+        SendMessageW(bar,WM_CANCELMODE,0,0);
+        send(WM_LBUTTONUP,c);
+        assert(!strip.poll() && GetCapture()!=bar);
+        send(WM_LBUTTONDOWN,a);
+        send(WM_MOUSEMOVE,c);
+        SetCapture(ruler);
+        send(WM_LBUTTONUP,c);
+        assert(!strip.poll() && GetCapture()==ruler);
+        ReleaseCapture();
+        send(WM_LBUTTONDOWN,a);
+        send(WM_MOUSEMOVE,c);
+        strip.update(main,&other,items);
+        send(WM_LBUTTONUP,c);
+        assert(!strip.poll());
+        // Scroll during a move. The source is now offscreen and the second
+        // visible composition has changed, but each ID must remain unambiguous.
+        for(int i=0;i<100;++i)items.push_back({std::to_string(i),"X"});
+        strip.update(main,&project,items);
+        send(WM_LBUTTONDOWN,a);
+        send(WM_MOUSEMOVE,b);
+        SendMessageW(bar,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),0);
+        send(WM_LBUTTONUP,b);
+        e=strip.poll();
+        assert(e && e->action==Action::move && e->id=="a" && e->target=="c");
+        send(WM_LBUTTONDOWN,b);
+        send(WM_MOUSEMOVE,bar_bounds.right-bar_bounds.left-3*h/2); // Previous arrow.
+        send(WM_MOUSEMOVE,a);
+        send(WM_LBUTTONUP,a);
+        e=strip.poll();
+        assert(e && e->action==Action::move && e->id=="c" && e->target=="a");
     }
     SetWindowPos(ruler,nullptr,350,17,2200,16,SWP_NOZORDER|SWP_NOACTIVATE);
     strip.update(main,&other,tabs);
@@ -109,6 +177,10 @@ static void test_native_ruler() {
     using namespace rm_workspace::strip;
     auto main=SWELL_CreateDialog(nullptr,nullptr,nullptr,DefWindowProc,0);
     auto ruler=SWELL_CreateDialog(nullptr,nullptr,main,DefWindowProc,0);
+    auto projects=SWELL_CreateDialog(nullptr,nullptr,main,DefWindowProc,0);
+    assert(projects);
+    SetWindowLong(projects,GWL_ID,999);
+    ShowWindow(projects,SW_SHOWNA);
     assert(main && ruler);
     SWELL_SetClassName(ruler,"REAPERTimeDisplay");
     SetWindowLong(ruler,GWL_ID,1005);
@@ -123,7 +195,7 @@ static void test_native_ruler() {
     };
     auto find_bar=[&]()->HWND {
         for(auto h=GetWindow(main,GW_CHILD);h;h=GetWindow(h,GW_HWNDNEXT))
-            if(h!=ruler && IsWindowVisible(h))return h;
+            if(h!=ruler && h!=projects && IsWindowVisible(h))return h;
         return nullptr;
     };
     const auto before=frame(ruler);
@@ -135,13 +207,14 @@ static void test_native_ruler() {
     strip.update(main,&project,tabs);
     assert(!find_bar() && frame(ruler).top==before.top);
     ReleaseCapture();
-    for(int percent : {100,100,125,150,200,75,100}) {
-        strip.update(main,&project,tabs,percent);
+    for(int native : {16,16,17,24,32,48,16}) {
+        SetWindowPos(projects,nullptr,0,0,1200,native,SWP_NOZORDER);
+        strip.update(main,&project,tabs);
         auto bar=find_bar();
         assert(bar && GetParent(bar)==main);
         const auto row=frame(bar),after=frame(ruler);
         const int h=row.bottom-row.top;
-        assert(h==row_height(percent));
+        assert(h==native);
         assert(row.left==before.left && row.right==before.right && row.top==before.top);
         assert(after.top==row.bottom && after.bottom==before.bottom);
         assert(GetWindowLong(ruler,GWL_WNDPROC)==proc);
@@ -158,7 +231,7 @@ static void test_native_ruler() {
     assert(frame(ruler).top==split.top && frame(find_bar()).right==before.left+790);
     // A native gesture must retain capture and its original coordinates.
     SetCapture(ruler);
-    strip.update(main,&project,tabs,200);
+    strip.update(main,&project,tabs);
     assert(GetCapture()==ruler && frame(ruler).top==split.top);
     ReleaseCapture();
     // A replacement ruler must not leave its predecessor shrunk.
@@ -208,8 +281,27 @@ int main() {
     static_assert(!may_label(false,true,true,true));
     static_assert(!may_label(true,false,true,true));
 
-    static_assert(row_height(0)==18 && row_height(100)==24 && row_height(125)==30);
-    static_assert(row_height(150)==36 && row_height(200)==48 && row_height(INT_MAX)==96);
+    static_assert(row_height(0)==16 && row_height(100)==16 && row_height(125)==20);
+    static_assert(row_height(150)==24 && row_height(200)==32 && row_height(INT_MAX)==64);
+    static_assert(row_height(200,17)==17 && row_height(100,32)==32 && row_height(200,-1)==32);
+    static_assert(tab_color(0,0xffffff)==0 && tab_color(-1,0x123456)==0x123456);
+    const auto skin=colors([](std::string_view key) {
+        if(key=="docker_selface")return 0;
+        if(key=="docker_unselface")return 0x234567;
+        if(key=="docker_text_sel")return 0xffffff;
+        if(key=="docker_text")return 0x987654;
+        return -1;
+    },reamier::appearance::Theme::light);
+    assert(skin.selected==0 && skin.face==0x234567 && skin.selected_text==0xffffff &&
+           skin.text==0x987654 && skin.background==reamier::appearance::light.surface_panel);
+    static_assert(fits(853,48,16,100) && !fits(853,47,16,100));
+    std::vector<std::string> ids{"","one","two","three"};
+    const auto original=ids;
+    assert(!move_tab(ids,"one","gone") && !move_tab(ids,"","one") &&
+           !move_tab(ids,"two","") && !move_tab(ids,"one","one") && ids==original);
+    assert(move_tab(ids,"one","three"));
+    assert((ids==std::vector<std::string>{"","two","three","one"}));
+    assert(move_tab(ids,"one","two") && ids==original);
     static_assert(fits(853,86,24,100) && fits(853,86,48,100));
     static_assert(!fits(853,55,24,100) && !fits(853,111,48,200));
     assert(layout(1000,24,{}).slots.empty());
