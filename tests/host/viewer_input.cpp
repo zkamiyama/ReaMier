@@ -7,6 +7,27 @@
 #include <cmath>
 
 int main() {
+    {
+        rv::Scrub drag;
+        drag.heartbeat=reamier::perf::ns();
+        drag.value=.3;
+        int queries=0;
+        auto position=[&](int& x,bool& ctrl,bool& shift) {
+            ++queries;x=230;ctrl=false;shift=false;return true;
+        };
+        // Render ticks may outnumber host messages. Never poll outside a
+        // captured gesture. A torn anchor must preserve the panel value.
+        assert(drag.sample(true,position)==.3 && !queries);
+        drag.anchor(true,200,.4,.01,0.,1.);
+        assert(drag.sample(false,position)==.3 && !queries);
+        assert(std::abs(drag.sample(true,position)-.7)<1e-10 && queries==1);
+        assert(drag.sample(true,[&](int&,bool&,bool&){return false;})==.3);
+        assert(drag.sample(true,[&](int& x,bool&,bool&){
+            drag.anchor(true,250,.5,.01,0.,1.);x=220;return true;
+        })==.3);
+        drag.active=false;
+        assert(drag.sample(true,position)==.3 && queries==1);
+    }
     const std::string base="42 track track-1 track-1 fx-1 reamier.opacity value 0.5";
     const std::string wire=base+" 200 0.004";
     assert(rv::parse_scrub(base.c_str(),false));

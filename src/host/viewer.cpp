@@ -1114,7 +1114,21 @@ Done run_scrub(Engine& engine,Work& work,requests::Admission& gate,TransportLog*
         while(due && gate.current(work.stamp) && input->fresh()) {
             const auto now=perf::ns();
             if(now<due){wait.pause(due-now);continue;}
+            // A long host update can leave WM_MOUSEMOVE queued across a
+            // refresh. During a verified capture sample the pointer at draw
+            // time, without messaging REAPER or extending the gesture.
+#ifdef _WIN32
+            const bool held=input->captured.load() && (GetAsyncKeyState(VK_LBUTTON)&0x8000);
+            const auto value=input->sample(held,[&](int& x,bool& ctrl,bool& shift){
+                POINT point{};
+                if(!GetCursorPos(&point))return false;
+                const auto keys=input->modifiers.load();
+                x=point.x;ctrl=(keys&1)!=0;shift=(keys&2)!=0;
+                return true;
+            });
+#else
             const auto value=input->value.load();
+#endif
             if(!std::isfinite(value))break;
             due=scrub_policy::advance(now,due,period);
             if(last==value)continue;

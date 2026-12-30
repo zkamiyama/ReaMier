@@ -73,6 +73,10 @@ class ViewerInput {
             if(window && SetWindowSubclass(window,dispatch,reinterpret_cast<UINT_PTR>(this),
                                              reinterpret_cast<DWORD_PTR>(this))) window_=window;
         }
+        POINT point{anchor_.x,0};
+        const bool captured=window_ && window_==GetCapture() && ClientToScreen(window_,&point);
+        drag_->modifiers=(GetKeyState(VK_CONTROL)<0?1u:0u)|(GetKeyState(VK_SHIFT)<0?2u:0u);
+        drag_->anchor(captured,point.x,anchor_.value,anchor_.step,low_,high_);
 #endif
     }
 public:
@@ -89,6 +93,7 @@ public:
     void move(int x,bool ctrl,bool shift) noexcept {
         // No host calls, allocations, scene mutation or lease renewal here.
         if(!drag_ || !drag_->fresh()) {deactivate();return;}
+        drag_->modifiers=(ctrl?1u:0u)|(shift?2u:0u);
         drag_->value=reamier::scrub_policy::adjust(anchor_.value,anchor_.x,x,anchor_.step,low_,high_,ctrl,shift);
     }
     std::shared_ptr<Scrub> session(void* editor,int state,const std::shared_ptr<const Project>& source) {

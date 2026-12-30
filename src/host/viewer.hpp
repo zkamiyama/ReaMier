@@ -74,7 +74,7 @@ std::string native_history_coverage(void* project,double left,double right,int p
                                     reamier::ruler::Ranges* ranges=nullptr);
 void start_performance_capture();
 std::string save_performance_capture(const char* resource);
-// The UI owns the gesture. The renderer only reads the latest scalar and
+// The UI owns the gesture. The renderer reads bounded scalar input and
 // never touches a host handle, the message queue or the project.
 inline constexpr std::uint64_t scrub_timeout_ns=150'000'000;
 struct Scrub {
@@ -83,6 +83,33 @@ struct Scrub {
     std::atomic<double> value{0};
     std::atomic<std::uint64_t> heartbeat{0},shown{0};
     std::atomic<bool> active{true};
+    // One writer (the panel) publishes a screen-space anchor. A renderer
+    // racing a new sample uses the most recent scalar without retrying.
+    std::atomic<std::uint64_t> version{0};
+    std::atomic<bool> captured{false};
+    std::atomic<int> screen_x{0};
+    std::atomic<double> base{0},step{0},low{0},high{0};
+    std::atomic<unsigned> modifiers{0};
+    void anchor(bool capture,int x,double origin,double scale,double minimum,double maximum) noexcept {
+        ++version;
+        captured=capture;screen_x=x;base=origin;step=scale;low=minimum;high=maximum;
+        ++version;
+    }
+    template<class Position>
+    double sample(bool held,Position read) const {
+        const auto before=version.load();
+        const bool capture=captured.load();
+        if(!capture || !held || !fresh())return value.load();
+        const int start=screen_x.load();
+        const double origin=base.load(),scale=step.load(),minimum=low.load(),maximum=high.load();
+        int x=0;
+        bool ctrl=false,shift=false;
+        const bool available=read(x,ctrl,shift);
+        const bool consistent=reamier::scrub_policy::stable(before,version.load());
+        if(!reamier::scrub_policy::sample_cursor(capture,held,fresh(),consistent,available))
+            return value.load();
+        return reamier::scrub_policy::adjust(origin,start,x,scale,minimum,maximum,ctrl,shift);
+    }
     bool fresh() const {
         const auto beat=heartbeat.load();
         const auto now=reamier::perf::ns();
