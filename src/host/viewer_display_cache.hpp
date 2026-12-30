@@ -215,10 +215,10 @@ public:
     Report published() const {return last;}
     // A bank inherited from a manual preview may contain completed frames
     // which were never visited by the idle writer. Only borrow one at a time.
-    Saved next_saved(Index& from,Index& after) const {
+    Saved next_saved(Index from,Index& after) const {
         const auto it=items.lower_bound(from);
         if(it==items.end())return {};
-        after=it->second.after;from=after;
+        after=it->second.after;
         return it->second.saved;
     }
     Report inventory() {

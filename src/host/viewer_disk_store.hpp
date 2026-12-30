@@ -28,6 +28,12 @@ namespace rv::disk {
 using Spans=std::vector<std::pair<std::int64_t,std::int64_t>>;
 using Current=std::function<bool()>;
 
+// Leave room for the host. The filesystem may report an unknown value
+// even when the query itself succeeded.
+constexpr bool space_for_write(std::uintmax_t available,std::uint64_t size) noexcept {
+    return available!=std::uintmax_t(-1) && fits(128ull<<20,size,available);
+}
+
 // Single idle-worker owner. A competing process gets a miss, never a wait.
 // The on-disk index is the directory itself. Names sort by key then sample.
 // Each file contains an exact copy of its canonical name, raw packed pixels
@@ -43,15 +49,22 @@ class Store {
     static constexpr size_t digits=19,keyEnd=5+64,start=keyEnd+1,stop=start+digits+1,
                             nameBytes=stop+digits+5,overhead=nameBytes+sizeof(Bytes);
     static constexpr Index maxFrame=1000000000000LL;
-    static constexpr Bytes maxRecords=65536,headroom=128ull<<20;
+    static constexpr Bytes maxRecords=65536;
     std::map<std::string,Item> files;
     std::set<std::pair<Stamp,std::string>> ages;
     Path root;
     std::string prefix,probe;
     Bytes bytes=0,limit=0,used=0,generation=0;
+    Bytes activeBytes=0,activeCount=0;
+    std::uintmax_t available=0;
     Stamp modified{};
     Spans visible;
     bool scanned=false;
+    void sampleSpace() {
+        std::error_code ec;
+        available=std::filesystem::space(root,ec).available;
+        if(ec)available=0;
+    }
     static bool validKey(const std::string& s) {
         return s.size()==64 && s.find_first_not_of("0123456789abcdef")==std::string::npos;
     }
@@ -118,10 +131,11 @@ class Store {
     }
     void refresh() {
         modified=std::filesystem::last_write_time(root);
-        visible.clear();
+        visible.clear();activeBytes=activeCount=0;
         for(auto it=files.lower_bound(prefix);it!=files.end() && it->first.compare(0,prefix.size(),prefix)==0;++it) {
             const auto& item=it->second;
             if(item.size!=bytes+overhead)continue;
+            ++activeCount;activeBytes+=item.size;
             if(!visible.empty() && visible.back().second>=item.first)
                 visible.back().second=std::max(visible.back().second,item.after);
             else visible.emplace_back(item.first,item.after);
@@ -230,8 +244,12 @@ class Store {
     }
 public:
     const Spans& spans() const noexcept {return visible;}
-    // Do not cycle the LRU solely to extend a full, already cached selection.
-    bool spare() const noexcept {return scanned && files.size()<maxRecords && fits(used,bytes+overhead,limit);}
+    // Called under the RAM bank lock. Older keys are evictable by global
+    // LRU, but cycling a full active key would repeatedly redraw its tail.
+    bool spare() const noexcept {
+        return scanned && activeCount<maxRecords && fits(activeBytes,bytes+overhead,limit) &&
+               space_for_write(available,bytes+overhead);
+    }
     bool open(const Path& dir,const std::string& key,Bytes budget,Bytes pixelBytes,const Current& current) noexcept {
         try {
             namespace fs=std::filesystem;
@@ -244,6 +262,7 @@ public:
             if(!fs::exists(root))fs::create_directories(root);
             auto lock=acquire(current);
             if(lock && current()) {
+                sampleSpace();
                 if(used<=limit)return true;
                 if(begin(lock) && prune(0,current)){refresh();return true;}
             }
@@ -295,8 +314,8 @@ public:
             if(!lock)return false;
             const auto name=prefix+field(first)+"-"+field(after)+".rgba";
             if(files.count(name))return files.at(name).size==size;
-            const auto available=fs::space(root).available;
-            if(available<headroom+size || !current())return false;
+            sampleSpace();
+            if(!space_for_write(available,size) || !current())return false;
             const auto temp=root/"rmv1.pending";
             auto output=handle(temp,Access::create);
             if(!output)return false;
@@ -313,6 +332,7 @@ public:
                 refresh();return false;
             }
             fs::rename(temp,path);
+            available-=size;
             insert(name,{first,after,size,now});
             refresh();return true;
         } catch(...) {invalidate();return false;}

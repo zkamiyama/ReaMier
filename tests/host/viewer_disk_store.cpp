@@ -57,6 +57,21 @@ int main() {
         check(!store.load(7,out.data(),after,idle) && after==-1,"half-open end");
         check(store.load(3,out.data(),after,idle) && out==image && after==6,"static interior");
     }
+    {
+        constexpr std::uint64_t reserve=128ull<<20;
+        check(!space_for_write(std::uintmax_t(-1),bytes) && !space_for_write(0,bytes) &&
+              !space_for_write(reserve+bytes-1,bytes) && space_for_write(reserve+bytes,bytes),
+              "unknown, exhausted and boundary free-space readings");
+        Store tail;
+        const auto otherDir=tmp.dir/"tail";
+        check(tail.open(otherDir,a,budget,bytes,idle) && tail.spare(),"empty namespace");
+        check(tail.save(0,30,image.data(),idle) && tail.save(30,31,other.data(),idle) &&
+              !tail.spare(),"full active key stops speculative disk-only renders");
+        check(tail.open(otherDir,b,budget,bytes,idle) && tail.spare(),"stale key must not block a new tail");
+        check(tail.save(0,1,image.data(),idle) && tail.spare(),"mixed keys still admit an active frame");
+        check(tail.save(1,2,image.data(),idle) && !tail.spare() && records(otherDir).size()==2 &&
+              tail.spans()==Spans{{0,2}},"replace stale key within global limit");
+    }
     std::ofstream(dir/"keep.txt")<<"unrelated";
     Store restarted,second;
     check(restarted.open(dir,a,budget,bytes,idle) && restarted.spans()==Spans{{2,7}},"restart inventory");

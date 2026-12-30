@@ -872,7 +872,7 @@ void diskRestart(bool gpu) {
     struct Remove {fs::path p; ~Remove(){std::error_code ec;fs::remove_all(p,ec);}} remove{dir};
     std::vector<unsigned> cpu;
     std::vector<std::uint8_t> rgba;
-    for(int pass=0;pass<4;++pass) {
+    for(int pass=0;pass<5;++pass) {
         auto snap=std::make_shared<host::PreparedProject>();
         auto& scene=snap->scene;scene.width=96;scene.height=64;scene.frame_rate=30;
         snap->revision=pass+1;
@@ -899,6 +899,16 @@ void diskRestart(bool gpu) {
         if(worker.run(request,admission).report || bank->epoch)
             throw std::runtime_error("Cancelled disk work ran");
         w.stamp.epoch=admission.epoch();
+        if(pass==4) {
+            opt.preview_quota->configure(96*64*4,false);
+            opt.checkpoint_directory=(dir/"manual"/"Feedback").u8string();
+            bank->key.assign(w);bank->previous=snap;bank->epoch=w.coverage_epoch;
+            bank->stamps=std::make_shared<const IdleBank::Sources>();
+            bank->frames.scope(bank->epoch,opt.preview_quota);
+            auto held=bank->frames.reserve(96,64);
+            held->gpu.rgba=rgba;held->canvas=cpu;
+            if(!bank->frames.commit(0,held,true,true,10))throw std::runtime_error("Manual setup failed");
+        }
         const auto deadline=perf::Clock::now()+std::chrono::seconds(8);
         IdleResult ready;
         do {
@@ -906,13 +916,15 @@ void diskRestart(bool gpu) {
             if(ready.report && ready.report->frames)break;
             std::this_thread::sleep_for(std::chrono::milliseconds(115));
         } while(perf::Clock::now()<deadline);
+        if(pass==4 && (!ready.saved || ready.saved->spans!=disk::Spans{{0,10}} || worker.engine))
+            throw std::runtime_error("Uncached tail pre-empted a full manual RAM prefix");
         auto hit=bank->find(w,0).entry;
         const bool restore=pass==1 || pass==3;
         if(!hit || !ready.saved || ready.saved->spans.empty() || ready.stats.hits!=unsigned(restore) ||
            ready.stats.writes!=unsigned(!restore) || (restore && worker.engine))
             throw std::runtime_error("Persistent disk reuse failed for pass "+std::to_string(pass));
         if(!pass){cpu=hit->canvas;rgba=hit->gpu.rgba;}
-        else if((cpu==hit->canvas && rgba==hit->gpu.rgba)!=restore)
+        else if((cpu==hit->canvas && rgba==hit->gpu.rgba)!=(restore || pass==4))
             throw std::runtime_error("Stale disk pixels or changed restart colors");
     }
 }

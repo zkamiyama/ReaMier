@@ -3456,3 +3456,13 @@ theorem disk_budget_shared (v : Nat) : diskBudget false v + (v - diskBudget fals
   omega
 theorem disk_budget_optout : diskBudget false 0 = 0 := by rfl
 end ReaMier
+
+namespace ReaMier
+-- A full bank may contain unarchived manual frames even when the timeline
+-- has gaps. Cancellation must keep the cursor on the interrupted candidate.
+def diskScan (cursor after : Nat) (current : Bool) :=
+  if current then max cursor after else cursor
+theorem disk_scan_cancel (i j : Nat) : diskScan i j false = i := by simp [diskScan]
+theorem disk_scan_progress (i j : Nat) (more : i < j) : diskScan i j true = j := by
+  simp [diskScan, Nat.max_eq_right (Nat.le_of_lt more)]
+end ReaMier

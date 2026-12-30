@@ -1997,11 +1997,11 @@ std::string native_history_coverage(void* project,double left,double right,int p
     if(gpu)frames(live->gpu,'g');
     const auto project_spans=[&](const ram::Report& snapshot,char channel) {
         tier(channel,[&](const auto& emit){
-        for(const auto& span:snapshot->spans) {
-            const double a=std::max(left,frame_time(span.first,key.rate).to_double());
-            const double b=std::min(right,frame_time(span.second,key.rate).to_double());
-            if(a<b)emit({int(std::floor((a-left)/(right-left)*pixels)),int(std::ceil((b-left)/(right-left)*pixels))});
-        }
+            for(const auto& span:snapshot->spans) {
+                const double a=std::max(left,frame_time(span.first,key.rate).to_double());
+                const double b=std::min(right,frame_time(span.second,key.rate).to_double());
+                if(a<b)emit({int(std::floor((a-left)/(right-left)*pixels)),int(std::ceil((b-left)/(right-left)*pixels))});
+            }
         });
     };
     if(!display)frames(live->ram,'r');

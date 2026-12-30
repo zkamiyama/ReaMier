@@ -746,6 +746,9 @@ int main() {
             std::string workspace;
             std::cin>>workspace>>v;
             ok=rm_workspace::menu_workspace(workspace)==v;
+        } else if (op=="diskScan") {
+            std::cin>>a>>b>>c>>v;
+            ok=rv::disk::advance(a,b,c)==v;
         } else if (op=="diskBudget") {
             std::cin>>a>>b>>v;
             ok=rv::disk::budget(a,b)==std::uint64_t(v);
@@ -788,5 +791,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=28030;
+    return errors || cases!=28042;
 }

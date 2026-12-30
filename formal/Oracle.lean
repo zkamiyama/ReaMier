@@ -675,3 +675,6 @@ def main : IO Unit := do
   for auto in [false,true] do
     for share in [0,1,2,3,1024,16777216] do
       IO.println s!"diskBudget {bit auto} {share} {diskBudget auto share}"
+  for active in [false,true] do
+    for next in [0,1,9,10,11,100] do
+      IO.println s!"diskScan 10 {next} {bit active} {diskScan 10 next active}"

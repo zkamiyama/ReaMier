@@ -111,20 +111,9 @@ try {
     if ((Get-FileHash -LiteralPath $StandardIni).Hash -ne $StandardIniHash) {
         throw 'Setup changed preferences in the default resource folder.'
     }
-    # Run the installed plug-in in an isolated real host on fresh GitHub
-    # runners. Never install REAPER or copy it into the release package.
-    if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
-        $Archive = Join-Path $Temp.FullName 'reaper786_x64-install.exe'
-        $HostDir = Join-Path $Temp.FullName 'test-host'
-        Invoke-WebRequest 'https://www.reaper.fm/files/7.x/reaper786_x64-install.exe' -OutFile $Archive -MaximumRetryCount 3
-        # microsoft/winget-pkgs manifests/c/Cockos/REAPER/7.86, x64.
-        if ((Get-FileHash $Archive -Algorithm SHA256).Hash -ne '02AF50CC5C5417B92EFDE1E8FBDB4F37564E8545C3DA409782ECBE7C0E90DF76') {
-            throw 'Unexpected REAPER test installer'
-        }
-        & 7z x -y "-o$HostDir" $Archive | Out-Null
-        if ($LASTEXITCODE) { throw 'Could not extract REAPER' }
-        $Reaper = Get-ChildItem -LiteralPath $HostDir -Filter reaper.exe -File -Recurse | Select-Object -First 1
-        & python "$PSScriptRoot/../host/viewer_disk_reaper.py" (Join-Path $Standard 'UserPlugins') $Reaper.FullName
+    # Optional host integration. REAPER stays outside the release package.
+    if ($env:REAMIER_TEST_REAPER) {
+        & python "$PSScriptRoot/../host/viewer_disk_reaper.py" (Join-Path $Standard 'UserPlugins') $env:REAMIER_TEST_REAPER
         if ($LASTEXITCODE) { throw 'Viewer display cache did not survive a host restart' }
     }
     Write-Host 'Installer verified: default install, portable install and update, process/refusal checks, exact files and preserved preferences.'

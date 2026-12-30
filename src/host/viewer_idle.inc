@@ -96,12 +96,17 @@ struct IdleRenderer {
             index=missing(*result.report,request.selection,request.cursor);
             const bool selected=index>=0;
             if(!selected)index=missing(*result.report,{0,ram::Bytes(request.end)},request.cursor);
-            if(index<0) {
-                if(persistent.ready)
-                    inherited=bank.frames.next_saved(persistent.scan,inheritedEnd);
-                if(!inherited){result.delay_ms=750;return result;}
+            // Sweep a transferred prefix even if another part of the
+            // project has a hole. Borrow before a reservation could evict
+            // that frame. Skip entire runs already backed by this key.
+            if(persistent.ready) {
+                auto candidate=bank.frames.next_saved(persistent.endOf(persistent.scan),inheritedEnd);
+                if(candidate && persistent.endOf(candidate->first)<inheritedEnd)
+                    inherited=std::move(candidate);
+                else if(candidate)persistent.scan=inheritedEnd;
             }
             if(!inherited) {
+                if(index<0){result.delay_ms=750;return result;}
                 // A static interval beginning before the caret needs just one
                 // physical entry even if the user stopped in the middle of it.
                 if(index && !result.report->frames) {
@@ -113,9 +118,10 @@ struct IdleRenderer {
                 // beginning of a full range just to keep chasing its moving end.
                 const auto first=request.selection.first;
                 const auto last=first+ram::Index(request.selection.count);
-                const auto left=selected && !(first<=request.cursor && request.cursor<last)?first:request.cursor;
+                const bool seek=selected && persistent.ready && first<=request.cursor && request.cursor<last;
+                const auto left=selected && !seek?first:request.cursor;
                 const auto right=selected?last:request.end;
-                const bool promote=selected ? index>=left : (!request.selection.count && index>=left);
+                const bool promote=(selected || !request.selection.count) && index>=left;
                 if(!current())return result;
                 // Preserve source read-ahead for a long uncached tail, without
                 // reducing a user's explicit selection or a one-image budget.
@@ -151,6 +157,7 @@ struct IdleRenderer {
         if(!live())return result;
         if(inherited) {
             if(persistent.save(*inherited,inherited->first,inheritedEnd,live))++result.stats.writes;
+            persistent.scan=disk::advance(persistent.scan,inheritedEnd,live());
             result.saved=persistent.report();
             resources.finish(perf::elapsed(start,perf::ns()));
             result.delay_ms=20;return result;
