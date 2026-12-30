@@ -1160,11 +1160,12 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
        !snap->scene.tracks.front().clips.front().effects.empty())
         throw std::runtime_error("Stale display hit or scrub edited the host snapshot");
     const auto gesture=session->admission.epoch();
+    interrupt_idle();
+    if(session->admission.epoch()==gesture || session->scrub)
+        throw std::runtime_error("Host action retained a running scrub");
     edit->active=false;
     input.scrub.reset();
     wait(0,false);
-    if(session->admission.epoch()==gesture || session->scrub)
-        throw std::runtime_error("Release did not revoke the native scrub");
     // A Viewer with a closed tab cannot wait for another idle window to
     // release the range transferred from manual to ordinary playback.
     const auto release=perf::Clock::now()+std::chrono::seconds(3);
@@ -1179,7 +1180,15 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
 // Move a transform several times without giving REAPER another timer tick.
 // Compare every settled canvas to an independent uncached Vulkan render.
 void numericScrub(Window& window,const Snapshot& source,RendererOptions opt) {
+    namespace fs=std::filesystem;
     auto snap=std::make_shared<host::PreparedProject>(*source);
+    const auto dir=fs::temp_directory_path()/("rm-scrub-"+std::to_string(perf::ns()));
+    if(!fs::create_directory(dir))throw std::runtime_error("Scrub fixture directory");
+    struct Cleanup {fs::path dir;~Cleanup(){std::error_code ec;fs::remove_all(dir,ec);}} cleanup{dir};
+    const auto path=dir/"local.mp4";
+    auto& media=snap->scene.media.front();
+    fs::copy_file(fs::u8path(media.path),path);
+    media=original::inspect(path.u8string()).asset;media.id="original";
     auto& effects=snap->scene.tracks.front().clips.front().effects;
     effects.push_back(Effect{"drag","reamier.transform",true,{{"translate_x",0}},{}});
     Work work{};
@@ -1230,6 +1239,17 @@ void numericScrub(Window& window,const Snapshot& source,RendererOptions opt) {
     if(!matched || !done.scrub_end || done.scrub_failed || input->shown!=expected.size() ||
        canvasRgb(window)!=expected.back() || effects.back().parameters.at("translate_x")!=0)
         throw std::runtime_error("Scrub did not preserve native pixels, snapshot or release");
+    // Simulate a source disappearing while a stopped result awaits WSI.
+    work.prepared.reset();work.continuous=false;work.scalar=steps[0];
+    input=work.scrub=std::make_shared<Scrub>();
+    input->type="clip";input->id="original";input->effect="drag";input->key="translate_x";
+    input->heartbeat=perf::ns();
+    auto queued=render_work(engine,work,gate);
+    if(!queued.result.completed)throw std::runtime_error("Missing stopped scrub lease");
+    fs::rename(path,dir/"moved.mp4");
+    input->heartbeat=perf::ns();
+    if(present_work(std::move(queued),gate).result.gpu)
+        throw std::runtime_error("Presented a scratch frame after its source moved");
 }
 void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
     Target target{window.platform,window.canvas,window.w,window.h};

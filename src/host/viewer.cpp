@@ -221,7 +221,7 @@ struct Result {
     std::uint64_t groups=0,stages=0,strips=0;
     bool display_hit=false,composed=false,raw_hit=false,idle_hit=false;
     ram::Index stable_after=0;
-    std::shared_ptr<const std::vector<resident::Source>> idle_sources{};
+    std::shared_ptr<const std::vector<resident::Source>> display_sources{};
 };
 struct Transport;
 // Worker-private, prepared once for an uninterrupted gesture at one time.
@@ -582,7 +582,7 @@ struct Engine {
                     result.completed={};work.bank->release();renderer.reset();cache.reset();
                     throw RawSourceChanged{};
                 }
-                result.cached=hit;result.idle_hit=true;result.idle_sources=idle.sources;
+                result.cached=hit;result.idle_hit=true;result.display_sources=idle.sources;
                 result.surface_attempt=surface || work.idle_cpu;
             }
             if(!display_epoch)return;
@@ -704,6 +704,9 @@ struct Engine {
             if(!scope && validate_raw && !spans.valid(*snap)) {
                 result.completed={};renderer.reset();throw RawSourceChanged{};
             }
+            // Preserve the identities from *before* the render. A replacement
+            // may race the transfer fence or the UI accepting a stopped lease.
+            if(work.scrub && validate_raw)result.display_sources=spans.verified_sources();
             if(history && !resident.validate(snap) && resident.reopen){
                 clear_coverage();
                 display_frames.clear();hit.reset();saving.reset();
@@ -903,12 +906,12 @@ Done present_work(Done done,requests::Admission& admission,TransportWait* wait=n
                            !await_slot(admission,stamp,done.trace.slot,perf::ns,
                                        [&](auto ns){wait->pause(ns);}))return false;
                         // A stopped native lease may have waited for a UI tick.
-                        if(r.idle_sources && !r.idle_sources->empty() &&
-                           resident::sources(*done.snap)!=*r.idle_sources)return false;
-                        // The epoch changes on every gesture boundary, even
-                        // when the original project and caret are identical.
-                        if(input && !scrub_policy::can_show(input->fresh(),input->active.load(),
-                               admission.current(stamp),view.buffer!=nullptr))return false;
+                        const bool same=!r.display_sources || r.display_sources->empty() ||
+                            resident::sources(*done.snap)==*r.display_sources;
+                        if(input) {
+                            if(!scrub_policy::can_show(admission.current(stamp),input->fresh(),
+                                                      same,view.buffer!=nullptr))return false;
+                        } else if(!same)return false;
                         const auto queued=perf::ns();
                         if(!admission.commit(stamp,queued))return false;
                         if(sample)done.trace.queue_begin=queued;
@@ -1436,7 +1439,7 @@ std::string hdr_color_chips(void* project,const std::array<double,6>& working) {
 }
 void interrupt_idle(){
     if(!session)return;
-    if(session->transport)session->forget();
+    if(session->transport || session->scrub)session->forget();
     else session->idle.interrupt();
 }
 void shutdown(){interrupt_idle();if(session) session->admission.invalidate();session.reset();}

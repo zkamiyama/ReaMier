@@ -210,6 +210,10 @@ public:
             return {after,enabled()?token:nullptr,changed,std::move(fallback.graph)};
         } catch(...) {token.reset();return {first+1,{}};}
     }
+    std::shared_ptr<const std::vector<rv::resident::Source>> verified_sources() const {
+        if(!stamps || stamps->empty())return {};
+        return std::make_shared<const std::vector<rv::resident::Source>>(*stamps);
+    }
     bool valid(const PreparedProject& project) const noexcept {
         try {return stamps && stamps==rv::resident::sources(project);}
         catch(...) {return false;}
