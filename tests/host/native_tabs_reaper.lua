@@ -99,6 +99,13 @@ local function test()
   local sound=assert(r.GetTrack(root,1))
   assert(r.SetMediaTrackInfo_Value(sound,"B_SHOWINTCP",0))
   assert(r.SetMediaTrackInfo_Value(sound,"D_VOL",.31))
+  for pos=0,1 do
+    local clip=assert(r.AddMediaItemToTrack(sound))
+    assert(r.SetMediaItemInfo_Value(clip,"D_POSITION",pos))
+    assert(r.SetMediaItemInfo_Value(clip,"D_LENGTH",1))
+    local audio=assert(r.AddTakeToMediaItem(clip))
+    assert(r.SetMediaItemTake_Source(audio,assert(r.PCM_Source_CreateFromFile(base.."/room.wav"))))
+  end
   local item=assert(r.AddMediaItemToTrack(track))
   assert(r.SetMediaItemInfo_Value(item,"D_LENGTH",3))
   local take=assert(r.AddTakeToMediaItem(item))
@@ -252,6 +259,21 @@ local function test()
   owned={[root]=file}
   guard(root)
   wait(root,"restored comp workspace",function() return command("scope")==id end)
+  do
+    local panel=assert(loadfile(base.."/UserPlugins/ReaMier/project_panel.lua"))("test")
+    local undo,redo,dirty=r.Undo_CanUndo2(root),r.Undo_CanRedo2(root),r.IsProjectDirty(root)
+    local rows=panel.load(root):rows("","name",false,"")
+    local files=0
+    for _,row in ipairs(rows) do
+      if row.path then
+        assert(row.name=="room.wav" and row.uses==2 and near(row.duration,1) and not row.offline)
+        files=files+1
+      end
+    end
+    assert(files==1 and undo==r.Undo_CanUndo2(root) and redo==r.Undo_CanRedo2(root))
+    assert(dirty==r.IsProjectDirty(root))
+    pass("reopened Sound media appears once, with native history and dirty state intact")
+  end
   assert(tabs()[id].name==name and tabs()[id].locked and length(member(root,id))==2.5)
   assert(command("switchtab",retired)~="")
   switch("@root")
