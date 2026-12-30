@@ -447,6 +447,10 @@ def existingCases : IO Unit := do
 
 def emitTransportCases : IO Unit := do
   let last : Nat := 18446744073709551615
+  let stamps := [(0,0),(1,1),(2,2),(2,3),(2,4),(3,4),(last-1,last-1),
+                 (last,last),(last,0),(last-1,0)]
+  for (before,after) in stamps do
+    IO.println s!"scrubStable {before} {after} {bit (scrubStable before after)}"
   -- Fallback to now on absent, future, stale, out-of-range or overflowing
   -- clocks. Both refresh bounds and exactly two periods old remain valid.
   let step := 16666667
@@ -471,8 +475,12 @@ def emitTransportCases : IO Unit := do
           IO.println s!"scrubLive {bit a} {bit b} {bit c} {n} {t} {l} {bit (scrubLive a b c n t l)}"
         for d in [false,true] do
           IO.println s!"scrubCanShow {bit a} {bit b} {bit c} {bit d} {bit (scrubCanShow a b c d)}"
+          for (before,after) in stamps do
+            let expected := scrubSelect 42 (-17) a b c d before after
+            IO.println s!"scrubSelect {bit a} {bit b} {bit c} {bit d} {before} {after} {expected}"
           for e in [false,true] do
             let flags := s!"{bit a} {bit b} {bit c} {bit d} {bit e}"
+            IO.println s!"scrubSampleCursor {flags} {bit (scrubSampleCursor a b c d e)}"
             IO.println s!"scrubEligible {flags} {bit (scrubEligible a b c d e)}"
             IO.println s!"rawExactSource {flags} {bit (rawExactSource a b c d e)}"
             IO.println s!"rawDirectInput {flags} {bit (rawDirectInput a b c d e)}"

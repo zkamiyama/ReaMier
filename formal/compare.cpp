@@ -99,7 +99,19 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="scrubPhase") {
+        if (op=="scrubStable") {
+            std::uint64_t before,after;
+            std::cin>>before>>after>>v;
+            ok=scrub_policy::stable(before,after)==bool(v);
+        } else if (op=="scrubSampleCursor") {
+            std::cin>>a>>b>>c>>d>>w>>v;
+            ok=scrub_policy::sample_cursor(a,b,c,d,w)==bool(v);
+        } else if (op=="scrubSelect") {
+            std::uint64_t before,after;
+            std::cin>>a>>b>>c>>d>>before>>after>>v;
+            const bool stable=scrub_policy::stable(before,after);
+            ok=(scrub_policy::sample_cursor(a,b,c,stable,d) ? -17 : 42)==v;
+        } else if (op=="scrubPhase") {
             std::uint64_t now,vblank,period,expected;
             std::cin>>now>>vblank>>period>>expected;
             ok=scrub_policy::phase(now,vblank,period)==expected;
@@ -848,5 +860,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=28416;
+    return errors || cases!=28618;
 }

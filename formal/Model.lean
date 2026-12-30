@@ -3668,3 +3668,32 @@ theorem scrub_phase_fallback (n v p : Nat) (bad : v = 0 ∨ n < v ∨ 2 * p < n 
   unfold scrubPhase
   split <;> omega
 end ReaMier
+
+namespace ReaMier
+-- A panel update holds an odd stamp. Accept a captured cursor sample only
+-- when every anchor field was read under the same completed update.
+def scrubStable (before after : Nat) := decide (before = after ∧ before % 2 = 0)
+def scrubSampleCursor (capture held fresh stable available : Bool) :=
+  capture && held && fresh && stable && available
+def scrubSelect (panel cursor : Int) (capture held fresh available : Bool) (before after : Nat) :=
+  if scrubSampleCursor capture held fresh (scrubStable before after) available then cursor else panel
+theorem scrub_stable_exact (b a : Nat) : scrubStable b a = true ↔ b = a ∧ b % 2 = 0 := by
+  simp [scrubStable]
+theorem scrub_sample_exact (c h f s v : Bool) :
+    scrubSampleCursor c h f s v = true ↔ c ∧ h ∧ f ∧ s ∧ v := by
+  simp [scrubSampleCursor, and_assoc]
+theorem scrub_cursor_invalid (panel cursor : Int) (c h f v : Bool) (b a : Nat)
+    (bad : c = false ∨ h = false ∨ f = false ∨ v = false ∨ b ≠ a ∨ b % 2 ≠ 0) :
+    scrubSelect panel cursor c h f v b a = panel := by
+  unfold scrubSelect
+  split
+  · rename_i ok
+    rw [scrub_sample_exact, scrub_stable_exact] at ok
+    obtain ⟨hc,hh,hf,⟨same,even⟩,hv⟩ := ok
+    simp [hc,hh,hf,hv,same] at bad
+    exact False.elim (bad (same ▸ even))
+  · rfl
+theorem scrub_cursor_valid (panel cursor : Int) (b : Nat) (even : b % 2 = 0) :
+    scrubSelect panel cursor true true true true b b = cursor := by
+  simp [scrubSelect,scrubSampleCursor,scrubStable,even]
+end ReaMier

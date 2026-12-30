@@ -12,6 +12,15 @@ constexpr bool reuse(bool same_source,bool same_drag,bool active) noexcept {
     return same_source && same_drag && active;
 }
 
+// An odd anchor stamp denotes a panel update in progress.
+constexpr bool stable(std::uint64_t before,std::uint64_t after) noexcept {
+    return before==after && (before&1)==0;
+}
+
+constexpr bool sample_cursor(bool capture,bool held,bool fresh,bool stable,bool available) noexcept {
+    return capture && held && fresh && stable && available;
+}
+
 // Rebase on the last panel sample. A modifier change, or hitting either
 // endpoint, must not accumulate error between successive pointer events.
 constexpr double adjust(double value,int anchor,int x,double step,double low,double high,
