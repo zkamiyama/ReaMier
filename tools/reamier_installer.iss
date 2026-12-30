@@ -131,3 +131,24 @@ begin
   if Result = '' then
     Result := ReaperProcessProblem;
 end;
+
+function GetPhysicallyInstalledSystemMemory(var TotalKiB: Int64): BOOL;
+  external 'GetPhysicallyInstalledSystemMemory@kernel32.dll stdcall';
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Snapshot: String;
+  TotalKiB: Int64;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  { Persist only the Auto default, never REAPER's profile or a user's limit.
+    If unavailable the extension measures total memory at startup. }
+  Snapshot := ExpandConstant('{app}\ReaMier\viewer-cache-mib.txt');
+  if FileExists(Snapshot) then Exit;
+  TotalKiB := 0;
+  if GetPhysicallyInstalledSystemMemory(TotalKiB) and (TotalKiB >= 2048) then begin
+    if not SaveStringToFile(Snapshot, AnsiString(IntToStr(TotalKiB div 2048)), False) then
+      Log('Could not save Viewer cache default. Will use startup memory detection.');
+  end else
+    Log('Installed RAM unavailable. Will use startup memory detection.');
+end;

@@ -3,6 +3,7 @@
 #include "preview_ram_settings.hpp"
 #include "reamier/vulkan_heap_quota.hpp"
 #include "host_api.hpp"
+#include "system_memory.hpp"
 #include "reamier/point_registry.hpp"
 #include "runtime.hpp"
 #include "video_stack.hpp"
@@ -2024,7 +2025,9 @@ RendererOptions initial_renderer_options() {
     const char* configured = std::getenv("REAMIER_RENDERER");
     if (!configured || !*configured) configured = GetExtState("ReaMier", "renderer");
     RendererOptions options;
-    options.checkpoint_directory=(std::filesystem::u8path(GetResourcePath())/"ReaMier"/"Feedback").u8string();
+    const auto root=std::filesystem::u8path(GetResourcePath())/"ReaMier";
+    options.checkpoint_directory=(root/"Feedback").u8string();
+    options.viewer_auto_bytes=host::viewer_auto_bytes(root,host::system_memory().total);
     options.backend = parse_backend(configured).value_or(RenderBackend::automatic);
     if(configured && std::strcmp(configured,"software")==0) {
         options.backend=RenderBackend::gpu;
@@ -2034,6 +2037,8 @@ RendererOptions initial_renderer_options() {
     const auto saved=GetExtState("ReaMier","performance");
     if(saved && *saved)host::read_preview_performance(saved,options,{});
     else options.auto_viewer_disk=true; // preserve an explicit zero in existing profiles
+    if(const auto* folder=GetExtState("ReaMier","viewer_cache_parent");folder && *folder)
+        options.viewer_cache_parent=host::valid_cache_parent(folder)?folder:"Invalid path";
     configure_preview_quota(options);
     options.allow_software_vulkan = software && std::strcmp(software, "1") == 0;
     return options;
@@ -2088,6 +2093,7 @@ const char* get_render_diagnostics() {
                   {"host_backed_vulkan_working_bytes",quota?quota->used(preview_ram::Tier::gpu_working):0},
                   {"disk_budget",configured.disk_bytes},
                   {"viewer_disk_auto",configured.auto_viewer_disk},
+                  {"viewer_disk_limit",rv::disk::limit(configured)},
                   {"viewer_disk_hits",disk.hits},{"viewer_disk_writes",disk.writes},
                   {"gpu_budget",configured.buffer_limit},{"compress_preview",configured.compress_preview},
                   {"parallel_jobs",diagnostic.scheduled},{"joined_requests",diagnostic.joined},
@@ -2389,6 +2395,9 @@ studio_status::Readback studio_status_readback(ReaProject* project) {
     r.preview_bytes=options.preview_quota?options.preview_quota->configured_history():options.preview_bytes;
     r.disk_bytes=options.disk_bytes;
     r.auto_viewer_disk=options.auto_viewer_disk;
+    r.viewer_disk_limit=rv::disk::limit(options);
+    r.viewer_directory=rv::disk::directory(options).u8string();
+    if(r.viewer_directory.empty())r.viewer_directory="Invalid folder (cache unavailable)";
     r.gpu_bytes=options.buffer_limit;
     r.preview_divisor=options.preview_divisor;
     r.compress=options.compress_preview;
@@ -2992,15 +3001,22 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             }
         } else if (action->command == Command::performance) {
             auto cfg=worker->configuration();
-            char value[256]{};
-            const auto old=host::preview_performance(cfg);
+            char value[4096]{};
+            const auto old=host::preview_dialog(cfg);
             std::strncpy(value,old.c_str(),sizeof(value)-1);
-            if(GetUserInputs("ReaMier Settings: Preview and Memory",5,"Preview RAM (Auto or MiB),Disk cache (Auto or MiB; 0 off),LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (16-1024 MiB)",value,sizeof(value))){
-                if(!host::read_preview_performance(value,cfg,{})) throw std::runtime_error("Invalid memory or preview setting");
+            const auto labels="Preview RAM (Auto or MiB),Viewer disk (GiB or Auto),"
+                "LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (16-1024 MiB),"
+                "Cache parent (+ViewerCache),extrawidth=220,separator=|";
+            const auto title="ReaMier Preview and Memory - Auto disk limit "+studio_status::disk_size(cfg.viewer_auto_bytes);
+            if(GetUserInputs(title.c_str(),6,labels,value,sizeof(value))){
+                if(std::strlen(value)>=sizeof(value)-1 || !host::read_preview_dialog(value,cfg))
+                    throw std::runtime_error("Check the preview settings. Use Auto, whole GiB or 0 (off) for Viewer disk. "
+                                             "Enter an absolute parent folder or Default.");
                 configure_preview_quota(cfg);
                 worker->configure(cfg);
                 const auto saved=host::preview_performance(cfg);
                 SetExtState("ReaMier","performance",saved.c_str(),true);
+                SetExtState("ReaMier","viewer_cache_parent",cfg.viewer_cache_parent.c_str(),true);
             }
         } else if (action->command == Command::render_backend) {
             char value[32]{};

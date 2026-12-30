@@ -54,6 +54,10 @@ int main() {
         check(store.save(2,6,image.data(),compete) && refused,"busy writer does not block peer");
         check(store.save(6,7,other.data(),idle),"write spans");
         check(store.spans()==Spans{{2,7}},"adjacent ranges");
+        const auto alternate=tmp.dir/"other"/"ViewerCache";
+        check(store.open(alternate,a,budget,bytes,idle) && store.spans().empty() &&
+              !store.load(3,out.data(),after,idle),"old ranges survived folder change");
+        check(store.open(dir,a,budget,bytes,idle) && store.spans()==Spans{{2,7}},"prior folder retained");
         check(!store.load(7,out.data(),after,idle) && after==-1,"half-open end");
         check(store.load(3,out.data(),after,idle) && out==image && after==6,"static interior");
     }

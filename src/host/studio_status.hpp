@@ -35,12 +35,18 @@ struct Readback {
     RenderWait render_wait=RenderWait::none;
     std::uint64_t cpu_frames=0,gpu_frames=0,direct_frames=0;
     std::uint64_t preview_bytes=0,disk_bytes=0,gpu_bytes=0;
+    std::uint64_t viewer_disk_limit=0;
+    std::string viewer_directory;
     bool compress=false,software_only=false,auto_viewer_disk=false;
     int preview_divisor=1;
     bool tools_available=false;
     std::string tools_description,ffmpeg,ffprobe,preparation_error,mlt_libraries,mlt_directory,vulkan_device;
 };
 
+inline std::string disk_size(std::uint64_t bytes) {
+    return bytes && !(bytes% (1ULL<<30)) ? std::to_string(bytes>>30)+" GiB" :
+        std::to_string(bytes>>20)+" MiB";
+}
 inline std::string one_line(std::string_view input,std::size_t limit=220) {
     std::size_t end=input.size();
     const bool clipped=end>limit;
@@ -128,9 +134,12 @@ inline std::string message(View view,const Readback& r) {
         if(r.tools_available){line("",r.tools_description);line("FFmpeg: ",r.ffmpeg);line("ffprobe: ",r.ffprobe);}
         else {out+="\nUnavailable";line("",r.preparation_error);}
         out+="\n\nPreview and memory\nRAM: "+n(r.preview_bytes>>20)+" MiB\nDisk: "+
-            (r.auto_viewer_disk?"Auto (Viewer, 1 GiB)":n(r.disk_bytes>>20)+" MiB"+(r.disk_bytes==0?" (off)":""))+
+            (r.auto_viewer_disk?"Auto (Viewer, "+disk_size(r.viewer_disk_limit)+")":
+             r.disk_bytes?n(r.disk_bytes>>20)+" MiB shared (Viewer, "+disk_size(r.viewer_disk_limit)+")":
+             r.viewer_disk_limit?"Viewer, "+disk_size(r.viewer_disk_limit):"0 MiB (off)")+
             "\nLZ4: "+(r.compress?"on":"off")+
             "\nPreview divisor: "+n(r.preview_divisor)+"\nGPU buffer limit: "+n(r.gpu_bytes>>20)+" MiB";
+        line("Viewer cache: ",r.viewer_directory);
         line("Vulkan device: ",r.vulkan_device);
         line("MLT FFmpeg libraries: ",r.mlt_libraries);
         line("",r.mlt_directory);

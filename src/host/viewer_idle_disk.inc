@@ -20,10 +20,10 @@ struct IdleDisk {
         ready=false;
         try {
             const auto& opt=w.options;
-            const auto cap=disk::budget(opt.auto_viewer_disk,disk_shares(opt.disk_bytes,true).viewer);
-            if(!cap || opt.checkpoint_directory.empty() || !current())return;
-            const auto parent=std::filesystem::u8path(opt.checkpoint_directory).parent_path();
-            if(!parent.is_absolute())return;
+            const auto cap=disk::limit(opt);
+            if(!cap || !current())return;
+            const auto directory=disk::directory(opt);
+            if(directory.empty())return;
             if(epoch!=w.coverage_epoch || sources!=observed) {
                 reset();
                 identity=disk::key(w,observed,surface,width,height,current);
@@ -32,7 +32,7 @@ struct IdleDisk {
             }
             if(!disk::permit(!w.stamp.playing && !w.job,current(),!opt.preview_quota->pressured(),
                              !identity.empty()))return;
-            ready=store.open(parent/"ViewerCache",identity,cap,ram::Bytes(width)*height*4,current);
+            ready=store.open(directory,identity,cap,ram::Bytes(width)*height*4,current);
         } catch(...) {reset();}
     }
     ram::Report report() {

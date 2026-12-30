@@ -6,7 +6,7 @@ local root=r.GetResourcePath()
 local phase=os.getenv("REAMIER_DISK_TEST_PHASE")
 if norm(root)~=norm(os.getenv("REAMIER_DISK_TEST_ROOT")) or
    not norm(root):find("/reamier-disk-",1,true) or
-   not ({setup=true,cold=true,warm=true,edited=true,missing=true})[phase] then return end
+   not ({setup=true,cold=true,warm=true,edited=true,missing=true,custom=true})[phase] then return end
 local function write(file,text)
   local f=assert(io.open(root.."/"..file,"w"))
   f:write(text,"\n")

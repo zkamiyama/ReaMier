@@ -1,4 +1,5 @@
 #include "viewer_disk_policy.hpp"
+#include "preview_ram_settings.hpp"
 #include "ruler_coverage.hpp"
 #include "ui_scale.hpp"
 #include "reamier/idle_policy.hpp"
@@ -752,9 +753,26 @@ int main() {
         } else if (op=="diskScan") {
             std::cin>>a>>b>>c>>v;
             ok=rv::disk::advance(a,b,c)==v;
+        } else if (op=="diskAutoMiB") {
+            std::uint64_t saved,total,expected;
+            std::cin>>saved>>total>>expected;
+            ok=rv::disk::auto_mib(saved,total)==expected;
         } else if (op=="diskBudget") {
-            std::cin>>a>>b>>v;
-            ok=rv::disk::budget(a,b)==std::uint64_t(v);
+            std::uint64_t share,installed,manual,expected;
+            std::cin>>a>>share>>installed>>manual>>expected;
+            ok=rv::disk::budget(a,share,installed,manual)==expected;
+        } else if (op=="diskEdit") {
+            std::string path;
+            std::cin>>a>>b>>v>>path;
+            RendererOptions options;
+            const auto base=std::filesystem::temp_directory_path();
+            options.viewer_disk_bytes=2ULL<<30;
+            options.viewer_cache_parent=(base/"old").u8string();
+            const std::string input=std::string("Auto|")+(a?"8":"-1")+"|1|1|1024|"+
+                (b?(base/"new").u8string():"relative");
+            const bool applied=host::read_preview_dialog(input,options);
+            ok=applied==(a && b) && options.viewer_disk_bytes==(std::uint64_t(v)<<30) &&
+                options.viewer_cache_parent==(base/path).u8string();
         } else if (op=="diskPermit") {
             std::cin>>a>>b>>c>>d>>v;
             ok=rv::disk::permit(a,b,c,d)==bool(v);
@@ -794,5 +812,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=28078;
+    return errors || cases!=28150;
 }

@@ -266,7 +266,7 @@ bool same_options(const RendererOptions& a,const RendererOptions& b) {
     return a.backend==b.backend && a.allow_software_vulkan==b.allow_software_vulkan &&
         a.software_only==b.software_only && a.tile_rows==b.tile_rows &&
         a.buffer_limit==b.buffer_limit && a.preview_bytes==b.preview_bytes && a.preview_quota==b.preview_quota && a.heap_quota==b.heap_quota &&
-        a.checkpoint_directory==b.checkpoint_directory && disk::same(a.auto_viewer_disk,b.auto_viewer_disk,a.disk_bytes,b.disk_bytes) &&
+        a.checkpoint_directory==b.checkpoint_directory && disk::same(a,b) &&
         a.auto_preview_ram==b.auto_preview_ram && a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
         a.workers==b.workers && a.parallel_bytes==b.parallel_bytes;
 }
@@ -499,7 +499,7 @@ struct Engine {
         const auto disk=disk_shares(opts.disk_bytes,!opts.checkpoint_directory.empty()).viewer;
         // Divide a manual Viewer allowance between temporary and persistent
         // history. Auto reserves its own idle budget and leaves this at zero.
-        const auto temporary=opts.checkpoint_directory.empty()?disk:disk-rv::disk::budget(false,disk);
+        const auto temporary=opts.checkpoint_directory.empty()?disk:disk-rv::disk::budget(false,disk,0,0);
         archive.configure(display_epoch,opts.preview_quota,temporary,opts.compress_preview);
         if(!history)clear_coverage();
         const auto n=display_epoch?time*snap->scene.frame_rate:Time(0);
