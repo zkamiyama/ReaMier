@@ -1107,8 +1107,9 @@ Done run_scrub(Engine& engine,Work& work,requests::Admission& gate,TransportLog*
         TransportWait wait;
         const auto pulse=DisplayPulse::read(work.target);
         const auto period=pulse.interval ? std::max<perf::Nanoseconds>(8'333'333,pulse.interval) : 16'666'667;
-        // Sample around vblank so the renderer has almost a full refresh
-        // to finish. Never sleep on the host timer or in a GPU critical section.
+        // DWM can report either adjacent vblank. Start slightly before
+        // it to keep typical UHD submissions away from the compositor's
+        // latch. All waiting stays outside host callbacks and GPU locks.
         auto due=scrub_policy::phase(perf::ns(),pulse.vblank,pulse.interval);
         std::optional<double> last;
         while(due && gate.current(work.stamp) && input->fresh()) {

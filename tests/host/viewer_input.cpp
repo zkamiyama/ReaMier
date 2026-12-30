@@ -7,6 +7,17 @@
 #include <cmath>
 
 int main() {
+    // Windows DWM can report the *next* refresh. With a 60 Hz screen,
+    // observations of that refresh from either side must agree on the
+    // same grid, irrespective of when the user first pressed the mouse.
+    constexpr auto period=16'666'000ULL;
+    constexpr auto refresh=100'000'000ULL;
+    const auto due=refresh-period/6;
+    for(const auto sample:{refresh-15'000'000,refresh-8'000'000,refresh-4'000'000}) {
+        assert(reamier::scrub_policy::phase(sample,refresh,period)==due);
+        assert(reamier::scrub_policy::phase(sample,refresh-period,period)==due);
+    }
+    assert(reamier::scrub_policy::phase(due,refresh,period)==due+period);
     {
         rv::Scrub drag;
         drag.heartbeat=reamier::perf::ns();
