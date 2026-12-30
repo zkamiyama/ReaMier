@@ -672,9 +672,18 @@ def main : IO Unit := do
   for thickness in [0,1,2,4,6,8,16] do
     for remaining in [0,1,3,4,17] do
       IO.println s!"diskDash {thickness} {remaining} {diskDash thickness remaining}"
+  for saved in [0,1,16384,65536] do
+    for k in [0,1,2047,2048,2049,33554432,33556479,68719476736] do
+      IO.println s!"diskAutoMiB {saved} {k} {diskAutoMiB saved k}"
   for auto in [false,true] do
     for share in [0,1,2,3,1024,16777216] do
-      IO.println s!"diskBudget {bit auto} {share} {diskBudget auto share}"
+      for installed in [1073741824,17179869184] do
+        for manual in [0,3221225472] do
+          IO.println s!"diskBudget {bit auto} {share} {installed} {manual} {diskBudget auto share installed manual}"
+  for limit in [false,true] do
+    for folder in [false,true] do
+      let (size, path) := diskEdit (2, "old") (8, "new") limit folder
+      IO.println s!"diskEdit {bit limit} {bit folder} {size} {path}"
   for active in [false,true] do
     for next in [0,1,9,10,11,100] do
       IO.println s!"diskScan 10 {next} {bit active} {diskScan 10 next active}"

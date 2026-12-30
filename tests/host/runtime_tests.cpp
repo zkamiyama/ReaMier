@@ -487,6 +487,12 @@ int main() {
             check(worker.configuration().auto_viewer_disk==automatic,
                   "Viewer Auto and disabled both have zero shared bytes, but must switch live");
         }
+        settings.viewer_cache_parent="other";
+        worker.configure(settings);
+        check(worker.configuration().viewer_cache_parent=="other","Folder-only edit lost");
+        settings.viewer_disk_bytes=2ULL<<30;
+        worker.configure(settings);
+        check(worker.configuration().viewer_disk_bytes==2ULL<<30,"Viewer-only limit change lost");
         worker.configure({RenderBackend::automatic, false});
         check(worker.configuration().backend == RenderBackend::automatic, "Backend configuration was not stored");
         check(worker.render(acquired, 0, first->scene.frame_rate.to_double()).width == 8,

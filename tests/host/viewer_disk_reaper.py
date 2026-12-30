@@ -127,8 +127,11 @@ def run(windows, exe, root, phase):
     if phase != "setup":
         writes, hits = result["viewer_disk_writes"], result["viewer_disk_hits"]
         print(f"{phase} writes={writes} hits={hits} purple_dashes={dashes}", flush=True)
-        if not result["viewer_disk_auto"] or result["configured_backend"] != "cpu":
-            raise RuntimeError("unexpected Viewer configuration")
+        custom = phase == "custom"
+        expected = (3 if custom else 6) << 30
+        if (result["viewer_disk_auto"] == custom or result["configured_backend"] != "cpu"
+                or result["viewer_disk_limit"] != expected or result["disk_budget"] != 0):
+            raise RuntimeError(f"unexpected Viewer configuration: {result}")
         if not (hits > 0 if phase == "warm" else hits == 0 and writes > 0):
             raise RuntimeError(f"unexpected {phase} disk counters")
     return dashes
@@ -144,6 +147,8 @@ def test(args, root):
         "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAkCAIAAAC2bqvFAAAAOklEQVR42u3PQQkAAAgEsAtmN7PZzAw+"
         "hcEKLD31WgQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEbhaOPVzE8WFmcAAAAABJRU5ErkJggg=="))
     cache = root / "ReaMier" / "ViewerCache"
+    cache.parent.mkdir()
+    (cache.parent / "viewer-cache-mib.txt").write_text("6144", encoding="ascii")
     run(windows, args.reaper, root, "setup")
     run(windows, args.reaper, root, "cold")
     cold = set(cache.glob("rmv1-*.rgba"))
@@ -159,6 +164,14 @@ def test(args, root):
     run(windows, args.reaper, root, "missing")
     if not any(file.is_file() for file in cold):
         raise RuntimeError("deleted display cache was not rebuilt")
+    # Only edit the isolated profile with REAPER stopped. An identical project
+    # in a different cache must miss without removing the first folder's frames.
+    alternate = root / "second, cache"
+    (root / "reaper-extstate.ini").write_text(
+        f"[ReaMier]\nperformance=Auto,3GiB,1,1,1024\nviewer_cache_parent={alternate}\n", encoding="utf-8")
+    run(windows, args.reaper, root, "custom")
+    if not set((alternate / "ViewerCache").glob("rmv1-*.rgba")) or not any(file.is_file() for file in cold):
+        raise RuntimeError("custom folder was ignored or prior cache removed")
     if args.require_ruler and not visible:
         raise RuntimeError("no purple dashes observed on the native time ruler")
 

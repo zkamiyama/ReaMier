@@ -73,8 +73,10 @@ Memory → Preview RAM** to opt into the shared account and automatic history
 sizing; a number is still a fixed MiB ceiling. After enabling the shared
 account, switching between Auto and a number in the same REAPER process does
 not discard the account or forget active charges. Set `0` to disable optional
-RAM history without disabling the current picture. Disk settings are
-unchanged and independent; set Disk cache to `0` to turn off disk caching, too.
+RAM history without disabling the current picture. Set **Viewer disk** to `0` to disable disk caching independently.
+Auto uses half the installed physical RAM as a disk ceiling. A positive integer
+sets a dedicated cap in GiB. Existing shared MiB limits retain their allocation.
+**Cache parent** selects the folder containing the dedicated `ViewerCache` directory.
 
 On demand, render workers sample installed and available RAM (including
 applicable Linux cgroup v2 constraints). Auto takes the smaller of an

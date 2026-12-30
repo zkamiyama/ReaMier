@@ -19,6 +19,25 @@ $OwnedStandard = $false
 $FakeReaper = $null
 $Pass = 0
 
+Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class InstalledRam {
+    [DllImport("kernel32.dll")]
+    public static extern bool GetPhysicallyInstalledSystemMemory(out ulong kib);
+}
+'@
+function Test-CacheDefault([string]$Root) {
+    [UInt64]$KiB = 0
+    $Snapshot = Join-Path $Root 'ReaMier/viewer-cache-mib.txt'
+    if ([InstalledRam]::GetPhysicallyInstalledSystemMemory([ref]$KiB) -and $KiB -ge 2048) {
+        $Expected = [Math]::Floor($KiB / 2048)
+        if ((Get-Content -LiteralPath $Snapshot -Raw).Trim() -cne "$Expected") {
+            throw 'Viewer cap must be half the installed RAM in MiB.'
+        }
+    } elseif (Test-Path -LiteralPath $Snapshot) {
+        throw 'Setup stored an unknown RAM size.'
+    }
+}
 function Invoke-Setup([string]$Destination = '') {
     $script:Pass++
     $Log = Join-Path $Temp.FullName ("setup-{0}.log" -f $script:Pass)
@@ -62,6 +81,10 @@ try {
     Initialize-Fixture $Portable
     $Ini = Join-Path $Portable 'reaper.ini'
     $Unrelated = Join-Path $Portable 'UserPlugins/other-plugin-preserve.txt'
+    $Ext = Join-Path $Portable 'reaper-extstate.ini'
+    Set-Content -LiteralPath $Ext -Value '[ReaMier]', 'performance=Auto,0,1,1,1024'
+    $ExtHash = (Get-FileHash -LiteralPath $Ext).Hash
+    $Cap = Join-Path $Portable 'ReaMier/viewer-cache-mib.txt'
     $IniHash = (Get-FileHash -LiteralPath $Ini).Hash
     $UnrelatedHash = (Get-FileHash -LiteralPath $Unrelated).Hash
 
@@ -79,6 +102,7 @@ try {
     if (Test-Path -LiteralPath (Join-Path $Portable 'UserPlugins/reaper_reamier.dll')) {
         throw 'Setup modified the portable resource directory while the process was running.'
     }
+    if (Test-Path -LiteralPath $Cap) { throw 'Setup wrote a cache limit before process checks.' }
     Stop-Process -Id $FakeReaper.Id
     $FakeReaper.WaitForExit()
     $FakeReaper = $null
@@ -86,11 +110,16 @@ try {
     if ((Invoke-Setup $Portable) -ne 0) { throw 'Portable install failed.' }
     Test-Payload $Portable
 
+    Test-CacheDefault $Portable
+    Set-Content -LiteralPath $Cap -Value '12345' -NoNewline -Encoding ascii
     # Reinstall into the same resource directory with an earlier placeholder
     # extension but unchanged preferences and another plug-in.
     Set-Content -LiteralPath (Join-Path $Portable 'UserPlugins/reaper_reamier.dll') -Value 'Previously installed extension'
     if ((Invoke-Setup $Portable) -ne 0) { throw 'Portable update failed.' }
     Test-Payload $Portable
+    if ((Get-Content -LiteralPath $Cap -Raw) -cne '12345' -or (Get-FileHash -LiteralPath $Ext).Hash -ne $ExtHash) {
+        throw 'Setup changed a saved cap or the explicit disk opt-out.'
+    }
     if ((Get-FileHash -LiteralPath $Ini).Hash -ne $IniHash -or
         (Get-FileHash -LiteralPath $Unrelated).Hash -ne $UnrelatedHash) {
         throw 'Setup changed REAPER preferences or another plug-in.'
@@ -108,6 +137,7 @@ try {
     $StandardIniHash = (Get-FileHash -LiteralPath $StandardIni).Hash
     if ((Invoke-Setup) -ne 0) { throw 'Install using the default path failed.' }
     Test-Payload $Standard
+    Test-CacheDefault $Standard
     if ((Get-FileHash -LiteralPath $StandardIni).Hash -ne $StandardIniHash) {
         throw 'Setup changed preferences in the default resource folder.'
     }

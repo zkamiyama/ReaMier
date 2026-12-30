@@ -3448,13 +3448,38 @@ theorem disk_dash_visible (t r : Nat) (valid : 0 < r) : 0 < diskDash t r := by
 end ReaMier
 
 namespace ReaMier
--- A manual Viewer disk allowance is shared with the pre-existing session
--- archive. Auto reserves a separate GiB for the idle worker alone.
-def diskBudget (auto : Bool) (viewer : Nat) := if auto then 1073741824 else viewer / 2
-theorem disk_budget_shared (v : Nat) : diskBudget false v + (v - diskBudget false v) = v := by
+-- Setup saves a single MiB count. A validated snapshot survives updates.
+-- With no snapshot, use half of installed KiB rounded down to MiB.
+def diskAutoMiB (saved totalKiB : Nat) :=
+  if saved > 0 then saved else if totalKiB ≥ 2048 then totalKiB / 2048 else 1024
+theorem disk_install_half (k : Nat) (ok : 2048 ≤ k) :
+    diskAutoMiB 0 k * 2048 ≤ k ∧ k < (diskAutoMiB 0 k + 1) * 2048 := by
+  simp [diskAutoMiB, ok]
+  omega
+theorem disk_install_preserved (saved k : Nat) (ok : 0 < saved) :
+    diskAutoMiB saved k = saved := by simp [diskAutoMiB, ok]
+theorem disk_install_unknown : diskAutoMiB 0 0 = 1024 := by decide
+
+-- Only legacy numeric MiB shares the Viewer allowance with the session archive.
+def diskBudget (auto : Bool) (viewer installed manual : Nat) :=
+  if auto then installed else if manual > 0 then manual else viewer / 2
+theorem disk_budget_shared (v i : Nat) :
+    diskBudget false v i 0 + (v - diskBudget false v i 0) = v := by
   change v / 2 + (v - v / 2) = v
   omega
-theorem disk_budget_optout : diskBudget false 0 = 0 := by rfl
+theorem disk_budget_optout (i : Nat) : diskBudget false 0 i 0 = 0 := by rfl
+theorem disk_budget_auto (v i m : Nat) : diskBudget true v i m = i := by rfl
+theorem disk_budget_manual (v i m : Nat) (ok : 0 < m) :
+    diskBudget false v i m = m := by simp [diskBudget, ok]
+
+-- A malformed edit must not move the cache or change the budget.
+def diskEdit (old next : Nat × String) (validLimit validPath : Bool) :=
+  if validLimit && validPath then next else old
+theorem disk_edit_rollback (old next : Nat × String) (a b : Bool) (bad : ¬a ∨ ¬b) :
+    diskEdit old next a b = old := by
+  rcases bad with h|h <;> simp [diskEdit, h]
+theorem disk_edit_commit (old next : Nat × String) :
+    diskEdit old next true true = next := by rfl
 end ReaMier
 
 namespace ReaMier

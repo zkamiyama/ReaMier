@@ -23,6 +23,8 @@ Sound側の映像と最終的な書き出しにはREAPER標準の動画機能を
 
 拡張、専用ランタイム、JSFXを一緒に更新します。REAPERの設定やプロジェクトは変更せず、配布ライセンスと対応ソースはリソースフォルダー内の `ReaMier/Distribution` に置きます。ZIPでの手動導入も引き続き可能です。
 
+Windows のインストーラーは初回に搭載 RAM の 50% を Viewer のディスクキャッシュ上限として計算し、MiB 単位で `ReaMier/viewer-cache-mib.txt` に記録します。再インストール時も記録を保持します。以前に上限を手動で指定した場合や無効にした場合は、その設定が優先されます。[上限と保存先の変更方法](preview.md#再起動後もプレビューを再利用する)を参照してください。
+
 ## ZIPで手動インストール
 
 REAPER の Options → Show REAPER resource path in explorer/finder でリソースフォルダーを開き、REAPER を終了します。配布版の `UserPlugins` と `Effects` をフォルダーごと同じ名前のフォルダーに統合してください。Lua スクリプトやランタイムも一緒に更新します。主なファイルを以下に示します。

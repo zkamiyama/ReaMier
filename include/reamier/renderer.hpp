@@ -140,7 +140,11 @@ struct RendererOptions {
     // Idle rendering can lower its private Vulkan thread's priority without
     // modifying the caller, audio callback, or foreground presentation.
     void (*worker_start)() noexcept=nullptr;
-    bool auto_viewer_disk=false; // separate idle-only allowance, never used by export
+    // The idle-only Viewer cache never borrows from the Bridge or export.
+    bool auto_viewer_disk=false;
+    std::uint64_t viewer_auto_bytes=1ULL<<30; // unmeasured fallback
+    std::uint64_t viewer_disk_bytes=0; // dedicated manual cap, zero for legacy shared mode
+    std::string viewer_cache_parent{}; // empty selects the REAPER resource default
 };
 
 struct RendererDiagnostics {
