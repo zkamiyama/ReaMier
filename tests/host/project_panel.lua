@@ -37,7 +37,8 @@ reaper={
  file_exists=function(p) return p~="missing.mp4" end,
  time_precise=function() now=now+.02 return now end,
  GetProjectStateChangeCount=function() return 0 end,
- EnumProjects=function() return 1 end,
+ GetPlayStateEx=function() return 0 end,
+ EnumProjects=function(i) if i<=0 then return 1 end end,
  GetUserInputs=function(_,_,caption,value)
    if caption:find("Folder name",1,true) then return folderName~=nil,folderName end
    return true,value~="" and "" or "素材"
@@ -429,7 +430,9 @@ if arg and arg[1] then
   for line in io.lines(arg[1]) do
     local a,b,c,d,e,f=line:match("^(%a+) (%d+) (%d+) ?(%d*) ?(%d*) ?(%d*)$")
     assert(a,("invalid oracle row: %s"):format(line))
-    if a=="sort" then
+    if a=="sound" then
+      assert(panel.discoverSound(b=="1",c=="1",d=="1",e=="1")== (f=="1"),line)
+    elseif a=="sort" then
       assert((token[panel.sortAction(tonumber(b))] or 0)==tonumber(c),line)
     elseif a=="disclosure" then
       assert(panel.folderExpansion(b=="1",c=="1",d=="1",e=="1")== (f=="1"),line)
@@ -443,7 +446,7 @@ if arg and arg[1] then
     end
     count=count+1
   end
-  assert(count==84)
+  assert(count==100)
 end
 print("project panel: dense row geometry, nested folder creation, stable asset kinds and checked sorting")
 
@@ -551,3 +554,87 @@ reaper.GetSetMediaItemInfo_String=owner
 ui:insert(media,0,0)
 assert(not ui.status and #tracks==4 and #added==3 and added[3].track==tracks[4] and added[3].owner==scope and undo==4)
 print("Project scoped footage insertion and Root-only audio commands passed")
+
+-- Native Sound media should be visible before any panel Import. Discovery
+-- reads the existing sources without opening them again or touching the RPP.
+do
+  local sound,videoTrack={sound=true},{}
+  local wav={path="Mix/音声.WAV",seconds=22}
+  local section={parent=wav,path=wav.path,seconds=2}
+  local missing={path="missing.flac",seconds=0}
+  local silent={path="",seconds=3}
+  local midi={path="Song.mid",quarter=true}
+  local looping={path=""}
+  looping.parent=looping
+  local items={
+    {track=videoTrack,pos=1,wav,{path="only-video.mov"}},
+    {track=sound,pos=2,section,wav,{path="test.wav",seconds=16}},
+    {track=sound,pos=7,wav,missing,silent,midi,looping},
+    {track=sound,pos=9,{path="Other/音声.WAV",seconds=11}},
+  }
+  local scans,transport,background,revision=0,0,0,42
+  reaper.CountMediaItems=function(root) assert(root==1) scans=scans+1 return #items end
+  reaper.GetMediaItem=function(_,i) return items[i+1] end
+  reaper.CountTakes=function(item) return #item end
+  reaper.GetTake=function(item,k) return item[k+1] end
+  reaper.GetMediaItemTake_Source=function(take) return take end
+  reaper.GetMediaSourceParent=function(src) return src.parent end
+  reaper.GetMediaSourceLength=function(src) return src.seconds or 0,src.quarter or false end
+  reaper.GetMediaSourceFileName=function(src) return src.path end
+  reaper.GetMediaItemInfo_Value=function(item,k) assert(k=="D_POSITION") return item.pos end
+  reaper.file_exists=function(path) return not path:find("missing",1,true) end
+  reaper.GetProjectStateChangeCount=function() return revision end
+  reaper.EnumProjects=function(i) if i<=0 then return 1 elseif i==1 then return 2 end end
+  reaper.GetPlayStateEx=function(p) return p==1 and transport or background end
+  reaper.PCM_Source_CreateFromFile=function() error("discovery must use the existing source") end
+  local writes,edits=write,undo
+  local function find(data,path)
+    local found
+    for _,e in pairs(data.entries) do
+      if e.path==path then assert(not found,"duplicate media row") found=e end
+    end
+    return found
+  end
+  ui=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0},panel.UI)
+  gfx.w,gfx.h=560,480
+  draw()
+  local data=ui.data
+  local e=assert(find(data,wav.path),"Sound files imported into Arrange must appear in Project")
+  assert(e.name=="音声.WAV" and e.parent=="" and e.duration==22 and panel.assetType(e)=="audio")
+  assert(e.uses==3 and table.concat(e.locations,",")=="1,2,7","one use per item, including earlier Video references")
+  assert(visible(e.name) and visible("22.00"))
+  assert(find(data,"Other/音声.WAV").duration==11,"different folders can share a filename")
+  assert(find(data,missing.path).offline)
+  assert(not find(data,"") and not find(data,midi.path) and not find(data,"only-video.mov"))
+  assert(find(data,"test.wav")==data.entries.far and data.entries.far.name=="素材 0002 音声" and data.entries.far.uses==1)
+  assert(not data:remove(e.id),"cannot remove referenced media")
+  assert(write==writes and undo==edits)
+  ui.selected,ui.multi=e.id,{[e.id]=true}
+  revision=revision+1
+  local before=scans
+  for _,state in ipairs({1,5,4}) do transport,now=state,now+1 draw() end
+  transport,background,now=0,1,now+1
+  draw()
+  assert(scans==before and write==writes,"no automatic rescans during playback or recording")
+  background,now=0,now+1
+  draw()
+  assert(scans==before+1 and find(ui.data,wav.path).id==e.id and write==writes)
+  now=now+1 draw()
+  assert(scans==before+1,"unchanged projects use the previous index")
+  local other=find(ui.data,"Other/音声.WAV")
+  assert(ui.data:rename(e.id,"Narration") and ui.data:move(e.id,"f"))
+  assert(ui.data:import(other.path,"g"),"explicit Import retains a discovered source")
+  local stored=write
+  items={}
+  local after=panel.load(1)
+  local saved=find(after,wav.path)
+  assert(saved.name=="Narration" and saved.parent=="f" and saved.uses==0)
+  assert(find(after,other.path).parent=="g")
+  assert(not find(after,missing.path),"unregistered sources disappear with their last use")
+  assert(write==stored and undo==edits)
+  reaper.ReaMier_ProjectRoot=function() return 2 end
+  transport,now=1,now+1
+  draw()
+  assert(not ui.data and not visible(e.name),"switching RPP while playing must not expose the previous panel")
+end
+print("Project native Sound files, sections, duplicate paths, transport deferral and explicit metadata passed")

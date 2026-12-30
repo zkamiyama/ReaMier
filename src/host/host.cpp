@@ -8,7 +8,7 @@
 #include "runtime.hpp"
 #include "video_stack.hpp"
 #include "workspace.hpp"
-#include "toolbar_install.hpp"
+#include "toolbar_profile.hpp"
 #include "tab_strip.hpp"
 #include "composition_tabs.hpp"
 #include "viewer_scope.hpp"
@@ -1657,7 +1657,7 @@ const char* appearance_state();
 void cancel_scope_gestures();
 #include "workspace.inc"
 #include "native_tabs.inc"
-namespace native_toolbar { void refresh(); }
+namespace native_toolbar { void refresh(bool busy); }
 #include "project_commands.inc"
 
 // Only the native Viewer sees a scrub. The worker owns the temporary scene
@@ -1858,7 +1858,7 @@ void timer() {
         clean_workspaces(live);
         if(!GetCurrentProjectInLoadSave())native_tabs::refresh();
     } catch(const std::exception& error) {worker->error(EnumProjects(-1,nullptr,0),error.what());}
-    native_toolbar::refresh();
+    native_toolbar::refresh(idle.busy);
     if(viewer_pick) {
         auto* editor=EnumProjects(-1,nullptr,0);
         const auto* token=GetExtState("ReaMier.Controls","viewerPick");
@@ -2682,7 +2682,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         return true;
     }
     if(cmd==Command::toolbar) {
-        try { native_toolbar::show(project,true); }
+        try { native_toolbar::apply(project,2,true); }
         catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier",0); }
         return true;
     }
@@ -2712,7 +2712,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             const char* mode=cmd==Command::audio?"Audio":cmd==Command::video?"Video":"Compositing";
             prepare_workspace(mode,reset);
             SetExtState("ReaMier.UI","mode",mode,false);
-            if(cmd!=Command::audio)native_toolbar::show(project,false);
+            native_toolbar::request(rm_workspace::menu_workspace(mode));
         } catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier",0); return true; }
     }
     if (cmd==Command::project_panel || cmd==Command::effects || cmd==Command::tabs || cmd==Command::workspace_layout ||
@@ -3641,6 +3641,15 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         const char* bar=GetExtState(appearance::section,"rulerCache");
         show_ruler_bar=!bar || std::strcmp(bar,"1:off")!=0;
         const auto resource = std::filesystem::u8path(GetResourcePath());
+        // Only this startup phase precedes the host's load of reaper-menu.ini.
+        // Avoid registration in a running session with an active transport.
+        bool idle = !GetCurrentProjectInLoadSave();
+        for(int i=0;idle;++i) {
+            auto* project=EnumProjects(i,nullptr,0);
+            if(!project)break;
+            if(GetPlayStateEx(project)&5)idle=false;
+        }
+        rm_toolbar::setup_profile(resource,idle);
 #ifdef _WIN32
         std::vector<std::string> reaper_directories;
         if(const auto* path=GetExePath();path && *path) {

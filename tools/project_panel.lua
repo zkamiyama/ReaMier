@@ -34,13 +34,38 @@ function Panel:canMoveAll(ids,parent)
   end
   return true
 end
-local function indexUses(root,entries)
-  local paths={}
+local function video(track)
+  if not track then return false end
+  local _,kind=r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.kind","",false)
+  return kind=="video"
+end
+function Panel.discoverSound(sound,file,quarter,known)
+  return sound and file and not quarter and not known
+end
+local function indexUses(root,entries,prior)
+  local paths,soundTracks={},{}
   for _,e in pairs(entries) do
     if e.path then
       e.uses,e.locations,e.offline=0,{},not r.file_exists(e.path)
       paths[pathKey(e.path)]=e
     end
+  end
+  -- A Video item may precede the first Sound item using the same file.
+  -- Keep its position in the same bucket, but publish a new row only on
+  -- encountering a native Sound source. No second pass or reopening media.
+  local function discover(item,src,path,key,e)
+    local track=r.GetMediaItemTrack(item)
+    if not track then return end
+    if soundTracks[track]==nil then soundTracks[track]=not video(track) end
+    local sound=soundTracks[track]
+    local seconds,qn
+    if sound then seconds,qn=r.GetMediaSourceLength(src) end
+    if not Panel.discoverSound(sound,valid(path),qn,e.id~=nil) then return end
+    local id=prior[key] or r.genGuid()
+    e.id,e.path,e.name=id,path,path:match("[^/\\]+$") or path
+    e.parent,e.label,e.duration="",0,seconds>0 and seconds or 5
+    e.discovered,e.offline=true,not r.file_exists(path)
+    entries[id]=e
   end
   for i=0,r.CountMediaItems(root)-1 do
     local item=r.GetMediaItem(root,i)
@@ -51,18 +76,27 @@ local function indexUses(root,entries)
       local seen={}
       while src and not seen[src] do
         seen[src]=true
-        local e=paths[pathKey(r.GetMediaSourceFileName(src,"") or "")]
+        local parent=r.GetMediaSourceParent(src)
+        local path=r.GetMediaSourceFileName(src,"") or ""
+        local key=pathKey(path)
+        local e=paths[key]
+        if prior and path~="" then
+          if not e then e={uses=0,locations={}} paths[key]=e end
+          -- SECTION and reverse takes can repeat the path of a shorter
+          -- section. Use the underlying file's duration, not the section's.
+          if not parent and not e.id then discover(item,src,path,key,e) end
+        end
         if e and not counted[e] then
           counted[e]=true
           e.uses=e.uses+1
           e.locations[e.uses]=r.GetMediaItemInfo_Value(item,"D_POSITION")
         end
-        src=r.GetMediaSourceParent(src)
+        src=parent
       end
     end
   end
 end
-function Panel.load(root)
+function Panel.load(root,previous)
   local self=setmetatable({root=root,entries={}},Panel)
   local listing=command("list")
   for id,duration,uses,name in listing:gmatch("([^\t\n]+)\t([^\t]+)\t(%d+)\t([^\n]*)\n") do
@@ -97,7 +131,13 @@ function Panel.load(root)
   for id,e in pairs(self.entries) do
     if not self:allowed(id,e.parent) then e.parent="" end
   end
-  indexUses(root,self.entries)
+  local prior={}
+  if previous and previous.root==root then
+    for id,e in pairs(previous.entries) do
+      if e.discovered and not self.entries[id] then prior[pathKey(e.path)]=id end
+    end
+  end
+  indexUses(root,self.entries,prior)
   return self
 end
 function Panel:allowed(id,parent)
@@ -112,10 +152,12 @@ function Panel:allowed(id,parent)
 end
 function Panel:save(e,remove)
   if r.ReaMier_ProjectRoot(0)~=self.root then return false end
+  if remove and e.discovered then self.entries[e.id]=nil return true end
   local value=remove and "" or table.concat({e.folder and "F" or "C",e.parent,e.label,e.name},"\t")
   if e.path and not remove then value=table.concat({"M",e.parent,e.label,e.duration,e.path,e.name},"\t") end
   r.SetProjExtState(self.root,section,e.id,value)
   r.MarkProjectDirty(self.root)
+  e.discovered=nil
   if remove then self.entries[e.id]=nil else self.entries[e.id]=e end
   return true
 end
@@ -231,7 +273,12 @@ end
 
 function Panel:import(path,parent)
   if not valid(path) or not r.file_exists(path) then return nil end
-  for id,e in pairs(self.entries) do if e.path and pathKey(e.path)==pathKey(path) then return id end end
+  for id,e in pairs(self.entries) do
+    if e.path and pathKey(e.path)==pathKey(path) then
+      if e.discovered and not self:move(id,parent or "") then return nil end
+      return id
+    end
+  end
   local id=r.genGuid()
   if not self:allowed(id,parent or "") then return nil end
   local src=r.PCM_Source_CreateFromFile(path)
@@ -245,11 +292,6 @@ function Panel:import(path,parent)
     if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(7) end
     return id
   end
-end
-local function video(track)
-  if not track then return false end
-  local _,kind=r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.kind","",false)
-  return kind=="video"
 end
 function Panel.nextGroup(ids)
   local used={}
@@ -898,6 +940,17 @@ function UI:press(e,x,y,now,buttons,rowGeometry,rows)
     end
   end
 end
+-- REAPER can continue playing another project in the background.
+-- Only query transport when a new media index is actually due.
+local function transportBusy()
+  local i=0
+  while true do
+    local project=r.EnumProjects(i,"")
+    if not project then return false end
+    if r.GetPlayStateEx(project)&5~=0 then return true end
+    i=i+1
+  end
+end
 function UI:draw()
   local key=gfx.getchar()
   if key<0 then return false end
@@ -914,15 +967,30 @@ function UI:draw()
     self.scopeEpoch=epoch
     self.drag,self.click,self.status=nil,nil,nil
   end
-  if root~=self.root then self:go("") self.drag=nil self.root=root self.nextRead=0 self.expanded={} end
+  if root~=self.root then
+    self:go("")
+    self.drag,self.data,self.change=nil,nil,nil
+    self.root,self.nextRead,self.expanded=root,0,{}
+  end
   if now>=self.nextRead then
     local change=r.GetProjectStateChangeCount(root)
     if self.nextRead==0 or change~=self.change then
-      self.data=Panel.load(root)
-      self.change=change
-      if not self.data.entries[self.path] then self.path="" end
+      -- A dirty RPP can change on every timer tick during recording.
+      -- Keep the current project's snapshot until transport stops.
+      if transportBusy() then self.change=nil
+      else
+        self.data=Panel.load(root,self.data)
+        self.change=change
+        if not self.data.entries[self.path] then self.path="" end
+      end
     end
     self.nextRead=now+0.25
+  end
+  if not self.data then
+    rect(0,0,gfx.w,gfx.h,style.surface_panel)
+    text(8,8,"Project will load when playback or recording stops.",style.text_secondary)
+    gfx.update()
+    return true
   end
   local n=0
   while true do

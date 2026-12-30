@@ -5,6 +5,9 @@
 #include <string_view>
 
 namespace rm_toolbar {
+constexpr bool auto_register(bool valid,bool installed,bool opted_out,bool idle,bool free) {
+    return valid && !installed && !opted_out && idle && free;
+}
 constexpr int free_slot(std::uint32_t occupied) {
     for (int i = 0; i < 32; ++i)
         if (!(occupied & (std::uint32_t{1} << i))) return i + 1;

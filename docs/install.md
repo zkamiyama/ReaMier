@@ -25,7 +25,7 @@ Windows では [最新のセットアップ](https://github.com/zkamiyama/ReaMie
 
 セットアップは拡張、Bridge、専用ランタイム、JSFX を一緒に更新し、ライセンス文書と配布資料を `ReaMier/Distribution` に置きます。プロジェクトは変更しません。通常のインストールには EXE だけを使います。
 
-初回は「Add ReaMier to a free REAPER toolbar slot (first setup only)」がオンです。REAPER の標準ツールバーに空き枠があれば、既存の設定を残したまま `reaper-menu.ini` に ReaMier を追加します。初回にオフにした場合や、後でツールバーを削除した場合は、更新時に自動で追加しません。
+初回は「Add ReaMier to a free REAPER toolbar slot (first setup only)」がオンです。ReaMier のツールバーを最初の空き枠に追加します。初回にオフにすると、更新時も REAPER の起動時も自動で追加しません。[手動で追加する](#ツールバーを手動で追加する)こともできます。
 
 依存ライブラリのソースが必要な場合は、インストール先の `ReaMier/Distribution/docs/release-notes.md` から同じ版の `ReaMier-windows-x64.zip` を取得してください。ZIP 内の `DependencySources/README.txt` にビルド手順があります。旧版が展開した `ReaMier/Distribution/DependencySources` は更新時に削除しません。
 
@@ -47,6 +47,8 @@ REAPER の Options → Show REAPER resource path in explorer/finder でリソー
 `CLAP_PATH`の設定は不要です。再起動後、Actionsで`ReaMier:`を検索します。Windows ZIP の `DependencySources` はビルド用です。REAPER のフォルダーにコピーする必要はありません。
 
 ## ツールバーを手動で追加する
+
+自動追加が有効な場合、REAPER の起動時に ReaMier のツールバーがあるか確認します。未登録の場合や削除した場合は、最初の空き枠に追加します。既存のボタンの並び順は変えません。空き枠がない場合、`reaper-menu.ini` が不正な場合、ReaMier のツールバーが複数ある場合は自動で追加しません。
 
 REAPER を終了し、リソースフォルダーの `UserPlugins/ReaMier` にある `reamier_toolbar.exe`（Windows）または `reamier_toolbar`（Linux）を実行します。空いている最初のツールバーに追加します。REAPER のツールバー設定から `UserPlugins/ReaMier/toolbar/ReaMier.ReaperMenu` を空き枠に読み込むこともできます。
 

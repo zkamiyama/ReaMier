@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import wave
 
 from viewer_disk_reaper import Windows
 
@@ -23,6 +24,13 @@ def test(package, exe, root):
     subprocess.run([helper], cwd=root, timeout=20, check=True)
     if not menu.read_bytes().startswith(old) or b"[Floating toolbar 2]" not in menu.read_bytes():
         raise RuntimeError("expected a new toolbar after the existing one")
+    # Startup must produce the same preset as the offline installer and
+    # make it usable in the first session, with the user's slot still intact.
+    expected = menu.read_bytes()
+    menu.write_bytes(old)
+    with wave.open(str(root / "room.wav"), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        wav.writeframes(bytes(48000))
     (root / "still.png").write_bytes(base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAkCAIAAAC2bqvFAAAAOklEQVR42u3PQQkAAAgEsAtmN7PZzAw+"
         "hcEKLD31WgQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEbhaOPVzE8WFmcAAAAABJRU5ErkJggg=="))
@@ -41,6 +49,8 @@ def test(package, exe, root):
             print(progress.read_text(encoding="utf-8").strip(), flush=True)
     if proc.returncode or not (root / "success.txt").is_file():
         raise RuntimeError(f"test incomplete, exit {proc.returncode}")
+    if menu.read_bytes() != expected:
+        raise RuntimeError("automatic toolbar registration differs from the installer")
 
 
 if __name__ == "__main__":

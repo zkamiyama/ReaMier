@@ -635,6 +635,12 @@ int main() {
                rm_workspace::keep_link(a&1,a&2,a&4)==bool(c) &&
                rm_workspace::handoff(a&1,a&2,a&4,a&8)==bool(d) &&
                rm_workspace::strip::may_label(a&1,a&2,a&4,a&8)==bool(v);
+        } else if(op=="workspaceToolbar") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rm_workspace::toggle_toolbar(a,b,c,d)==bool(v);
+        } else if(op=="toolbarRegister") {
+            std::cin>>a>>v;
+            ok=rm_toolbar::auto_register(a&1,a&2,a&4,a&8,a&16)==bool(v);
         } else if(op=="nativeToolbar") {
             std::cin>>a>>b>>c>>v;
             ok=rm_workspace::open_toolbar(a,b,c)==bool(v);
@@ -936,5 +942,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=29352;
+    return errors || cases!=29624;
 }
