@@ -678,3 +678,8 @@ def main : IO Unit := do
   for active in [false,true] do
     for next in [0,1,9,10,11,100] do
       IO.println s!"diskScan 10 {next} {bit active} {diskScan 10 next active}"
+  for a in [false,true] do
+    for b in [false,true] do
+      for n in [0,64,128] do
+        for m in [0,64,128] do
+          IO.println s!"diskSame {bit a} {bit b} {n} {m} {bit (diskSame a b n m)}"

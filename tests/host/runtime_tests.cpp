@@ -479,6 +479,14 @@ int main() {
         subframe->automation.push_back(envelope);
         check(worker.render(subframe, .011, 60, true).rgba == retained.rgba,
               "Different render FPS or off-grid timestamp rejected");
+        auto settings=worker.configuration();
+        settings.disk_bytes=0;
+        for(bool automatic:{false,true,false}) {
+            settings.auto_viewer_disk=automatic;
+            worker.configure(settings);
+            check(worker.configuration().auto_viewer_disk==automatic,
+                  "Viewer Auto and disabled both have zero shared bytes, but must switch live");
+        }
         worker.configure({RenderBackend::automatic, false});
         check(worker.configuration().backend == RenderBackend::automatic, "Backend configuration was not stored");
         check(worker.render(acquired, 0, first->scene.frame_rate.to_double()).width == 8,

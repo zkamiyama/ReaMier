@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "preview_ram_settings.hpp"
 #include "viewer_disk_policy.hpp"
+#include "studio_status.hpp"
 #include <iostream>
 #include <stdexcept>
 int main(){
     using namespace reamier;
     RendererOptions options;
+    studio_status::Readback status;
+    status.auto_viewer_disk=true;
+    if(studio_status::message(studio_status::View::environment,status).find("Disk: Auto")==std::string::npos)
+        throw std::runtime_error("Automatic Viewer disk history was reported as off");
     auto parse=[&](const char* text) {return host::read_preview_performance(text,options,{});};
     if(!parse("Auto,Auto,1,1,1024") || !options.auto_viewer_disk || options.disk_bytes ||
        rv::disk::budget(true,0)!=1024*preview_ram::MiB || host::preview_performance(options)!="Auto,Auto,1,1,1024")

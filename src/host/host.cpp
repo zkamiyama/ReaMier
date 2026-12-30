@@ -2388,6 +2388,7 @@ studio_status::Readback studio_status_readback(ReaProject* project) {
     r.last_error=worker->last_error(project);
     r.preview_bytes=options.preview_quota?options.preview_quota->configured_history():options.preview_bytes;
     r.disk_bytes=options.disk_bytes;
+    r.auto_viewer_disk=options.auto_viewer_disk;
     r.gpu_bytes=options.buffer_limit;
     r.preview_divisor=options.preview_divisor;
     r.compress=options.compress_preview;

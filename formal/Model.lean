@@ -3466,3 +3466,13 @@ theorem disk_scan_cancel (i j : Nat) : diskScan i j false = i := by simp [diskSc
 theorem disk_scan_progress (i j : Nat) (more : i < j) : diskScan i j true = j := by
   simp [diskScan, Nat.max_eq_right (Nat.le_of_lt more)]
 end ReaMier
+
+namespace ReaMier
+-- Auto and off both give the Bridge zero bytes. They must still invalidate
+-- the previous Viewer configuration when switched in a running session.
+def diskSame (a b : Bool) (n m : Nat) := (a == b) && (n == m)
+theorem disk_auto_distinct (n : Nat) : diskSame true false n n = false := by
+  simp [diskSame]
+theorem disk_same_exact (a b : Bool) (n m : Nat) :
+    diskSame a b n m = true ↔ a = b ∧ n = m := by simp [diskSame]
+end ReaMier

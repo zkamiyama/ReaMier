@@ -35,7 +35,7 @@ struct Readback {
     RenderWait render_wait=RenderWait::none;
     std::uint64_t cpu_frames=0,gpu_frames=0,direct_frames=0;
     std::uint64_t preview_bytes=0,disk_bytes=0,gpu_bytes=0;
-    bool compress=false,software_only=false;
+    bool compress=false,software_only=false,auto_viewer_disk=false;
     int preview_divisor=1;
     bool tools_available=false;
     std::string tools_description,ffmpeg,ffprobe,preparation_error,mlt_libraries,mlt_directory,vulkan_device;
@@ -127,8 +127,9 @@ inline std::string message(View view,const Readback& r) {
         out="Video preparation tools";
         if(r.tools_available){line("",r.tools_description);line("FFmpeg: ",r.ffmpeg);line("ffprobe: ",r.ffprobe);}
         else {out+="\nUnavailable";line("",r.preparation_error);}
-        out+="\n\nPreview and memory\nRAM: "+n(r.preview_bytes>>20)+" MiB\nDisk: "+n(r.disk_bytes>>20)+
-            " MiB"+(r.disk_bytes==0?" (off)":"")+"\nLZ4: "+(r.compress?"on":"off")+
+        out+="\n\nPreview and memory\nRAM: "+n(r.preview_bytes>>20)+" MiB\nDisk: "+
+            (r.auto_viewer_disk?"Auto (Viewer, 1 GiB)":n(r.disk_bytes>>20)+" MiB"+(r.disk_bytes==0?" (off)":""))+
+            "\nLZ4: "+(r.compress?"on":"off")+
             "\nPreview divisor: "+n(r.preview_divisor)+"\nGPU buffer limit: "+n(r.gpu_bytes>>20)+" MiB";
         line("Vulkan device: ",r.vulkan_device);
         line("MLT FFmpeg libraries: ",r.mlt_libraries);

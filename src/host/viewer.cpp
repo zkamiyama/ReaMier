@@ -266,7 +266,8 @@ bool same_options(const RendererOptions& a,const RendererOptions& b) {
     return a.backend==b.backend && a.allow_software_vulkan==b.allow_software_vulkan &&
         a.software_only==b.software_only && a.tile_rows==b.tile_rows &&
         a.buffer_limit==b.buffer_limit && a.preview_bytes==b.preview_bytes && a.preview_quota==b.preview_quota && a.heap_quota==b.heap_quota &&
-        a.checkpoint_directory==b.checkpoint_directory && a.disk_bytes==b.disk_bytes && a.auto_viewer_disk==b.auto_viewer_disk && a.auto_preview_ram==b.auto_preview_ram && a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
+        a.checkpoint_directory==b.checkpoint_directory && disk::same(a.auto_viewer_disk,b.auto_viewer_disk,a.disk_bytes,b.disk_bytes) &&
+        a.auto_preview_ram==b.auto_preview_ram && a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
         a.workers==b.workers && a.parallel_bytes==b.parallel_bytes;
 }
 bool native_surface(const Snapshot& snap,const Settings& s,const RendererOptions& opts,bool readback=false) {

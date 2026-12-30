@@ -6,6 +6,9 @@ namespace rv::disk {
 constexpr std::uint64_t budget(bool automatic,std::uint64_t viewer) noexcept {
     return automatic?(1ULL<<30):viewer/2;
 }
+constexpr bool same(bool currentAuto,bool nextAuto,std::uint64_t currentBytes,std::uint64_t nextBytes) noexcept {
+    return currentAuto==nextAuto && currentBytes==nextBytes;
+}
 constexpr std::int64_t advance(std::int64_t cursor,std::int64_t after,bool current) noexcept {
     return current && after>cursor ? after:cursor;
 }
