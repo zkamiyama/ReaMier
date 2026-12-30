@@ -187,6 +187,22 @@ int main() try {
     check(tick("pick-1").empty(),"Fully transparent pixel yielded RGB");
     click(330,220);
     check(tick("pick-1")=="@pick srgb 0.25 0.5 0.75","Wrong straight working RGB from native Viewer press");
+    // Change only the profile. The outer window and canvas identity must
+    // survive while the child origin, extent and input boundary move together.
+    for(const int percent:{75,200,100}){
+        click(330,220); // Queued in the old viewport, before the scale change.
+        rv::set_ui_scale(percent);
+        wait("pick-1");
+        XWindowAttributes child{};
+        const int rail=(bar*percent+50)/100;
+        check(XGetWindowAttributes(display,canvas,&child) && child.y==rail && child.x==0 &&
+              child.height==sizes.height-2*rail && child.width==sizes.width,
+              "UI scale did not reposition and resize the existing native canvas");
+        click(330,rail-1);
+        check(tick("pick-1").empty(),"Scaled toolbar escaped into the image sampler");
+        click(330,rail+2);
+        check(tick("pick-1")=="@pick srgb 0.25 0.5 0.75","Scaled canvas missed its first image rows");
+    }
     wait();
     wait("pick-2");
     time=2;

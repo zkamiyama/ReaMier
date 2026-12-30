@@ -1,6 +1,8 @@
 -- @description ReaMier Project
 -- @noindex
 local r=reaper
+local nativeGfx=gfx
+local gfx=nativeGfx
 local directory=debug.getinfo(1,"S").source:match("^@(.+[\\/])") or ""
 local appearance=assert(loadfile(directory.."ui_theme_tokens.lua"))()
 local Panel={}
@@ -1065,13 +1067,23 @@ function UI:draw()
 end
 function Panel.start(run)
   local self=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0,expanded={}},UI)
-  local openPanel=assert(loadfile(directory.."workspace.lua"))("layout")
+  local openPanel,scaling=assert(loadfile(directory.."workspace.lua"))("layout")
   local panelVisible,savePanel=openPanel("project","ReaMier Project",408,480)
+  local refreshScale
+  gfx,refreshScale=scaling.new(nativeGfx,r,false)
+  refreshScale()
   gfx.setfont(1,"Arial",13)
   if run then
     r.SetExtState("ReaMier.UI","project","1",false)
-  r.atexit(function() r.SetExtState("ReaMier.UI","project","",false) savePanel() gfx.quit() end)
-    local function loop() if not panelVisible() then return end if self:draw() then r.defer(loop) end end
+    r.atexit(function() r.SetExtState("ReaMier.UI","project","",false) savePanel() gfx.quit() end)
+    local function loop()
+      if not panelVisible() then return end
+      if refreshScale() then
+        -- A release in a different viewport must not drop footage into Arrange.
+        self.drag,self.click,self.cap=nil,nil,gfx.mouse_cap
+      end
+      if self:draw() then r.defer(loop) end
+    end
     loop()
   end
   return self

@@ -103,8 +103,9 @@ function M.start(run)
   if r.GetExtState(section,"running.log")=="1" or mode()=="Audio" then return end
   local modeName=mode()
   local priorSlot=slotOf(modeName)
-  local open=assert(loadfile(directory.."workspace.lua"))("layout")
+  local open,scaling=assert(loadfile(directory.."workspace.lua"))("layout")
   local panelVisible,savePanel=open("log","ReaMier Command Log",520,154)
+  local gfx,refreshScale=scaling.new(gfx,r,false)
   r.SetExtState(section,"running.log","1",false)
   r.SetExtState(section,"log","1",false)
   r.SetExtState(section,hidden(modeName),"",true)
@@ -120,6 +121,7 @@ function M.start(run)
     if name~=modeName and (name=="Audio" or r.GetExtState(section,hidden(name))=="1") then return end
     if (name~=modeName or slot~=priorSlot) and custom(slot) then return end
     if not panelVisible() then return end
+    if refreshScale() then state.left=gfx.mouse_cap&1~=0 end
     modeName,priorSlot=name,slot
     local key=gfx.getchar()
     if key<0 then r.SetExtState(section,hidden(modeName),"1",true) return end

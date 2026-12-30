@@ -863,6 +863,72 @@ void staticReplacement(bool fading) {
 }
 // Use the same frame grid and renderer as an ordinary stopped seek. Verify
 // every RGB pixel independently of the native trace and its hit flags.
+// Cross-session exercise: use a fresh worker, quota, revision, native
+// handles and bank. The CPU and Vulkan paths have different pixel formats.
+void diskRestart(bool gpu) {
+    namespace fs=std::filesystem;
+    const auto dir=fs::temp_directory_path()/("reamier-disk-restart-"+std::to_string(perf::ns()));
+    if(!fs::create_directory(dir))throw std::runtime_error("Missing cache fixture directory");
+    struct Remove {fs::path p; ~Remove(){std::error_code ec;fs::remove_all(p,ec);}} remove{dir};
+    std::vector<unsigned> cpu;
+    std::vector<std::uint8_t> rgba;
+    for(int pass=0;pass<5;++pass) {
+        auto snap=std::make_shared<host::PreparedProject>();
+        auto& scene=snap->scene;scene.width=96;scene.height=64;scene.frame_rate=30;
+        snap->revision=pass+1;
+        Clip c;c.kind=LayerKind::solid;c.id=c.take_id=c.participant_id="red";
+        c.range={0,1};c.rgb=pass==2?0x1122ef:0xf02211;
+        VideoTrack tr;tr.id="track";tr.clips={c};scene.tracks={tr};
+        auto bank=std::make_shared<IdleBank>();
+        IdleRenderer worker;
+        requests::Admission admission;
+        IdleRequest request{};
+        auto& w=request.work;
+        w.snap=snap;w.target=Target{nullptr,uintptr_t(pass+1),96,64};
+        w.bank=bank;w.coverage_epoch=pass+1;w.project=w.root=snap.get();
+        w.stamp={admission.epoch(),1,0,false};
+        auto& opt=w.options;
+        opt.checkpoint_directory=(dir/"Feedback").u8string();opt.auto_viewer_disk=true;
+        opt.backend=gpu?RenderBackend::gpu:RenderBackend::cpu;
+        opt.software_only=opt.allow_software_vulkan=gpu;
+        opt.preview_quota=std::make_shared<preview_ram::Quota>();
+        opt.preview_quota->configure(32*preview_ram::MiB,false);
+        opt.preview_quota->claim_sample(UINT64_MAX);
+        request.end=30;request.cursor=0;request.selection={0,30};
+        admission.invalidate();
+        if(worker.run(request,admission).report || bank->epoch)
+            throw std::runtime_error("Cancelled disk work ran");
+        w.stamp.epoch=admission.epoch();
+        if(pass==4) {
+            opt.preview_quota->configure(96*64*4,false);
+            opt.checkpoint_directory=(dir/"manual"/"Feedback").u8string();
+            bank->key.assign(w);bank->previous=snap;bank->epoch=w.coverage_epoch;
+            bank->stamps=std::make_shared<const IdleBank::Sources>();
+            bank->frames.scope(bank->epoch,opt.preview_quota);
+            auto held=bank->frames.reserve(96,64);
+            held->gpu.rgba=rgba;held->canvas=cpu;
+            if(!bank->frames.commit(0,held,true,true,10))throw std::runtime_error("Manual setup failed");
+        }
+        const auto deadline=perf::Clock::now()+std::chrono::seconds(8);
+        IdleResult ready;
+        do {
+            ready=worker.run(request,admission);
+            if(ready.report && ready.report->frames)break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(115));
+        } while(perf::Clock::now()<deadline);
+        if(pass==4 && (!ready.saved || ready.saved->spans!=disk::Spans{{0,10}} || worker.engine))
+            throw std::runtime_error("Uncached tail pre-empted a full manual RAM prefix");
+        auto hit=bank->find(w,0).entry;
+        const bool restore=pass==1 || pass==3;
+        if(!hit || !ready.saved || ready.saved->spans.empty() || ready.stats.hits!=unsigned(restore) ||
+           ready.stats.writes!=unsigned(!restore) || (restore && worker.engine))
+            throw std::runtime_error("Persistent disk reuse failed for pass "+std::to_string(pass));
+        if(!pass){cpu=hit->canvas;rgba=hit->gpu.rgba;}
+        else if((cpu==hit->canvas && rgba==hit->gpu.rgba)!=(restore || pass==4))
+            throw std::runtime_error("Stale disk pixels or changed restart colors");
+    }
+}
+
 void staticLaps(bool gpu,bool moving,bool folder=false) {
     auto snap=std::make_shared<host::PreparedProject>();
     auto& scene=snap->scene;scene.width=96;scene.height=64;scene.frame_rate=30;
@@ -1008,6 +1074,12 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
     wait(1,true);
     if(session->idle_hits!=std::uint64_t(hits+1))
         throw std::runtime_error("Starting transport discarded the prepared manual range");
+    // Clocked playback can consume the handoff before the timer ever
+    // observes the first ordinary result. No new idle job runs during play.
+    session->idle_report.reset();
+    step(1,true);
+    if(coverage().find("r\t0\t600\n")==std::string::npos)
+        throw std::runtime_error("The transferred manual range disappeared during playback");
     // Model host callbacks that are slower than 30 Hz. A tick can
     // skip a source index while both frames still have time to present.
     input.speed=1.;input.loop_end=input.end;
@@ -1406,6 +1478,7 @@ void pacedUhd(const std::string& path,bool profileGraph) {
 int main(int argc,char** argv){try{
     if(argc==2 && std::string_view(argv[1])=="--static") {
         rv::staticReplacement(false);rv::staticReplacement(true);
+        for(bool gpu:{false,true})rv::diskRestart(gpu);
         for(bool gpu:{false,true})rv::staticLaps(gpu,true,true);
         rv::rawTiles();
         for(bool gpu:{false,true})for(bool moving:{true,false})rv::staticLaps(gpu,moving);

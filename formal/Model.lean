@@ -3357,3 +3357,122 @@ theorem slot_invalidated (c p : Bool) (n t d : Nat)
   rcases stop with h|h|h|h|h <;> simp [h] at ok <;> omega
 
 end ReaMier
+
+namespace ReaMier
+-- UI preferences never enter project data or frame coordinates.
+def uiChoice (previous requested : Nat) : Nat :=
+  if 75 ≤ requested ∧ requested ≤ 200 then requested else previous
+
+def uiPercent (device custom : Nat) : Nat :=
+  min 400 (max 75 ((min 400 device * uiChoice 100 custom + 50) / 100))
+
+theorem ui_choice_valid (p n : Nat) (h : 75 ≤ n ∧ n ≤ 200) : uiChoice p n = n := by
+  simp [uiChoice, h]
+theorem ui_choice_invalid (p n : Nat) (h : n < 75 ∨ n > 200) : uiChoice p n = p := by
+  unfold uiChoice
+  split <;> omega
+theorem ui_scale_bounded (d n : Nat) : 75 ≤ uiPercent d n ∧ uiPercent d n ≤ 400 := by
+  unfold uiPercent
+  omega
+theorem ui_scale_default (d : Nat) (h : 100 ≤ d ∧ d ≤ 400) : uiPercent d 100 = d := by
+  simp [uiPercent, uiChoice, Nat.min_eq_right h.2]
+  omega
+
+-- A native ruler may be hidden or almost collapsed. Keep at least 3/4
+-- of its height clear for REAPER. A zero width/height removes the strip.
+def rulerHeight (height percent : Nat) := min (height / 4) ((4 * percent + 50) / 100)
+theorem ruler_height_bound (height percent : Nat) :
+    4 * rulerHeight height percent ≤ height := by
+  unfold rulerHeight
+  omega
+theorem ruler_hidden (percent : Nat) : rulerHeight 0 percent = 0 := by
+  simp [rulerHeight]
+
+def rulerReusable (active sameView sameProject sameRevision : Bool) :=
+  active && sameView && sameProject && sameRevision
+theorem ruler_stale (a v p r : Bool) (stale : v = false ∨ p = false ∨ r = false) :
+    rulerReusable a v p r = false := by
+  rcases stale with h|h|h <;> simp [rulerReusable, h]
+theorem ruler_disabled (v p r : Bool) : rulerReusable false v p r = false := by
+  simp [rulerReusable]
+end ReaMier
+
+namespace ReaMier
+-- A completed manual loop may move into ordinary playback between timer
+-- ticks. Only read the published inventory when the matching bank is free.
+def rulerRecover (active acquired sameEpoch current : Bool) :=
+  active && acquired && sameEpoch && current
+theorem ruler_recover_busy (a e c : Bool) : rulerRecover a false e c = false := by
+  simp [rulerRecover]
+theorem ruler_recover_stale (a b : Bool) : rulerRecover a b false true = false := by
+  simp [rulerRecover]
+theorem ruler_recover_exact (a b e c : Bool) :
+    rulerRecover a b e c = true ↔ a ∧ b ∧ e ∧ c := by simp [rulerRecover, and_assoc]
+end ReaMier
+
+namespace ReaMier
+-- Idle work may use disk only under an unexpired idle permit. The
+-- authority to publish bytes is checked again after I/O and decoding.
+def diskPermit (idle current healthy known : Bool) := idle && current && healthy && known
+def diskAdmit (current sameKey valid complete : Bool) :=
+  current && sameKey && valid && complete
+def diskOutcome (old next : Nat) (current sameKey valid complete : Bool) :=
+  if diskAdmit current sameKey valid complete then next else old
+theorem disk_permit_exact (i c h k : Bool) :
+    diskPermit i c h k = true ↔ i ∧ c ∧ h ∧ k := by simp [diskPermit, and_assoc]
+theorem disk_foreground (c h k : Bool) : diskPermit false c h k = false := by
+  simp [diskPermit]
+theorem disk_reuse_exact (c k v a : Bool) :
+    diskAdmit c k v a = true ↔ c ∧ k ∧ v ∧ a := by simp [diskAdmit, and_assoc]
+theorem disk_rejected_preserves (old next : Nat) (c k v a : Bool)
+    (reject : c = false ∨ k = false ∨ v = false ∨ a = false) :
+    diskOutcome old next c k v a = old := by
+  rcases reject with h|h|h|h <;> simp [diskOutcome, diskAdmit, h]
+theorem disk_hit_restores (old next : Nat) :
+    diskOutcome old next true true true true = next := by simp [diskOutcome, diskAdmit]
+
+-- The budget covers the complete file including its format header.
+def diskFits (used bytes budget : Nat) := decide (0 < bytes ∧ used + bytes ≤ budget)
+theorem disk_capacity (u n b : Nat) (ok : diskFits u n b = true) : u + n ≤ b := by
+  simp [diskFits] at ok
+  exact ok.2
+theorem disk_disabled (u n : Nat) : diskFits u n 0 = false := by
+  simp [diskFits] <;> omega
+def diskDash (thickness remaining : Nat) := min remaining (max 1 thickness)
+theorem disk_dash_bounded (t r : Nat) : diskDash t r ≤ r := by
+  unfold diskDash
+  omega
+theorem disk_dash_visible (t r : Nat) (valid : 0 < r) : 0 < diskDash t r := by
+  unfold diskDash
+  omega
+end ReaMier
+
+namespace ReaMier
+-- A manual Viewer disk allowance is shared with the pre-existing session
+-- archive. Auto reserves a separate GiB for the idle worker alone.
+def diskBudget (auto : Bool) (viewer : Nat) := if auto then 1073741824 else viewer / 2
+theorem disk_budget_shared (v : Nat) : diskBudget false v + (v - diskBudget false v) = v := by
+  change v / 2 + (v - v / 2) = v
+  omega
+theorem disk_budget_optout : diskBudget false 0 = 0 := by rfl
+end ReaMier
+
+namespace ReaMier
+-- A full bank may contain unarchived manual frames even when the timeline
+-- has gaps. Cancellation must keep the cursor on the interrupted candidate.
+def diskScan (cursor after : Nat) (current : Bool) :=
+  if current then max cursor after else cursor
+theorem disk_scan_cancel (i j : Nat) : diskScan i j false = i := by simp [diskScan]
+theorem disk_scan_progress (i j : Nat) (more : i < j) : diskScan i j true = j := by
+  simp [diskScan, Nat.max_eq_right (Nat.le_of_lt more)]
+end ReaMier
+
+namespace ReaMier
+-- Auto and off both give the Bridge zero bytes. They must still invalidate
+-- the previous Viewer configuration when switched in a running session.
+def diskSame (a b : Bool) (n m : Nat) := (a == b) && (n == m)
+theorem disk_auto_distinct (n : Nat) : diskSame true false n n = false := by
+  simp [diskSame]
+theorem disk_same_exact (a b : Bool) (n m : Nat) :
+    diskSame a b n m = true ↔ a = b ∧ n = m := by simp [diskSame]
+end ReaMier

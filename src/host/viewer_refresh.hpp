@@ -28,9 +28,9 @@ struct RefreshGrid {
         Ns predicted=0;
         if(last && last<desired && UINT64_MAX-last>=stride) {
             const auto next=last+stride;
-            auto near=[&](Ns t){return (t>next?t-next:next-t)<refresh/4;};
-            if(near(earlier))predicted=earlier;
-            if(near(later))predicted=later;
+            auto nearNext=[&](Ns t){return (t>next?t-next:next-t)<refresh/4;};
+            if(nearNext(earlier))predicted=earlier;
+            if(nearNext(later))predicted=later;
         }
         return reamier::transport_policy::choose_slot(desired,earlier,refresh,predicted);
     }

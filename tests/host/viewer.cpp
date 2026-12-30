@@ -87,7 +87,7 @@ static void idleResources(){
 }
 static void chromeContract(){
     using namespace rv::chrome;
-    for(int dpi:{100,125,150,175,200,250,300}) {
+    for(int dpi:{75,88,100,125,150,175,200,250,300,350,400}) {
         const int bar=scaled(30,dpi);
         for(int width=0;width<=1300;++width){
             const auto first=layout(width,bar,dpi,0);
@@ -131,18 +131,18 @@ int main(){
     rv::icons::Cache masks;
     std::size_t bytes=0;
     for(int id=1;id<=int(rv::chrome::Icon::more);++id){
-        for(int size=16;size<=48;++size){
+        for(int size=12;size<=64;++size){
             const auto& alpha=masks.get(rv::chrome::Icon(id),size);
             if(alpha.size()!=std::size_t(size)*size ||
                std::find(alpha.begin(),alpha.end(),0)==alpha.end() ||
-               *std::max_element(alpha.begin(),alpha.end())<200 ||
+               *std::max_element(alpha.begin(),alpha.end())<(size==12 && id==int(rv::chrome::Icon::more)?160:200) ||
                std::none_of(alpha.begin(),alpha.end(),[](auto a){return a>0 && a<255;}))
                 return 9;
             if(&alpha!=&masks.get(rv::chrome::Icon(id),size))return 10;
             bytes+=alpha.size();
         }
     }
-    std::cout<<"SVG alpha: 330 masks, "<<bytes<<" decoded bytes, "
+    std::cout<<"SVG alpha: 530 masks, "<<bytes<<" decoded bytes, "
              <<std::size(rv::icons::data::bytes)<<" RLE bytes\n";
     if(rv::chrome::blend(0xe7ebf0,0x262a2f,0)!=0x262a2f ||
        rv::chrome::blend(0xe7ebf0,0x262a2f,255)!=0xe7ebf0 ||

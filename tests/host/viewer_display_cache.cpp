@@ -31,10 +31,12 @@ static void cold_history(bool canvas,bool compress){
     }
     Saved old;
     auto previous=cache.inventory();
+    check(cache.published()==previous,"Coverage must reuse the published inventory without walking the cache");
     auto next=cache.reserve(16,16,5,6,[&](Index key,Saved frame){
         check(key==4 && q->used(tier)==1024,"Retirement displaced the incoming reservation");
         old=std::move(frame);
     });
+    check(!cache.published(),"Evicted frames leaked through the published inventory");
     check(next && old && !previous->current && q->used(pr::Tier::scratch)==1024 && !cache.inventory()->frames,
           "Retirement was not charged or was still marked ready");
     check(eventually([&]{return archive.offer(4,old);}),"Archive never accepted retirement");

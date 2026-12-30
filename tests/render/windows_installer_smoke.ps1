@@ -111,6 +111,11 @@ try {
     if ((Get-FileHash -LiteralPath $StandardIni).Hash -ne $StandardIniHash) {
         throw 'Setup changed preferences in the default resource folder.'
     }
+    # Optional host integration. REAPER stays outside the release package.
+    if ($env:REAMIER_TEST_REAPER) {
+        & python "$PSScriptRoot/../host/viewer_disk_reaper.py" (Join-Path $Standard 'UserPlugins') $env:REAMIER_TEST_REAPER
+        if ($LASTEXITCODE) { throw 'Viewer display cache did not survive a host restart' }
+    }
     Write-Host 'Installer verified: default install, portable install and update, process/refusal checks, exact files and preserved preferences.'
 } finally {
     if ($FakeReaper -and !$FakeReaper.HasExited) { Stop-Process -Id $FakeReaper.Id }

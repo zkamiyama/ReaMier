@@ -651,3 +651,35 @@ def main : IO Unit := do
       for identical in [false,true] do
         let reopen := staticReopenDecoder warm verified identical
         IO.println s!"staticDecoder {bit warm} {bit verified} {bit identical} {bit reopen}"
+  for device in [100,125,150,175,200,250,300,400,500] do
+    for request in [0,74,75,76,99,100,115,125,150,199,200,201,999] do
+      IO.println s!"uiScale {device} {request} {uiChoice 125 request} {uiPercent device request}"
+  for height in [0,3,4,7,8,16,32,64,100] do
+    for scale in [75,100,125,150,200,300,400] do
+      IO.println s!"rulerHeight {height} {scale} {rulerHeight height scale}"
+  for a in [false,true] do
+    for v in [false,true] do
+      for p in [false,true] do
+        for r in [false,true] do
+          IO.println s!"rulerReusable {bit a} {bit v} {bit p} {bit r} {bit (rulerReusable a v p r)}"
+          IO.println s!"rulerRecover {bit a} {bit v} {bit p} {bit r} {bit (rulerRecover a v p r)}"
+          IO.println s!"diskPermit {bit a} {bit v} {bit p} {bit r} {bit (diskPermit a v p r)}"
+          IO.println s!"diskAdmit {bit a} {bit v} {bit p} {bit r} {bit (diskAdmit a v p r)}"
+  for used in [0,1,7,8,9,15] do
+    for bytes in [0,1,2,8,9] do
+      for budget in [0,1,8,16] do
+        IO.println s!"diskFits {used} {bytes} {budget} {bit (diskFits used bytes budget)}"
+  for thickness in [0,1,2,4,6,8,16] do
+    for remaining in [0,1,3,4,17] do
+      IO.println s!"diskDash {thickness} {remaining} {diskDash thickness remaining}"
+  for auto in [false,true] do
+    for share in [0,1,2,3,1024,16777216] do
+      IO.println s!"diskBudget {bit auto} {share} {diskBudget auto share}"
+  for active in [false,true] do
+    for next in [0,1,9,10,11,100] do
+      IO.println s!"diskScan 10 {next} {bit active} {diskScan 10 next active}"
+  for a in [false,true] do
+    for b in [false,true] do
+      for n in [0,64,128] do
+        for m in [0,64,128] do
+          IO.println s!"diskSame {bit a} {bit b} {n} {m} {bit (diskSame a b n m)}"

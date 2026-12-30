@@ -211,6 +211,16 @@ public:
         auto out=std::make_pair(oldest->first,std::move(oldest->second.saved));
         items.erase(oldest);return out;
     }
+    // Caller owns the bank lock. Only the producer builds the span list.
+    Report published() const {return last;}
+    // A bank inherited from a manual preview may contain completed frames
+    // which were never visited by the idle writer. Only borrow one at a time.
+    Saved next_saved(Index from,Index& after) const {
+        const auto it=items.lower_bound(from);
+        if(it==items.end())return {};
+        after=it->second.after;
+        return it->second.saved;
+    }
     Report inventory() {
         check_limit();
         if(last)return last;
