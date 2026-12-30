@@ -53,10 +53,25 @@ function Initialize-Fixture([string]$Root) {
     Set-Content -LiteralPath (Join-Path $Root 'reaper.ini') -Value '[reaper]', 'example_fixture=unchanged'
     Set-Content -LiteralPath (Join-Path $Root 'UserPlugins/other-plugin-preserve.txt') -Value 'Unrelated plug-in'
 }
-function Test-Payload([string]$Root) {
+function Test-Payload([string]$Root, [switch]$Upgrade) {
+    $Distribution = Join-Path $Root 'ReaMier/Distribution'
+    $Sources = Join-Path $Distribution 'DependencySources'
+    if (!$Upgrade -and (Test-Path -LiteralPath $Sources)) {
+        throw 'The lightweight installer extracted the dependency source bundle.'
+    }
+    if (Test-Path -LiteralPath (Join-Path $Root 'DependencySources')) {
+        throw 'The installer wrote sources into the REAPER resource root.'
+    }
+    $Notes = Get-Content -LiteralPath (Join-Path $Distribution 'docs/release-notes.md') -Raw -Encoding utf8
+    if ($Notes -notmatch '^# ReaMier (v[0-9]+\.[0-9]+\.[0-9]+)\s') { throw 'Missing installed release version.' }
+    $Base = "https://github.com/zkamiyama/ReaMier/releases/download/$($Matches[1])/"
+    foreach ($Link in @("${Base}ReaMier-source.tar.gz", "${Base}ReaMier-windows-x64.zip", 'DependencySources/README.txt')) {
+        if (!$Notes.Contains($Link)) { throw "Missing installed source reference: $Link" }
+    }
     $Seen = 0
     foreach ($File in Get-ChildItem -LiteralPath $Package -File -Recurse) {
         $Name = [IO.Path]::GetRelativePath($Package, $File.FullName)
+        if ($Name -match '^DependencySources[/\\]') { continue }
         $Target = $Root
         if ($Name -notmatch '^(UserPlugins|Effects)[/\\]') {
             $Target = Join-Path $Root 'ReaMier/Distribution'
@@ -112,11 +127,22 @@ try {
 
     Test-CacheDefault $Portable
     Set-Content -LiteralPath $Cap -Value '12345' -NoNewline -Encoding ascii
+    # A previous release might have installed sources here. Never overwrite
+    # or recursively delete them while upgrading the binaries.
+    $Legacy = Join-Path $Portable 'ReaMier/Distribution/DependencySources'
+    New-Item -ItemType Directory -Path $Legacy | Out-Null
+    $OldSource = Join-Path $Legacy 'source-manifest.json'
+    Set-Content -LiteralPath $OldSource -Value 'prior release'
+    $OldSourceHash = (Get-FileHash -LiteralPath $OldSource).Hash
     # Reinstall into the same resource directory with an earlier placeholder
     # extension but unchanged preferences and another plug-in.
     Set-Content -LiteralPath (Join-Path $Portable 'UserPlugins/reaper_reamier.dll') -Value 'Previously installed extension'
     if ((Invoke-Setup $Portable) -ne 0) { throw 'Portable update failed.' }
-    Test-Payload $Portable
+    Test-Payload $Portable -Upgrade
+    if ((Get-FileHash -LiteralPath $OldSource).Hash -ne $OldSourceHash -or
+        (Get-ChildItem -LiteralPath $Legacy -Recurse -Force | Measure-Object).Count -ne 1) {
+        throw 'Setup changed an existing dependency source folder.'
+    }
     if ((Get-Content -LiteralPath $Cap -Raw) -cne '12345' -or (Get-FileHash -LiteralPath $Ext).Hash -ne $ExtHash) {
         throw 'Setup changed a saved cap or the explicit disk opt-out.'
     }
