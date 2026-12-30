@@ -64,6 +64,8 @@ void disposePanel(Window&);
 bool active();
 std::string hdr_color_chips(void* project,const std::array<double,6>& working);
 void interrupt_idle();
+struct DiskStats {std::uint64_t hits=0,writes=0;};
+DiskStats disk_stats();
 void shutdown();
 std::string native_history_coverage(void* project,double left,double right,int pixels,const char* known,
                                     reamier::ruler::Ranges* ranges=nullptr);

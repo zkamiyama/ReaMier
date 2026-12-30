@@ -8,21 +8,24 @@ struct IdleRequest {
     bool drop=false;
 };
 struct IdleResult {
-    ram::Report report;
+    ram::Report report,saved;
+    DiskStats stats;
     std::uint64_t delay_ms=100,rendered=0,shared=0,raw=0;
 };
 struct IdleRenderer {
     idle::Resources resources;
+    IdleDisk persistent;
     std::unique_ptr<Engine> engine;
     // Use the contiguous span index to skip arbitrarily long holds in one
     // step. A time selection is visited first, then the rest of the scene.
-    static ram::Index missing(const ram::Inventory& have,ram::Range range,ram::Index cursor) {
+    static ram::Index missing(const ram::Inventory& have,ram::Range range,ram::Index cursor,const IdleDisk* disk=nullptr) {
         const auto first=range.first,after=first+ram::Index(range.count);
         ram::Bytes offset=0;
         while(offset<range.count) {
             const auto i=idle_policy::target(first,after,cursor,offset);
             if(i<0)break;
-            const auto n=ram::contiguous(have,{i,ram::Bytes(after-i)});
+            auto n=ram::contiguous(have,{i,ram::Bytes(after-i)});
+            if(disk)n=std::max(n,ram::Bytes(std::min(after,disk->endOf(i))-i));
             if(!n)return i;
             offset+=n;
         }
@@ -33,7 +36,7 @@ struct IdleRenderer {
         auto& bank=*w.bank;
         const auto current=[&]{return permission.current(w.stamp);};
         if(request.drop) {
-            bank.release();engine.reset();return {};
+            bank.release();engine.reset();persistent.reset();return {};
         }
         IdleResult result;
         if(!current())return result;
@@ -62,7 +65,13 @@ struct IdleRenderer {
             if(!sources){bank.release();engine.reset();}
             result.delay_ms=800;return result;
         }
+        const disk::Current live=[&]{return current() && !q->pressured() && q->limit(ram::tier);};
+        persistent.prepare(w,*sources,surface,width,height,live);
+        result.saved=persistent.report();
         ram::Index index;
+        bool diskOnly=false;
+        ram::Saved inherited;
+        ram::Index inheritedEnd=0;
         std::unique_ptr<Engine> retired;
         {
             std::lock_guard<std::mutex> guard(bank.lock);
@@ -87,58 +96,100 @@ struct IdleRenderer {
             index=missing(*result.report,request.selection,request.cursor);
             const bool selected=index>=0;
             if(!selected)index=missing(*result.report,{0,ram::Bytes(request.end)},request.cursor);
-            if(index<0){result.delay_ms=750;return result;}
-            // A static interval beginning before the caret needs just one
-            // physical entry even if the user stopped in the middle of it.
-            if(index && !result.report->frames) {
-                ram::Index after=0;
-                host::spans::Analysis(*w.snap,0,request.end).inspect(after);
-                if(after>index)index=0;
+            if(index<0) {
+                if(persistent.ready)
+                    inherited=bank.frames.next_saved(persistent.scan,inheritedEnd);
+                if(!inherited){result.delay_ms=750;return result;}
             }
-            // Reprioritize on selection or cursor changes. Do not evict the
-            // beginning of a full range just to keep chasing its moving end.
-            const auto left=selected?request.selection.first:request.cursor;
-            const auto right=selected?left+ram::Index(request.selection.count):request.end;
-            const bool promote=selected || (!request.selection.count && index>=left);
-            if(!current())return result;
-            // Preserve source read-ahead for a long uncached tail, without
-            // reducing a user's explicit selection or a one-image budget.
-            const auto cap=q->limit(ram::tier);
-            const auto sourceBytes=ram::Bytes(scene.width)*scene.height*4;
-            const auto headroom=!selected && cap>=bytes+sourceBytes &&
-                std::any_of(scene.media.begin(),scene.media.end(),[](const auto& m) {
-                    return m.direct_original && !m.is_still_image;
-                }) ? std::min(cap/4,sourceBytes*2):0;
-            w.filling=bank.frames.reserve(width,height,promote?left:0,promote?right:request.end,{},headroom);
-            // Eviction can precede a cancelled render. Republish only the
-            // surviving completed spans before releasing the bank lock.
-            if(!result.report->current)result.report=bank.frames.inventory();
-            if(!w.filling) {result.delay_ms=600;return result;}
+            if(!inherited) {
+                // A static interval beginning before the caret needs just one
+                // physical entry even if the user stopped in the middle of it.
+                if(index && !result.report->frames) {
+                    ram::Index after=0;
+                    host::spans::Analysis(*w.snap,0,request.end).inspect(after);
+                    if(after>index)index=0;
+                }
+                // Reprioritize on selection or cursor changes. Do not evict the
+                // beginning of a full range just to keep chasing its moving end.
+                const auto first=request.selection.first;
+                const auto last=first+ram::Index(request.selection.count);
+                const auto left=selected && !(first<=request.cursor && request.cursor<last)?first:request.cursor;
+                const auto right=selected?last:request.end;
+                const bool promote=selected ? index>=left : (!request.selection.count && index>=left);
+                if(!current())return result;
+                // Preserve source read-ahead for a long uncached tail, without
+                // reducing a user's explicit selection or a one-image budget.
+                const auto cap=q->limit(ram::tier);
+                const auto sourceBytes=ram::Bytes(scene.width)*scene.height*4;
+                const auto headroom=!selected && cap>=bytes+sourceBytes &&
+                    std::any_of(scene.media.begin(),scene.media.end(),[](const auto& m) {
+                        return m.direct_original && !m.is_still_image;
+                    }) ? std::min(cap/4,sourceBytes*2):0;
+                w.filling=bank.frames.reserve(width,height,promote?left:0,promote?right:request.end,{},headroom);
+                // Eviction can precede a cancelled render. Republish only the
+                // surviving completed spans before releasing the bank lock.
+                if(!result.report->current)result.report=bank.frames.inventory();
+                if(!w.filling && persistent.ready && persistent.store.spare()) {
+                    // One scratch image may extend the disk-only tail without
+                    // evicting a playable prefix or spinning on a full disk.
+                    index=missing(*result.report,request.selection,request.cursor,&persistent);
+                    if(index<0)index=missing(*result.report,{0,ram::Bytes(request.end)},request.cursor,&persistent);
+                    if(index>=0) {
+                        auto scratch=preview_ram::Lease::take(q,preview_ram::Tier::scratch,bytes);
+                        if(scratch) {
+                            diskOnly=true;
+                            w.filling=std::make_shared<ram::Entry>();
+                            w.filling->charge=std::move(scratch);
+                            w.filling->gpu.width=width;w.filling->gpu.height=height;
+                        }
+                    }
+                }
+                if(!w.filling) {result.delay_ms=600;return result;}
+            }
         }
         retired.reset();
-        if(!current())return result;
-        // No native presentation from this thread. The foreground renderer
-        // alone owns its swapchain and uses the existing packed upload path.
-        if(!engine)engine=std::make_unique<Engine>(false,false);
-        opt.workers=0;opt.parallel_bytes=0;opt.worker_start=idle::lower_priority;
-        opt.disk_bytes=0;opt.checkpoint_directory.clear();
-        w.force_readback=w.idle_cpu;
-        w.time=frame_time(index,scene.frame_rate);
-        auto image=engine->draw(w,permission);
-        image.completed={};
-        const auto end=std::clamp(image.stable_after,index+1,request.end);
-        const bool unchanged=current() && resident::sources(*w.snap)==sources;
-        resources.finish(perf::elapsed(start,perf::ns()));
-        std::lock_guard<std::mutex> guard(bank.lock);
+        if(!live())return result;
+        if(inherited) {
+            if(persistent.save(*inherited,inherited->first,inheritedEnd,live))++result.stats.writes;
+            result.saved=persistent.report();
+            resources.finish(perf::elapsed(start,perf::ns()));
+            result.delay_ms=20;return result;
+        }
+        ram::Index after=0;
+        const bool restored=!diskOnly && persistent.restore(*w.filling,surface,index,after,live);
+        if(!live())return result;
+        if(!restored) {
+            // No native presentation from this thread. The foreground renderer
+            // alone owns its swapchain and uses the existing packed upload path.
+            if(!engine)engine=std::make_unique<Engine>(false,false);
+            opt.workers=0;opt.parallel_bytes=0;opt.worker_start=idle::lower_priority;
+            opt.disk_bytes=0;opt.checkpoint_directory.clear();
+            w.force_readback=w.idle_cpu;
+            w.time=frame_time(index,scene.frame_rate);
+            auto image=engine->draw(w,permission);
+            image.completed={};
+            after=std::clamp(image.stable_after,index+1,request.end);
+            result.raw=image.raw_hit;
+        }
+        const auto end=std::clamp(after,index+1,request.end);
+        const bool unchanged=live() && resident::sources(*w.snap)==sources;
+        std::unique_lock<std::mutex> guard(bank.lock);
         if(!unchanged && current()) {bank.reset();retired=std::move(engine);return {};}
         if(!idle_policy::publish(bank.epoch==w.coverage_epoch,unchanged,w.filling->valid(),
                 q->limit(ram::tier) && q->used(ram::tier)<=q->limit(ram::tier),current()))return {};
-        if(bank.frames.commit(index,w.filling,true,true,end)) {
+        if(!diskOnly && bank.frames.commit(index,w.filling,true,true,end)) {
             result.report=bank.frames.inventory();
             const auto length=ram::contiguous(*result.report,{index,ram::Bytes(end-index)});
             result.shared=length?length-1:0;
-            result.rendered=1;result.raw=image.raw_hit;result.delay_ms=10;
+            result.rendered=!restored;result.stats.hits=restored;result.delay_ms=10;
         }
+        guard.unlock();
+        // Never hold the foreground bank lock across file I/O.
+        if(!restored && (diskOnly || result.rendered) && persistent.save(*w.filling,index,end,live)) {
+            ++result.stats.writes;result.delay_ms=10;
+        } else if(diskOnly)result.delay_ms=1500;
+        result.saved=persistent.report();
+        resources.finish(perf::elapsed(start,perf::ns()));
         return result;
     }
     IdleResult run(IdleRequest request,requests::Admission& permission) noexcept {
@@ -162,6 +213,8 @@ struct IdleController {
         return !value || std::string_view(value)!="0";
     }();
     bool active=false,outstanding=false,owns=false;
+    ram::Report saved;
+    DiskStats stats;
     void* project=nullptr;
     void* root=nullptr;
     requests::Admission admission;
@@ -180,7 +233,7 @@ struct IdleController {
     }
     ~IdleController(){interrupt();}
     void discard() {
-        interrupt();active=false;
+        interrupt();active=false;saved.reset();
         if(worker.try_take())outstanding=false;
         if(!owns || outstanding)return;
         IdleRequest drop;drop.drop=true;drop.work.bank=bank;
@@ -191,6 +244,10 @@ struct IdleController {
         const auto now=perf::ns();
         if(auto result=worker.try_take()) {
             outstanding=false;
+            if(result->report && result->report->epoch==w.coverage_epoch) {
+                saved=result->saved;
+                stats.hits+=result->stats.hits;stats.writes+=result->stats.writes;
+            }
             if(result->report && result->report->epoch==w.coverage_epoch && result->report->current) {
                 report=result->report;
                 if(result->rendered && (report->bytes==ram::Bytes(w.snap->scene.width)*w.snap->scene.height*4 ||
@@ -208,7 +265,7 @@ struct IdleController {
         const auto extent=ram::selection(0,input.end,rate);
         const auto length=std::max(ram::Index(extent.count),range.first+ram::Index(range.count));
         active=eligible && length>0;
-        if(epoch!=w.coverage_epoch || !active)report.reset();
+        if(epoch!=w.coverage_epoch || !active){report.reset();saved.reset();}
         // Clocked playback can inherit a manual loop without returning its
         // first per-frame result. Read only immutable metadata, never wait.
         if(active && (!report || !report->current)) {

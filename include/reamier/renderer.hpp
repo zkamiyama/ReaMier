@@ -140,6 +140,7 @@ struct RendererOptions {
     // Idle rendering can lower its private Vulkan thread's priority without
     // modifying the caller, audio callback, or foreground presentation.
     void (*worker_start)() noexcept=nullptr;
+    bool auto_viewer_disk=false; // separate idle-only allowance, never used by export
 };
 
 struct RendererDiagnostics {

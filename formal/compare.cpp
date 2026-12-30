@@ -1,3 +1,4 @@
+#include "viewer_disk_policy.hpp"
 #include "ruler_coverage.hpp"
 #include "ui_scale.hpp"
 #include "reamier/idle_policy.hpp"
@@ -745,6 +746,21 @@ int main() {
             std::string workspace;
             std::cin>>workspace>>v;
             ok=rm_workspace::menu_workspace(workspace)==v;
+        } else if (op=="diskBudget") {
+            std::cin>>a>>b>>v;
+            ok=rv::disk::budget(a,b)==std::uint64_t(v);
+        } else if (op=="diskPermit") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::disk::permit(a,b,c,d)==bool(v);
+        } else if (op=="diskAdmit") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::disk::admit(a,b,c,d)==bool(v);
+        } else if (op=="diskFits") {
+            std::cin>>a>>b>>c>>v;
+            ok=rv::disk::fits(a,b,c)==bool(v);
+        } else if (op=="diskDash") {
+            std::cin>>a>>b>>v;
+            ok=ruler::dash_length(a,b)==v;
         } else if (op=="uiScale") {
             std::cin>>a>>b>>c>>v;
             ok=appearance::ui_choice(125,b)==c && appearance::ui_percent(a,b)==v;
@@ -772,5 +788,5 @@ int main() {
         if (!ok && ++errors<=5) std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=27831;
+    return errors || cases!=28030;
 }

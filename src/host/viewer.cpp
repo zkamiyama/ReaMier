@@ -2,6 +2,8 @@
 #include "viewer.hpp"
 #include "ui_scale.hpp"
 #include "viewer_archive.hpp"
+#include "viewer_disk_store.hpp"
+#include "viewer_disk_key.hpp"
 #include "command_log.hpp"
 #include "viewer_decode_trace.hpp"
 #include "viewer_perf_export.hpp"
@@ -264,7 +266,7 @@ bool same_options(const RendererOptions& a,const RendererOptions& b) {
     return a.backend==b.backend && a.allow_software_vulkan==b.allow_software_vulkan &&
         a.software_only==b.software_only && a.tile_rows==b.tile_rows &&
         a.buffer_limit==b.buffer_limit && a.preview_bytes==b.preview_bytes && a.preview_quota==b.preview_quota && a.heap_quota==b.heap_quota &&
-        a.checkpoint_directory==b.checkpoint_directory && a.disk_bytes==b.disk_bytes && a.auto_preview_ram==b.auto_preview_ram && a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
+        a.checkpoint_directory==b.checkpoint_directory && a.disk_bytes==b.disk_bytes && a.auto_viewer_disk==b.auto_viewer_disk && a.auto_preview_ram==b.auto_preview_ram && a.compress_preview==b.compress_preview && a.preview_divisor==b.preview_divisor &&
         a.workers==b.workers && a.parallel_bytes==b.parallel_bytes;
 }
 bool native_surface(const Snapshot& snap,const Settings& s,const RendererOptions& opts,bool readback=false) {
@@ -494,7 +496,10 @@ struct Engine {
             if(bank.epoch)bank.reset();
         }
         const auto disk=disk_shares(opts.disk_bytes,!opts.checkpoint_directory.empty()).viewer;
-        archive.configure(display_epoch,opts.preview_quota,disk,opts.compress_preview);
+        // Divide a manual Viewer allowance between temporary and persistent
+        // history. Auto reserves its own idle budget and leaves this at zero.
+        const auto temporary=opts.checkpoint_directory.empty()?disk:disk-rv::disk::budget(false,disk);
+        archive.configure(display_epoch,opts.preview_quota,temporary,opts.compress_preview);
         if(!history)clear_coverage();
         const auto n=display_epoch?time*snap->scene.frame_rate:Time(0);
         const auto index=n.floor();
@@ -1028,6 +1033,7 @@ struct CoverageContext : DisplayContext {
         assign(work);epoch=++next_coverage_epoch;
     }
 };
+#include "viewer_idle_disk.inc"
 #include "viewer_idle.inc"
 #include "viewer_transport.inc"
 struct Session {
@@ -1925,6 +1931,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }else event(v.lastAccepted==v.wanted.id?perf::Event::repeat:perf::Event::busy);
 
 }
+DiskStats disk_stats() { return session ? session->idle.stats : DiskStats{}; }
 std::string native_history_coverage(void* project,double left,double right,int pixels,const char* known,
                                     reamier::ruler::Ranges* ranges) {
     namespace coverage=native_coverage;
@@ -1953,6 +1960,11 @@ std::string native_history_coverage(void* project,double left,double right,int p
     const bool gpu=live && live->state==coverage::State::ready;
     auto token=std::to_string(key.epoch)+":"+std::to_string(gpu?live->serial:0);
     if(display)token+=":"+std::to_string(report->serial);
+    // Keep the public N1 RAM/GPU wire format intact. Only the native ruler
+    // has a third tier for images which still require a disk read.
+    const auto& persisted=v.idle.saved;
+    const bool have_disk=ranges && v.idle.active && persisted && persisted->epoch==key.epoch;
+    if(have_disk)token+=":d"+std::to_string(persisted->serial);
     if(known && token==known)return "same";
     std::string result=ranges ? token : "N1 "+token+" "+(display?"ready":live->ramPending?"copying":live->ramEnabled?"ready":"off")+"\n";
     // Each producer owns sorted disjoint ranges. Merge them again after
@@ -1963,7 +1975,7 @@ std::string native_history_coverage(void* project,double left,double right,int p
             // The native ruler consumes the exact same projected runs as
             // the Lua API, without serializing or reparsing a text packet.
             if(ranges) {
-                (discriminator=='g'?ranges->gpu:ranges->ram).emplace_back(pending->a,pending->b);
+                (discriminator=='g'?ranges->gpu:discriminator=='d'?ranges->disk:ranges->ram).emplace_back(pending->a,pending->b);
                 return;
             }
             result+=discriminator;
@@ -1983,14 +1995,18 @@ std::string native_history_coverage(void* project,double left,double right,int p
         });
     };
     if(gpu)frames(live->gpu,'g');
-    if(!display)frames(live->ram,'r');
-    else tier('r',[&](const auto& emit){
-        for(const auto& span:report->spans) {
+    const auto project_spans=[&](const ram::Report& snapshot,char channel) {
+        tier(channel,[&](const auto& emit){
+        for(const auto& span:snapshot->spans) {
             const double a=std::max(left,frame_time(span.first,key.rate).to_double());
             const double b=std::min(right,frame_time(span.second,key.rate).to_double());
             if(a<b)emit({int(std::floor((a-left)/(right-left)*pixels)),int(std::ceil((b-left)/(right-left)*pixels))});
         }
-    });
+        });
+    };
+    if(!display)frames(live->ram,'r');
+    else project_spans(report,'r');
+    if(have_disk)project_spans(persisted,'d');
     if(display && !report->current)return "waiting";
     return result;
 }

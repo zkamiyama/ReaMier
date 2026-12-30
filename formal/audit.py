@@ -6,7 +6,8 @@ import sys
 
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
-required = set("""ui_choice_valid ui_choice_invalid ui_scale_bounded ui_scale_default ruler_recover_busy ruler_recover_stale ruler_recover_exact ruler_height_bound ruler_hidden ruler_stale ruler_disabled
+required = set("""disk_budget_shared disk_budget_optout disk_permit_exact disk_foreground disk_reuse_exact disk_rejected_preserves disk_hit_restores disk_capacity disk_disabled disk_dash_bounded disk_dash_visible
+ui_choice_valid ui_choice_invalid ui_scale_bounded ui_scale_default ruler_recover_busy ruler_recover_stale ruler_recover_exact ruler_height_bound ruler_hidden ruler_stale ruler_disabled
 slot_fallback slot_keeps_authorized slot_within_deadline
 slot_invalid slot_inside slot_bounded slot_keeps_phase slot_resync slot_present_exact slot_invalidated
 transport_start_first transport_start_wait transport_start_moving

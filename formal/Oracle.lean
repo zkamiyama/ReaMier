@@ -663,3 +663,15 @@ def main : IO Unit := do
         for r in [false,true] do
           IO.println s!"rulerReusable {bit a} {bit v} {bit p} {bit r} {bit (rulerReusable a v p r)}"
           IO.println s!"rulerRecover {bit a} {bit v} {bit p} {bit r} {bit (rulerRecover a v p r)}"
+          IO.println s!"diskPermit {bit a} {bit v} {bit p} {bit r} {bit (diskPermit a v p r)}"
+          IO.println s!"diskAdmit {bit a} {bit v} {bit p} {bit r} {bit (diskAdmit a v p r)}"
+  for used in [0,1,7,8,9,15] do
+    for bytes in [0,1,2,8,9] do
+      for budget in [0,1,8,16] do
+        IO.println s!"diskFits {used} {bytes} {budget} {bit (diskFits used bytes budget)}"
+  for thickness in [0,1,2,4,6,8,16] do
+    for remaining in [0,1,3,4,17] do
+      IO.println s!"diskDash {thickness} {remaining} {diskDash thickness remaining}"
+  for auto in [false,true] do
+    for share in [0,1,2,3,1024,16777216] do
+      IO.println s!"diskBudget {bit auto} {share} {diskBudget auto share}"

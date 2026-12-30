@@ -26,6 +26,10 @@ lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tm
 (cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/panel_scale.lua)
 "${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/ruler.cpp -o "$tmp/ruler"
 "$tmp/ruler"
+for part in store settings key; do
+  "${CXX:-c++}" -std=c++17 -I../include -I../src/host "../tests/host/viewer_disk_$part.cpp" ../src/core/model.cpp -o "$tmp/disk-$part"
+  "$tmp/disk-$part"
+done
 "${REAMIER_LUA:-lua5.4}" ../tests/host/fixed_vector.lua "$tmp/cases"
 lean -DwarningAsError=true --run NumericOracle.lean > "$tmp/numeric"
 "${REAMIER_LUA:-lua5.4}" ../tests/host/numeric_contract.lua "$tmp/numeric"

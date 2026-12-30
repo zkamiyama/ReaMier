@@ -2032,7 +2032,8 @@ RendererOptions initial_renderer_options() {
     }
     const char* software = std::getenv("REAMIER_GPU_ALLOW_SOFTWARE");
     const auto saved=GetExtState("ReaMier","performance");
-    if(saved) host::read_preview_performance(saved,options,{});
+    if(saved && *saved)host::read_preview_performance(saved,options,{});
+    else options.auto_viewer_disk=true; // preserve an explicit zero in existing profiles
     configure_preview_quota(options);
     options.allow_software_vulkan = software && std::strcmp(software, "1") == 0;
     return options;
@@ -2053,6 +2054,7 @@ const char* get_render_diagnostics() {
     static thread_local std::string output;
     const auto diagnostic = worker ? worker->diagnostics() : RendererDiagnostics{};
     const auto configured = worker ? worker->configuration() : RendererOptions{};
+    const auto disk=rv::disk_stats();
     const auto quota=configured.preview_quota;
     const auto heaps=configured.heap_quota?configured.heap_quota->stats():gpu_memory::Pool::Stats{};
     const auto host=quota?quota->last_observation():preview_ram::HostRam{};
@@ -2085,6 +2087,8 @@ const char* get_render_diagnostics() {
                   {"tracked_vulkan_optional_bytes",heaps.optional},
                   {"host_backed_vulkan_working_bytes",quota?quota->used(preview_ram::Tier::gpu_working):0},
                   {"disk_budget",configured.disk_bytes},
+                  {"viewer_disk_auto",configured.auto_viewer_disk},
+                  {"viewer_disk_hits",disk.hits},{"viewer_disk_writes",disk.writes},
                   {"gpu_budget",configured.buffer_limit},{"compress_preview",configured.compress_preview},
                   {"parallel_jobs",diagnostic.scheduled},{"joined_requests",diagnostic.joined},
                   {"parallel_peak_bytes",diagnostic.parallel_peak},{"cancelled_jobs",diagnostic.cancelled_jobs},
@@ -2990,7 +2994,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             char value[256]{};
             const auto old=host::preview_performance(cfg);
             std::strncpy(value,old.c_str(),sizeof(value)-1);
-            if(GetUserInputs("ReaMier Settings: Preview and Memory",5,"Preview RAM (Auto or MiB),Disk cache (MiB; 0 off),LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (16-1024 MiB)",value,sizeof(value))){
+            if(GetUserInputs("ReaMier Settings: Preview and Memory",5,"Preview RAM (Auto or MiB),Disk cache (Auto or MiB; 0 off),LZ4 (0 off; 1 on),Preview divisor (1/2/3/4/8),GPU buffer (16-1024 MiB)",value,sizeof(value))){
                 if(!host::read_preview_performance(value,cfg,{})) throw std::runtime_error("Invalid memory or preview setting");
                 configure_preview_quota(cfg);
                 worker->configure(cfg);

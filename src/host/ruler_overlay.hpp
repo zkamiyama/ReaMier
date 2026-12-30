@@ -42,12 +42,14 @@ class Overlay {
         const auto& palette=appearance::palette(theme);
         auto green=state.spans.ram.empty()?nullptr:brush(palette.status_success);
         auto blue=state.spans.gpu.empty()?nullptr:brush(palette.accent_action);
-        state.paint([&](bool ram,int x,int y,int right,int bottom) {
+        auto purple=state.spans.disk.empty()?nullptr:brush(theme==appearance::Theme::dark?0xcb9bff:0x7329a4);
+        state.paint([&](Tier tier,int x,int y,int right,int bottom) {
             const RECT run{x,y,right,bottom};
-            if(auto ink=ram?green:blue)FillRect(dc,&run,ink);
+            if(auto ink=tier==Tier::disk?purple:tier==Tier::ram?green:blue)FillRect(dc,&run,ink);
         });
         if(green)DeleteObject(green);
         if(blue)DeleteObject(blue);
+        if(purple)DeleteObject(purple);
         ReleaseDC(window,dc);
     }
 #ifdef _WIN32
