@@ -41,9 +41,11 @@ namespace {
 using Snapshot=std::shared_ptr<const host::PreparedProject>;
 perf::Capture trace;
 // Map final canvas coordinates back to the selected effect input.
-std::optional<Affine> guideMatrix(const host::PreparedProject& project,Time time,const std::string& id) {
-    const auto& scene=project.scene;
+std::optional<Affine> guideMatrix(const host::PreparedProject& project,Time time,const std::string& id,
+                                  const Scene* preview=nullptr) {
+    const auto& scene=preview?*preview:project.scene;
     ParameterEvaluator automation=[&](const std::string& fx,const std::string& key,Time t)->std::optional<double> {
+        if(preview && preview->animation)return preview->animation(fx,key,t);
         for(const auto& value:project.automation)
             if(value.effect_id==fx && value.parameter_id==key) return value.sample(t.to_double()*scene.frame_rate.to_double());
         return {};
@@ -212,6 +214,7 @@ struct PreviewJob {
 struct IdleBank;
 struct Result {
     std::vector<unsigned> pixels;
+    std::optional<Guide> projected;
     std::shared_ptr<Image> image;
     bool gpu=false, surface_attempt=false,ram_replay=false,packed=false;
     RendererDiagnostics diagnostic;
@@ -291,6 +294,7 @@ struct Work {
     double scalar=0,second=0;
     bool continuous=false;
     std::shared_ptr<ScrubScene> prepared{};
+    std::shared_ptr<const drag::Projection> projection{};
 };
 struct Done {
     Snapshot snap;
@@ -699,6 +703,26 @@ struct Engine {
                 scene.automation_key.append(reinterpret_cast<const char*>(&work.second),sizeof(work.second));
             }
         }
+        if(work.projection) {
+            // A numeric edit can move the indicated point itself or a
+            // transform downstream of it. Project from the same private
+            // scene as the pixels. A singular transform hides the handles.
+            const auto& p=*work.projection;
+            auto& guide=result.projected.emplace();
+            try {
+                if(const auto matrix=guideMatrix(*snap,time,p.effect,&scene)) {
+                    const auto canvas=inverse(*matrix);
+                    View view{target.w,target.h,scene.width,scene.height,s.zoom,s.panX,s.panY,s.overscan};
+                    for(size_t i=0;i<p.coords.size();++i) {
+                        auto uv=p.coords[i];
+                        if(work.scrub->effect==p.effect && i<p.fields.size())
+                            drag::rebase(uv,p.fields[i],work.scrub->key,work.scalar);
+                        const auto q=map_handle(canvas,uv.first,uv.second,view.iw,view.ih);
+                        guide.points.push_back(view.screen(q.first,q.second));
+                    }
+                }
+            } catch(const std::invalid_argument&){guide.points.clear();}
+        }
         if(surface){
             result.surface_attempt=true;
             scene.preview_overlay_id=s.overlayId;
@@ -771,7 +795,8 @@ struct Engine {
         stop();
         if(ticket.playing && perf::ns()>ticket.deadline)
             throw ViewerCancelled{};
-        if(work.scrub || !cache || snap!=previous || time!=previousTime){
+        const bool changesScene=work.scrub && !work.scrub->navigation();
+        if(!cache || !scrub_policy::reuse_image(snap==previous,time==previousTime,changesScene)){
             auto a=std::make_shared<Image>();
             a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
             scene.capture=[a](std::vector<float> pixels){a->data=std::move(pixels);};
@@ -784,7 +809,7 @@ struct Engine {
             result.composed=true;
             observe();
             if(a->data.size()!=size_t(a->w)*a->h*4) throw std::runtime_error("No working-space pixels");
-            previous=work.scrub?Snapshot{}:snap;previousTime=time;cache=std::move(a);
+            previous=changesScene?Snapshot{}:snap;previousTime=time;cache=std::move(a);
         }
         auto& a=*cache;
         result.image=cache;
@@ -815,7 +840,8 @@ struct Engine {
             try {saving->canvas=result.pixels;}catch(const std::bad_alloc&){saving.reset();}
         }
         if(!surface)save();
-        target.guide.paint(view.w,view.h,[&](int left,int top,int right,int bottom){
+        const auto& markers=result.projected?*result.projected:target.guide;
+        markers.paint(view.w,view.h,[&](int left,int top,int right,int bottom){
             for(int y=top;y<bottom;++y) for(int x=left;x<right;++x)
                 result.pixels[size_t(y)*view.w+x]=0x00ffff;
         });
@@ -875,6 +901,7 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
         done.result.decode.cpu=decode_trace::sum(req.previous_decode.cpu,done.result.decode.cpu);
         done.result.decode.gpu=decode_trace::sum(req.previous_decode.gpu,done.result.decode.gpu);
     }
+    if(done.result.projected)req.target.guide=std::move(*done.result.projected);
     if(done.result.completed || (done.busy && req.force_readback))
         done.fallback.emplace(std::move(req));
     return done;
@@ -1838,9 +1865,14 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.dragging=v.dragIndex>=0;
         if(v.dragging){v.guideSnapshot=snap;v.guideTime=time;}
     }
-    const auto before=settingsRef;
+    const auto viewportState=[&] {
+        const auto& s=settingsRef;
+        return std::make_tuple(s.panX,s.panY,s.zoom,s.wipe,s.x0,s.y0,s.x1,s.y1);
+    };
+    const auto before=viewportState();
     const bool wheel=w.keys.find_first_of("+-=")!=std::string::npos;
     if(wheel)v.zoomTick=now;
+    else if(!w.keys.empty() || w.buttons || playing || locked || picking || background.busy)v.zoomTick=0;
     const bool newPress=w.panPress || pressed;
     const auto released=w.leftRelease;
     v.input(snap->scene.width,snap->scene.height,picking);
@@ -1865,7 +1897,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         }
         if(!held)v.dragging=false;
     }
-    const bool movement=next.points!=v.guide.points || display_settings(before)!=display_settings(settingsRef);
+    const bool movement=next.points!=v.guide.points || before!=viewportState();
     v.guide=std::move(next);
     if(w.close){v.coverage_context.reset();v.forget();event(perf::Event::closing);return;}
     auto scrub=background.scrub;
@@ -2219,6 +2251,14 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         auto row=v.desiredTrace;
         if(row.ticket.id) row.submitted=perf::ns();
         Work ordinary=std::move(scope);
+        if(scrub && !scrub->motion && !coords.empty()) {
+            auto projection=std::make_shared<drag::Projection>();
+            projection->effect=stageId;
+            if(scrub->effect==stageId)
+                projection->fields=drag::bindings(background.guideBinding,token,coords.size());
+            projection->coords=std::move(coords);
+            ordinary.projection=std::move(projection);
+        }
         ordinary.stamp=v.wanted;ordinary.trace=row;
         ordinary.job=v.preview;
         ordinary.display_cache=ordinary.display_cache && v.coverage_context.epoch;

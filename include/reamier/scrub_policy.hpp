@@ -6,6 +6,12 @@ namespace reamier::scrub_policy {
 constexpr bool interactive(bool stopped,bool direct,bool safe,bool scalar,bool guide,bool navigation) noexcept {
     return stopped && direct && safe && (scalar || guide || navigation);
 }
+constexpr bool reuse_image(bool same_snapshot,bool same_time,bool changes_scene) noexcept {
+    return same_snapshot && same_time && !changes_scene;
+}
+constexpr bool accept_release(bool queued,bool new_press) noexcept {
+    return queued && !new_press;
+}
 constexpr bool defer_update(bool same_gesture,bool in_flight,bool changed) noexcept {
     return same_gesture && in_flight && changed;
 }

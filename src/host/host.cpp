@@ -1660,8 +1660,7 @@ void cancel_scope_gestures();
 namespace native_toolbar { void refresh(bool busy); }
 #include "project_commands.inc"
 
-// Only the native Viewer sees a scrub. The worker owns the temporary scene
-// for direct input. Legacy panels and discrete controls use a transient copy.
+// Only the native Viewer sees a scrub. The worker owns the temporary scene.
 rv::ViewerInput viewer_input;
 
 template<class SceneType>
@@ -1697,7 +1696,7 @@ std::optional<ScrubTarget> scrub_target(const Scene& scene,const rv::ScrubReques
         for(const auto& d:defs)
             fx.parameters[d.key]=d.minimum>0 || std::string_view(d.key)=="value" ? 1 : 0;
     } else if(found==effects->end() || found->service!=service ||
-              (direct && !found->parameters.count(r.key))) return {};
+              !found->parameters.count(r.key)) return {};
     return result;
 }
 
@@ -1727,50 +1726,40 @@ void* viewer_scrub_vararg(void** args,int count) {
     return reinterpret_cast<void*>(intptr_t(count==1 && viewer_scrub(static_cast<const char*>(args[0]))));
 }
 
-std::shared_ptr<const PreparedProject> scrub_view(ReaProject* editor,
-    std::shared_ptr<const PreparedProject> source,std::shared_ptr<rv::Scrub>& direct,bool safe) {
-    static std::weak_ptr<const PreparedProject> previous;
-    static std::shared_ptr<const PreparedProject> result;
-    static std::string last;
+// Discrete and middle-button ladder values arrive through ExtState.
+// They share the same transient worker, without linear extrapolation or a
+// whole-project clone on the REAPER timer.
+std::shared_ptr<rv::Scrub> panel_scrub(ReaProject* editor,
+    const std::shared_ptr<const PreparedProject>& source,bool safe) {
+    static rv::ViewerInput stepped;
+    static std::string lastPulse;
     if(!safe || !source) {
-        viewer_input.clear();
-        result.reset();
-        return source;
+        viewer_input.clear();stepped.clear();
+        return {};
     }
     const auto state=GetProjectStateChangeCount(editor);
-    direct=viewer_input.session(editor,state,source);
-    if(direct) {
-        result.reset();
-        return source;
+    if(auto direct=viewer_input.session(editor,state,source)) {
+        stepped.clear();
+        return direct;
     }
     const auto* raw=GetExtState("ReaMier.Controls","scrub");
-    if(!raw || !*raw) {
-        result.reset();
-        return source;
-    }
     auto request=rv::parse_scrub(raw,false);
-    if(!request || !rm_workspace::show_scrub(safe,state==request->state,std::isfinite(request->value))) return source;
-    if(result && previous.lock()==source && last==raw) return result;
-    auto target=scrub_target(source->scene,*request,false);
-    if(!target) return source;
-    auto copy=std::make_shared<PreparedProject>(*source);
-    auto& effects=*scrub_effects(copy->scene,*request);
-    if(target->insert) effects.push_back(std::move(*target->insert));
-    const auto effect=request->owner+"|"+request->instance;
-    for(auto& fx:effects) if(fx.id==effect) {
-        fx.parameters[request->key]=request->value;
-        break;
+    if(request && rm_workspace::show_scrub(safe,state==request->state,std::isfinite(request->value))) {
+        // Only the Lua loop may extend the lease. A stopped script can
+        // leave the last ExtState value readable by every host tick.
+        std::string pulse=raw;
+        if(const auto* beat=GetExtState("ReaMier.Controls","scrubPulse"))pulse+=std::string("|")+beat;
+        auto current=stepped.session(editor,state,source);
+        if(pulse==lastPulse)return current;
+        lastPulse=std::move(pulse);
+        if(current && stepped.renew(editor,*request))return current;
+        auto target=scrub_target(source->scene,*request,false);
+        if(target && stepped.update(editor,source,std::move(*request),target->low,target->high,
+                                    std::move(target->insert)))
+            return stepped.session(editor,state,source);
     }
-    auto& curves=copy->automation;
-    curves.erase(std::remove_if(curves.begin(),curves.end(),[&](const auto& c){
-        return c.effect_id==effect && c.parameter_id==request->key;
-    }),curves.end());
-    copy->revision=++revision;
-    last=raw;
-    copy->scene.automation_key+="|scrub|"+last;
-    previous=source;
-    result=copy;
-    return result;
+    stepped.clear();lastPulse.clear();
+    return {};
 }
 
 void update_notice(const std::string& text) {
@@ -1867,6 +1856,9 @@ void timer() {
                 (GetPlayStateEx(editor)&5) || GetProjectStateChangeCount(editor)!=viewer_pick->revision ||
                 GetCursorPositionEx(editor)!=viewer_pick->cursor) finish_viewer_pick("cancel");
     }
+    // No subsequent Viewer tick runs while a tab is recording, loading or
+    // rendering. Revoke live workers now instead of waiting for the timeout.
+    if(!playback_safe) {viewer_input.clear();rv::interrupt_idle();}
     if(rv::active() && !loading && playback_safe) {
         auto* editor=EnumProjects(-1,nullptr,0);
         try {
@@ -1886,11 +1878,11 @@ void timer() {
             if(visible) GetUnderrunTime(&audio,&media,&now);
             const bool underrun=(audio && now-audio<5000u) || (media && now-media<5000u);
             const bool safe=visible && root && !viewer_pick && !idle.busy && !underrun && !(state&5);
-            auto view=scrub_view(editor,snapshot,idle.scrub,safe);
+            idle.scrub=panel_scrub(editor,snapshot,safe);
             if(visible) {
-                idle.end=view->timeline_end;
+                idle.end=snapshot->timeline_end;
                 GetSet_LoopTimeRange2(editor,false,false,&idle.left,&idle.right,false);
-                const bool interrupted=view!=snapshot || idle.scrub || underrun;
+                const bool interrupted=idle.scrub || underrun;
                 idle.busy=idle.busy || interrupted;
                 if(state==1 && playback_safe && !interrupted && !viewer_pick) {
                     idle.speed=Master_GetPlayRate(editor);
@@ -1903,8 +1895,8 @@ void timer() {
             if(!guide.empty() && safe)
                 if(const auto* binding=GetExtState("ReaMier.Controls","guideBinding"))
                     idle.guideBinding=binding;
-            if(pinned || !root || !view) finish_viewer_pick("cancel");
-            rv::tick(root,id,view,pinned?t*route->scale+route->offset:t,
+            if(pinned || !root || !snapshot) finish_viewer_pick("cancel");
+            rv::tick(root,id,snapshot,pinned?t*route->scale+route->offset:t,
                      worker->configuration(),pinned,audio_workspace,guide,&response,
                      (GetPlayStateEx(editor)&5)!=0,overlay,viewer_pick ? viewer_pick->token : "",idle);
             if(response.rfind("@pick ",0)==0) finish_viewer_pick(response.substr(6));

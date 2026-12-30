@@ -145,6 +145,11 @@ void Window::pointer(int x,int y,int mask){
     const auto hit=layout.hit(x,y);
     if(hover!=hit){hover=hit;chromeDirty=true;}
     my=y-bar();mx=x;
+    // A quick re-press before the host timer supersedes the old pair.
+    if(!reamier::scrub_policy::accept_release(bool(leftRelease),(mask&1) && !(pointerMask&1)))
+        leftRelease.reset();
+    if(!reamier::scrub_policy::accept_release(bool(panRelease),(mask&2) && !(pointerMask&2)))
+        panRelease.reset();
     if((mask&1) && !(pointerMask&1)){
         if(hit==chrome::more){
             page=(layout.page+1)%layout.pages;

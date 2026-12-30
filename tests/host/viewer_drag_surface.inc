@@ -30,19 +30,28 @@ void dragSurface(Window&,const Snapshot& source,RendererOptions opt) {
     const auto settled=[&]{return session->shown==project && session->wanted.id &&
         session->lastAccepted==session->wanted.id;};
     wait(settled);
+    auto numeric=input.scrub=std::make_shared<Scrub>();
+    numeric->type="clip";numeric->id="original";numeric->effect="drag";
+    numeric->key="translate_x";numeric->value=12;
+    wait([&] {
+        numeric->heartbeat=perf::ns();
+        return numeric->shown && readCanvasPixel(w,60,32)==0x00ffff;
+    });
+    numeric->active=false;input.scrub.reset();wait(settled);
     auto pointer=[&](int x,int y,int buttons){w.pointer(x,y+w.bar(),buttons);};
     auto showing=[&]{return session->continuous && session->scrub && session->scrub->shown.load();};
     pointer(48,32,1);pointer(68,45,1);
-    wait(showing);
-    if(!session->dragging || !response.empty() || !awaitCanvasPixel(w,68,45,0x00ffff))
+    wait([&]{return showing() && readCanvasPixel(w,68,45)==0x00ffff;});
+    if(!session->dragging || !response.empty())
         throw std::runtime_error("Point pressed before timer did not track");
     // A pixel well away from both markers must reveal the background
     // at positive displacement, then the video at negative displacement.
     const auto background=readCanvasPixel(w,5,5);
     pointer(30,19,1);
     const auto same=session->scrub;
-    wait([&]{return same->shown.load()>=2 && readCanvasPixel(w,5,5)!=background;});
-    if(!response.empty() || !awaitCanvasPixel(w,30,19,0x00ffff) ||
+    wait([&]{return same->shown.load()>=2 && readCanvasPixel(w,5,5)!=background &&
+                    readCanvasPixel(w,30,19)==0x00ffff;});
+    if(!response.empty() ||
        effects.back().parameters.at("translate_x") || effects.back().parameters.at("translate_y"))
         throw std::runtime_error("Live guide mutated project or failed to move image");
     pointer(26,17,0);pointer(41,30,0);step();
@@ -55,6 +64,11 @@ void dragSurface(Window&,const Snapshot& source,RendererOptions opt) {
     step();if(!response.empty())throw std::runtime_error("Duplicate handle commit");
     pointer(48,32,1);step();w.keys+=char(27);step();pointer(73,41,0);step();
     if(!response.empty())throw std::runtime_error("Escape committed guide");
+    // A release from an older press must not target the next handle.
+    pointer(48,32,1);pointer(55,36,0);pointer(48,32,1);step();
+    if(!response.empty() || !session->dragging)
+        throw std::runtime_error("Release and re-press crossed gestures");
+    w.keys+=char(27);step();pointer(48,32,0);step();
     guide.clear();wait(settled);
     pointer(20,20,2);pointer(30,24,2);wait(showing);
     auto pan=session->scrub;
@@ -73,4 +87,19 @@ void dragSurface(Window&,const Snapshot& source,RendererOptions opt) {
     pointer(58,51,0);step();
     if(session->settings.x0!=2 || session->settings.x1!=59 || session->settings.y1!=52 || roi->fresh())
         throw std::runtime_error("Missing final ROI bounds");
+    // An inspect view cannot use the direct GPU path. Pan it at every
+    // timer tick. It must both progress and keep its decoded source.
+    session->settings.inspect=true;session->settings.roi=false;session->dirty=true;
+    wait(settled);
+    const auto pixels=session->image;
+    if(!pixels)throw std::runtime_error("Missing inspect pixels");
+    pointer(30,30,2);
+    const auto initial=session->lastAccepted;
+    int pos=30;
+    wait([&] {
+        pointer(++pos%60+10,30,2);
+        return session->lastAccepted>initial;
+    });
+    if(session->image!=pixels)throw std::runtime_error("Pan recomposed the unchanged inspect image");
+    pointer(50,30,0);step();
 }

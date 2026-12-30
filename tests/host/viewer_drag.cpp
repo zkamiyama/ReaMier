@@ -24,6 +24,9 @@ int main() {
     assert(gate.current(first) && !defer_update(false,true,true) && !defer_update(true,false,true));
     auto slot=drag::binding("token x 0 1 0 1 y -1 1 0 1 vertex_6 -16 16 .3 .1 vertex_7 -16 16 .2 .2","token",1,2);
     assert(slot && (*slot)[0].key=="vertex_6");
+    auto uv=std::make_pair(.3,.2);
+    assert(drag::rebase(uv,*slot,"vertex_6",1.5) && std::abs(uv.first-.45)<1e-9 && uv.second==.2);
+    assert(!drag::rebase(uv,*slot,"other",.8));
     assert(std::abs((*slot)[0].value(.4)-1)<1e-10);
     assert((*slot)[1].value(32)==16);
     assert(!drag::binding("token x 0 1 0 0 y 0 1 0 1","token",0,1));

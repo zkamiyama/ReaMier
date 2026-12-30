@@ -19,7 +19,8 @@ struct ScrubRequest {
 
     bool same_target(const ScrubRequest& b) const {
         return state==b.state && type==b.type && id==b.id && owner==b.owner &&
-               instance==b.instance && plugin==b.plugin && key==b.key;
+               instance==b.instance && plugin==b.plugin && key==b.key &&
+               (step>0)==(b.step>0);
     }
 };
 inline std::optional<ScrubRequest> parse_scrub(const char* text,bool direct) {
@@ -66,6 +67,7 @@ class ViewerInput {
     void sample() noexcept {
         drag_->value=anchor_.value;
         drag_->heartbeat=reamier::perf::ns();
+        if(!anchor_.step)return; // Only the panel knows the current ladder rung.
 #ifdef _WIN32
         // A missing capture or failed subclass still allows panel-rate updates.
         if(!window_) {
@@ -93,6 +95,7 @@ public:
     void move(int x,bool ctrl,bool shift) noexcept {
         // No host calls, allocations, scene mutation or lease renewal here.
         if(!drag_ || !drag_->fresh()) {deactivate();return;}
+        if(!anchor_.step)return;
         drag_->modifiers=(ctrl?1u:0u)|(shift?2u:0u);
         drag_->value=reamier::scrub_policy::adjust(anchor_.value,anchor_.x,x,anchor_.step,low_,high_,ctrl,shift);
     }

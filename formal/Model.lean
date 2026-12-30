@@ -4071,6 +4071,33 @@ theorem drag_preserve_edit (a b : Nat) (v h i c : Bool)
   rw [drag_commit_exact]
   rcases bad with p | p | p | p <;> simp [p]
 
+-- A view transform changes presentation only. The caller also rejects
+-- an absent or invalidated cached image before checking its provenance.
+def dragReuseImage (sameSnapshot sameTime changesScene : Bool) :=
+  sameSnapshot && sameTime && !changesScene
+theorem drag_image_exact (s t c : Bool) :
+    dragReuseImage s t c = true ↔ s ∧ t ∧ ¬ c := by
+  cases s <;> cases t <;> cases c <;> decide
+theorem drag_navigation_reuses : dragReuseImage true true false = true := rfl
+theorem drag_edit_redraws (s t : Bool) : dragReuseImage s t true = false := by
+  simp [dragReuseImage]
+theorem drag_ignores_stale_image (s t c : Bool) (bad : s = false ∨ t = false) :
+    dragReuseImage s t c = false := by
+  rcases bad with p | p <;> simp [dragReuseImage,p]
+
+-- At pointer-event time a new press supersedes any older queued release.
+-- A release arriving after that press remains eligible for its own commit.
+def dragAcceptRelease (queued newPress : Bool) := queued && !newPress
+theorem drag_release_exact (q p : Bool) :
+    dragAcceptRelease q p = true ↔ q ∧ ¬ p := by
+  cases q <;> cases p <;> decide
+theorem drag_repress_preserves (q : Bool) (old next : Nat) :
+    dragSaved old next (dragAcceptRelease q true) false true false = old := by
+  apply drag_preserve_edit
+  exact Or.inl (by simp [dragAcceptRelease])
+theorem drag_release_after_press (old next : Nat) :
+    dragSaved old next (dragAcceptRelease true false) false true false = next := rfl
+
 -- Pan uses the original press and a single latest position, even when
 -- intermediate samples are skipped. Wheel inputs are in hundredths of fit,
 -- with output in 1/2000 units to represent both 5/4 and 4/5 exactly.

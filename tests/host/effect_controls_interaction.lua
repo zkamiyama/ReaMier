@@ -608,7 +608,12 @@ do
   p.frame(150,96,64)
   p.frame(166,96,64)
   assert(#sent==count and p.scrub()~="","middle-drag ladder must keep its own steps")
+  local oldPulse=reaper.GetExtState("ReaMier.Controls","scrubPulse")
+  p.frame(166,96,64)
+  assert(oldPulse~="" and oldPulse~=reaper.GetExtState("ReaMier.Controls","scrubPulse"),
+    "A stationary ladder needs a heartbeat from the panel")
   p.frame(166,96,64,27)
+  assert(reaper.GetExtState("ReaMier.Controls","scrubPulse")=="")
   p.frame(166,96,false)
   p.frame(150,96,true)
   p.frame(166,96,true)

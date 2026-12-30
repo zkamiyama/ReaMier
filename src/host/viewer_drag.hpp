@@ -18,14 +18,27 @@ struct Field {
     double value(double uv) const {return std::clamp((uv-origin)/scale,low,high);}
 };
 using Fields=std::array<Field,2>;
-inline std::optional<Fields> binding(const std::string& wire,const std::string& token,
-                                     size_t slot,size_t count) {
-    if(!guide_slot(count,slot) || wire.size()>32768)return {};
+inline bool rebase(std::pair<double,double>& uv,const Fields& fields,const std::string& key,double v) {
+    for(unsigned i=0;i<2;++i)if(fields[i].key==key) {
+        const double next=fields[i].origin+v*fields[i].scale;
+        if(!std::isfinite(next))return false;
+        (i?uv.second:uv.first)=next;
+        return true;
+    }
+    return false;
+}
+struct Projection {
+    std::string effect;
+    std::vector<std::pair<double,double>> coords;
+    std::vector<Fields> fields;
+};
+inline std::vector<Fields> bindings(const std::string& wire,const std::string& token,size_t count) {
+    if(!guide_slot(count,0) || wire.size()>32768)return {};
     std::istringstream in(wire);
     in.imbue(std::locale::classic());
     std::string tag;
     if(!(in>>tag) || tag!=token)return {};
-    Fields selected;
+    std::vector<Fields> selected;selected.reserve(count);
     for(size_t i=0;i<count;++i) {
         Fields pair;
         for(auto& f:pair)
@@ -33,10 +46,16 @@ inline std::optional<Fields> binding(const std::string& wire,const std::string& 
                !std::isfinite(f.low) || !std::isfinite(f.high) || f.low>f.high ||
                !std::isfinite(f.origin) || !std::isfinite(f.scale) || !f.scale)return {};
         if(pair[0].key==pair[1].key)return {};
-        if(i==slot)selected=std::move(pair);
+        selected.push_back(std::move(pair));
     }
     if(!(in>>std::ws).eof())return {};
     return selected;
+}
+inline std::optional<Fields> binding(const std::string& wire,const std::string& token,
+                                     size_t slot,size_t count) {
+    auto fields=bindings(wire,token,count);
+    if(slot>=fields.size())return {};
+    return std::move(fields[slot]);
 }
 inline double wheel(double zoom,bool up) {
     return up?std::min(64.,zoom*1.25):std::max(.02,zoom/1.25);

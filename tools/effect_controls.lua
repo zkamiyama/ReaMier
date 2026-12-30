@@ -759,7 +759,7 @@ local function cancelColorPick()
   end
   colorPick=nil
 end
-local lastScrub,nativeScrub="",false
+local lastScrub,nativeScrub,scrubPulse="",false,0
 local function scrub(request,step)
   -- Renew even while stationary. Windows can sample intervening mouse moves,
   -- but only this loop may commit a value or extend the preview lifetime.
@@ -770,6 +770,12 @@ local function scrub(request,step)
   elseif nativeScrub then
     r.ReaMier_ViewerScrub("")
     nativeScrub=false
+  end
+  if request~="" then
+    scrubPulse=scrubPulse+1
+    r.SetExtState(section,"scrubPulse",tostring(scrubPulse),false)
+  elseif lastScrub~="" then
+    r.SetExtState(section,"scrubPulse","",false)
   end
   if request~=lastScrub then
     r.SetExtState(section,"scrub",request,false)

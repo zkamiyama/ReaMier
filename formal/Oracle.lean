@@ -662,6 +662,11 @@ def emitPipelineCases : IO Unit := do
         IO.println s!"pipelinePublish {bit a} {bit b} {bit c} {bit (pipelinePublish a b c)} {result}"
 
 def emitDragCases : IO Unit := do
+  for m in [:8] do
+    let b := fun i => m.testBit i
+    IO.println s!"dragReuseImage {m} {bit (dragReuseImage (b 0) (b 1) (b 2))}"
+  for m in [:4] do
+    IO.println s!"dragAcceptRelease {m} {bit (dragAcceptRelease (m.testBit 0) (m.testBit 1))}"
   for pct in [2,3,4,79,80,100,5120,5121,6400] do
     for up in [false,true] do
       IO.println s!"dragZoom {pct} {bit up} {dragZoom pct up}"

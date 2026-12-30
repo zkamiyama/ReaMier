@@ -134,6 +134,12 @@ int main() {
         } else if (op=="dragGuide") {
             std::cin>>a>>v;
             ok=scrub_policy::guide_action(a&1,a&2,a&4,a&8)==unsigned(v);
+        } else if (op=="dragReuseImage") {
+            std::cin>>a>>v;
+            ok=scrub_policy::reuse_image(a&1,a&2,a&4)==bool(v);
+        } else if (op=="dragAcceptRelease") {
+            std::cin>>a>>v;
+            ok=scrub_policy::accept_release(a&1,a&2)==bool(v);
         } else if (op=="dragZoom") {
             std::cin>>a>>b>>v;
             ok=std::abs(2000.*rv::drag::wheel(a/100.,b)-v)<1e-8;
@@ -982,5 +988,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=30498;
+    return errors || cases!=30510;
 }
