@@ -102,6 +102,22 @@ static void test_native_ruler() {
         press(5*h,true);
         e=strip.poll();
         assert(e && e->id=="one" && e->action==Action::close);
+        const int right=row.right-row.left;
+        for(int i=0;i<12;++i) {
+            const int x=right-(12-i)*tool_pitch(h)+tool_pitch(h)/2;
+            press(x,true);
+            assert(!strip.poll());
+            press(x);
+            e=strip.poll();
+            assert(e && e->project==&project && e->id.empty() && int(e->tool)==i);
+            assert(e->action==(i==11?Action::menu:Action::tool));
+        }
+        SendMessageW(bar,WM_RBUTTONUP,0,MAKELPARAM(5*h,h/2));
+        e=strip.poll();
+        assert(e && e->action==Action::menu && e->id=="one" && e->project==&project);
+        SendMessageW(bar,WM_RBUTTONUP,0,MAKELPARAM(right-2,h/2));
+        e=strip.poll();
+        assert(e && e->action==Action::menu && e->id.empty());
         press(2*h);
         strip.update(main,&other,tabs);
         assert(!strip.poll());
@@ -131,6 +147,7 @@ static void test_native_ruler() {
         assert(e && e->action==Action::move && e->id=="c" && e->target=="a");
         e=drag(a,a+1);
         assert(e && e->action==Action::select && e->id=="a");
+        assert(!drag(a,bar_bounds.right-bar_bounds.left-3) && !drag(bar_bounds.right-bar_bounds.left-3,a));
         assert(!drag(2*h,a) && !drag(a,2*h) && !drag(a,-1));
         assert(!drag(slots[1].left+h/2,b) && !drag(slots[1].right-h/2,b));
         send(WM_LBUTTONDOWN,a);
@@ -164,7 +181,7 @@ static void test_native_ruler() {
         e=strip.poll();
         assert(e && e->action==Action::move && e->id=="a" && e->target=="c");
         send(WM_LBUTTONDOWN,b);
-        send(WM_MOUSEMOVE,bar_bounds.right-bar_bounds.left-3*h/2); // Previous arrow.
+        send(WM_MOUSEMOVE,bar_bounds.right-bar_bounds.left-12*tool_pitch(h)-3*h/2); // Previous arrow.
         send(WM_MOUSEMOVE,a);
         send(WM_LBUTTONUP,a);
         e=strip.poll();
@@ -241,6 +258,14 @@ static void test_native_ruler() {
         SendMessage(bar,WM_LBUTTONUP,0,where);
         auto e=strip.poll();
         assert(e && e->id=="one" && e->action==Action::pin && e->project==&project);
+        where=MAKELPARAM(row.right-row.left-3,h/2);
+        SendMessage(bar,WM_LBUTTONDOWN,0,where);
+        SendMessage(bar,WM_LBUTTONUP,0,where);
+        e=strip.poll();
+        assert(e && e->action==Action::menu && e->id.empty());
+        SendMessage(bar,WM_RBUTTONUP,0,MAKELPARAM(2*h,h/2));
+        e=strip.poll();
+        assert(e && e->action==Action::menu && e->id=="@root");
     }
     // A width-only resize must never apply a second inset.
     const auto split=frame(ruler);
@@ -293,6 +318,27 @@ int main() {
     test_native_ruler();
 #endif
     using namespace rm_workspace::strip;
+    // Even with no compositions open, the right edge opens the menu.
+    auto single=layout(900,16,{28});
+    assert(single.hit(899,8).part==Part::tool && single.hit(899,8).tool==Tool::more);
+    assert(single.buttons==12 && single.height==16 && single.tools_left()==660);
+    for(int h:{14,16,17,20,24,28,32,48,64,96}) {
+        for(int w=8*h;w<=40*h;w+=3) {
+            const auto row=layout(w,h,{1,30,200,400,400,60,200,70});
+            assert(row.height==h && row.width==w && row.tools_left()>=8*h);
+            assert(row.slots.back().right<=row.tools_left()-(row.overflow?2*h:0));
+            assert(row.hit(row.tools_left()-1,0).part!=Part::tool);
+            bool seen[12]{};
+            for(int i=0;i<row.buttons;++i) {
+                const int left=row.tools_left()+i*tool_pitch(h);
+                auto a=row.hit(left,0),b=row.hit(left+tool_pitch(h)-1,h-1);
+                assert(a==b && a.part==Part::tool && a.index==-1);
+                assert(!seen[int(a.tool)] && (a.tool==Tool::more)==(i==row.buttons-1));
+                seen[int(a.tool)]=true;
+                if(row.buttons==12)assert(int(a.tool)==i);
+            }
+        }
+    }
     static_assert(may_label(true,true,true,true));
     static_assert(!may_label(true,true,false,true));
     static_assert(!may_label(true,true,true,false));
@@ -350,11 +396,11 @@ int main() {
                 const auto row=layout(w,h,many,requested);
                 assert(row.overflow && row.slots.front().index==0 && row.slots.size()>=2);
                 assert(row.slots[1].index==row.first);
-                assert(row.hit(w-2*h,h/2).part==Part::previous);
-                assert(row.hit(w-h,h/2).part==Part::next);
+                assert(row.hit(row.tools_left()-2*h,h/2).part==Part::previous);
+                assert(row.hit(row.tools_left()-h,h/2).part==Part::next);
                 int end=0;
                 for(auto s:row.slots) {
-                    assert(s.left==end && s.right<=w-2*h && s.right-s.left>=3*h);
+                    assert(s.left==end && s.right<=row.tools_left()-2*h && s.right-s.left>=3*h);
                     assert(s.index>=0 && s.index<int(many.size()));
                     for(int x=s.left;x<s.right;++x) {
                         auto hit=row.hit(x,h/2);

@@ -60,6 +60,7 @@ int main(int argc,char** argv) {
     assert(read()==preset);
     using rm_workspace::toggle_toolbar;
     static_assert(!toggle_toolbar(1,-1,1,true) && !toggle_toolbar(1,-1,3,true));
-    static_assert(toggle_toolbar(32,1,1,true) && !toggle_toolbar(32,1,1,false));
+    for(int mode:{1,2,3})for(int state:{-1,0,1})assert(!toggle_toolbar(32,state,mode,true));
+    assert(toggle_toolbar(32,0,4,true) && !toggle_toolbar(32,0,4,false));
     std::cout<<"Toolbar setup: idle, opt-out, first free slot, customization, ambiguity and full menu passed\n";
 }

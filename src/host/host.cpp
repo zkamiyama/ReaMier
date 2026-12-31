@@ -1657,7 +1657,7 @@ const char* appearance_state();
 void cancel_scope_gestures();
 #include "workspace.inc"
 #include "native_tabs.inc"
-namespace native_toolbar { void refresh(bool busy); }
+namespace native_toolbar { unsigned refresh(); }
 #include "project_commands.inc"
 
 // Only the native Viewer sees a scrub. The worker owns the temporary scene.
@@ -1810,6 +1810,10 @@ void cancel_scope_gestures(){
 void update_ruler() noexcept;
 void timer() {
     if (in_update || !worker || !preparation) return;
+    // A popup may pump messages. Resolve requests before taking any project
+    // snapshots, so a nested timer can still service playback and the Viewer.
+    try { native_tabs::dispatch(); }
+    catch(const std::exception& e) {worker->error(EnumProjects(-1,nullptr,0),e.what());}
     in_update = true;
 #ifdef _WIN32
     release_updater().poll([](const std::string& text) {
@@ -1852,9 +1856,9 @@ void timer() {
     }
     try {
         clean_workspaces(live);
-        if(!GetCurrentProjectInLoadSave())native_tabs::refresh();
+        const unsigned checks=native_toolbar::refresh();
+        if(!GetCurrentProjectInLoadSave())native_tabs::refresh(checks);
     } catch(const std::exception& error) {worker->error(EnumProjects(-1,nullptr,0),error.what());}
-    native_toolbar::refresh(idle.busy);
     if(viewer_pick) {
         auto* editor=EnumProjects(-1,nullptr,0);
         const auto* token=GetExtState("ReaMier.Controls","viewerPick");
@@ -2449,18 +2453,18 @@ const char* appearance_state() {
 }
 constexpr char reamier_menu_id[]="ReaMier main menu";
 bool reamier_top_menu=false;
-void on_custom_menu(const char* name,void* native,int phase) {
+void build_menu(const char* name,void* native,int phase,bool row_context) {
     if(!name || !native) return;
     const bool own=std::strcmp(name,reamier_menu_id)==0;
     const bool tcp=std::strcmp(name,"Track control panel context")==0;
-    if(!own && !tcp && (reamier_top_menu || std::strcmp(name,"Main extensions"))) return;
+    const bool item=std::strcmp(name,"Media item context")==0;
+    if(!own && !tcp && !item && (reamier_top_menu || std::strcmp(name,"Main extensions"))) return;
     const auto menu=static_cast<HMENU>(native);
     constexpr Command workspace_commands[]={Command::audio,Command::video,Command::compositing};
     constexpr Command backend_commands[]={Command::backend_auto,Command::backend_cpu,Command::backend_gpu};
     const auto backend=worker ? worker->configuration().backend : RenderBackend::automatic;
     const char* current=GetExtState("ReaMier.UI","mode");
     if(phase==1) {
-        if(tcp) return;
         const int mode=rm_workspace::menu_workspace(current ? current : "");
         for(int n=0;n<3;++n) {
             if(const int id=action_id(workspace_commands[n]))
@@ -2476,7 +2480,7 @@ void on_custom_menu(const char* name,void* native,int phase) {
         check(Command::effects,visible("controls"));
         check(Command::project_panel,visible("project"));
         check(Command::command_log,visible("log"));
-        check(Command::show_viewer,rv::active());
+        check(Command::viewer,native_toolbar::state(Command::viewer)==1);
         check(Command::ram_preview,!rv::ram_preview_status().empty());
         const auto theme=appearance::parse(appearance_state());
         check(Command::ui_dark,theme==appearance::Theme::dark);
@@ -2500,26 +2504,38 @@ void on_custom_menu(const char* name,void* native,int phase) {
             InsertMenu(root,GetMenuItemCount(root),MF_BYPOSITION|MF_POPUP,reinterpret_cast<UINT_PTR>(sub),label);
         }
     };
-    if(!tcp) {
-        submenu("Workspace",[&](HMENU sub) {
-            add(sub,workspace_commands[0],"Audio");
-            add(sub,workspace_commands[1],"Video");
-            add(sub,workspace_commands[2],"Compositing");
-            add(sub,Command::toolbar,"Show ReaMier toolbar");
-            add(sub,Command::workspace_layout,"Layout...");
-            add(sub,Command::reset_workspace,"Reset Workspace");
-        });
-        submenu("Panels",[&](HMENU sub) {
-            add(sub,Command::show_viewer,"Show Viewer");
-            add(sub,Command::ram_preview,"RAM Preview of Time Selection");
-            add(sub,Command::effects,"Show Effect Controls");
-            add(sub,Command::project_panel,"Show Project panel");
-            add(sub,Command::command_log,"Show Command Log");
-            add(sub,Command::dock_viewer,"Dock / Float Viewer");
-            add(sub,Command::lock_viewer,"Toggle Viewer Lock");
-            add(sub,Command::tabs,"Compositions and Viewer target...");
-            add(sub,Command::apply_composition,"Return to parent");
-        });
+    // Context menus must also be usable from Audio, where the row is hidden.
+    submenu("Workspace",[&](HMENU sub) {
+        add(sub,workspace_commands[0],"Audio");
+        add(sub,workspace_commands[1],"Video");
+        add(sub,workspace_commands[2],"Compositing");
+        add(sub,Command::toolbar,"Show ReaMier toolbar");
+        add(sub,Command::workspace_layout,"Layout...");
+        add(sub,Command::reset_workspace,"Reset Workspace");
+    });
+    submenu("Panels",[&](HMENU sub) {
+        add(sub,Command::viewer,"Show / Hide Viewer");
+        add(sub,Command::ram_preview,"RAM Preview of Time Selection");
+        add(sub,Command::effects,"Show Effect Controls");
+        add(sub,Command::project_panel,"Show Project panel");
+        add(sub,Command::command_log,"Show Command Log");
+        add(sub,Command::dock_viewer,"Dock / Float Viewer");
+        add(sub,Command::lock_viewer,"Toggle Viewer Lock");
+        add(sub,Command::tabs,"Compositions and Viewer target...");
+    });
+    submenu("Create",[&](HMENU sub) {
+        add(sub,Command::create_video,"Video Track");
+        add(sub,Command::create_solid,"Solid");
+        add(sub,Command::create_adjustment,"Adjustment Layer");
+        add(sub,Command::create_null,"Null");
+    });
+    submenu("Composition",[&](HMENU sub) {
+        add(sub,Command::precompose,"Pre-compose selected items");
+        add(sub,Command::open_composition,"Open selected composition");
+        add(sub,Command::make_unique,"Make selected composition unique");
+        add(sub,Command::apply_composition,"Return to parent");
+    });
+    if(!tcp && !item) {
         submenu("Settings",[&](HMENU settings) {
             if(const auto themes=CreatePopupMenu()) {
                 add(themes,Command::ui_dark,"Studio Dark");
@@ -2546,17 +2562,18 @@ void on_custom_menu(const char* name,void* native,int phase) {
             add(status,Command::status,"Full Diagnostics...");
         });
     }
-    submenu("Create",[&](HMENU sub) {
-        add(sub,Command::create_video,"Video Track");
-        add(sub,Command::create_solid,"Solid");
-        add(sub,Command::create_adjustment,"Adjustment Layer");
-        add(sub,Command::create_null,"Null");
-    });
-    add(root,Command::mark_video,"Mark selected tracks as Video (parks audio)");
-    if(!tcp) add(root,Command::check_updates,"Check for Updates...");
+    if(!row_context && !item) {
+        add(root,Command::mark_video,"Mark selected tracks as Video (parks audio)");
+        add(root,Command::mark_sound,"Return selected tracks to Sound (restores audio)");
+        if(!tcp)add(root,Command::check_updates,"Check for Updates...");
+    }
     if(!own)
         InsertMenu(menu,GetMenuItemCount(menu),MF_BYPOSITION|MF_POPUP,reinterpret_cast<UINT_PTR>(root),"ReaMier");
 }
+void on_custom_menu(const char* name,void* native,int phase) {
+    build_menu(name,native,phase,false);
+}
+#include "tab_commands.inc"
 void prepare_workspace(const std::string& mode,bool reset) {
     if(mode=="Audio") return;
     int sides[16];
@@ -2686,7 +2703,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         return true;
     }
     if(cmd==Command::toolbar) {
-        try { native_toolbar::apply(project,2,true); }
+        try { native_toolbar::show(project); }
         catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier",0); }
         return true;
     }
@@ -2716,7 +2733,6 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             const char* mode=cmd==Command::audio?"Audio":cmd==Command::video?"Video":"Compositing";
             prepare_workspace(mode,reset);
             SetExtState("ReaMier.UI","mode",mode,false);
-            native_toolbar::request(rm_workspace::menu_workspace(mode));
         } catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier",0); return true; }
     }
     if (cmd==Command::project_panel || cmd==Command::effects || cmd==Command::tabs || cmd==Command::workspace_layout ||

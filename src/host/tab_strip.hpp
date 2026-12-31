@@ -28,8 +28,28 @@ struct Tab {
         return active==t.active && pinned==t.pinned && id==t.id && label==t.label;
     }
 };
-enum class Action {select,pin,close,move};
-struct Event {void* project;std::string id;Action action;std::string target={};};
+// Same order as the optional REAPER preset. All drawing and input share
+// one row of buttons and the same device-pixel boundaries as the tabs.
+enum class Tool {audio,video,compositing,layout,create,viewer,ram,dock,lock,tabs,parent,more};
+constexpr int tool_count=int(Tool::more)+1;
+constexpr int tool_pitch(int height) {return (5*height+3)/4;}
+constexpr int button_count(int width,int height) {
+    if(height<14 || height>96 || width>32768 || width<8*height)return 0;
+    return (std::min)(tool_count,(std::min)(width-8*height,width/2)/tool_pitch(height));
+}
+constexpr bool allowed(bool current,bool generation,bool editing,bool safe,bool chosen) {
+    return current && generation && editing && safe && chosen;
+}
+constexpr unsigned bit(Tool t) {return 1u<<int(t);}
+enum class Action {select,pin,close,move,tool,menu};
+struct Event {
+    void* project;
+    std::string id; // empty for a command or generic menu; Root has token @root
+    Action action;
+    std::string target={};
+    Tool tool=Tool::more;
+    int x=0,y=0;
+};
 constexpr bool may_label(bool horizontal,bool room,bool clean,bool named) {
     return horizontal && room && clean && named;
 }
@@ -78,21 +98,34 @@ constexpr bool fits(int width,int height,int row,int device) {
            height>=row+(32*std::clamp(device,100,400)+50)/100;
 }
 
-enum class Part {none,select,pin,close,previous,next};
+enum class Part {none,select,pin,close,previous,next,tool};
 struct Hit {
     int index=-1;
     Part part=Part::none;
-    bool operator==(Hit x) const {return x.index==index && x.part==part;}
+    Tool tool=Tool::more;
+    bool operator==(Hit x) const {return x.index==index && x.part==part && x.tool==tool;}
 };
 struct Slot {int index,left,right;};
 struct Row {
     std::vector<Slot> slots;
     int width=0,height=0,first=1;
     bool overflow=false;
+    int buttons=0;
+    int tools_left() const {return width-buttons*tool_pitch(height);}
+    Tool tool_at(int i) const {
+        // Keep the most useful commands and a way to reach all others.
+        if(i==buttons-1)return Tool::more;
+        if(buttons==tool_count)return static_cast<Tool>(i);
+        constexpr Tool compact[]={Tool::viewer,Tool::ram,Tool::lock,Tool::create,Tool::tabs,
+            Tool::parent,Tool::dock,Tool::layout,Tool::video,Tool::compositing};
+        return compact[i];
+    }
     Hit hit(int x,int y) const {
         if(x<0 || x>=width || y<0 || y>=height)return {};
-        if(overflow && x>=width-2*height)
-            return {-1,x<width-height ? Part::previous : Part::next};
+        const int edge=tools_left();
+        if(x>=edge)return {-1,Part::tool,tool_at((x-edge)/tool_pitch(height))};
+        if(overflow && x>=edge-2*height)
+            return {-1,x<edge-height ? Part::previous : Part::next};
         for(auto s:slots)if(x>=s.left && x<s.right)
             return {s.index,x<s.left+height ? Part::pin :
                     s.index && x>=s.right-height ? Part::close : Part::select};
@@ -112,6 +145,8 @@ inline Row layout(int width,int height,const std::vector<int>& titles,int first=
     };
     row.width=width;
     row.height=height;
+    row.buttons=button_count(width,height);
+    width=row.tools_left();
     row.slots.push_back({0,0,root});
     if(n==1)return row;
     int total=root;
@@ -149,6 +184,7 @@ private:
     HFONT font=nullptr;
     void* owner=nullptr;
     strip::Colors theme=strip::defaults();
+    unsigned checks=0;
     int device=100,height=0,inset=0,wheel=0,drag=0;
     bool tracking=false,moving=false,middle_down=false;
     strip::Row row;
@@ -218,6 +254,7 @@ private:
         SelectObject(dc,previous);
         DeleteObject(pen);
     }
+#include "tab_icons.hpp"
     bool enabled(strip::Part part) const {
         return part==strip::Part::previous ? row.first>1 :
                !row.slots.empty() && row.slots.back().index+1<int(tabs.size());
@@ -274,9 +311,22 @@ private:
         }
         if(row.overflow)for(int i=0;i<2;++i) {
             const auto part=i ? Part::next : Part::previous;
-            const int left=width-(2-i)*h;
+            const int left=row.tools_left()-(2-i)*h;
             if(hover.part==part && enabled(part))fill(dc,left,0,left+h,h,c.face);
             glyph(dc,left+h/2,i?Glyph::right:Glyph::left,enabled(part)?c.text:blend(c.text,c.background));
+        }
+        const int pitch=strip::tool_pitch(h);
+        for(int i=0;i<row.buttons;++i) {
+            const auto tool=row.tool_at(i);
+            const int x=row.tools_left()+pitch*i;
+            const bool hot=hover.part==Part::tool && hover.tool==tool && !moving;
+            const bool on=(checks&strip::bit(tool))!=0;
+            const auto fg=on?c.selected_text:c.text;
+            const auto bg=on?c.selected:c.background;
+            if(on || hot)fill(dc,x+line,0,x+pitch-line,h,hot?blend(bg,blend(fg,bg)):bg);
+            if(!i || tool==strip::Tool::create || tool==strip::Tool::tabs)
+                fill(dc,x,h/5,x+line,h-h/5,blend(c.background,blend(c.background,c.text)));
+            tool_glyph(dc,x+pitch/2,tool,fg);
         }
         if(old)SelectObject(dc,old);
 #ifdef _WIN32
@@ -316,7 +366,14 @@ private:
         using strip::Part;
         if(hover.part==Part::previous)hint=L"Previous tabs";
         else if(hover.part==Part::next)hint=L"Next tabs";
-        else if(hover.index>=0) {
+        else if(hover.part==Part::tool) {
+            constexpr const wchar_t* names[]={L"Audio workspace",L"Video workspace",L"Compositing workspace",
+                L"Workspace layout",L"Create video track",L"Show or hide Viewer",L"RAM preview of time selection",
+                L"Dock or float Viewer",L"Lock or unlock Viewer",L"Compositions and Viewer target",
+                L"Return to parent",L"ReaMier menu"};
+            static_assert(std::size(names)==strip::tool_count);
+            hint=names[int(hover.tool)];
+        } else if(hover.index>=0) {
             hint=labels[hover.index];
             if(hover.part==Part::pin)
                 hint=tabs[hover.index].pinned ? L"Unlock Viewer" : L"Lock Viewer to "+hint;
@@ -337,9 +394,22 @@ private:
 #endif
         InvalidateRect(bar,nullptr,FALSE);
     }
+    void context(strip::Hit hit,int x,int y) {
+        if(pending || GetCapture() || moving)return;
+        POINT at{x,y};
+        ClientToScreen(bar,&at);
+        pending=strip::Event{owner,hit.index>=0?tabs[hit.index].id:std::string{},
+                             strip::Action::menu,{},strip::Tool::more,int(at.x),int(at.y)};
+#ifdef _WIN32
+        if(tip)SendMessage(tip,TTM_POP,0,0);
+#endif
+    }
     void click(strip::Hit hit,bool middle) {
         using strip::Part;
-        if(!middle && (hit.part==Part::previous || hit.part==Part::next)) {
+        if(!middle && hit.part==Part::tool && !pending) {
+            if(hit.tool==strip::Tool::more)context(hit,row.width-strip::tool_pitch(height),height);
+            else pending=strip::Event{owner,{},strip::Action::tool,{},hit.tool};
+        } else if(!middle && (hit.part==Part::previous || hit.part==Part::next)) {
             if(enabled(hit.part))scroll(hit.part==Part::next ? 1 : -1);
         } else if(hit.index>=0 && hit.index<int(tabs.size()) && !pending) {
             const bool close=middle || hit.part==Part::close;
@@ -363,7 +433,14 @@ private:
         using strip::Part;
         const int x=short(LOWORD(lp)),y=short(HIWORD(lp));
         const auto hit=row.hit(x,y);
-        if(msg==WM_MOUSEWHEEL || msg==WM_MOUSEHWHEEL) {
+        if(msg==WM_RBUTTONUP) {
+            context(hit,x,y);
+        } else if(msg==WM_CONTEXTMENU) {
+            POINT pt{x,y};
+            if(lp==-1)pt={row.width-strip::tool_pitch(height),height/2};
+            else ScreenToClient(bar,&pt);
+            context(row.hit(pt.x,pt.y),pt.x,pt.y);
+        } else if(msg==WM_MOUSEWHEEL || msg==WM_MOUSEHWHEEL) {
             wheel+=(msg==WM_MOUSEWHEEL?-1:1)*short(HIWORD(wp));
             scroll(wheel/120);
             wheel%=120;
@@ -444,6 +521,8 @@ private:
         case WM_CAPTURECHANGED:self.cancel_gesture();return 0;
         case WM_MOUSELEAVE:
             self.tracking=false;self.hover={};InvalidateRect(h,nullptr,FALSE);return 0;
+        case WM_RBUTTONDOWN:return 0;
+        case WM_RBUTTONUP:case WM_CONTEXTMENU:
         case WM_MOUSEMOVE:case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:
         case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_MBUTTONDOWN:case WM_MBUTTONUP:
             // No project enumeration, host edits or callbacks inside the window procedure.
@@ -519,6 +598,8 @@ private:
             return 0;
         }
         case WM_CAPTURECHANGED:self->cancel_gesture();return 0;
+        case WM_RBUTTONDOWN:return 0;
+        case WM_RBUTTONUP:case WM_CONTEXTMENU:
         case WM_MOUSEMOVE:case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:
         case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_MBUTTONDOWN:case WM_MBUTTONUP:
             try {return self->pointer(msg,wp,lp);} catch(...) {return 0;}
@@ -580,9 +661,9 @@ public:
         if(font)DeleteObject(font);
         font=nullptr;
         owner=nullptr;tabs.clear();widths.clear();pending.reset();
-        row={};height=inset=wheel=0;hover={};pressed={};tracking=moving=middle_down=false;
+        row={};checks=0;height=inset=wheel=0;hover={};pressed={};tracking=moving=middle_down=false;
     }
-    void update(HWND main,void* project,const Tabs& next,strip::Colors style=strip::defaults()) {
+    void update(HWND main,void* project,const Tabs& next,strip::Colors style=strip::defaults(),unsigned active_tools=0) {
 #ifndef _WIN32
         if(!SWELL_CreateDialog || !GetDlgItem || !GetClassName || !GetProp || !SetProp || !RemoveProp)return;
 #endif
@@ -661,7 +742,8 @@ public:
 #endif
         const bool changed=owner!=project || tabs!=next;
         const bool resize=row.width!=r.right;
-        const bool recolor=theme!=style;
+        const bool recolor=theme!=style || checks!=active_tools;
+        checks=active_tools;
         if(changed || scaled || resize) {
             if(GetCapture()==bar)ReleaseCapture();
             cancel_gesture();hover={};
@@ -692,7 +774,7 @@ public:
     }
 #else
     void clear() {pending.reset();}
-    void update(void*,void*,const Tabs&,strip::Colors=strip::defaults()) {}
+    void update(void*,void*,const Tabs&,strip::Colors=strip::defaults(),unsigned=0) {}
 #endif
 };
 }

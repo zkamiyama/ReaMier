@@ -5,8 +5,10 @@ using Action=rm_workspace::strip::Action;
 struct Choice { ReaProject* project; std::uint64_t epoch; std::string id; };
 std::map<std::string,Choice> popup;
 std::uint64_t serial=0,shown_epoch=0;
+std::uint64_t load_generation=0;
 rm_workspace::TabStrip strip;
 void invalidate(ReaProject* p) {
+    ++load_generation;
     popup.clear();
     strip.poll();
     workspaces.erase(p);
@@ -77,7 +79,7 @@ void perform(const Choice& target,Action action,const std::string& drop={}) {
         ws.epoch=++next_epoch;
     } else if(action==Action::select)activate_scope(p,ws,id);
     else if(action==Action::pin)pin_scope(p,ws,id);
-    else {
+    else if(action==Action::close) {
         if(id.empty())throw std::runtime_error("Root cannot be closed.");
         const auto parent=ws.pages.at(id).parent;
         const auto dest=rm_tabs::after_close(ws.active,id,parent,parent!=id && ws.pages.count(parent));
@@ -96,17 +98,14 @@ void choose(const char* token,const std::string& op) {
     const auto target=it->second;
     perform(target,op=="pintab"?Action::pin:op=="closetab"?Action::close:Action::select);
 }
-void refresh() {
+void dispatch();
+void refresh(unsigned checks) {
     using Clock=std::chrono::steady_clock;
     static Clock::time_point next{};
     static ReaProject* last=nullptr;
     static std::vector<rm_workspace::strip::Tab> rows;
     static auto colors=rm_workspace::strip::defaults();
     auto* p=EnumProjects(-1,nullptr,0);
-    if(auto event=strip.poll();event && event->project==p) {
-        const auto id=event->id=="@root"?"":event->id;
-        perform({p,shown_epoch,id},event->action,event->target);
-    }
     const char* raw=GetExtState("ReaMier.UI","mode");
     const int mode=rm_workspace::menu_workspace(raw?raw:"");
     auto it=workspaces.find(p);
@@ -147,6 +146,6 @@ void refresh() {
         last=p;
         shown_epoch=ws.epoch;
     }
-    strip.update(reaper_host->hwnd_main,p,rows,colors);
+    strip.update(reaper_host->hwnd_main,p,rows,colors,checks);
 }
 } // namespace native_tabs
