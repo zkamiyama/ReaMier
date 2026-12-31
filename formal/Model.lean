@@ -4025,6 +4025,12 @@ theorem lock_clearance (h : Nat) (ok : 14 ≤ h ∧ h ≤ 96) :
 def thumbnailVisible (video : Bool) (w h dpi : Nat) : Bool :=
   video && decide (120 * dpi ≤ 100 * w ∧ 54 * dpi ≤ 100 * h)
 def thumbnailStart (busy editing live : Bool) : Bool := !busy && !editing && live
+-- A prefix may be skipped only if even its latest end is out of view.
+def thumbnailPrefix (previous last : Nat) := max previous last
+theorem thumbnail_overlap (previous last left : Nat) (visible : left < previous) :
+    left < thumbnailPrefix previous last := by unfold thumbnailPrefix; omega
+theorem thumbnail_skip (previous last left : Nat) (skip : thumbnailPrefix previous last ≤ left) :
+    previous ≤ left ∧ last ≤ left := by unfold thumbnailPrefix at skip; omega
 theorem thumbnail_sound (w h dpi : Nat) : thumbnailVisible false w h dpi = false := by
   simp [thumbnailVisible]
 theorem thumbnail_narrow (w h dpi : Nat) (small : 100 * w < 120 * dpi) :

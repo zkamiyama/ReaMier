@@ -18,7 +18,8 @@ struct Overlay {
     Clock::time_point next{};
     std::uint64_t revision=0;
     bool paused=false;
-    int w=0,h=0;
+    ReaProject* owner=nullptr; // Identity only, never dereference a saved project.
+    int w=0,h=0,cursor=-1,padding=2;
     double left=0,right=0;
     void redraw() const {
         if(window)for(const auto& t:tiles)InvalidateRect(window,&t.rect,FALSE);
@@ -28,7 +29,11 @@ struct Overlay {
         redraw();
         tiles.clear();
     }
-    void paint(HDC output=nullptr) const {
+    void suspend() noexcept {
+        if(!paused)discard();
+        paused=true;
+    }
+    void paint(HDC output=nullptr,const RECT* dirty=nullptr) const {
         if(!window || tiles.empty() || GetCapture())return;
         RECT area{};
         GetClientRect(window,&area);
@@ -36,6 +41,11 @@ struct Overlay {
         const auto dc=output?output:GetDC(window);
         if(!dc)return;
 #ifdef _WIN32
+        // Keep the native edit cursor visible, even on a full Arrange repaint.
+        const int saved=SaveDC(dc);
+        if(!saved){if(!output)ReleaseDC(window,dc);return;}
+        if(dirty)IntersectClipRect(dc,dirty->left,dirty->top,dirty->right,dirty->bottom);
+        if(cursor>=0)ExcludeClipRect(dc,cursor-padding,0,cursor+padding+1,h);
         BITMAPINFO info{};
         info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
         info.bmiHeader.biWidth=thumbnail::width;
@@ -47,13 +57,24 @@ struct Overlay {
         for(const auto& t:tiles) {
             const auto& r=t.rect;
 #ifdef _WIN32
+            if(!RectVisible(dc,&r))continue;
             StretchDIBits(dc,r.left,r.top,r.right-r.left,r.bottom-r.top,0,0,
                           thumbnail::width,thumbnail::height,t.pixels->data(),&info,DIB_RGB_COLORS,SRCCOPY);
 #elif defined(__linux__)
-            if(StretchBltFromMem)StretchBltFromMem(dc,r.left,r.top,r.right-r.left,r.bottom-r.top,
-                t.pixels->data(),thumbnail::width,thumbnail::height,thumbnail::width);
+            // SWELL has no ExcludeClipRect. Split only the tile under the cursor.
+            auto blit=[&](int a,int b){
+                if(!StretchBltFromMem || a>=b)return;
+                const auto u=[&](int x){return (x-r.left)*thumbnail::width/(r.right-r.left);};
+                StretchBltFromMem(dc,a,r.top,b-a,r.bottom-r.top,t.pixels->data()+u(a),
+                                  u(b)-u(a),thumbnail::height,thumbnail::width);
+            };
+            if(cursor<0 || cursor+padding<r.left || cursor-padding>=r.right)blit(r.left,r.right);
+            else {blit(r.left,cursor-padding);blit(cursor+padding+1,r.right);}
 #endif
         }
+#ifdef _WIN32
+        RestoreDC(dc,saved);
+#endif
         if(!output)ReleaseDC(window,dc);
     }
 #ifdef _WIN32
@@ -67,9 +88,11 @@ struct Overlay {
                   msg==WM_MOUSEHWHEEL || msg==WM_SIZE || msg==WM_LBUTTONDOWN) {
             self.discard();
         }
+        RECT dirty{};
+        const bool paint=msg==WM_PAINT && !self.tiles.empty() && GetUpdateRect(hwnd,&dirty,FALSE);
         const auto result=DefSubclassProc(hwnd,msg,wp,lp);
         if(self.window==hwnd) {
-            if(msg==WM_PAINT)self.paint();
+            if(paint)self.paint(nullptr,&dirty);
             else if(msg==WM_PRINTCLIENT && wp)self.paint(reinterpret_cast<HDC>(wp));
         }
         return result;
@@ -98,9 +121,13 @@ struct Overlay {
     }
     void tick(ReaProject* project,bool busy,bool editing) {
         const auto now=Clock::now();
+        if(owner!=project) {
+            suspend();
+            owner=project;
+            revision=0;
+        }
         if(!rm_workspace::thumbnail_start(busy,editing,project && !audio_workspace)) {
-            if(window && !paused)discard();
-            paused=true;
+            suspend();
             next=now+std::chrono::milliseconds(180);
             return;
         }
@@ -134,6 +161,9 @@ struct Overlay {
         }
         const auto px=[dpi](int n){return (n*dpi+50)/100;};
         const auto x=[&](double t){return int(std::lround(std::clamp((t-left)/(right-left),0.,1.)*w));};
+        const auto at=GetCursorPositionEx(project);
+        const int cx=at>=left && at<right?x(at):-1;
+        if(cx!=cursor || padding!=px(2)){cursor=cx;padding=px(2);redraw();}
         std::vector<thumbnail::Request> requests;
         std::vector<RECT> boxes;
         const auto& scene=snapshot->scene;
@@ -145,11 +175,9 @@ struct Overlay {
             const int height=int(GetMediaTrackInfo_Value(track,"I_TCPH"));
             if(top>=h || top+height<=0 || height<px(54))continue;
             const auto& clips=scene.tracks.at(row.layer).clips;
-            // REAPER enumerates items in position order. Skip off-screen
-            // entries without walking every item on long tracks.
-            auto it=std::lower_bound(row.items.begin(),row.items.end(),left,
-                [](const auto& entry,double t){return entry.start<t;});
-            if(it!=row.items.begin())--it;
+            // An earlier item can outlive any number of overlapping later items.
+            auto it=std::upper_bound(row.items.begin(),row.items.end(),left,
+                [](double t,const auto& entry){return rm_workspace::thumbnail_candidate(t,entry.maxEnd);});
             for(;it!=row.items.end() && it->start<right && requests.size()<thumbnail::capacity;++it) {
                 const auto& clip=clips.at(it->clip);
                 const auto& asset=scene.media.at(it->asset);
@@ -159,13 +187,20 @@ struct Overlay {
                 if(!item || CountTakes(item)!=1 || item_text(item,"GUID")!=clip.id)continue;
                 const int y=int(GetMediaItemInfo_Value(item,"I_LASTY"));
                 const int body=int(GetMediaItemInfo_Value(item,"I_LASTH"));
-                if(y<0 || body<=0 || y+body>height+1)continue;
+                if(y<0 || y+body>height+1 || !rm_workspace::thumbnail_visible(true,last-first,body,dpi))continue;
                 const int tx=first+px(10),ty=top+std::max(px(22),y+px(3));
                 const int th=std::min(px(50),top+y+body-px(4)-ty);
                 const int tw=(th*16+4)/9;
                 if(th<px(20) || ty<0 || ty+th>h || tx+tw>last-px(8))continue;
-                const auto source=video_source_time(scene,clip,clip.range.start);
-                requests.push_back({clip.id,asset,source});
+                ParameterEvaluator remap;
+                if(it->remap) {
+                    const auto& curve=snapshot->automation.at(*it->remap);
+                    remap=[&curve,&scene](const auto& id,const auto& param,Time time)->std::optional<double>{
+                        if(id!=curve.effect_id || param!=curve.parameter_id)return {};
+                        return curve.sample(time.to_double()*scene.frame_rate.to_double());
+                    };
+                }
+                requests.push_back({clip.id,asset,thumbnail::sample_time(scene,clip,std::move(remap))});
                 boxes.push_back({tx,ty,tx+tw,ty+th});
             }
         }

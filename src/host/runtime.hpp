@@ -29,7 +29,12 @@ struct PreparedProject {
     Scene scene;
     // Indices into this immutable snapshot. Never store a host handle.
     struct ThumbTrack {
-        struct Item {int item; std::size_t clip,asset; double start;};
+        struct Item {
+            int item;
+            std::size_t clip,asset;
+            double start,maxEnd;
+            std::optional<std::size_t> remap;
+        };
         int track;
         std::size_t layer;
         std::vector<Item> items;

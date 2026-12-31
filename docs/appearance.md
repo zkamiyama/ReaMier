@@ -1,6 +1,8 @@
 # Appearance
 
-既定の **Follow REAPER Theme** では、REAPER のテーマを変えると、Project、Effect Controls、Command Log と、Viewer のツールバーやステータス行の色も変わります。文字や選択項目が背景に埋もれないように、必要に応じて明暗差を調整します。テーマの色を取得できないときは Studio Dark の配色を使います。
+既定の **Follow REAPER Theme** では、REAPER のテーマを変えると、Project、Effect Controls、Command Log と、Viewer のツールバーやステータス行の色も変わります。再生・録音中やドラッグ中に変えたテーマは、操作が終わってから反映されます。
+
+文字や選択項目が背景に埋もれないように、必要に応じて明暗差を調整します。テーマの色を取得できないときは Studio Dark の配色を使います。
 
 色を固定するには **ReaMier → Settings → Appearance** で Studio Dark または Studio Light を選びます。旧版でどちらかを選んでいた場合は、その設定を引き継ぎます。REAPER のテーマに合わせるには同じメニューで Follow REAPER Theme を選びます。
 
@@ -15,7 +17,7 @@
 
 ## 選択とキーボードフォーカス
 
-選択中の項目やフォーカスの位置は、行の左端、ボタン下部、パネル上端の線でも区別できます。Project では、配色とは別に[行密度と一覧のキーボード操作](project.md#キーボードと行密度)を設定できます。
+選択中の項目やフォーカスの位置は、行の左端、ボタン下部、パネル上端の線でも区別できます。Project の一覧操作については[キーボードと行密度](project.md#キーボードと行密度)を参照してください。
 
 Project と Effect Controls では、[REAPER の公開 gfx ウィンドウフラグ](https://www.reaper.fm/sdk/reascript/reascripthelp.html#gfx.getchar)でフォーカスの位置を確認します。フォーカスを強制移動しません。
 

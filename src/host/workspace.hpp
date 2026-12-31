@@ -58,6 +58,8 @@ constexpr bool video_top(int count,bool saved) {return !saved && count>=3;}
 constexpr bool video_log(bool video,bool builtin,bool running,bool optedIn) {
     return video && builtin && !running && optedIn;
 }
+constexpr double thumbnail_prefix(double previous,double last) {return std::max(previous,last);}
+constexpr bool thumbnail_candidate(double left,double prefix) {return left<prefix;}
 constexpr bool thumbnail_visible(bool video,int width,int height,int dpi) {
     return video && 100LL*width>=120LL*dpi && 100LL*height>=54LL*dpi;
 }

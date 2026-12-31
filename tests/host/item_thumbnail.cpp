@@ -37,6 +37,24 @@ static auto frame() {
 }
 
 int main() {
+    Scene scene;
+    Clip clip;
+    clip.range={Time(3,2),Time(6)};
+    clip.mapping.timeline_origin=clip.range.start;
+    clip.mapping.source_origin=Time(2);
+    assert(sample_time(scene,clip,{})==Time(2));
+    Effect remap;
+    remap.id="take.remap";
+    remap.service="reamier.time_remap";
+    remap.parameters["source_time"]=0;
+    clip.effects={remap};
+    assert(sample_time(scene,clip,{})==Time(0));
+    ParameterEvaluator captured=[&](const auto& effect,const auto& key,Time at) {
+        assert(effect==remap.id && key=="source_time" && at==clip.range.start);
+        return std::optional<double>(3.25);
+    };
+    assert(sample_time(scene,clip,captured)==Time(13,4));
+    assert(!scene.animation && clip.effects.front().parameters.at("source_time")==0);
     const auto main=std::this_thread::get_id();
     std::atomic<int> calls{0};
     Worker worker([&](const Request& r,const original::Cancel&) {

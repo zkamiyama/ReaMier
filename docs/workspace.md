@@ -50,7 +50,7 @@ REAPER のプロジェクトタブは RPP ごとに 1 つです。Windows と Li
 
 ## パネルの配置を変更する
 
-Video の標準配置（Built-in）では、上段に左から Project、Viewer、Effect Controls を並べ、下段の Arrange で編集します。上段を 3 分割するには、REAPER の画面上部に 3 つの Docker が必要です。[Windows インストーラー](install.md#Windowsインストーラー)で初期設定した場合、幅の目安は左から 20%、55%、25% です。境界をドラッグして調整できます。
+Video の標準配置（Built-in）では、上段に左から Project、Viewer、Effect Controls を並べ、下段の Arrange で編集します。上段を 3 分割するには、REAPER の画面上部に 3 つの Docker が必要です。[Windows インストーラーで初期設定](install.md#video-のパネルを上段に並べる)した場合、幅の目安は左から 20%、55%、25% です。境界をドラッグして調整できます。
 
 上部の Docker が 1〜2 個の場合は、Viewer を上、Project を左、Effect Controls を右に配置します。上部に Docker がなければ、Viewer は下に置きます。希望の位置に空きがないときは別の Docker に入るか、ほかのパネルとタブで切り替える形になります。
 

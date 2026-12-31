@@ -19,6 +19,15 @@ struct Request {
     Time source;
 };
 
+// The prepared scene has no render-time evaluator. Resolve a captured
+// Time Remap envelope without mutating or copying the project snapshot.
+inline Time sample_time(const Scene& scene,const Clip& clip,ParameterEvaluator remap) {
+    if(!remap)return video_source_time(scene,clip,clip.range.start);
+    Scene sampling;
+    sampling.animation=std::move(remap);
+    return video_source_time(sampling,clip,clip.range.start);
+}
+
 // Reader supplies straight RGBA, including source rotation. Fit to a black
 // matte and sample four subpixels without allocating another full-size frame.
 inline Image fit(const DecodedFrame& frame,const original::Cancel& cancel) {

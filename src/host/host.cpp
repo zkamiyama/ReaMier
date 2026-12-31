@@ -925,7 +925,9 @@ void log_media_layout(ReaProject* project,const PreparedProject& data,int mp4,in
         clog::emit(failed ? LogLevel::warning : LogLevel::info,"media","scope scanned",next);
     }
 }
+void suspend_thumbnails() noexcept;
 void capture_project(ReaProject* project, bool allow_conversion = true, bool refresh_media = false) {
+    suspend_thumbnails();
     rv::interrupt_idle();
     auto prepared = std::make_shared<PreparedProject>();
     prepared->revision = ++revision;
@@ -1150,7 +1152,10 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                         auto& entries=prepared->thumbs;
                         if(entries.empty() || entries.back().track!=index)
                             entries.push_back({index,prepared->scene.tracks.size(),{}});
-                        entries.back().items.push_back({j,track.clips.size(),indexOf.first->second,start});
+                        auto& items=entries.back().items;
+                        const double end=start+duration;
+                        const double latest=items.empty()?end:rm_workspace::thumbnail_prefix(items.back().maxEnd,end);
+                        items.push_back({j,track.clips.size(),indexOf.first->second,start,latest,{}});
                     }
                 }
                 clip.range = {Time::from_seconds(start), Time::from_seconds(start + duration)};
@@ -1223,7 +1228,12 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                     if(take_text(child,stack_key)!=rebased) throw std::runtime_error("Cannot rebase video keys");
                 }
             }
+            auto* thumbnails=prepared->thumbs.empty() || prepared->thumbs.back().track!=index ?
+                nullptr : &prepared->thumbs.back().items;
+            std::size_t nextThumb=0;
             for (auto& clip : track.clips) {
+                auto* thumb=thumbnails && nextThumb<thumbnails->size() &&
+                    &clip==&track.clips[(*thumbnails)[nextThumb].clip] ? &(*thumbnails)[nextThumb++] : nullptr;
                 auto* item = native_items.at(clip.id);
                 if (auto it = stretched.find(clip.id); it != stretched.end())
                     clip.mapping = std::move(it->second);
@@ -1269,6 +1279,8 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                     prepared->automation.resize(count);
                     clip_errors[clip.id] = "Item at " + std::to_string(start) + " s: " + error.what();
                 }
+                if(thumb)for(auto k=count;k<prepared->automation.size();++k)
+                    if(prepared->automation[k].parameter_id=="source_time"){thumb->remap=k;break;}
             }
             if (convert) {
                 remember_take_fx(native_items);
@@ -1818,6 +1830,7 @@ void cancel_scope_gestures(){
     rv::interrupt_idle();
 }
 #include "thumbnail_overlay.inc"
+void suspend_thumbnails() noexcept {item_pictures::overlay.suspend();}
 void update_ruler() noexcept;
 void timer() {
     if (in_update || !worker || !preparation) return;
@@ -1838,6 +1851,7 @@ void timer() {
     rv::IdleInput idle{};
     idle.busy=pending_render.has_value() || in_native_render_command || GetCurrentProjectInLoadSave();
     bool playback_safe=!idle.busy;
+    if(idle.busy || GetCapture())suspend_thumbnails();
     auto* const foreground=EnumProjects(-1,nullptr,0);
     bool other_playing=false;
     const bool loading=GetCurrentProjectInLoadSave()!=nullptr;
@@ -1848,7 +1862,7 @@ void timer() {
         if (!project) break;
         live.insert(project);
         const auto state=GetPlayStateEx(project);
-        if(state&5)idle.busy=true;
+        if(state&5){idle.busy=true;suspend_thumbnails();}
         if((state&5) && project!=foreground)other_playing=true;
         if(state&4)playback_safe=false;
         // The timer must not convert media or repair routing while recording.
@@ -1882,6 +1896,11 @@ void timer() {
     // No subsequent Viewer tick runs while a tab is recording, loading or
     // rendering. Revoke live workers now instead of waiting for the timeout.
     if(!playback_safe) {viewer_input.clear();rv::interrupt_idle();}
+    unsigned audio=0,media=0,now=0;
+    if(!audio_workspace && playback_safe && (rv::active() || item_pictures::overlay.window))
+        GetUnderrunTime(&audio,&media,&now);
+    const bool underrun=(audio && now-audio<5000u) || (media && now-media<5000u);
+    if(underrun)suspend_thumbnails();
     if(rv::active() && !loading && playback_safe) {
         auto* editor=EnumProjects(-1,nullptr,0);
         try {
@@ -1897,9 +1916,6 @@ void timer() {
             const std::string overlay=diagnostic ? diagnostic : "";
             auto snapshot=viewer_source(editor);
             const bool visible=editor && snapshot && !pinned && !audio_workspace;
-            unsigned audio=0,media=0,now=0;
-            if(visible) GetUnderrunTime(&audio,&media,&now);
-            const bool underrun=(audio && now-audio<5000u) || (media && now-media<5000u);
             const bool eligible=visible && root && !viewer_pick && !underrun;
             idle.liveInput=reamier::scrub_policy::allow_playback_input(state==1,playback_safe,
                 editor==foreground && !other_playing,eligible);
@@ -1968,7 +1984,7 @@ void timer() {
     }
     update_ruler();
     try {
-        item_pictures::overlay.tick(foreground,idle.busy || loading,
+        item_pictures::overlay.tick(foreground,idle.busy || loading || underrun,
             GetCapture() || idle.scrub || idle.liveInput || viewer_pick.has_value());
     } catch(...) {item_pictures::overlay.discard();}
     if(worker->take_refresh() && !(GetPlayStateEx(nullptr)&1)) UpdateArrange();
@@ -3268,6 +3284,7 @@ bool on_main_action(int command, int flag) {
     bool has_video = false;
     for (int i = 0; i < CountTracks(project); ++i) has_video = has_video || video_track(GetTrack(project, i));
     if (!has_video) return false;
+    suspend_thumbnails();
     rv::interrupt_idle();
     if (splitting) {
         // Capture the full native curves before REAPER clips them at the split.

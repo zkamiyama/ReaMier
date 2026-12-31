@@ -279,6 +279,11 @@ def emitWorkspaceCases : IO Unit := do
       for h in [y-1,y,y+1] do
         for video in [false,true] do
           IO.println s!"thumb {bit video} {w} {h} {dpi} {bit (thumbnailVisible video w h dpi)}"
+  for previous in [0,3,100] do
+    for last in [3,10,100] do
+      for left in [0,3,10,20,100] do
+        let stop := thumbnailPrefix previous last
+        IO.println s!"thumbPrefix {previous} {last} {left} {stop} {bit (decide (left < stop))}"
   for mask in [:8] do
     let start := thumbnailStart (mask.testBit 0) (mask.testBit 1) (mask.testBit 2)
     IO.println s!"thumbStart {mask} {bit start}"
