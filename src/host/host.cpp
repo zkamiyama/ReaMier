@@ -13,8 +13,10 @@
 #include "composition_tabs.hpp"
 #include "viewer_scope.hpp"
 #include "viewer.hpp"
+#include "ui_theme.hpp"
 #include "viewer_input.hpp"
 #include "ruler_overlay.hpp"
+#include "item_thumbnail.hpp"
 #include "reamier/viewer_perf.hpp"
 #include "studio_status.hpp"
 #include "command_log.hpp"
@@ -962,7 +964,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         const double project_end = GetProjectLength(project);
         prepared->timeline_end=project_end;
         std::map<std::string, PreparationResult> sources;
-        std::set<std::string> added_sources;
+        std::map<std::string,std::size_t> added_sources;
         std::map<std::string, std::string> track_errors, clip_errors;
         bool any_video = false;
         const int local_tracks=CountTracks(project);
@@ -1110,7 +1112,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                                     a.normalized_frame_count==m.normalized_frame_count &&
                                     a.logical_extent==m.logical_extent && a.is_still_image==m.is_still_image &&
                                     std::int64_t(a.width)*m.height==std::int64_t(m.width)*a.height) {
-                                    if (added_sources.insert(a.id).second) prepared->scene.media.push_back(a);
+                                    if (added_sources.emplace(a.id,prepared->scene.media.size()).second) prepared->scene.media.push_back(a);
                                     prepared->proxies[clip.id]=a.id;
                                 }
                             } catch (const std::exception&) {
@@ -1141,8 +1143,15 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                     }
                     if(result.loading) prepared->source_loading_jobs.emplace(result.asset.id,result.loading);
                     clip.source_id = result.asset.id;
-                    if (added_sources.insert(clip.source_id).second)
-                        prepared->scene.media.push_back(result.asset);
+                    const auto indexOf=added_sources.emplace(clip.source_id,prepared->scene.media.size());
+                    if (indexOf.second) prepared->scene.media.push_back(result.asset);
+                    if(result.asset.direct_original && !result.asset.is_still_image &&
+                       result.asset.state==MediaState::ready && !result.asset.original_file_identity.empty()) {
+                        auto& entries=prepared->thumbs;
+                        if(entries.empty() || entries.back().track!=index)
+                            entries.push_back({index,prepared->scene.tracks.size(),{}});
+                        entries.back().items.push_back({j,track.clips.size(),indexOf.first->second,start});
+                    }
                 }
                 clip.range = {Time::from_seconds(start), Time::from_seconds(start + duration)};
                 clip.mapping.timeline_origin = clip.range.start;
@@ -1654,6 +1663,7 @@ bool project_open(ReaProject* project) {
 
 int ui_scale=100;
 const char* appearance_state();
+#include "host_theme.inc"
 void cancel_scope_gestures();
 #include "workspace.inc"
 #include "native_tabs.inc"
@@ -1807,6 +1817,7 @@ void cancel_scope_gestures(){
     if(viewer_pick)finish_viewer_pick("cancel");
     rv::interrupt_idle();
 }
+#include "thumbnail_overlay.inc"
 void update_ruler() noexcept;
 void timer() {
     if (in_update || !worker || !preparation) return;
@@ -1855,6 +1866,7 @@ void timer() {
         else ++it;
     }
     try {
+        if(!idle.busy && !GetCapture())refresh_theme(false);
         clean_workspaces(live);
         const unsigned checks=native_toolbar::refresh();
         if(!GetCurrentProjectInLoadSave())native_tabs::refresh(checks);
@@ -1955,6 +1967,10 @@ void timer() {
         if (it->second.values.expired()) it = curve_cache.erase(it); else ++it;
     }
     update_ruler();
+    try {
+        item_pictures::overlay.tick(foreground,idle.busy || loading,
+            GetCapture() || idle.scrub || idle.liveInput || viewer_pick.has_value());
+    } catch(...) {item_pictures::overlay.discard();}
     if(worker->take_refresh() && !(GetPlayStateEx(nullptr)&1)) UpdateArrange();
     in_update = false;
 }
@@ -2269,12 +2285,13 @@ void bake_selected(ReaProject* project,bool toggle) {
 
 }
 
-enum class Command { ram_preview, trace_start, trace_save, command_log, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, workspace_layout, toolbar, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { ram_preview, trace_start, trace_save, command_log, ui_follow, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, workspace_layout, toolbar, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
     {"REAMIER_UI_SCALE","ReaMier: Set UI scale (75-200%)",Command::scale_ui},
     {"REAMIER_RULER_CACHE","ReaMier: Toggle cache bar on Arrange ruler",Command::ruler_cache},
+    {"REAMIER_APPEARANCE_FOLLOW","ReaMier: Appearance: Follow REAPER theme",Command::ui_follow},
     {"REAMIER_APPEARANCE_DARK","ReaMier: Appearance: Studio Dark",Command::ui_dark},
     {"REAMIER_APPEARANCE_LIGHT","ReaMier: Appearance: Studio Light",Command::ui_light},
     {"REAMIER_RAM_PREVIEW","ReaMier: Toggle RAM preview of time selection",Command::ram_preview},
@@ -2286,7 +2303,7 @@ Action actions[] = {
     {"REAMIER_VIEWER","ReaMier: Toggle native Viewer",Command::viewer},
     {"REAMIER_AUDIO","ReaMier: Workspace - Audio",Command::audio},
     {"REAMIER_VIDEO","ReaMier: Workspace - Video",Command::video},
-    {"REAMIER_COMPOSITING","ReaMier: Workspace - Compositing",Command::compositing},
+    {"REAMIER_COMPOSITING","ReaMier: Workspace - Video (legacy shortcut)",Command::compositing},
     {"REAMIER_RESET_WORKSPACE","ReaMier: Reset Workspace",Command::reset_workspace},
     {"REAMIER_TABS","ReaMier: Compositions and Viewer target",Command::tabs},
     {"REAMIER_LAYOUT","ReaMier: Workspace layout",Command::workspace_layout},
@@ -2460,13 +2477,13 @@ void build_menu(const char* name,void* native,int phase,bool row_context) {
     const bool item=std::strcmp(name,"Media item context")==0;
     if(!own && !tcp && !item && (reamier_top_menu || std::strcmp(name,"Main extensions"))) return;
     const auto menu=static_cast<HMENU>(native);
-    constexpr Command workspace_commands[]={Command::audio,Command::video,Command::compositing};
+    constexpr Command workspace_commands[]={Command::audio,Command::video};
     constexpr Command backend_commands[]={Command::backend_auto,Command::backend_cpu,Command::backend_gpu};
     const auto backend=worker ? worker->configuration().backend : RenderBackend::automatic;
     const char* current=GetExtState("ReaMier.UI","mode");
     if(phase==1) {
         const int mode=rm_workspace::menu_workspace(current ? current : "");
-        for(int n=0;n<3;++n) {
+        for(int n=0;n<2;++n) {
             if(const int id=action_id(workspace_commands[n]))
                 CheckMenuItem(menu,id,MF_BYCOMMAND | (mode==n+1 ? MF_CHECKED : MF_UNCHECKED));
         }
@@ -2483,6 +2500,7 @@ void build_menu(const char* name,void* native,int phase,bool row_context) {
         check(Command::viewer,native_toolbar::state(Command::viewer)==1);
         check(Command::ram_preview,!rv::ram_preview_status().empty());
         const auto theme=appearance::parse(appearance_state());
+        check(Command::ui_follow,theme==appearance::Theme::follow);
         check(Command::ui_dark,theme==appearance::Theme::dark);
         check(Command::ui_light,theme==appearance::Theme::light);
         check(Command::ruler_cache,show_ruler_bar);
@@ -2508,7 +2526,6 @@ void build_menu(const char* name,void* native,int phase,bool row_context) {
     submenu("Workspace",[&](HMENU sub) {
         add(sub,workspace_commands[0],"Audio");
         add(sub,workspace_commands[1],"Video");
-        add(sub,workspace_commands[2],"Compositing");
         add(sub,Command::toolbar,"Show ReaMier toolbar");
         add(sub,Command::workspace_layout,"Layout...");
         add(sub,Command::reset_workspace,"Reset Workspace");
@@ -2538,6 +2555,7 @@ void build_menu(const char* name,void* native,int phase,bool row_context) {
     if(!tcp && !item) {
         submenu("Settings",[&](HMENU settings) {
             if(const auto themes=CreatePopupMenu()) {
+                add(themes,Command::ui_follow,"Follow REAPER Theme");
                 add(themes,Command::ui_dark,"Studio Dark");
                 add(themes,Command::ui_light,"Studio Light");
                 add(themes,Command::scale_ui,"UI scale...");
@@ -2578,7 +2596,8 @@ void prepare_workspace(const std::string& mode,bool reset) {
     if(mode=="Audio") return;
     int sides[16];
     for(int i=0;i<16;++i) sides[i]=DockGetPosition(i);
-    const auto slots=rm_workspace::plan(sides,mode=="Compositing");
+    const char* saved=GetExtState("ReaMier.UI","Video.slot");
+    const auto slots=rm_workspace::plan(sides,!reset && saved && *saved>='1' && *saved<='3' && !saved[1]);
     const std::string prefix="layout2."+mode+".";
     auto put=[&](const std::string& key,const std::string& value,bool persist=false) {
         SetExtState("ReaMier.UI",key.c_str(),value.c_str(),persist);
@@ -2602,7 +2621,8 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     for (auto& candidate : actions) if (candidate.numeric == command) action = &candidate;
     if (!action) return false;
     auto* project = EnumProjects(-1, nullptr, 0);
-    auto cmd=action->command;
+    // Retain old keymaps, native toolbar presets and ReaScripts.
+    auto cmd=action->command==Command::compositing ? Command::video : action->command;
     rv::interrupt_idle();
     clog::emit(LogLevel::info,"command","invoked",std::string_view(action->id).substr(8));
     if(cmd==Command::ram_preview) {
@@ -2613,7 +2633,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             }
             const auto pinned=std::atomic_load(&preview_route);
             if(!project || audio_workspace || (GetPlayStateEx(project)&5) || (pinned && pinned->editor==project))
-                throw std::runtime_error("Stop playback and use the unlocked Viewer in Video or Compositing.");
+                throw std::runtime_error("Stop playback and use the unlocked Viewer in Video.");
             double left=0,right=0;
             GetSet_LoopTimeRange2(project,false,false,&left,&right,false);
             if(!(0<=left && left<right))throw std::runtime_error("Select a time range in REAPER first.");
@@ -2638,7 +2658,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     if(cmd==Command::command_log) {
         const auto* mode=GetExtState("ReaMier.UI","mode");
         if(mode && std::strcmp(mode,"Audio")==0) {
-            ShowMessageBox("The Command Log is available in Video or Compositing.","ReaMier Command Log",0);
+            ShowMessageBox("The Command Log is available in Video.","ReaMier Command Log",0);
             return true;
         }
         const auto* shown=GetExtState("ReaMier.UI","running.log");
@@ -2686,11 +2706,12 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         if(!show_ruler_bar)ruler_bar.clear();
         return true;
     }
-    if(cmd==Command::ui_dark || cmd==Command::ui_light) {
-        const auto theme=cmd==Command::ui_light ? appearance::Theme::light : appearance::Theme::dark;
+    if(cmd==Command::ui_follow || cmd==Command::ui_dark || cmd==Command::ui_light) {
+        const auto theme=cmd==Command::ui_follow ? appearance::Theme::follow :
+                         cmd==Command::ui_light ? appearance::Theme::light : appearance::Theme::dark;
         if(appearance::should_write(appearance_state(),theme))
             SetExtState(appearance::section,appearance::key,appearance::wire(theme),true);
-        rv::set_theme(theme);
+        refresh_theme(true);
         return true; // Profile chrome only: no project Undo, capture or renderer reset.
     }
     if(cmd==Command::check_updates) {
@@ -2712,10 +2733,10 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         const char* raw=GetExtState("ReaMier.UI","mode");
         const int mode=rm_workspace::menu_workspace(raw?raw:"");
         if(mode<2) {
-            ShowMessageBox("Choose Video or Compositing first.","ReaMier",0);
+            ShowMessageBox("Choose Video first.","ReaMier",0);
             return true;
         }
-        cmd=mode==3?Command::compositing:Command::video;
+        cmd=Command::video;
     }
     if(cmd==Command::viewer || cmd==Command::show_viewer || cmd==Command::dock_viewer) {
         try {
@@ -2726,17 +2747,17 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         return true;
     }
     if(cmd==Command::lock_viewer) { toggle_viewer(project); return true; }
-    if(cmd==Command::audio || cmd==Command::video || cmd==Command::compositing) {
+    if(cmd==Command::audio || cmd==Command::video) {
         try {
             switch_workspace(project,cmd==Command::audio);
             project=EnumProjects(-1,nullptr,0);
-            const char* mode=cmd==Command::audio?"Audio":cmd==Command::video?"Video":"Compositing";
+            const char* mode=cmd==Command::audio?"Audio":"Video";
             prepare_workspace(mode,reset);
             SetExtState("ReaMier.UI","mode",mode,false);
         } catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier",0); return true; }
     }
     if (cmd==Command::project_panel || cmd==Command::effects || cmd==Command::tabs || cmd==Command::workspace_layout ||
-        cmd==Command::audio || cmd==Command::video || cmd==Command::compositing) {
+        cmd==Command::audio || cmd==Command::video) {
         static int panels[3]{};
         const bool controls=action->command==Command::effects;
         const bool workspace=!controls && cmd!=Command::project_panel;
@@ -3397,7 +3418,7 @@ void update_ruler() noexcept {
         auto* project=EnumProjects(-1,nullptr,0);
         if(!project){ruler_bar.clear();return;}
         ruler_bar.tick(reaper_host->hwnd_main,project,GetProjectStateChangeCount(project),
-            ui_scale,appearance::parse(appearance_state()),
+            ui_scale,appearance::parse(appearance_state())==appearance::Theme::light ? appearance::Theme::light : appearance::Theme::dark,
             [project](int x0,int x1,double* left,double* right){
                 GetSet_ArrangeView2(project,false,x0,x1,left,right);
             },
@@ -3640,6 +3661,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
             bridge_idle.wait(lock, [] { return bridge_calls == 0; });
         }
         rv::shutdown();
+        item_pictures::overlay.shutdown();
         preparation.reset(); worker.reset(); native_media_probe.reset(); original::set_resolver({});
         windows_runtime.reset(); reaper_host = nullptr;
         return 0;
@@ -3654,7 +3676,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
 #endif
     );
     try {
-        rv::set_theme(appearance::parse(appearance_state()));
+        refresh_theme(true);
         const char* scale=GetExtState(appearance::section,appearance::ui_scale_key);
         ui_scale=appearance::read_percent(scale?scale:"");
         rv::set_ui_scale(ui_scale);
@@ -3728,6 +3750,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         startup_error = error.what();
         ShowConsoleMsg(("ReaMier load failed: " + startup_error + "\n").c_str());
         rv::shutdown();
+        item_pictures::overlay.shutdown();
         preparation.reset(); worker.reset(); native_media_probe.reset(); original::set_resolver({});
         windows_runtime.reset(); reaper_host = nullptr;
         return 0;

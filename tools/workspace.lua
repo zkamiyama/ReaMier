@@ -14,6 +14,11 @@ local function dock(side)
   return 0
 end
 -- Shared by the dockable gfx scripts. Store only the panel's own placement.
+local function activeMode()
+  local mode=get("mode")
+  if mode=="Compositing" or mode=="" then return "Video" end
+  return mode
+end
 local function prefix(mode) return "layout2."..mode.."." end
 local function attached(i)
   if not i or i%1~=0 or i<0 or i>15 or not r.DockGetPosition then return false end
@@ -29,7 +34,7 @@ local function docked(role,mode)
   local slot=tonumber(get(base.."default."..role))
   if attached(slot) then return 1+256*slot end
   if not r.DockGetPosition then return 1 end
-  local side=role=="log" and 2 or ((role=="project")~=(mode=="Compositing") and 1 or 3)
+  local side=role=="log" and 0 or (role=="project" and 1 or 3)
   local preferred=dock(side)
   if preferred~=0 then return preferred end
   for i=0,15 do if attached(i) then return 1+256*i end end
@@ -46,8 +51,7 @@ local function panel(role,title,width,height)
     end
   end
   local function sync()
-    local nextMode=get("mode")
-    if nextMode=="" then nextMode="Video" end
+    local nextMode=activeMode()
     if nextMode=="Audio" then return false end
     local nextEpoch=get(prefix(nextMode).."epoch")
     if nextMode~=mode or nextEpoch~=epoch then
@@ -69,8 +73,8 @@ local function panel(role,title,width,height)
 end
 if ...=="layout" then return panel,scaling end
 local function showLogInWorkspace(mode,slot)
-  return r.ReaMier_ReadCommandLog and mode~="Audio" and
-    not (slot and slot>=1 and slot<=3) and get("running.log")=="" and get(prefix(mode).."log.hidden")==""
+  return r.ReaMier_ReadCommandLog and mode=="Video" and
+    not (slot and slot>=1 and slot<=3) and get("running.log")=="" and get(prefix(mode).."log.hidden")=="0"
 end
 if ...=="test" then return {dock=dock,docked=docked,panel=panel,showLogInWorkspace=showLogInWorkspace} end
 
@@ -114,8 +118,8 @@ if get("tabs.request")=="1" then
   return
 end
 
-local mode=get("mode")
-if mode=="" then mode="Video" put("mode",mode) end
+local mode=activeMode()
+if mode~=get("mode") then put("mode",mode) end
 local slot=math.tointeger(get(mode..".slot"))
 if not slot or slot<1 or slot>3 then slot=0 end
 if get("layout.request")=="1" then
@@ -132,10 +136,17 @@ if get("layout.request")=="1" then
   put(mode..".slot",tostring(slot),true)
 end
 if slot>0 then
+  put("mixer.hidden","")
   r.Main_OnCommand(40453+slot,0)
 else
   local mixer=r.GetToggleCommandState(40078)
-  if mode=="Audio" and mixer==0 or mode~="Audio" and mixer==1 then r.Main_OnCommand(40078,0) end
+  if mode=="Audio" then
+    if mixer==0 and get("mixer.hidden")=="1" then r.Main_OnCommand(40078,0) end
+    put("mixer.hidden","")
+  elseif mixer==1 then
+    r.Main_OnCommand(40078,0)
+    put("mixer.hidden","1")
+  end
 end
 if mode~="Audio" then
   if get("project")=="" then action("PROJECT_PANEL") end

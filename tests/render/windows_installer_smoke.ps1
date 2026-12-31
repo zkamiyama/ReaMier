@@ -38,13 +38,14 @@ function Test-CacheDefault([string]$Root) {
         throw 'Setup stored an unknown RAM size.'
     }
 }
-function Invoke-Setup([string]$Destination = '', [switch]$WarmFx, [switch]$NoToolbar) {
+function Invoke-Setup([string]$Destination = '', [switch]$WarmFx, [switch]$NoToolbar, [switch]$VideoDocks) {
     $script:Pass++
     $Log = Join-Path $Temp.FullName ("setup-{0}.log" -f $script:Pass)
     $SetupArgs = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="{0}"' -f $Log))
     if ($Destination) { $SetupArgs += ('/DIR="{0}"' -f $Destination) }
     if ($WarmFx) { $SetupArgs += '/TASKS=warmfx,toolbar' }
-    if ($NoToolbar) { $SetupArgs += '/MERGETASKS=!toolbar' }
+    if ($VideoDocks) { $SetupArgs += '/TASKS=videodocks' }
+    elseif ($NoToolbar) { $SetupArgs += '/MERGETASKS=!toolbar' }
     # A relative cache path deliberately disables persistence. The helper
     # must enter the plug-in and report that no cache was saved without
     # failing the installation or launching software compilation in CI.
@@ -135,7 +136,7 @@ try {
     & cl.exe /nologo "/Fo$(Join-Path $Temp.FullName 'reaper.obj')" "/Fe$FakeExe" $FakeSource
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the owned REAPER process fixture.' }
     $FakeReaper = Start-Process -FilePath $FakeExe -PassThru
-    if ((Invoke-Setup $Portable) -eq 0) { throw 'Setup accepted a running REAPER process.' }
+    if ((Invoke-Setup $Portable -VideoDocks) -eq 0) { throw 'Setup accepted a running REAPER process.' }
     $FakeReaper.Refresh()
     if ($FakeReaper.HasExited) { throw 'Setup closed the running process.' }
     if (Test-Path -LiteralPath (Join-Path $Portable 'UserPlugins/reaper_reamier.dll')) {
@@ -143,6 +144,7 @@ try {
     }
     if (Test-Path -LiteralPath $Cap) { throw 'Setup wrote a cache limit before process checks.' }
     if ((Get-Content -LiteralPath $Menu -Raw) -cne $OldMenu) { throw 'Setup wrote to an active menu.' }
+    if ((Get-FileHash -LiteralPath $Ini).Hash -ne $IniHash) { throw 'Setup modified the running profile.' }
     Stop-Process -Id $FakeReaper.Id
     $FakeReaper.WaitForExit()
     $FakeReaper = $null
@@ -198,6 +200,42 @@ try {
     Initialize-Fixture $OptOut
     if ((Invoke-Setup $OptOut -NoToolbar) -ne 0 -or (Test-Path -LiteralPath (Join-Path $OptOut 'reaper-menu.ini'))) {
         throw 'Setup ignored toolbar opt-out.'
+    }
+
+    # Opt in explicitly. Verify the inserted keys, original byte sequence,
+    # backup, pre-existing audio options and absence of toolbar side effects.
+    $Video = Join-Path $Temp.FullName 'Video 日本語'
+    Initialize-Fixture $Video
+    $Profile = Join-Path $Video 'reaper.ini'
+    $Backup = "$Profile.reamier-video.bak"
+    $Before = "; original 日本語`n[Reaper]`n   ; keep`ndockermode0=0`n[audioconfig]`nmode=2`nrate=48000"
+    Set-Content -LiteralPath $Profile -Value $Before -Encoding utf8NoBOM -NoNewline
+    $BeforeHash = (Get-FileHash -LiteralPath $Profile).Hash
+    if ((Invoke-Setup $Video -VideoDocks) -ne 0) { throw 'Video layout setup failed.' }
+    $After = Get-Content -LiteralPath $Profile -Raw -Encoding utf8
+    $Rows = "dockermode12=2`ndockermode13=2`ndockermode14=2`ndockerwprio12=0\.60000000`ndockerwprio13=1\.65000000`ndockerwprio14=0\.75000000`ndockheight_t=[1-9][0-9]*`n"
+    if (!$After.Contains("[Reaper]`ndockermode12=2`n") -or
+        ($After -creplace $Rows, '') -cne $Before -or
+        (Get-FileHash -LiteralPath $Backup).Hash -ne $BeforeHash -or
+        (Test-Path -LiteralPath (Join-Path $Video 'reaper-menu.ini'))) {
+        throw 'Video layout setup changed unrelated bytes, omitted a top docker, or missed its backup.'
+    }
+    # Leave user changes alone on update even after removal of all three keys.
+    Set-Content -LiteralPath $Profile -Value $Before -Encoding utf8NoBOM -NoNewline
+    if ((Invoke-Setup $Video -VideoDocks) -ne 0 -or
+        (Get-FileHash -LiteralPath $Profile).Hash -ne $BeforeHash -or
+        (Get-FileHash -LiteralPath $Backup).Hash -ne $BeforeHash) {
+        throw 'Setup recreated removed docks or changed the backup.'
+    }
+    $Occupied = Join-Path $Temp.FullName 'Existing dock'
+    Initialize-Fixture $Occupied
+    $ProtectedIni = Join-Path $Occupied 'reaper.ini'
+    Add-Content -LiteralPath $ProtectedIni -Value ' DockerMode13 = 3', 'dockheight_t=124'
+    $ProtectedHash = (Get-FileHash -LiteralPath $ProtectedIni).Hash
+    if ((Invoke-Setup $Occupied -VideoDocks) -ne 0 -or
+        (Get-FileHash -LiteralPath $ProtectedIni).Hash -ne $ProtectedHash -or
+        (Test-Path -LiteralPath "$ProtectedIni.reamier-video.bak")) {
+        throw 'Existing docker must not be changed.'
     }
 
     $OwnedStandard = $true

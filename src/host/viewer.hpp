@@ -37,7 +37,7 @@ struct Window {
     int nativePercent=100,userPercent=100,dpi=100;
     int clientHeight=0,hover=-1,page=0,pointerMask=0;
     bool chromeDirty=true,focused=false,scaleChanged=false;
-    reamier::appearance::Theme theme=reamier::appearance::fallback;
+    reamier::appearance::Palette theme=reamier::appearance::dark;
     void setFocus(bool focus) {if(focused!=focus){focused=focus;chromeDirty=true;}}
     int bar() const {
         const int size=chrome::scaled(chrome::toolbar_height,dpi);
@@ -69,7 +69,8 @@ bool toggle_ram_preview(double left,double right,void* project=nullptr,
                         std::shared_ptr<const reamier::host::PreparedProject> source={});
 std::string ram_preview_status();
 void show(bool flip=false);
-void set_theme(reamier::appearance::Theme);
+void set_theme(const reamier::appearance::Palette&);
+inline void set_theme(reamier::appearance::Theme theme){set_theme(reamier::appearance::palette(theme));}
 void set_tab_label(const std::string&);
 void set_ui_scale(int percent);
 void disposePanel(Window&);

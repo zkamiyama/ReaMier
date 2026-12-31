@@ -59,7 +59,10 @@ def generate(package):
     folder = package / "UserPlugins/ReaMier/toolbar"
     folder.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(PRESET, folder / PRESET.name)
-    for name in re.findall(r"^icon_\d+=toolbar_reamier_([a-z_]+)\.png$", PRESET.read_text("ascii"), re.M):
+    names = re.findall(r"^icon_\d+=toolbar_reamier_([a-z_]+)\.png$", PRESET.read_text("ascii"), re.M)
+    # Older user menus can still reference the Compositing alias for Video.
+    # Preserve their icon at every scale without adding it to new toolbars.
+    for name in [*names, "compositing"]:
         svg = ART / "icons" / (SHARED[name]+".svg") if name in SHARED else ART / "toolbar" / (name+".svg")
         lines = geometry(svg)
         for scale, size in SCALES:

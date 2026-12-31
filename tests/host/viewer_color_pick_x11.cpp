@@ -163,6 +163,15 @@ int main() try {
     check(dark.at(std::size_t(2)*sizes.width+2)==reamier::appearance::dark.surface_panel,
           "Default native toolbar is not Studio Dark");
     const auto generation=reamier::renders.load();
+    auto live=reamier::appearance::dark;
+    for(unsigned panel:{0x243036u,0x20381fu}){
+        live.surface_panel=panel;
+        rv::set_theme(live);
+        wait("pick-1");
+        check(capture(viewer).at(std::size_t(2)*sizes.width+2)==panel,"Live theme did not repaint the toolbar");
+        check(dark_image==capture(canvas) && generation==reamier::renders.load(),
+              "Live theme change altered or rendered the canvas");
+    }
     rv::set_theme(reamier::appearance::Theme::light);
     wait("pick-1");
     const auto light=capture(viewer);

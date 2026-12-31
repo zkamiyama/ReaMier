@@ -387,16 +387,16 @@ local function graph(name,x,y,width,get,set,click)
   local height=name=="Curves" and 110 or 32
   local mx,my=gfx.mouse_x-x,gfx.mouse_y-y
   local hit=click and mx>=0 and mx<=width and my>=0 and my<=height
-  gfx.set(.09,.1,.13,1)
+  uiInk("surface_input")
   gfx.rect(x,y,width,height)
   if name=="Curves" then
     local points=curvePoints(get(0),get(1),get(2))
     for j=1,3 do
-      gfx.set(.24,.26,.32,1)
+      uiInk("line_divider")
       gfx.line(x+j*width/4,y,x+j*width/4,y+height)
       gfx.line(x,y+j*height/4,x+width,y+j*height/4)
     end
-    gfx.set(.6,.85,1,1)
+    uiInk("accent_action")
     local steps=4*math.ceil(width/8)
     local last=y+height
     for n=1,steps do
@@ -493,6 +493,7 @@ local function sampleStops(a,x)
   return stopChannel(a,lo,"r",t),stopChannel(a,lo,"g",t),stopChannel(a,lo,"b",t),hi
 end
 local function customGraph(a,curve,x,y,width,height,click,edit)
+  -- Keep a neutral matte for the literal red, green and blue channel traces.
   gfx.set(.09,.1,.13,1)
   gfx.rect(x,y,width,height)
   if curve then
@@ -3071,11 +3072,11 @@ local function loop()
         if y>=76 and y<h and editable then
           row(12,y,pw,a.label.." / "..b.label)
           local top=y+25
-          gfx.set(.09,.11,.14,1)
+          uiInk("surface_input")
           gfx.rect(12,top,pw,ph)
           local u=(fx("GetParam",i,pad.x-1)-a.low)/(a.high-a.low)
           local v=(fx("GetParam",i,pad.y-1)-b.low)/(b.high-b.low)
-          gfx.set(.2,.8,.95,1)
+          uiInk("accent_action")
           gfx.line(12,top+v*ph,12+pw,top+v*ph)
           gfx.line(12+u*pw,top,12+u*pw,top+ph)
           gfx.circle(12+u*pw,top+v*ph,4,true)

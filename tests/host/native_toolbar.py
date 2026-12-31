@@ -12,8 +12,10 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = Path(sys.argv.pop(1)) if len(sys.argv) == 2 else ROOT
 PRESET = Path("UserPlugins/ReaMier/toolbar/ReaMier.ReaperMenu")
-ACTIONS = ("AUDIO", "VIDEO", "COMPOSITING", "LAYOUT", "CREATE_VIDEO_TRACK", "VIEWER",
+ACTIONS = ("AUDIO", "VIDEO", "LAYOUT", "CREATE_VIDEO_TRACK", "VIEWER",
            "RAM_PREVIEW", "DOCK_VIEWER", "LOCK_VIEWER", "TABS", "APPLY_COMPOSITION")
+# User-saved menus can still refer to the old command and its artwork.
+COMPATIBLE = ACTIONS + ("COMPOSITING",)
 
 
 class NativeToolbar(unittest.TestCase):
@@ -37,7 +39,7 @@ class NativeToolbar(unittest.TestCase):
             keys.add(f"icon_{i}")
             self.assertEqual(section[f"icon_{i}"], f"toolbar_reamier_{action.lower()}.png")
         self.assertEqual(set(section), keys)
-        self.assertCountEqual(actions, ACTIONS)
+        self.assertEqual(tuple(actions), ACTIONS)
 
     def test_default_width(self):
         # Default 7.0 theme, REAPER 7.86 Windows, 100% scaling: 341 px client.
@@ -48,13 +50,13 @@ class NativeToolbar(unittest.TestCase):
     def test_registered_commands(self):
         source = (ROOT / "src/host/host.cpp").read_text(encoding="utf-8")
         registered = set(re.findall(r'"REAMIER_([A-Z_]+)"', source))
-        self.assertEqual(set(ACTIONS) - registered, set())
+        self.assertEqual(set(COMPATIBLE) - registered, set())
 
     def test_native_png_strips(self):
         # Compare icon states and silhouettes independently of the SVG renderer.
         for scale, tile in (("", 30), ("150", 45), ("200", 60)):
             silhouettes = set()
-            for name in ACTIONS:
+            for name in COMPATIBLE:
                 path = PACKAGE / "Data/toolbar_icons" / scale / f"toolbar_reamier_{name.lower()}.png"
                 png = path.read_bytes()
                 self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
@@ -81,7 +83,7 @@ class NativeToolbar(unittest.TestCase):
                     self.assertIn(255, alpha)
                     self.assertGreater(len(set(alpha)), 2)
                 silhouettes.add(states[0][3::4])
-            self.assertEqual(len(silhouettes), len(ACTIONS))
+            self.assertEqual(len(silhouettes), len(COMPATIBLE))
 
 
 if __name__ == "__main__":

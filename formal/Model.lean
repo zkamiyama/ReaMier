@@ -1528,10 +1528,12 @@ theorem split_control_rebound (old fresh : Nat) :
     splitControl old [(old,fresh)] = fresh := by simp [splitControl, List.lookup]
 def menuWorkspace (workspace : String) : Nat :=
   if workspace == "Audio" then 1 else if workspace == "Video" then 2
-  else if workspace == "Compositing" then 3 else 0
+  else if workspace == "Compositing" then 2 else 0
 
+theorem workspace_legacy_video : menuWorkspace "Compositing" = menuWorkspace "Video" := by rfl
+theorem workspace_audio_distinct : menuWorkspace "Audio" ≠ menuWorkspace "Video" := by decide
 theorem workspace_menu_empty : menuWorkspace "" = 0 := by rfl
-theorem workspace_menu_bounded (workspace : String) : menuWorkspace workspace ≤ 3 := by
+theorem workspace_menu_bounded (workspace : String) : menuWorkspace workspace ≤ 2 := by
   unfold menuWorkspace
   split <;> try omega
   split <;> try omega
@@ -1661,6 +1663,22 @@ theorem scrub_end (s c : Bool) : showScrub s c false = false := by simp [showScr
 
 -- Encode missing/floating positions as 4. A used slot remains preferable
 -- to detaching a panel, but any free attached slot wins.
+-- Use a native top strip when three top dockers exist. Keep any saved
+-- screenset or placement authoritative. Never start a log on a fresh profile.
+def allowDockSeed (opted closed safe fresh : Bool) := opted && closed && safe && fresh
+theorem dock_seed_protected (o c s f : Bool) : allowDockSeed o c s f = true ↔
+    o = true ∧ c = true ∧ s = true ∧ f = true := by simp [allowDockSeed, and_assoc]
+theorem dock_seed_once (o c s : Bool) : allowDockSeed o c s false = false := by simp [allowDockSeed]
+def videoTop (count : Nat) (saved : Bool) : Bool := !saved && decide (3 ≤ count)
+def videoLog (video builtin running optedIn : Bool) := video && builtin && !running && optedIn
+theorem video_top_needs_three (n : Nat) (s : Bool) (h : videoTop n s = true) :
+    3 ≤ n ∧ s = false := by simp [videoTop] at h; exact ⟨h.2, h.1⟩
+theorem video_top_saved (n : Nat) : videoTop n true = false := by simp [videoTop]
+theorem video_top_ready (n : Nat) (h : 3 ≤ n) : videoTop n false = true := by simp [videoTop, h]
+theorem video_log_off (v d r : Bool) : videoLog v d r false = false := by simp [videoLog]
+theorem video_log_audio (d r e : Bool) : videoLog false d r e = false := by simp [videoLog]
+theorem video_log_no_duplicate (v d e : Bool) : videoLog v d true e = false := by simp [videoLog]
+
 def slotCost (wanted side : Nat) (used : Bool) : Nat :=
   if side ≥ 4 then 32 else
     (if used then 8 else 0) + (if wanted = side then 0 else 1 + side)
@@ -2052,16 +2070,18 @@ end ReaMier
 
 namespace ReaMier
 
-inductive AppearanceTheme where | dark | light deriving DecidableEq
+inductive AppearanceTheme where | follow | dark | light deriving DecidableEq
 def appearanceRead (wire : String) : AppearanceTheme :=
-  if wire = "1:light" then .light else .dark
+  if wire = "1:light" then .light else if wire = "1:dark" then .dark else .follow
 
 def appearanceChange (wire : String) (desired : AppearanceTheme) : Bool :=
   appearanceRead wire != desired
 
-theorem appearance_default_dark : appearanceRead "" = .dark := by decide
-theorem appearance_unknown_dark (raw : String) (unknown : raw ≠ "1:light") :
-    appearanceRead raw = .dark := by simp [appearanceRead, unknown]
+theorem appearance_default_follow : appearanceRead "" = .follow := by decide
+theorem appearance_unknown_follow (raw : String) (h : raw ≠ "1:light") (d : raw ≠ "1:dark") :
+    appearanceRead raw = .follow := by simp [appearanceRead, h, d]
+theorem appearance_read_dark : appearanceRead "1:dark" = .dark := by decide
+theorem appearance_read_follow : appearanceRead "1:follow" = .follow := by decide
 theorem appearance_read_light : appearanceRead "1:light" = .light := by decide
 theorem appearance_no_redundant_write (raw : String) :
     appearanceChange raw (appearanceRead raw) = false := by simp [appearanceChange]
@@ -3847,8 +3867,8 @@ theorem workspace_toolbar_stable (n s : Nat) (o : Bool) :
 def rowPitch (h : Nat) := (5*h+3)/4
 def rowButtons (w h : Nat) :=
   if h < 14 ∨ 96 < h ∨ 32768 < w then 0 else
-    min 12 (min (w - 8*h) (w/2) / rowPitch h)
-theorem row_buttons_bounded (w h : Nat) : rowButtons w h ≤ 12 := by
+    min 11 (min (w - 8*h) (w/2) / rowPitch h)
+theorem row_buttons_bounded (w h : Nat) : rowButtons w h ≤ 11 := by
   unfold rowButtons
   split
   · omega
@@ -3859,7 +3879,7 @@ theorem row_buttons_room (w h : Nat) (fits : 8*h ≤ w) :
   split
   · simp [fits]
   · have remaining := Nat.mul_le_mul_right (rowPitch h)
-      (Nat.min_le_right 12 (min (w - 8*h) (w/2) / rowPitch h))
+      (Nat.min_le_right 11 (min (w - 8*h) (w/2) / rowPitch h))
     have bound := Nat.div_mul_le_self (min (w - 8*h) (w/2)) (rowPitch h)
     omega
 theorem row_buttons_tight (w h : Nat) (narrow : w ≤ 8*h) : rowButtons w h = 0 := by
@@ -3999,6 +4019,21 @@ theorem lock_clearance (h : Nat) (ok : 14 ≤ h ∧ h ≤ 96) :
     4 ≤ lockRadius h ∧ lockRadius h + lockRadius h / 2 < h / 2 := by
   unfold lockRadius
   omega
+
+-- Only original video on an eligible, visible item. Pixel bounds are
+-- device-scaled once; playback, input and host work preempt new decodes.
+def thumbnailVisible (video : Bool) (w h dpi : Nat) : Bool :=
+  video && decide (120 * dpi ≤ 100 * w ∧ 54 * dpi ≤ 100 * h)
+def thumbnailStart (busy editing live : Bool) : Bool := !busy && !editing && live
+theorem thumbnail_sound (w h dpi : Nat) : thumbnailVisible false w h dpi = false := by
+  simp [thumbnailVisible]
+theorem thumbnail_narrow (w h dpi : Nat) (small : 100 * w < 120 * dpi) :
+    thumbnailVisible true w h dpi = false := by simp [thumbnailVisible, Nat.not_le.mpr small]
+theorem thumbnail_short (w h dpi : Nat) (small : 100 * h < 54 * dpi) :
+    thumbnailVisible true w h dpi = false := by simp [thumbnailVisible, Nat.not_le.mpr small]
+theorem thumbnail_no_play (e l : Bool) : thumbnailStart true e l = false := by simp [thumbnailStart]
+theorem thumbnail_no_edit (b l : Bool) : thumbnailStart b true l = false := by simp [thumbnailStart]
+theorem thumbnail_no_stale (b e : Bool) : thumbnailStart b e false = false := by simp [thumbnailStart]
 
 -- A failed host query is distinct from valid black.
 def tabColor (rgb : Int) (fallback : Nat) :=

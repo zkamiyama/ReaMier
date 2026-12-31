@@ -1513,7 +1513,7 @@ struct Session {
     }
 };
 std::unique_ptr<Session> session;
-appearance::Theme theme=appearance::fallback;
+appearance::Palette theme=appearance::dark;
 int profileScale=100;
 }
 bool active(){return bool(session);}
@@ -1540,7 +1540,7 @@ bool toggle_ram_preview(double left,double right,void* project,Snapshot source) 
     v.preview_status="RAM preview queued";
     return true;
 }
-void set_theme(appearance::Theme new_theme){
+void set_theme(const appearance::Palette& new_theme){
     if(theme==new_theme)return;
     theme=new_theme;
     if(session){

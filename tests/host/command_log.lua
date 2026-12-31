@@ -79,15 +79,17 @@ assert(ws.docked("log","Video")==513)
 ext["ReaMier.UI/layout2.Video.log"]="0"
 assert(ws.docked("log","Video")==0)
 assert(not ws.showLogInWorkspace("Video",0),"explicitly closed workspace stays hidden")
-assert(ws.showLogInWorkspace("Compositing",0))
+assert(not ws.showLogInWorkspace("Compositing",0))
 assert(not ws.showLogInWorkspace("Compositing",2),"native saved window set is authoritative")
 assert(not ws.showLogInWorkspace("Audio",0))
 ext["ReaMier.UI/layout2.Video.log.hidden"]="" -- reset clears the prior closed preference
+assert(not ws.showLogInWorkspace("Video",0))
+ext["ReaMier.UI/layout2.Video.log.hidden"]="0"
 assert(ws.showLogInWorkspace("Video",0))
 keys=0
 M.start(true) -- explicit action can show it (including a manually chosen custom set)
 ext["ReaMier.UI/Video.slot"]="2"
 frame(1.25)
-assert(not _G.nextFrame and ext["ReaMier.UI/layout2.Video.log.hidden"]=="","custom set switch exits but does not mark a user close")
+assert(not _G.nextFrame and ext["ReaMier.UI/layout2.Video.log.hidden"]=="0","custom set switch exits but does not mark a user close")
 _G.onExit()
 print("Command Log: paced polling, strict sequence, bounds, pause, filter, copy, native layout flags, Studio theme and no project edits")

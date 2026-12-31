@@ -5,7 +5,7 @@
 namespace rm_workspace {
 constexpr bool show_scrub(bool same,bool current,bool moving){ return same && current && moving; }
 constexpr int menu_workspace(std::string_view mode){
-    return mode=="Audio" ? 1 : mode=="Video" ? 2 : mode=="Compositing" ? 3 : 0;
+    return mode=="Audio" ? 1 : (mode=="Video" || mode=="Compositing") ? 2 : 0;
 }
 constexpr bool pinned(bool offline,bool audio,bool live,bool same_root) {
     return !offline && !audio && live && same_root;
@@ -54,13 +54,21 @@ constexpr int slot_cost(int wanted,int side,bool used) {
 constexpr bool keep_layout(bool same_epoch,bool resetting,bool valid) {
     return same_epoch && !resetting && valid;
 }
+constexpr bool video_top(int count,bool saved) {return !saved && count>=3;}
+constexpr bool video_log(bool video,bool builtin,bool running,bool optedIn) {
+    return video && builtin && !running && optedIn;
+}
+constexpr bool thumbnail_visible(bool video,int width,int height,int dpi) {
+    return video && 100LL*width>=120LL*dpi && 100LL*height>=54LL*dpi;
+}
+constexpr bool thumbnail_start(bool busy,bool editing,bool live) {return !busy && !editing && live;}
 struct Layout { int project,controls,viewer,log; };
 // Prefer a free bottom docker. If necessary share the Viewer docker.
 inline int log_slot(const int (&sides)[16],const bool (&used)[16],int viewer) {
-    for(int n=0;n<16;++n) if(!used[n] && sides[n]==2) return n;
-    return sides[viewer]==2 ? viewer : -1;
+    for(int n=0;n<16;++n) if(!used[n] && sides[n]==0) return n;
+    return sides[viewer]==0 ? viewer : -1;
 }
-inline Layout plan(const int (&sides)[16],bool comp) {
+inline Layout plan(const int (&sides)[16],bool saved=false) {
     bool used[16]{};
     auto pick=[&](int wanted) {
         int best=32,slot=0;
@@ -71,7 +79,22 @@ inline Layout plan(const int (&sides)[16],bool comp) {
         used[slot]=true;
         return slot;
     };
-    const int project=pick(comp?3:1),controls=pick(comp?1:3),viewer=pick(2);
+    // DockGetPosition: 0 bottom, 1 left, 2 top, 3 right. REAPER owns
+    // the physical splitters. Prefer the three top windows in native order.
+    int project,viewer,controls;
+    if(video_top(int(std::count(sides,sides+16,2)),saved)) {
+        project=pick(2);
+        viewer=pick(2);
+        controls=pick(2);
+    } else if(std::find(sides,sides+16,2)!=sides+16) {
+        viewer=pick(2);
+        project=pick(1);
+        controls=pick(3);
+    } else {
+        project=pick(1);
+        viewer=pick(0);
+        controls=pick(3);
+    }
     return {project,controls,viewer,log_slot(sides,used,viewer)};
 }
 }

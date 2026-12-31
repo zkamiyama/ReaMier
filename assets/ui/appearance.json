@@ -2,7 +2,7 @@
   "schema": 1,
   "section": "ReaMier.Appearance",
   "field": "theme",
-  "default": "dark",
+  "default": "follow",
   "inspector_label_tint": {"header": 10, "body": 5},
   "palette": {
     "dark": {

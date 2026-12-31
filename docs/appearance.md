@@ -1,10 +1,24 @@
 # Appearance
 
-**ReaMier → Settings → Appearance** から **Studio Dark**（既定）または **Studio Light** を選びます。開いている Project、Effect Controls、Viewer の操作部分にすぐ反映されます。選択中の項目とフォーカスは色だけでなく、行の左端やボタン下部、パネル上端の線でも区別できます。
+既定の **Follow REAPER Theme** では、REAPER のテーマを変えると、Project、Effect Controls、Command Log と、Viewer のツールバーやステータス行の色も変わります。文字や選択項目が背景に埋もれないように、必要に応じて明暗差を調整します。テーマの色を取得できないときは Studio Dark の配色を使います。
 
-- 設定は REAPER のリソースプロファイルに保存されます。RPP、Undo、ワークスペース配置には入りません。別のプロジェクトを開いても同じプロファイルのテーマを使用します。設定がない、または認識できない場合は Studio Dark です。
-- 切り替わるのは Project と Effect Controls の操作部分、および Viewer のツールバー／ステータス行です。素材のラベル色・サムネイル、Effect Controls の RGB 色見本・ランプ・カーブ・ホイールの描画色、Viewer のフレーム・マット・OCIO・露出・Gamma、REAPER のドッキング枠・Arrange・標準ダイアログは変わりません。
-- REAPER 標準のツールバーとプロジェクトタブ、REAPER テーマへの追従、Project 以外の表示密度・キーボードナビゲーションは対象外です。Project では、テーマとは別に [行密度と一覧のキーボード操作](project.md#キーボードと行密度) を使えます。
-- キーボードフォーカスの表示には、Project と Effect Controls で [REAPER の公開 gfx ウィンドウフラグ](https://www.reaper.fm/sdk/reascript/reascripthelp.html#gfx.getchar) を使います。フォーカスを強制移動しません。
+色を固定するには **ReaMier → Settings → Appearance** で Studio Dark または Studio Light を選びます。旧版でどちらかを選んでいた場合は、その設定を引き継ぎます。REAPER のテーマに合わせるには同じメニューで Follow REAPER Theme を選びます。
 
-色の正本は `assets/ui/appearance.json` です。`python tools/generate_ui_theme.py` で C++ と Lua の配色を再生成できます。`--check` は生成差分と、実際に使う文字・状態線・コントロールの前景／背景ペアのコントラストを検査します。画像やフォントのレンダリングを変更するものではありません。
+設定は REAPER のリソースプロファイルに保存され、同じプロファイルで開くすべてのプロジェクトに適用されます。設定がない場合や読み取れない場合は Follow REAPER Theme が選ばれます。配色を変えても RPP、Undo 履歴、ワークスペースの配置は変わりません。
+
+## 配色を変えても維持される色と設定
+
+- Project の素材ラベルの色とサムネイル
+- Effect Controls の RGB 色見本、ランプ、カーブ、ホイールの描画色
+- Viewer の映像、マット、OCIO、露出、Gamma
+- REAPER 標準のツールバー、プロジェクトタブ、ドッキング枠、Arrange、ダイアログ
+
+## 選択とキーボードフォーカス
+
+選択中の項目やフォーカスの位置は、行の左端、ボタン下部、パネル上端の線でも区別できます。Project では、配色とは別に[行密度と一覧のキーボード操作](project.md#キーボードと行密度)を設定できます。
+
+Project と Effect Controls では、[REAPER の公開 gfx ウィンドウフラグ](https://www.reaper.fm/sdk/reascript/reascripthelp.html#gfx.getchar)でフォーカスの位置を確認します。フォーカスを強制移動しません。
+
+## 配色を再生成する
+
+開発時は `python tools/generate_ui_theme.py` で `assets/ui/appearance.json` から C++ と Lua の配色を再生成できます。`--check` を付けると、生成結果の差分と、文字・状態線・コントロールの背景に対するコントラストを検査します。画像やフォントの描画方法は変わりません。

@@ -25,9 +25,21 @@ Windows では [最新のセットアップ](https://github.com/zkamiyama/ReaMie
 
 セットアップは拡張、Bridge、専用ランタイム、JSFX を一緒に更新し、ライセンス文書と配布資料を `ReaMier/Distribution` に置きます。プロジェクトは変更しません。通常のインストールには EXE だけを使います。
 
+### Video のパネルを上段に並べる
+
+通常のセットアップでは「Prepare three unused top docks for Video (backs up reaper.ini, skips existing layouts)」が初期状態でオンです。上段の左から Project、Viewer、Effect Controls の順に並ぶように、未使用の Docker を 3 つ設定します。幅の目安は左から 20%、55%、25% です。上段の高さが未設定なら、画面の高さの約 40% にします。
+
+変更時はリソースフォルダーに元の設定を `reaper.ini.reamier-video.bak` として保存します。上部に Docker がある場合、対象の Docker（12〜14）が使用済みの場合、Video の配置や旧 Compositing の Window set が保存されている場合は、設定を変更しません。バックアップがすでにある場合や、設定ファイルを安全に読み取れない場合も同様です。
+
+サイレントインストールでは、`/TASKS` または `/MERGETASKS` で `videodocks` を明示した場合だけ設定します。ZIP で導入した場合や初期設定を省略した場合も、後から[手動で上段に並べる](workspace.md#パネルの配置を変更する)ことができます。
+
+### 標準ツールバーを登録する
+
 初回は「Add ReaMier to a free REAPER toolbar slot (first setup only)」がオンです。ReaMier のツールバーを REAPER の最初の空き枠に登録します。ワークスペースを切り替えても、このツールバーは自動で開きません。
 
 初回にオフにすると、更新時も REAPER の起動時も自動で登録しません。登録しなくても[コンポジションタブの右クリックメニューとアイコン](workspace.md#タブ列の右クリックメニューとアイコン)を使えます。標準ツールバーは後から[手動で追加](#ツールバーを手動で追加する)できます。
+
+### 依存ライブラリとキャッシュの初期設定
 
 依存ライブラリのソースが必要な場合は、インストール先の `ReaMier/Distribution/docs/release-notes.md` から同じ版の `ReaMier-windows-x64.zip` を取得してください。ZIP 内の `DependencySources/README.txt` にビルド手順があります。旧版が展開した `ReaMier/Distribution/DependencySources` は更新時に削除しません。
 
