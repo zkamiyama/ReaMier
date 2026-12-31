@@ -3,6 +3,12 @@ open ReaMier
 
 def bit (b : Bool) : Nat := if b then 1 else 0
 
+def emitCompositionSettings : IO Unit := do
+  for i in [:16] do
+    let write := settingsWrite (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3)
+    let restore := settingsSnapshot (i.testBit 0) (i.testBit 1) (i.testBit 2)
+    IO.println s!"settingsPolicy {i} {bit write} {bit restore}"
+
 def emitMotionCases : IO Unit := do
   for last in [0, 1, 2, 4294967295, 18446744073709551614, 18446744073709551615] do
     IO.println s!"inlineToken {last} {inlineToken last}"
@@ -851,6 +857,7 @@ def emitDragCases : IO Unit := do
           IO.println s!"dragVisible {u} {v} {bit roi} {x0} {y0} {x1} {y1} {bit result}"
 
 def main : IO Unit := do
+  emitCompositionSettings
   emitMotionCases
   emitPlayInputCases
   emitDragCases

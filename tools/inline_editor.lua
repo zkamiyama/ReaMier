@@ -89,7 +89,8 @@ local function pick(s,g,f)
     local labels={}
     for j,item in ipairs(f.choices) do
       local active=f.choiceText and f.value==item or not f.choiceText and tonumber(f.value)==j-1+(f.base or 0)
-      labels[j]=(active and "!" or "")..tostring(item):gsub("[|%c]"," "):gsub("^[#!<>]+"," "):gsub("&","&&")
+      local name=f.labels and f.labels[item] or item
+      labels[j]=(active and "!" or "")..tostring(name):gsub("[|%c]"," "):gsub("^[#!<>]+"," "):gsub("&","&&")
     end
     g.x,g.y=g.mouse_x,g.mouse_y
     local id=g.showmenu(table.concat(labels,"|"))
@@ -101,16 +102,19 @@ end
 function M.draw(s,g,key,unicode,click,p)
   if key==27 then return true end
   local cap,mx,my=g.mouse_cap,g.mouse_x,g.mouse_y
-  local w=math.min(430,g.w-8)
-  local pitch=25
-  local rows=math.min(#s.fields,math.max(1,(g.h-62)//pitch))
-  local h=rows*pitch+54
+  local embedded=s.embedded
+  local w=embedded and g.w-24 or math.min(430,g.w-8)
+  local pitch=embedded and 30 or 25
+  local rows=math.min(#s.fields,math.max(1,(g.h-(embedded and 170 or 62))//pitch))
+  local h=embedded and g.h-84 or rows*pitch+54
   local x,y=clamp(s.x-12,4,g.w-w-4),clamp(s.y-32,4,g.h-h-4)
+  if embedded then x,y=12,72 end
   if key==9 or key==30064 or key==1685026670 then
     local d=(key==30064 or key==9 and cap&8~=0) and -1 or 1
     focus(s,(s.index-1+d)%#s.fields+1)
   elseif key==13 then return accept(s)
-  elseif key~=0 then keypress(s,s.fields[s.index],key,unicode,cap) end
+  elseif embedded and s.fields[s.index].choices and key==32 then pick(s,g,s.fields[s.index])
+  elseif key~=0 and not (embedded and s.fields[s.index].choices) then keypress(s,s.fields[s.index],key,unicode,cap) end
   if (g.mouse_wheel or 0)~=0 and #s.fields>rows then
     focus(s,clamp(s.index-(g.mouse_wheel>0 and 1 or -1),1,#s.fields))
   end
@@ -132,9 +136,11 @@ function M.draw(s,g,key,unicode,click,p)
     end
     return #t*7
   end
-  if click and (mx<x or mx>=x+w or my<y or my>=y+h) then return true end
-  ink("surface_raised") g.rect(x,y,w,h)
-  ink("line_control") g.rect(x,y,w,h,0)
+  if not embedded and click and (mx<x or mx>=x+w or my<y or my>=y+h) then return true end
+  if not embedded then
+    ink("surface_raised") g.rect(x,y,w,h)
+    ink("line_control") g.rect(x,y,w,h,0)
+  end
   local page=rows<#s.fields and ("%d/%d"):format(s.index,#s.fields) or ""
   label(s.title,x+8,y+5,x+w-7-(page~="" and 40 or 0))
   if page~="" then label(page,x+w-42,y+5,x+w-4,"text_secondary") end
@@ -142,7 +148,7 @@ function M.draw(s,g,key,unicode,click,p)
   for n=s.first,s.first+rows-1 do
     local f=s.fields[n]
     local top=y+24+(n-s.first)*pitch
-    local left=x+math.min(144,math.floor(w*.38))
+    local left=x+math.min(embedded and 168 or 144,math.floor(w*.38))
     local right=x+w-7
     local extra=f.choices or f.browse or f.hex
     local edge=right-(extra and 29 or 0)
@@ -184,7 +190,7 @@ function M.draw(s,g,key,unicode,click,p)
     if active or hit then
       ink(active and "state_focus" or "line_control") g.rect(left,top,edge-left,22,0)
     end
-    local t=f.value
+    local t=f.labels and f.labels[f.value] or f.value
     if f.choices and not f.choiceText then t=f.choices[(tonumber(t) or -1)-(f.base or 0)+1] or t end
     local start=0
     if active and not f.choices and s.anchor==s.cursor then
@@ -208,7 +214,7 @@ function M.draw(s,g,key,unicode,click,p)
   end
   local bottom=y+h-26
   local apply=x+w-60
-  label(s.error or (s.fields[s.index].step and "Drag • Ctrl fine" or "Enter / Esc"),x+8,bottom+5,apply-62,
+  label(s.error or (s.fields[s.index].step and "Drag • Ctrl fine" or embedded and s.fields[s.index].choices and "Space to choose • Tab to move" or "Enter / Esc"),x+8,bottom+5,apply-62,
     s.error and "status_error" or "text_secondary")
   label("Cancel",apply-56,bottom+5,apply-3,"text_secondary")
   ink("state_selected") g.rect(apply,bottom+1,54,21)

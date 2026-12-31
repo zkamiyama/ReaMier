@@ -11,7 +11,7 @@ local standalone=api and r.get_action_context and
 local owner=standalone and "inspector" or "controls"
 editor=editor or assert(loadfile(directory.."inline_editor.lua"))()
 local M={}
-local token,state
+local token,state,composition
 
 -- Keep the host format as one RGB value and one registered service index.
 -- The extra rows are view state only, including during an invalid draft.
@@ -104,6 +104,10 @@ local function open(wire)
     fields[#fields+1]=f
   end
   if #fields==0 then return end
+  if title:match("^Composition settings\t") then
+    composition=composition or assert(loadfile(directory.."composition_settings.lua"))()
+    return composition.open(title,fields,editor)
+  end
   local s=editor.open(title,fields,16,36)
   if #fields==1 then
     local f=fields[1]
@@ -136,7 +140,9 @@ function M.draw(g,key,unicode,click,palette)
     g.set((rgb>>16)/255,((rgb>>8)&255)/255,(rgb&255)/255,1)
     g.rect(0,0,g.w,g.h)
   end
-  local done,values=editor.draw(state,g,key,unicode,click,palette)
+  local done,values
+  if state.composition then done,values=composition.draw(state,g,key,unicode,click,palette,api,token)
+  else done,values=editor.draw(state,g,key,unicode,click,palette) end
   if state.sync then state.sync() end
   if done then
     if not values then M.close()
@@ -156,12 +162,23 @@ end
 if standalone and api("poll",owner,"")~="" then
   local theme=assert(loadfile(directory.."ui_theme_tokens.lua"))()
   local scale=assert(loadfile(directory.."effect_panel_scale.lua"))()
-  local w,h=scale.prepare(gfx,r,448,220)
-  gfx.init("ReaMier Settings",w,h,0)
+  local big
+  local function resize(id)
+    local popup=api("open",id,""):match("^Composition settings\t")~=nil
+    if popup==big then return end
+    if big~=nil then gfx.quit() end
+    big=popup
+    local w,h=scale.prepare(gfx,r,big and 492 or 448,big and 348 or 220)
+    gfx.init(big and "ReaMier Project & Composition Settings" or "ReaMier Settings",w,h,0)
+  end
+  resize(api("poll",owner,""))
   local g,refresh=scale.new(gfx,r,false)
   local down=false
   r.atexit(function() M.close() gfx.quit() end)
   local function loop()
+    local id=api("poll",owner,"")
+    if id=="" then return end
+    if id~=token then resize(id) end
     local key,unicode=g.getchar()
     if key<0 then return end
     if refresh() then g.setfont(1,"Arial",14) end

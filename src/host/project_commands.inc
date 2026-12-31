@@ -72,6 +72,7 @@ const char* project_command(const char* operation,const char* id,int index,doubl
         else if(op=="scopeepoch")result=std::to_string(workspaces[tab].epoch);
         else if(op=="tablabels" || op=="tabs")result=native_tabs::choices(tab,op=="tablabels");
         else if(op=="switchtab" || op=="pintab" || op=="closetab")native_tabs::choose(id,op);
+        else if(op=="settings")settings_ui::composition(tab,id,*id?"composition":"project");
         else if(op=="open")open_source(tab,id);
         else if(op=="sync"){} // Native edits already belong to the RPP.
         else {

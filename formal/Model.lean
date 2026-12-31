@@ -401,6 +401,28 @@ theorem working_root (r : Nat) : workingValue r 0 = r := by simp [workingValue]
 theorem working_explicit (r s v : Nat) (h : v ≠ 0) :
     workingValue r v = v ∧ workingValue s v = v := by simp [workingValue,h]
 theorem working_reject (o d s : Nat × Nat) : updateWorking o d s false = o := rfl
+
+-- Only a complete Undo record belonging to the current project may restore
+-- color settings. Normal project loads use the existing RPP extension keys.
+def settingsSnapshot (undo valid current : Bool) := undo && valid && current
+theorem settings_snapshot_guard (u v c : Bool)
+    (h : settingsSnapshot u v c = true) : u = true ∧ v = true ∧ c = true := by
+  simpa [settingsSnapshot, and_assoc] using h
+
+-- A project with no explicit working profile must remain unconfigured on
+-- unrelated edits. An absent target never accepts a local override.
+def settingsWrite (valid target override changed : Bool) :=
+  valid && (target || !override) && changed
+def settingsApply (old draft : Nat) (valid target override changed : Bool) :=
+  if settingsWrite valid target override changed then draft else old
+theorem settings_no_change (old draft : Nat) (v t o : Bool) :
+    settingsApply old draft v t o false = old := by simp [settingsApply, settingsWrite]
+theorem settings_no_target (old draft : Nat) (v c : Bool) :
+    settingsApply old draft v false true c = old := by simp [settingsApply, settingsWrite]
+theorem settings_valid (old draft : Nat) (o : Bool) :
+    settingsApply old draft true true o true = draft := by simp [settingsApply, settingsWrite]
+theorem settings_invalid (old draft : Nat) (t o c : Bool) :
+    settingsApply old draft false t o c = old := by simp [settingsApply, settingsWrite]
 end ReaMier
 
 namespace ReaMier

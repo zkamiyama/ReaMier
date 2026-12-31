@@ -45,7 +45,7 @@ void show_inspector() {
     Main_OnCommandEx(script,0,pending->project);
 }
 void offer(ReaProject* p,std::string title,const Fields& fields,
-           std::function<void(ReaProject*,const Values&)> commit) {
+           std::function<void(ReaProject*,const Values&)> commit,bool popup=false) {
     // A template-local static would restart the sequence for each lambda type.
     static std::uint64_t serial=0;
     const auto next=next_token(serial);
@@ -54,7 +54,7 @@ void offer(ReaProject* p,std::string title,const Fields& fields,
     const bool shown=pending && pending->inspector;
     pending=Request{p,native_tabs::load_generation,GetProjectStateChangeCount(p),active_scope(p),
         std::to_string(serial),describe(std::move(title),fields),selection(p),fields.size(),std::move(commit),shown};
-    if(!shown && !controls_open())show_inspector();
+    if(!shown && (popup || !controls_open()))show_inspector();
 }
 
 // No refresh suppression, transaction or selection pointers survive a deferred
@@ -85,8 +85,10 @@ std::string invoke(std::string_view op,std::string_view token,std::string_view w
     if(op=="cancel"){pending.reset();return {};}
     if(op=="open")return edit.form;
     if(op=="detach" && !edit.inspector){show_inspector();return {};}
-    if(op!="apply")return {};
-    const auto values=decode(wire,edit.count);
+    const bool switchTarget=op=="target" && edit.inspector &&
+        edit.form.rfind("Composition settings\t",0)==0;
+    if(op!="apply" && !switchTarget)return {};
+    const auto values=decode(wire,switchTarget?1:edit.count);
     auto* p=EnumProjects(-1,nullptr,0);
     const bool current=p && p==edit.project && native_tabs::load_generation==edit.generation;
     const bool busy=GetCurrentProjectInLoadSave() || pending_render || in_native_render_command ||
@@ -97,6 +99,11 @@ std::string invoke(std::string_view op,std::string_view token,std::string_view w
         if(busy)return "Wait for recording, loading or rendering to finish.";
         if(!current || !unchanged)return "Project or selection changed. Reopen this setting.";
         return "Invalid or oversized setting";
+    }
+    if(switchTarget){
+        if(values[0].empty())return "Choose a composition.";
+        composition(p,values[0],"composition");
+        return {};
     }
     // Keep the callback alive even if an action is invoked by a nested event.
     auto commit=edit.commit;
@@ -137,6 +144,8 @@ std::string composition_id(ReaProject* p) {
     if(clip.kind!=LayerKind::composition)throw std::runtime_error("Select a composition");
     return clip.source_id;
 }
+
+#include "composition_settings.inc"
 
 bool open_action(ReaProject* p,const Action& action) {
     const auto command=action.command;
@@ -228,36 +237,18 @@ bool open_action(ReaProject* p,const Action& action) {
                 if(GetPlayStateEx(p)&1)throw std::runtime_error("Stop playback before pre-rendering");
                 write_project(p,name,[&]{bake_selected(p,false,mode);});
             });
-    } else if(command==Command::ocio_settings) {
-        if(!active_scope(p).empty())throw std::runtime_error("Edit these settings in Root");
-        offer(p,"Project OCIO",{{"Config file",stored(p,"ocio_config"),"file"},
-            {"Display",stored(p,"ocio_display","sRGB")},{"View",stored(p,"ocio_view")}},
-            [name](ReaProject* p,const Values& fields){
-                write_project(p,name,[&]{
-                    SetProjExtState(p,"ReaMier","ocio_config",fields[0].c_str());
-                    SetProjExtState(p,"ReaMier","ocio_display",fields[1].c_str());
-                    SetProjExtState(p,"ReaMier","ocio_view",fields[2].c_str());
-                    MarkProjectDirty(p);
-                });
-            });
-    } else if(command==Command::root_profile || command==Command::comp_profile) {
-        if(!active_scope(p).empty())throw std::runtime_error("Edit these settings in Root");
-        const bool root=command==Command::root_profile;
-        const auto key="working."+(root?std::string{}:composition_id(p));
-        Working current;
-        if(!parse_working(stored(p,key),current,root) && root)current={1,1};
-        offer(p,root?"Root working profile":"Shared composition",
-            {choice("Precision",depths[current.depth],Values(depths+int(root),std::end(depths)),true),
-             choice("Color space",spaces[current.space],Values(spaces+int(root),std::end(spaces)),true)},
-            [name,key,root](ReaProject* p,const Values& fields){
-                const auto wire=fields[0]+","+fields[1];
-                Working profile;
-                if(!parse_working(wire,profile,root))throw std::runtime_error("Invalid precision or color space");
-                write_project(p,name,[&]{
-                    SetProjExtState(p,"ReaMier",key.c_str(),profile.depth || profile.space?wire.c_str():"");
-                    MarkProjectDirty(p);
-                });
-            });
+    } else if(command==Command::project_settings || command==Command::composition_settings ||
+              command==Command::root_profile || command==Command::comp_profile || command==Command::ocio_settings) {
+        auto id=active_scope(p);
+        if(id.empty()) {
+            const auto items=video_selection(p);
+            if(items.size()==1) {
+                const auto data=Json::parse(take_text(GetActiveTake(items.front()),layer_key),nullptr,false);
+                if(data.is_object() && data.value("kind","")=="composition")id=data.value("source","");
+            }
+        }
+        const bool local=command==Command::composition_settings || command==Command::comp_profile;
+        composition(p,id,command==Command::ocio_settings?"display":local?"composition":"project");
     } else if(command==Command::feedback || command==Command::boundary_mode || command==Command::openfx) {
         const auto items=video_selection(p);
         if(items.empty())throw std::runtime_error("Select a Video item first");

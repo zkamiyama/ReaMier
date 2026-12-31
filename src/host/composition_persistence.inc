@@ -2,10 +2,45 @@
 // Store views in the real RPP only. No view changes in REAPER undo snapshots.
 // Hex protects chunk syntax and UTF-8 boundaries across short GetLine buffers.
 constexpr std::size_t max_view_bytes=2*1024*1024;
+void write_project_chunk(ProjectStateContext* ctx,const char* header,const std::string& bytes) {
+    if(bytes.size()>max_view_bytes)return;
+    ctx->AddLine("%s",header);
+    constexpr auto digits="0123456789abcdef";
+    for(std::size_t n=0;n<bytes.size();) {
+        char line[513]{};
+        for(int k=0;n<bytes.size() && k<512;k+=2) {
+            const auto ch=static_cast<unsigned char>(bytes[n++]);
+            line[k]=digits[ch>>4];
+            line[k+1]=digits[ch&15];
+        }
+        ctx->AddLine("D %s",line);
+    }
+    ctx->AddLine(">");
+}
+bool read_project_chunk(ProjectStateContext* ctx,std::string& bytes) {
+    bool valid=true,closed=false;
+    char chunk[1024]{};
+    while(ctx->GetLine(chunk,sizeof(chunk))>=0) {
+        std::string_view s=chunk;
+        if(s==">"){closed=true;break;}
+        if(s.substr(0,2)!="D " || s.size()%2 || bytes.size()+s.size()/2-1>max_view_bytes)
+            valid=false;
+        if(!valid)continue;
+        for(std::size_t k=2;k<s.size();k+=2) {
+            unsigned v=0;
+            const auto r=std::from_chars(chunk+k,chunk+k+2,v,16);
+            if(r.ec!=std::errc{} || r.ptr!=chunk+k+2){valid=false;break;}
+            bytes.push_back(static_cast<char>(v));
+        }
+    }
+    return valid && closed;
+}
+#include "settings_history.inc"
+
 void save_pages(ProjectStateContext* ctx,bool undo,project_config_extension_t*) {
-    if(undo)return;
     try {
         auto* p=GetCurrentProjectInLoadSave();
+        if(undo){settings_history::save(p,ctx);return;}
         const auto i=workspaces.find(p);
         if(i==workspaces.end())return;
         auto& ws=i->second;
@@ -19,42 +54,20 @@ void save_pages(ProjectStateContext* ctx,bool undo,project_config_extension_t*) 
                 v.right,v.first,v.last,v.items,v.tracks,v.hidden}));
         }
         const auto bytes=data.dump();
-        if(bytes.size()>max_view_bytes)return;
-        ctx->AddLine("<REAMIER_COMPOSITION_TABS 1");
-        constexpr auto digits="0123456789abcdef";
-        for(std::size_t n=0;n<bytes.size();) {
-            char line[513]{};
-            for(int k=0;n<bytes.size() && k<512;k+=2) {
-                const auto ch=static_cast<unsigned char>(bytes[n++]);
-                line[k]=digits[ch>>4];
-                line[k+1]=digits[ch&15];
-            }
-            ctx->AddLine("D %s",line);
-        }
-        ctx->AddLine(">");
+        write_project_chunk(ctx,"<REAMIER_COMPOSITION_TABS 1",bytes);
     } catch(const std::exception&) {} // An optional view must never abort native Save.
 }
 bool read_pages(const char* line,ProjectStateContext* ctx,bool undo,project_config_extension_t*) {
-    if(!line || std::string_view(line)!="<REAMIER_COMPOSITION_TABS 1")return false;
+    if(!line)return false;
+    if(std::string_view(line)==settings_history::header){
+        try {settings_history::load(ctx,undo);} catch(const std::exception&) {}
+        return true;
+    }
+    if(std::string_view(line)!="<REAMIER_COMPOSITION_TABS 1")return false;
     try {
         auto* p=GetCurrentProjectInLoadSave();
-        bool valid=p && !undo,closed=false;
-        char chunk[1024]{};
         std::string bytes;
-        while(ctx->GetLine(chunk,sizeof(chunk))>=0) {
-            std::string_view s=chunk;
-            if(s==">"){closed=true;break;}
-            if(s.substr(0,2)!="D " || s.size()%2 || bytes.size()+s.size()/2-1>max_view_bytes)
-                valid=false;
-            if(!valid)continue;
-            for(std::size_t k=2;k<s.size();k+=2) {
-                unsigned v=0;
-                const auto r=std::from_chars(chunk+k,chunk+k+2,v,16);
-                if(r.ec!=std::errc{} || r.ptr!=chunk+k+2){valid=false;break;}
-                bytes.push_back(static_cast<char>(v));
-            }
-        }
-        if(!valid || !closed)return true;
+        if(!read_project_chunk(ctx,bytes) || !p || undo)return true;
         const auto data=Json::parse(bytes);
         Workspace ws;
         for(const auto& arr:data.at("pages")) {

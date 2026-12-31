@@ -28,6 +28,7 @@ lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tm
 "$tmp/inline-settings"
 (cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/inline_editor.lua "$tmp/cases" &&
   "${REAMIER_LUA:-lua5.4}" tests/host/inline_settings.lua &&
+  "${REAMIER_LUA:-lua5.4}" tests/host/composition_settings.lua &&
   "${REAMIER_LUA:-lua5.4}" tests/host/font_picker.lua)
 (cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/ui_scale.lua "$tmp/cases")
 (cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/panel_scale.lua)

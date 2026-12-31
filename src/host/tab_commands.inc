@@ -3,7 +3,7 @@
 // REAPER command handlers, never through a paint or pointer callback.
 namespace native_tabs {
 namespace row=rm_workspace::strip;
-constexpr int edit_tab=1, pin_tab=2, close_tab=3;
+constexpr int edit_tab=1, pin_tab=2, close_tab=3, settings_tab=4;
 
 bool current(const Choice& target,bool chosen) {
     auto* p=target.project;
@@ -25,6 +25,7 @@ int context_menu(const Choice& target,const row::Event& event) {
         auto item=[&](int id,const char* label,int flags=0) {
             InsertMenu(menu,GetMenuItemCount(menu),MF_BYPOSITION|MF_STRING|flags,id,label);
         };
+        item(settings_tab,target.id.empty()?"Project Settings...":"Composition Settings...");
         item(edit_tab,"Edit this tab",ws.active==target.id?MF_CHECKED:0);
         item(pin_tab,ws.viewer==target.id?"Unpin Viewer":"Pin Viewer to this tab");
         item(close_tab,"Close this tab",target.id.empty()?MF_GRAYED:0);
@@ -64,6 +65,11 @@ void dispatch() {
         // Root-only projects can share the initial epoch and REAPER may
         // reuse the same project pointer on a replacement load.
         if(before!=load_generation || !current(target,cmd>0))return;
+        if(cmd==settings_tab && !event->id.empty()) {
+            try {settings_ui::composition(target.project,target.id,target.id.empty()?"project":"composition");}
+            catch(const std::exception& ex){ShowMessageBox(ex.what(),"ReaMier Settings",0);}
+            return;
+        }
         if(cmd==edit_tab || cmd==pin_tab || cmd==close_tab) {
             if(!event->id.empty() && (cmd!=close_tab || !target.id.empty()))
                 perform(target,cmd==edit_tab?Action::select:cmd==pin_tab?Action::pin:Action::close);

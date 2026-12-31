@@ -85,6 +85,7 @@
 #define REAPERAPI_WANT_GetSetRepeatEx
 #define REAPERAPI_WANT_GetPlayPositionEx
 #define REAPERAPI_WANT_TimeMap_curFrameRate
+#define REAPERAPI_WANT_EnumProjExtState
 #define REAPERAPI_WANT_GetProjExtState
 #define REAPERAPI_WANT_SetProjExtState
 #define REAPERAPI_WANT_GetSetProjectInfo

@@ -104,6 +104,7 @@ install(FILES
     "${PROJECT_SOURCE_DIR}/tools/caption_mask.lua"
     "${PROJECT_SOURCE_DIR}/tools/inline_editor.lua"
     "${PROJECT_SOURCE_DIR}/tools/inline_settings.lua"
+    "${PROJECT_SOURCE_DIR}/tools/composition_settings.lua"
     "${PROJECT_SOURCE_DIR}/tools/font_picker.lua"
     "${PROJECT_SOURCE_DIR}/tools/easing.lua"
     "${PROJECT_SOURCE_DIR}/tools/easing_graph.lua"

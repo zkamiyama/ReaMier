@@ -55,6 +55,7 @@
 #include <cstdio>
 #include <cfloat>
 #include "inline_settings.hpp"
+#include "composition_settings.hpp"
 #include "font_catalog.hpp"
 #include <utility>
 
@@ -1708,6 +1709,7 @@ void cancel_scope_gestures();
 #include "workspace.inc"
 #include "native_tabs.inc"
 namespace native_toolbar { unsigned refresh(); }
+namespace settings_ui { void composition(ReaProject*,std::string,std::string); }
 #include "project_commands.inc"
 
 // Only the native Viewer sees a scrub. The worker owns the temporary scene.
@@ -2325,7 +2327,7 @@ void bake_selected(ReaProject* project,bool toggle,const std::string& mode={}) {
 
 }
 
-enum class Command { ram_preview, trace_start, trace_save, command_log, ui_follow, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, workspace_layout, toolbar, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_text, create_rectangle, create_ellipse, create_shape, create_stroke, cloner, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, easing, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { ram_preview, trace_start, trace_save, command_log, ui_follow, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, workspace_layout, toolbar, feedback, bake, toggle_bake, project_settings, composition_settings, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_text, create_rectangle, create_ellipse, create_shape, create_stroke, cloner, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, easing, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
@@ -2352,6 +2354,8 @@ Action actions[] = {
     {"REAMIER_FEEDBACK","ReaMier: Set feedback decay on selected Video items",Command::feedback},
     {"REAMIER_BAKE_COMP","ReaMier: Pre-render selected composition proxy (freeze until rebuilt)",Command::bake},
     {"REAMIER_TOGGLE_BAKE","ReaMier: Toggle selected composition proxy",Command::toggle_bake},
+    {"REAMIER_PROJECT_SETTINGS","ReaMier: Project Settings...",Command::project_settings},
+    {"REAMIER_COMP_SETTINGS","ReaMier: Composition Settings...",Command::composition_settings},
     {"REAMIER_PROJECT_PROFILE","ReaMier: Set Root working precision and color space",Command::root_profile},
     {"REAMIER_COMP_PROFILE","ReaMier: Set selected composition working precision and color space",Command::comp_profile},
     {"REAMIER_INSTANCE_COLOR","ReaMier: Set selected instance color transform",Command::boundary_mode},
@@ -2602,6 +2606,7 @@ void build_menu(const char* name,void* native,int phase,bool row_context) {
         add(sub,Command::create_null,"Null");
     });
     submenu("Composition",[&](HMENU sub) {
+        add(sub,Command::composition_settings,"Composition Settings...");
         add(sub,Command::precompose,"Pre-compose selected items");
         add(sub,Command::open_composition,"Open selected composition");
         add(sub,Command::make_unique,"Make selected composition unique");
@@ -2609,6 +2614,7 @@ void build_menu(const char* name,void* native,int phase,bool row_context) {
     });
     if(!tcp && !item) {
         submenu("Settings",[&](HMENU settings) {
+            add(settings,Command::project_settings,"Project Settings...");
             if(const auto themes=CreatePopupMenu()) {
                 add(themes,Command::ui_follow,"Follow REAPER Theme");
                 add(themes,Command::ui_dark,"Studio Dark");

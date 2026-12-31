@@ -33,7 +33,7 @@ def main() -> None:
                      for size in ("", "150/", "200/")]
         required += ['UserPlugins/ReaMier/video_stack.lua','UserPlugins/ReaMier/ramp_v2.lua','UserPlugins/ReaMier/ramp_editor.lua','UserPlugins/ReaMier/ramp_directions.lua','Effects/ReaMier/video_control_v1.jsfx','UserPlugins/ReaMier/point_effects.lua']
         required += ["UserPlugins/ReaMier/" + module + ".lua" for module in
-                     ("motion_layer", "caption_mask", "font_picker", "inline_editor", "inline_settings", "easing", "easing_graph", "easing_panel")]
+                     ("motion_layer", "caption_mask", "font_picker", "inline_editor", "inline_settings", "composition_settings", "easing", "easing_graph", "easing_panel")]
         required += ["UserPlugins/ReaMier/effect_ui.lua", "UserPlugins/ReaMier/color_wheel.lua", "UserPlugins/ReaMier/effect_labels.lua", "UserPlugins/ReaMier/tone_curve.lua", "UserPlugins/ReaMier/effect_panel_scale.lua"]
         required += ["UserPlugins/ReaMier/"+f.relative_to(Path(__file__).parent).as_posix()
                      for f in Path(__file__).with_name("effects").glob("*/*.lua")]

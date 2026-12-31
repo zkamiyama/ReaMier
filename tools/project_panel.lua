@@ -537,7 +537,9 @@ local function toolbar(w)
   -- Keep both search and overflow reachable when ordinary commands no longer fit.
   if w>=268 then
     button("root","Root",42) button("folder","+ Folder",66) button("find","Find",44)
-    button("import","Import",55) button("more","…",28)
+    button("import","Import",55)
+    if w>=320 then button("settings","Settings",62) end
+    button("more","…",28)
   elseif w>=128 then
     button("root","Root",42) button("find","Find",44) button("more","…",28)
   elseif w>=56 then
@@ -796,8 +798,11 @@ end
 function UI:context(e,x,y)
   self.rowsOwned=false
   local epoch=command("scopeepoch")
+  local actions=e.path and "Remove footage|Show Root uses|Replace panel source for future insertions|Apply label to matching items|Insert linked Video + Sound|Insert native Sound"
+    or e.folder and "Delete empty folder|New folder inside"
+    or "#Delete empty folder|Show composition uses|Composition Settings..."
   local pick=menu(x,y,"Open|"..(e.folder and "#" or "").."Insert at cursor|Rename|Label|Move to Root|"..
-    (e.path and "Remove footage" or e.folder and "Delete empty folder|New folder inside" or "#Delete empty folder|Show composition uses")..(e.path and "|Show Root uses|Replace panel source for future insertions|Apply label to matching items|Insert linked Video + Sound|Insert native Sound" or ""))
+    actions)
   if self.root~=r.ReaMier_ProjectRoot(0) or epoch~=command("scopeepoch") then return end
   if e.folder and pick==7 then self:createFolder(folderTarget(self.path,e))
   elseif pick==1 then self:open(e)
@@ -812,6 +817,8 @@ function UI:context(e,x,y)
   elseif pick==7 and not e.folder and not e.path then
     local locations=command("uses",e.id)
     r.ShowMessageBox(locations~="" and locations or "Unused composition","Composition uses",0)
+  elseif pick==8 and not e.folder and not e.path then
+    self:show(command("settings",e.id))
   elseif pick==7 and e.path then
     indexUses(self.root,self.data.entries)
     local list={}
@@ -900,20 +907,24 @@ end
 function UI:action(id,x,y)
   self.rowsOwned=false
   if id=="root" then self:go("")
+  elseif id=="settings" then self:show(command("settings",""))
   elseif id=="folder" then self:createFolder(folderTarget(self.path,nil))
   elseif id=="find" then self:input("Search all",self.query,function(value) self:setQuery(value) end)
   elseif id=="import" then
     local ok,file=r.GetUserFileNameForRead("","Import footage","")
     if ok and not self.data:import(file,self.path) then self:show("Unsupported footage") end
   elseif id=="more" then
+    local epoch=command("scopeepoch")
     local roomy=densityPitch(densityPreference())~=compactPitch
     local pick=menu(x,y,"Root|New folder|Find|Import footage|"..
       (gfx.dock(-1)&1==1 and "Float" or "Dock").."|A/V and proxy|"..
-      (roomy and "" or "!").."Compact rows|"..(roomy and "!" or "").."Comfortable rows")
+      (roomy and "" or "!").."Compact rows|"..(roomy and "!" or "").."Comfortable rows|Project Settings...")
+    if self.root~=r.ReaMier_ProjectRoot(0) or epoch~=command("scopeepoch") then return end
     if pick>=1 and pick<=4 then self:action(({"root","folder","find","import"})[pick],x,y)
     elseif pick==5 then dock() elseif pick==6 then self:av(x,y)
     elseif pick==7 then self:setDensity("compact")
-    elseif pick==8 then self:setDensity("comfortable") end
+    elseif pick==8 then self:setDensity("comfortable")
+    elseif pick==9 then self:action("settings",x,y) end
   end
 end
 function UI:press(e,x,y,now,buttons,rowGeometry,rows)
@@ -1172,6 +1183,7 @@ function UI:draw()
     end
   end
   local info=target and (target.allowed and ("Move to "..folderPath(self.data,target.folder)) or "Cannot move to this folder")
+  if not info and hot and hot.id=="settings" then info="Project settings / Bit depth and color space" end
   if not info and hoverGeometry and inside(hoverGeometry.disclosure,x,y) then
     info=(self.expanded[hover.id] and "Collapse" or "Expand").." folder / Ctrl: all folders"
   end

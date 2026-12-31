@@ -83,7 +83,7 @@ end
 local function visible(s)
   return table.concat(recorded,"|"):find(s,1,true)~=nil
 end
-for _,w in ipairs({48,70,127,128,200,267,268,280,479,480,960}) do
+for _,w in ipairs({48,70,127,128,200,267,268,280,319,320,408,479,480,960}) do
   local prior=0
   local toolbar=panel.toolbar(w)
   assert(#toolbar>0 and toolbar[#toolbar].id=="more")
@@ -94,6 +94,49 @@ for _,w in ipairs({48,70,127,128,200,267,268,280,479,480,960}) do
     assert(not panel.buttonAt(toolbar,b.x,28))
     prior=b.x+b.w
   end
+end
+-- Project settings always target the project. Row settings target the clicked
+-- composition definition, even with a different row or timeline scope active.
+do
+  local original,host,showmenu=ui,reaper.ReaMier_ProjectCommand,gfx.showmenu
+  local targets={}
+  reaper.ReaMier_ProjectCommand=function(op,id)
+    if op=="settings" then targets[#targets+1]=id return "" end
+    if op=="list" then return "comp-id\t2.5\t1\tOpening titles\n" end
+    return host(op,id)
+  end
+  ui=setmetatable({key="name",desc=false,cap=0,click=0,nextRead=0},panel.UI)
+  gfx.w=408
+  draw()
+  local settings=assert(positions.Settings,"Settings should be visible in the default Project panel")
+  draw(settings[1],8)
+  assert(visible("Bit depth") and visible("color space"))
+  draw(settings[1],8,1) draw()
+  assert(targets[1]=="" and not ui.draft)
+  gfx.w=220
+  local compact=panel.toolbar(gfx.w)
+  pick=9
+  draw(compact[#compact].x+4,8,1) draw()
+  assert(targets[2]=="" and notices[#notices]:find("Project Settings...",1,true))
+  scope,scopeEpoch="other","2"
+  ui.selected="f"
+  draw()
+  local pos=assert(positions["Opening titles"])
+  pick=8
+  draw(pos[1]+2,pos[2]+2,2) draw()
+  assert(notices[#notices]:find("Composition Settings...",1,true))
+  assert(targets[3]=="comp-id" and ui.selected=="f" and scope=="other" and #opens==0)
+  for _,id in ipairs({"f","far"}) do
+    ui:context(ui.data.entries[id],1,1)
+    assert(not notices[#notices]:find("Composition Settings...",1,true))
+  end
+  gfx.showmenu=function() scopeEpoch="3" return 8 end
+  ui:context(ui.data.entries["comp-id"],1,1)
+  gfx.showmenu=function() scopeEpoch="4" return 9 end
+  ui:action("more",1,1)
+  assert(#targets==3 and write==0,"A stale menu must not open settings in another scope")
+  ui,reaper.ReaMier_ProjectCommand,gfx.showmenu=original,host,showmenu
+  scope,scopeEpoch,gfx.w="@root","1",280
 end
 draw()
 assert(visible("Import") and visible("Find"))

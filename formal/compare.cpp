@@ -8,6 +8,7 @@
 #include "reamier/pipeline_policy.hpp"
 #include "viewer_meter.hpp"
 #include "inline_settings.hpp"
+#include "composition_settings.hpp"
 #include "reamier/transport_policy.hpp"
 #include "reamier/scrub_policy.hpp"
 #include "../src/render/playback_policy.hpp"
@@ -308,6 +309,11 @@ int main() {
             std::uint64_t desired,earlier,refresh,predicted,expected;
             std::cin>>desired>>earlier>>refresh>>predicted>>expected;
             ok=transport_policy::choose_slot(desired,earlier,refresh,predicted)==expected;
+        } else if (op=="settingsPolicy") {
+            int mask,write,restore;
+            std::cin>>mask>>write>>restore;
+            ok=host::composition_settings::should_write(mask&1,mask&2,mask&4,mask&8)==bool(write)
+                && host::composition_settings::restore(mask&1,mask&2,mask&4)==bool(restore);
         } else if (op=="inlineToken") {
             std::uint64_t last,expected;
             std::cin>>last>>expected;
@@ -1156,5 +1162,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=32491;
+    return errors || cases!=32507;
 }
