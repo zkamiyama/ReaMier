@@ -4,6 +4,26 @@
 #include "reamier/working.hpp"
 
 namespace reamier::host::composition_settings {
+// EnumProjExtState on Windows returns upper-case keys. Compare the known
+// ASCII names case-insensitively and keep the host's exact keys for writes.
+constexpr bool matches(std::string_view raw,std::string_view lower) noexcept {
+    if(raw.size()!=lower.size())return false;
+    for(std::size_t i=0;i<raw.size();++i) {
+        const char c=raw[i];
+        if((c>='A' && c<='Z'?c+('a'-'A'):c)!=lower[i])return false;
+    }
+    return true;
+}
+constexpr bool working_key(std::string_view key) noexcept {
+    return matches(key.substr(0,8),"working.");
+}
+constexpr bool size_key(std::string_view key) noexcept {
+    return matches(key,"width") || matches(key,"height");
+}
+constexpr bool owned(std::string_view key) noexcept {
+    return working_key(key) || size_key(key) || matches(key,"ocio_config") ||
+           matches(key,"ocio_display") || matches(key,"ocio_view");
+}
 constexpr bool restore(bool undo,bool valid,bool current) noexcept {
     return undo && valid && current;
 }

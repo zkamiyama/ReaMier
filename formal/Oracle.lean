@@ -4,6 +4,9 @@ open ReaMier
 def bit (b : Bool) : Nat := if b then 1 else 0
 
 def emitCompositionSettings : IO Unit := do
+  for key in ["WORKING.", "working.", "WORKING.{7A}", "working.{7A}", "Working.ID", "OCIO_CONFIG",
+      "OCIO_DISPLAY", "OCIO_VIEW", "Width", "HEIGHT", "working", "WORKING_OTHER", "OCIO_VIEW_2", "unrelated"] do
+    IO.println s!"settingsKey {key} {bit (settingsOwned key)}"
   for i in [:16] do
     let write := settingsWrite (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3)
     let restore := settingsSnapshot (i.testBit 0) (i.testBit 1) (i.testBit 2)

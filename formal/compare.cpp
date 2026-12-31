@@ -309,6 +309,11 @@ int main() {
             std::uint64_t desired,earlier,refresh,predicted,expected;
             std::cin>>desired>>earlier>>refresh>>predicted>>expected;
             ok=transport_policy::choose_slot(desired,earlier,refresh,predicted)==expected;
+        } else if (op=="settingsKey") {
+            std::string key;
+            int owned;
+            std::cin>>key>>owned;
+            ok=host::composition_settings::owned(key)==bool(owned);
         } else if (op=="settingsPolicy") {
             int mask,write,restore;
             std::cin>>mask>>write>>restore;
@@ -1162,5 +1167,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=32507;
+    return errors || cases!=32521;
 }

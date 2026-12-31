@@ -405,6 +405,11 @@ theorem working_reject (o d s : Nat × Nat) : updateWorking o d s false = o := r
 -- Only a complete Undo record belonging to the current project may restore
 -- color settings. Normal project loads use the existing RPP extension keys.
 def settingsSnapshot (undo valid current : Bool) := undo && valid && current
+def settingsOwned (key : String) : Bool :=
+  let k := key.toLower
+  k.startsWith "working." || ["width", "height", "ocio_config", "ocio_display", "ocio_view"].contains k
+theorem settings_key_case (a b : String) (h : a.toLower = b.toLower) :
+    settingsOwned a = settingsOwned b := by simp [settingsOwned, h]
 theorem settings_snapshot_guard (u v c : Bool)
     (h : settingsSnapshot u v c = true) : u = true ∧ v = true ∧ c = true := by
   simpa [settingsSnapshot, and_assoc] using h

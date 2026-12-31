@@ -6,17 +6,14 @@ namespace settings_history {
 constexpr char header[]="<REAMIER_SETTINGS_UNDO 1";
 using Fields=std::map<std::string,std::string>;
 
-bool owned(std::string_view key) {
-    return key=="width" || key=="height" || key=="ocio_config" ||
-           key=="ocio_display" || key=="ocio_view" || key.substr(0,8)=="working.";
-}
+namespace policy=reamier::host::composition_settings;
 
 bool collect(ReaProject* p,Fields& out) {
     char key[258]{},value[4097]{};
     std::size_t bytes=0;
     for(int i=0;i<65536;++i) {
         if(!EnumProjExtState(p,"ReaMier",i,key,sizeof(key),value,sizeof(value)))return true;
-        if(!owned(key))continue;
+        if(!policy::owned(key))continue;
         const auto k=std::strlen(key),v=std::strlen(value);
         bytes+=k+v;
         if(k>256 || !v || v>4095 || bytes>max_view_bytes || !out.emplace(key,value).second)
@@ -53,13 +50,13 @@ bool decode(const std::string& bytes,Fields& fields,std::optional<std::pair<int,
     }
     for(auto it=data[1].begin();it!=data[1].end();++it) {
         const auto& key=it.key();
-        if(!owned(key) || key.size()>256 || key.find('\0')!=key.npos || !it->is_string())return false;
+        if(!policy::owned(key) || key.size()>256 || key.find('\0')!=key.npos || !it->is_string())return false;
         const auto& value=it->get_ref<const std::string&>();
         if(value.empty() || value.size()>4095 || value.find('\0')!=value.npos)return false;
-        if(key.substr(0,8)=="working.") {
+        if(policy::working_key(key)) {
             Working profile;
-            if(!parse_working(value,profile,key=="working."))return false;
-        } else if(key=="width" || key=="height") {
+            if(!parse_working(value,profile,key.size()==8))return false;
+        } else if(policy::size_key(key)) {
             int size=0;
             const auto end=value.data()+value.size();
             const auto parsed=std::from_chars(value.data(),end,size);
