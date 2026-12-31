@@ -133,7 +133,7 @@ public:
             if(!effects(t.effects))return false;
             for(const auto& c:t.clips) {
                 const auto& m=c.mapping;
-                fields(c.id,c.take_id,c.participant_id,c.source_id,c.range,c.opacity,c.fade_in,c.fade_out,
+                fields(c.id,c.take_id,c.participant_id,c.source_id,c.range,c.merge,c.opacity,c.fade_in,c.fade_out,
                        c.stack_order,c.enabled,c.fit,c.in_curve.direction,c.in_curve.s,c.out_curve.direction,
                        c.out_curve.s,c.kind,c.rgb,c.parent,c.owner,c.mask_transform,c.bypass,c.boundary,
                        c.reverse_composition,c.composition_start,c.composition_length,c.parent_keys.size(),
@@ -167,7 +167,7 @@ std::string key(const W& w,const std::vector<resident::Source>& stamps,bool surf
         identity::Key h(current);
         h.fields(surface,width,height,w.idle_cpu,o.backend,o.allow_software_vulkan,o.software_only,
                  o.preview_divisor,o.tile_rows,o.buffer_limit,s.display,s.view,s.look,s.exposure,s.gamma,
-                 s.channel,s.zoom,s.overscan,s.panX,s.panY,s.roi,s.raw,s.x0,s.y0,s.x1,s.y1);
+                 s.channel,s.checker,s.resolution,s.step,s.renderStep,s.zoom,s.overscan,s.panX,s.panY,s.roi,s.raw,s.x0,s.y0,s.x1,s.y1);
         if(!h.scene(*w.snap,stamps) || (current && !current()))return {};
         return h.finish();
     } catch(...) {return {};}

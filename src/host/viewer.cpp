@@ -298,6 +298,8 @@ struct Work {
     bool continuous=false;
     std::shared_ptr<ScrubScene> prepared{};
     std::shared_ptr<const drag::Projection> projection{};
+    int render_width() const {return preview_extent(snap->scene.width,settings.renderStep);}
+    int render_height() const {return preview_extent(snap->scene.height,settings.renderStep);}
 };
 struct Done {
     Snapshot snap;
@@ -343,7 +345,7 @@ bool ram_history_enabled() {
 auto display_settings(const Settings& s) {
     return std::tie(s.overlayId,s.overlayMode,s.path,s.display,s.view,s.look,s.exposure,s.gamma,
         s.channel,s.mode,s.colorRevision,s.wipe,s.zoom,s.overscan,s.panX,s.panY,s.roi,s.inspect,
-        s.raw,s.x0,s.y0,s.x1,s.y1);
+        s.raw,s.checker,s.resolution,s.step,s.renderStep,s.x0,s.y0,s.x1,s.y1);
 }
 struct DisplayContext {
     std::weak_ptr<const host::PreparedProject> snapshot;
@@ -561,7 +563,7 @@ struct Engine {
             if(!hit && !work.replay_only && surface)older=archive.find(index,work.job!=nullptr);
             if(!hit && !work.replay_only) {
                 try {
-                    saving=display_frames.reserve(surface?snap->scene.width:target.w,surface?snap->scene.height:target.h,
+                    saving=display_frames.reserve(surface?work.render_width():target.w,surface?work.render_height():target.h,
                         work.job?work.job->range.first:-1,index,
                         [&](ram::Index key,ram::Saved old){archive.offer(key,std::move(old));});
                 } catch(const std::bad_alloc&) {}
@@ -582,7 +584,7 @@ struct Engine {
         if(!work.replay_only && (!hit || work.job) && !s.overlayMode && s.overlayId.empty()) {
             const auto frame=time*snap->scene.frame_rate;
             if(frame.denominator()==1 && frame>=0 && frame<1000000000000LL)
-                plan=spans.plan(snap,frame.floor(),snap->scene.width,snap->scene.height,true,
+                plan=spans.plan(snap,frame.floor(),work.render_width(),work.render_height(),true,
                                 scope,scope?&resident.stamps:nullptr,bool(work.scrub));
             if(work.scrub && !work.scrub->navigation() && plan.graph) {
                 auto graph=std::make_shared<raw::Graph>(*plan.graph);
@@ -663,6 +665,7 @@ struct Engine {
         if(initialize) {
             prepared.parameter=prepared.second=nullptr;
             scene=snap->scene;
+            scene.width=work.render_width();scene.height=work.render_height();
         }
         const auto original_cancel=snap->scene.cancelled;
         scene.cancelled=[&admission,ticket,original_cancel,input=work.scrub]{
@@ -806,7 +809,7 @@ struct Engine {
         stop();
         if(ticket.playing && perf::ns()>ticket.deadline)
             throw ViewerCancelled{};
-        if(!cache || !scrub_policy::reuse_image(snap==previous,time==previousTime,changesScene)){
+        if(!cache || cache->w!=scene.width || cache->h!=scene.height || !scrub_policy::reuse_image(snap==previous,time==previousTime,changesScene)){
             auto a=std::make_shared<Image>();
             a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
             scene.capture=[a](std::vector<float> pixels){a->data=std::move(pixels);};
@@ -832,16 +835,19 @@ struct Engine {
             display=std::make_shared<ColorDisplay>(s);last=s;
         }
         result.chips={display,s,a.space,false};
-        View view{target.w,target.h,a.w,a.h,s.zoom,s.panX,s.panY,s.overscan};
+        View view{target.w,target.h,snap->scene.width,snap->scene.height,s.zoom,s.panX,s.panY,s.overscan};
         result.pixels.resize(size_t(view.w)*view.h,0x121417);
         int cut=int(s.wipe*view.w);
         for(int y=0;y<view.h;y++)for(int x=0;x<view.w;x++){
             auto [u,v]=view.source(x,y);
-            if(!viewport::visible(u,v,a.w,a.h,s.roi,s.x0,s.y0,s.x1,s.y1))continue;
+            if(!viewport::visible(u,v,view.iw,view.ih,s.roi,s.x0,s.y0,s.x1,s.y1))continue;
+            u=preview_sample(u,view.iw,s.step,s.renderStep);
+            v=preview_sample(v,view.ih,s.step,s.renderStep);
             auto& out=result.pixels[size_t(y)*view.w+x];
             int k=side(s.mode,x,cut);
             auto pixel=select(k,a.at(u,v),k?b->at(u,v):Pixel{});
             out=display->color(pixel,a.space,s,k==2);
+            out=viewport::composite(out,pixel[3],s.checker && s.channel!=4 && k!=2,x,y);
             if(s.mode==2 && x==cut)out=0xffba45;
         }
         stop();
@@ -1007,7 +1013,7 @@ void run_preview(Engine& engine,Work& work,requests::Admission& gate) {
     const auto begin=job->begin;
     host::sample_preview_ram(quota);
     const bool surface=native_surface(work.snap,work.settings,work.options);
-    const auto pixels=surface?ram::Bytes(work.snap->scene.width)*work.snap->scene.height:
+    const auto pixels=surface?ram::Bytes(work.render_width())*work.render_height():
                               ram::Bytes(work.target.w)*work.target.h;
     const auto wanted=ram::capacity(std::min(requested.count,ram::Cache::max_entries),pixels,
                                     quota?quota->limit(ram::tier):0);
@@ -1270,7 +1276,28 @@ Done run_scrub(Engine& engine,Work& work,requests::Admission& gate,TransportLog*
     return end;
 }
 
+// Pixel-space transforms, baked and nested scenes must keep their input
+// geometry. They use the same grid after composition. Inspect always reads
+// original pixels. This decision is memoized per immutable snapshot.
+bool reduced_scene(const host::PreparedProject& project) {
+    if(project.preview_float || project.preview_bake)return false;
+    const auto safe=[](const auto& effects) {
+        for(const auto& fx:effects)
+            if(fx.enabled && fx.service!="reamier.opacity" && fx.service!="reamier.brightness" &&
+               fx.service!="reamier.time_remap")return false;
+        return true;
+    };
+    for(const auto& track:project.scene.tracks) {
+        if(!safe(track.effects))return false;
+        for(const auto& c:track.clips)
+            if((c.kind!=LayerKind::media && c.kind!=LayerKind::solid) || c.fit==FitMode::original ||
+               !c.parent.empty() || !c.parent_keys.empty() || !safe(c.effects))return false;
+    }
+    return true;
+}
 struct Session {
+    std::weak_ptr<const host::PreparedProject> scaleSnapshot;
+    bool scalable=false;
     std::uint64_t displayEdit=0;
     PipelineStatus pipelines;
     IdleController idle;
@@ -1463,6 +1490,9 @@ struct Session {
             case '1':s.overscan=0;s.zoom=std::max(double(iw)/w.w,double(ih)/w.h);break;
             case '+':case '=':s.zoom=drag::wheel(s.zoom,true);continue;
             case '-':s.zoom=drag::wheel(s.zoom,false);continue;
+            case 't':s.checker=!s.checker;break;
+            case 'q':s.resolution=(s.resolution+1)%chrome::resolutionCount;break;
+            case '5':case '6':case '7':case '8':case '9':s.resolution=key-'5';break;
             case 's':s.overscan=s.overscan?0:.15;break;
             case 'a':s.mode=0;break;
             case 'b':if(b)s.mode=1;else freeze=true;break;
@@ -1501,6 +1531,7 @@ struct Session {
         auto& s=settings;auto& w=window;
         chrome::State ui;
         ui.playback=reading;
+        ui.checker=s.checker;ui.resolution=s.resolution;
         ui.mode=s.mode;ui.channel=s.channel;ui.stored=bool(b);
         ui.roi=s.roi;ui.inspect=s.inspect;ui.overscan=s.overscan!=0;
         ui.locked=locked;ui.raw=s.raw;ui.ocio=!s.path.empty();
@@ -1532,6 +1563,7 @@ struct Session {
         else if(!s.path.empty())status<<s.display<<" / "<<s.view<<(s.look.empty()?"":" / "+s.look);
         else status<<"sRGB display";
         if(!tab_label.empty()) meta<<tab_label<<"   |   ";
+        if(!s.resolution && !ui.pin_status)meta<<chrome::resolutions[s.step]<<"   |   ";
         if(!ui.pin_status) meta<<int(s.zoom*100)<<"%   |   "<<(gpu?"Vulkan":"FP32");
         ui.status=status.str();ui.meta=meta.str();
         return w.paint(pixels,tab_label.empty()?"ReaMier Viewer":"ReaMier Viewer - "+tab_label,ui);
@@ -2123,6 +2155,14 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     auto effective=v.settings;
     if(picking)effective.inspect=true;
     if(v.freeze){effective.inspect=true;effective.mode=0;}
+    const int projected=int(std::clamp(std::ceil(view.iw*view.scale()-1e-7),1.,1e9));
+    effective.step=effective.inspect?1:preview_scale(effective.resolution,view.iw,projected);
+    v.settings.step=effective.step;
+    if(effective.step>1 && !effective.mode && !effective.overlayMode && effective.overlayId.empty() &&
+       !scrub && v.guide.points.empty() && view.iw%effective.step==0 && view.ih%effective.step==0) {
+        if(v.scaleSnapshot.lock()!=snap){v.scalable=reduced_scene(*snap);v.scaleSnapshot=snap;}
+        if(v.scalable)effective.renderStep=effective.step;
+    }
     Target pane{w.platform,w.canvas,w.w,w.h,v.guide};
     Work scope{};
     scope.snap=snap;scope.time=time;scope.options=options;scope.target=pane;

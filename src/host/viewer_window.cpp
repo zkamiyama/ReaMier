@@ -20,7 +20,71 @@ namespace {
 static_assert(icons::data::low<=chrome::scaled(chrome::icon_logical_size,75) &&
               icons::data::high>=chrome::scaled(chrome::icon_logical_size,400),
               "The Viewer icon atlas must cover every supported UI scale");
+// Popups have their own native surface. Never draw over a swapchain image
+// or run a modal menu loop inside the host's UI timer.
+void showPopup(Window&,chrome::Box);
+void hidePopup(Window&);
+void repaintPopup(Window&);
+void dismiss(Window& window){
+    window.tooltipAt=0;
+    if(window.menuRow<0 && window.tip<0)return;
+    window.tip=window.menuRow=-1;
+    window.chromeDirty=true;
+    hidePopup(window);
+}
+void showHelp(Window& window){
+    if(!window.tooltipAt || reamier::perf::ns()<window.tooltipAt)return;
+    window.tooltipAt=0;
+    if(window.hover<0 || window.pointerMask || window.menuRow>=0)return;
+    const auto& c=chrome::controls[window.hover];
+    const auto button=chrome::layout(window.w,window.bar(),window.dpi,window.page).find(c.key);
+    if(button.id<0)return;
+    window.tip=button.id;
+    showPopup(window,button);
+}
+void menuMove(Window& window,int offset){
+    window.menuRow=(window.menuRow+offset+chrome::resolutionCount)%chrome::resolutionCount;
+    repaintPopup(window);
+}
+void keyInput(Window& window,char key){
+    const int choice=window.menuRow;
+    dismiss(window);
+    if(choice>=0){
+        if(key==27)return;
+        if(key=='\r' || key==' ')key=chrome::resolutionKey(choice);
+    }
+    window.keys+=key;
+}
+template<class Paint> chrome::Box positionPopup(Window& window,Paint& draw,chrome::Box anchor,chrome::Box screen){
+    const int row=chrome::scaled(26,window.dpi);
+    const bool menu=window.menuRow>=0;
+    const int width=menu ? chrome::scaled(132,window.dpi)
+                         : draw.width(chrome::controls[window.tip].help)+chrome::scaled(20,window.dpi);
+    return chrome::popupBox(anchor,width,menu?row*chrome::resolutionCount:row,screen);
+}
+template<class Paint> void popupPaint(const Window& window,Paint& draw){
+    const auto& style=window.theme;
+    const auto area=window.popupArea;
+    const int row=chrome::scaled(26,window.dpi);
+    auto px=[&](int n){return chrome::scaled(n,window.dpi);};
+    draw.rect(0,0,area.w,area.h,style.line_control);
+    draw.rect(1,1,area.w-2,area.h-2,style.surface_panel);
+    if(window.tip>=0){
+        draw.text(px(10),row/2,chrome::controls[window.tip].help,style.text_primary);
+    }else if(window.menuRow>=0){
+        for(int i=0;i<chrome::resolutionCount;++i){
+            const int y=i*row,center=y+row/2;
+            const bool over=i==window.menuRow,on=i==window.resolution;
+            if(over)draw.rect(1,y+1,area.w-2,row-2,style.state_selected);
+            const auto ink=over?style.text_selected:style.text_primary;
+            if(on)draw.rect(px(9),center-px(3),px(6),px(6),ink);
+            draw.text(px(24),center,chrome::resolutions[i],ink);
+            if(i>1)draw.text(area.w-px(33),center,"1/"+std::to_string(i),ink);
+        }
+    }
+}
 void cancelPointer(Window& window){
+    dismiss(window);
     window.scaleChanged=true;
     window.adjustment.cancel();
     window.leftPress.reset();window.panPress.reset();
@@ -39,6 +103,7 @@ bool updateScale(Window& window){
     return true;
 }
 void setGeometry(Window& window,int width,int height){
+    dismiss(window);
     const int previousBar=window.bar();
     window.clientHeight=height;
     if(previousBar!=window.bar())cancelPointer(window);
@@ -51,6 +116,7 @@ icons::Cache& iconMasks(){
     return cache;
 }
 template<class Paint> void chromePaint(Window& window,const chrome::State& state,Paint& draw){
+    window.resolution=std::clamp(state.resolution,0,chrome::resolutionCount-1);
     const int w=window.w,h=window.h,bar=window.bar(),dpi=window.dpi;
     if(w<=0 || h<=0 || !bar)return;
     const auto& style=window.theme;
@@ -76,21 +142,34 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
     for(int i=0;i<layout.count;++i){
         const auto b=layout.buttons[i];
         const auto& c=chrome::controls[b.id];
-        const bool on=chrome::active(c.key,state),over=b.id==window.hover;
+        const bool menu=c.key=='q',grid=c.key=='t';
+        const bool on=chrome::active(c.key,state) || (menu && window.menuRow>=0),over=b.id==window.hover;
         if(previous>=0 && c.group!=previous && b.id!=chrome::more)
-            draw.rect(b.x-px(5),b.y+px(3),1,b.h-px(6),style.line_divider);
+            draw.rect(b.x-px(5),b.y+px(2),px(1),b.h-px(4),chrome::blend(style.line_control,style.surface_panel,155));
         previous=c.group;
         const auto background=on?style.state_selected:over?style.state_hover:style.surface_raised;
         draw.rect(b.x,b.y,b.w,b.h,background);
         const auto ink=on?style.text_selected:over?style.text_hover:style.text_raised;
-        const int icon=c.icon!=chrome::Icon::none?px(chrome::icon_logical_size):0;
-        auto label=fitText(chrome::label(c,state),b.w-px(7)-icon-(icon?px(4):0));
+        const int icon=grid || c.icon!=chrome::Icon::none?px(chrome::icon_logical_size):0;
+        const int arrow=menu?px(13):0;
+        auto label=fitText(chrome::label(c,state),b.w-px(7)-icon-(icon?px(4):0)-arrow);
         const int textSize=draw.width(label);
         const int spacing=icon && textSize?px(4):0;
-        const int start=b.x+(b.w-icon-spacing-textSize)/2;
+        const int start=b.x+(b.w-icon-spacing-textSize-arrow)/2;
+        if(menu){
+            const int side=px(4),cx=label.empty()?b.x+b.w/2:b.x+b.w-px(10);
+            for(int n=0;n<side;++n)
+                draw.rect(cx-side+n,b.y+(b.h-side)/2+n,2*(side-n),1,ink);
+        }
         if(icon && icon<=b.w && icon<=b.h){
             const int top=b.y+(b.h-icon)/2;
-            draw.mask(start,top,icon,iconMasks().get(c.icon,icon),ink,background);
+            if(grid){
+                // Pixel-aligned checks with no dependency on a symbol font.
+                draw.rect(start,top,icon,icon,chrome::blend(ink,background,65));
+                for(int row=0;row<4;++row)for(int col=row%2;col<4;col+=2)
+                    draw.rect(start+col*icon/4,top+row*icon/4,
+                              (col+1)*icon/4-col*icon/4,(row+1)*icon/4-row*icon/4,ink);
+            }else draw.mask(start,top,icon,iconMasks().get(c.icon,icon),ink,background);
         }
         // Draw the selected/hover rule after blitting the small tile so the
         // tile cannot overwrite it at any integral DPI rounding boundary.
@@ -157,6 +236,11 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
 }
 }
 void Window::wheel(std::int16_t delta) {
+    if(menuRow>=0){
+        if(delta)menuMove(*this,delta>0?-1:1);
+        return;
+    }
+    dismiss(*this);
     // Carry precision-wheel fractions and apply coalesced detents as
     // one atomic update, using the same clamp order as the UI.
     const int total=wheelRemainder+delta;
@@ -173,9 +257,25 @@ void Window::wheel(std::int16_t delta) {
     }
 }
 void Window::pointer(int x,int y,int mask){
-    auto layout=chrome::layout(w,bar(),dpi,page);
+    const auto layout=chrome::layout(w,bar(),dpi,page);
     const auto hit=layout.hit(x,y);
-    if(hover!=hit){hover=hit;chromeDirty=true;}
+    if(menuRow>=0){
+        const int row=chrome::resolutionHit(popupArea,x,y);
+        const bool press=mask && !pointerMask,release=!mask && (pointerMask&1);
+        pointerMask=mask;
+        const bool opener=hit>=0 && chrome::controls[hit].key=='q';
+        if((press && (row<0 || !(mask&1))) || (release && !opener)){
+            if(row>=0 && release)keys+=chrome::resolutionKey(row);
+            dismiss(*this);
+            hover=-1;
+        }else if(row>=0 && menuRow!=row){menuRow=row;repaintPopup(*this);}
+        return; // consume outside clicks too, including ROI and pick gestures
+    }
+    if(mask || hover!=hit)dismiss(*this);
+    if(hover!=hit){
+        hover=hit;chromeDirty=true;
+        if(hit>=0 && !mask)tooltipAt=reamier::perf::ns()+450'000'000;
+    }
     my=y-bar();mx=x;
     // A quick re-press before the host timer supersedes the old pair.
     if(!reamier::scrub_policy::accept_release(bool(leftRelease),(mask&1) && !(pointerMask&1)))
@@ -189,7 +289,10 @@ void Window::pointer(int x,int y,int mask){
         }else if(hit>=0){
             const auto key=chrome::controls[hit].key;
             if(key=='e' || key=='g')adjustment.press(key,x);
-            else keys+=key;
+            else if(key=='q'){
+                menuRow=resolution;chromeDirty=true;
+                showPopup(*this,layout.find(key));
+            }else keys+=key;
         }
         else if(my>=0 && my<h && x>=0 && x<w)
             leftPress=std::make_pair(x,my);
@@ -258,15 +361,79 @@ void setDpi(Window& window,UINT dpi){
     window.nativePercent=std::clamp(int((dpi*100+48)/96),100,400);
     if(updateScale(window) || !window.font)setFont(window);
 }
+void hidePopup(Window& window){
+    if(window.popup)ShowWindow(HWND(window.popup),SW_HIDE);
+}
+void repaintPopup(Window& window){
+    if(window.popup)InvalidateRect(HWND(window.popup),nullptr,FALSE);
+}
+void showPopup(Window& window,chrome::Box anchor){
+    const auto owner=HWND(window.handle);
+    if(!IsWindowVisible(owner)){dismiss(window);return;}
+    if(!window.popup){
+        const auto popup=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"ReaMierViewerPopup",
+            L"",WS_POPUP,0,0,1,1,owner,nullptr,HMODULE(window.platform),nullptr);
+        if(!popup){dismiss(window);return;}
+        window.popup=uintptr_t(popup);
+        SetWindowLongPtr(popup,GWLP_USERDATA,LONG_PTR(&window));
+    }
+    POINT origin{};
+    ClientToScreen(owner,&origin);
+    MONITORINFO monitor{};
+    monitor.cbSize=sizeof(monitor);
+    if(!GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor)){
+        dismiss(window);return;
+    }
+    const auto& r=monitor.rcWork;
+    const chrome::Box screen{int(r.left-origin.x),int(r.top-origin.y),int(r.right-r.left),int(r.bottom-r.top)};
+    const auto dc=GetDC(owner);
+    if(!dc){dismiss(window);return;}
+    const auto original=window.font?SelectObject(dc,HFONT(window.font)):nullptr;
+    Paint draw{dc};
+    window.popupArea=positionPopup(window,draw,anchor,screen);
+    if(original)SelectObject(dc,original);
+    ReleaseDC(owner,dc);
+    const auto area=window.popupArea;
+    SetWindowPos(HWND(window.popup),HWND_TOP,origin.x+area.x,origin.y+area.y,area.w,area.h,
+                 SWP_SHOWWINDOW|SWP_NOACTIVATE);
+    repaintPopup(window);
+}
+LRESULT popupMessage(Window& window,HWND hwnd,UINT msg,WPARAM k,LPARAM a){
+    switch(msg){
+    case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
+    case WM_CLOSE:dismiss(window);return 0;
+    case WM_ERASEBKGND:return 1;
+    case WM_PAINT:{
+        PAINTSTRUCT paint{};
+        const auto dc=BeginPaint(hwnd,&paint);
+        SetBkMode(dc,TRANSPARENT);
+        const auto original=window.font?SelectObject(dc,HFONT(window.font)):nullptr;
+        Paint draw{dc};popupPaint(window,draw);
+        if(original)SelectObject(dc,original);
+        EndPaint(hwnd,&paint);
+        return 0;
+    }
+    case WM_MOUSEMOVE:case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_RBUTTONDOWN:
+        if(window.menuRow>=0 && msg!=WM_RBUTTONDOWN){
+            if(msg==WM_LBUTTONDOWN)SetCapture(HWND(window.handle));
+            window.pointer(window.popupArea.x+GET_X_LPARAM(a),window.popupArea.y+GET_Y_LPARAM(a),
+                           k&MK_LBUTTON?1:0);
+        }else dismiss(window);
+        return 0;
+    }
+    return DefWindowProcW(hwnd,msg,k,a);
+}
 LRESULT CALLBACK handleMessage(HWND hwnd,UINT msg,WPARAM k,LPARAM a){
     auto* s=reinterpret_cast<Window*>(GetWindowLongPtr(hwnd,GWLP_USERDATA));
     if(!s) return DefWindowProcW(hwnd,msg,k,a);
+    if(hwnd==HWND(s->popup))return popupMessage(*s,hwnd,msg,k,a);
     switch(msg){
     case WM_CLOSE:s->close=true;return 0;
     case WM_PAINT:{PAINTSTRUCT p;BeginPaint(hwnd,&p);EndPaint(hwnd,&p);s->dirty=true;return 0;}
     case WM_ERASEBKGND:return 1;
     case WM_SETFOCUS:s->setFocus(true);return 0;
-    case WM_KILLFOCUS:s->setFocus(false);return 0;
+    case WM_KILLFOCUS:s->setFocus(false);dismiss(*s);return 0;
+    case WM_MOVE:case WM_SHOWWINDOW:dismiss(*s);break;
     case WM_DPICHANGED:{
         setDpi(*s,LOWORD(k));
         if(s->placement!=2 && a){
@@ -288,10 +455,15 @@ LRESULT CALLBACK handleMessage(HWND hwnd,UINT msg,WPARAM k,LPARAM a){
     case WM_SIZE:
         if(k!=SIZE_MINIMIZED)s->resize(LOWORD(a),HIWORD(a));
         return 0;
-    case WM_CHAR: if(k<128) s->keys+=char(k);return 0;
+    case WM_KEYDOWN:
+        if(s->menuRow>=0 && (k==VK_UP || k==VK_DOWN)){
+            menuMove(*s,k==VK_UP?-1:1);return 0;
+        }
+        break;
+    case WM_CHAR:if(k<128)keyInput(*s,char(k));return 0;
     case WM_MOUSEWHEEL:s->wheel(GET_WHEEL_DELTA_WPARAM(k));return 0;
     case WM_MOUSELEAVE:if(!s->pointerMask)s->pointer(-1,-1,0);return 0;
-    case WM_CANCELMODE:
+    case WM_CANCELMODE:dismiss(*s);[[fallthrough]];
     case WM_CAPTURECHANGED:
         if(s->pointerMask){cancelPointer(*s);s->pointerMask=0;}
         return 0;
@@ -315,8 +487,11 @@ void Window::open(){
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&handleMessage),&module);
     platform=module;
-    WNDCLASSW wc{};wc.hInstance=module;wc.lpszClassName=L"ReaMierNativeViewer";
+    WNDCLASSW wc{};wc.hInstance=module;
     wc.lpfnWndProc=handleMessage;wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));
+    wc.lpszClassName=L"ReaMierViewerPopup";
+    RegisterClassW(&wc);
+    wc.lpszClassName=L"ReaMierNativeViewer";
     RegisterClassW(&wc);
     auto hwnd=CreateWindowExW(0,wc.lpszClassName,L"ReaMier Viewer",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
         CW_USEDEFAULT,CW_USEDEFAULT,1080,720,nullptr,nullptr,module,nullptr);
@@ -334,6 +509,7 @@ void Window::open(){
 #endif
 }
 void Window::place(int mode){
+    dismiss(*this);
     auto hwnd=HWND(handle);
     if(mode==1){
         SetParent(hwnd,nullptr);
@@ -349,6 +525,7 @@ void Window::poll(){
         setFont(*this);
         resize(w,clientHeight);
     }
+    showHelp(*this);
 }
 bool Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const chrome::State& state){
     bool submitted=false;
@@ -377,9 +554,13 @@ Window::~Window(){
 #ifdef REAMIER_DOCK
     disposePanel(*this);
 #endif
+    if(popup) DestroyWindow(HWND(popup));
     if(handle) DestroyWindow(HWND(handle));
     if(font) DeleteObject(HFONT(font));
-    if(platform) UnregisterClassW(L"ReaMierNativeViewer",HMODULE(platform));
+    if(platform){
+        UnregisterClassW(L"ReaMierViewerPopup",HMODULE(platform));
+        UnregisterClassW(L"ReaMierNativeViewer",HMODULE(platform));
+    }
 }
 #else
 namespace {
@@ -441,6 +622,44 @@ struct Paint {
         img->data=nullptr;XDestroyImage(img);
     }
 };
+void hidePopup(Window& window){
+    if(!window.popup)return;
+    auto d=static_cast<Display*>(window.platform);
+    XUnmapWindow(d,window.popup);
+    XFlush(d);
+}
+void repaintPopup(Window& window){
+    if(!window.popup || (window.tip<0 && window.menuRow<0))return;
+    auto d=static_cast<Display*>(window.platform);
+    auto gc=XCreateGC(d,window.popup,0,nullptr);
+    auto face=static_cast<XFontStruct*>(window.font);
+    if(face)XSetFont(d,gc,face->fid);
+    Paint draw{d,window.popup,gc,face,static_cast<XFontSet>(window.fontSet)};
+    popupPaint(window,draw);
+    XFreeGC(d,gc);
+    XFlush(d);
+}
+void showPopup(Window& window,chrome::Box anchor){
+    auto d=static_cast<Display*>(window.platform);
+    if(!d || !window.handle){dismiss(window);return;}
+    const auto root=DefaultRootWindow(d);
+    int x=0,y=0;
+    ::Window child{};
+    if(!XTranslateCoordinates(d,window.handle,root,0,0,&x,&y,&child)){dismiss(window);return;}
+    const int screen=DefaultScreen(d);
+    Paint draw{d,window.handle,nullptr,static_cast<XFontStruct*>(window.font),static_cast<XFontSet>(window.fontSet)};
+    window.popupArea=positionPopup(window,draw,anchor,{-x,-y,DisplayWidth(d,screen),DisplayHeight(d,screen)});
+    const auto area=window.popupArea;
+    if(!window.popup){
+        XSetWindowAttributes attrs{};
+        attrs.override_redirect=True;
+        attrs.event_mask=ExposureMask|PointerMotionMask|ButtonPressMask|ButtonReleaseMask;
+        window.popup=XCreateWindow(d,root,x+area.x,y+area.y,area.w,area.h,0,CopyFromParent,InputOutput,
+                                   CopyFromParent,CWOverrideRedirect|CWEventMask,&attrs);
+    }else XMoveResizeWindow(d,window.popup,x+area.x,y+area.y,area.w,area.h);
+    XMapRaised(d,window.popup);
+    XFlush(d);
+}
 }
 void Window::resize(int width,int height){
     setGeometry(*this,width,height);
@@ -474,6 +693,7 @@ void Window::open(){
     XFlush(d);
 }
 void Window::place(int mode){
+    dismiss(*this);
     auto d=static_cast<Display*>(platform);
     if(!mode){
         XUnmapWindow(d,handle);
@@ -491,13 +711,30 @@ void Window::poll(){
     auto d=static_cast<Display*>(platform);
     while(XPending(d)){
         XEvent e;XNextEvent(d,&e);
+        if(e.xany.window==popup){
+            if(e.type==Expose && !e.xexpose.count)repaintPopup(*this);
+            if(e.type==MotionNotify || e.type==ButtonPress || e.type==ButtonRelease){
+                if(menuRow<0)continue;
+                const int dx=e.type==MotionNotify?e.xmotion.x:e.xbutton.x;
+                const int dy=e.type==MotionNotify?e.xmotion.y:e.xbutton.y;
+                if(e.type!=MotionNotify && (e.xbutton.button==4 || e.xbutton.button==5)){
+                    if(e.type==ButtonPress)wheel(e.xbutton.button==4?120:-120);
+                }else if(e.type!=MotionNotify && e.xbutton.button!=1)dismiss(*this);
+                else pointer(popupArea.x+dx,popupArea.y+dy,
+                             e.type==MotionNotify?pointerMask:e.type==ButtonPress?1:0);
+            }
+            continue;
+        }
+        if(e.type==UnmapNotify || e.type==FocusOut)dismiss(*this);
         if(e.type==ClientMessage && Atom(e.xclient.data.l[0])==XInternAtom(d,"WM_DELETE_WINDOW",False)) close=true;
         if(e.type==Expose) dirty=true;
         if(e.type==FocusIn || e.type==FocusOut)setFocus(e.type==FocusIn);
         if(e.type==ConfigureNotify)resize(e.xconfigure.width,e.xconfigure.height);
         if(e.type==KeyPress){
-            char key[16];int n=XLookupString(&e.xkey,key,sizeof(key),nullptr,nullptr);
-            if(n==1)keys+=key[0];
+            char key[16];KeySym symbol{};
+            int n=XLookupString(&e.xkey,key,sizeof(key),&symbol,nullptr);
+            if(menuRow>=0 && (symbol==XK_Up || symbol==XK_Down))menuMove(*this,symbol==XK_Up?-1:1);
+            else if(n==1)keyInput(*this,key[0]);
         }
         if(e.type==LeaveNotify && !pointerMask)pointer(-1,-1,0);
         if(e.type==MotionNotify)pointer(e.xmotion.x,e.xmotion.y,pointerMask);
@@ -514,6 +751,7 @@ void Window::poll(){
         setFont(*this);
         resize(w,clientHeight);
     }
+    showHelp(*this);
 }
 bool Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const chrome::State& state){
     bool submitted=false;

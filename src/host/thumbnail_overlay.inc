@@ -6,8 +6,10 @@ using Clock=std::chrono::steady_clock;
 struct Tile {
     RECT rect;
     thumbnail::Image pixels;
+    int track,top,height;
     bool operator==(const Tile& b) const {
-        return pixels==b.pixels && rect.left==b.rect.left && rect.right==b.rect.right &&
+        return pixels==b.pixels && track==b.track && top==b.top && height==b.height &&
+            rect.left==b.rect.left && rect.right==b.rect.right &&
             rect.top==b.rect.top && rect.bottom==b.rect.bottom;
     }
 };
@@ -19,19 +21,34 @@ struct Overlay {
     std::uint64_t revision=0;
     bool paused=false;
     ReaProject* owner=nullptr; // Identity only, never dereference a saved project.
-    int w=0,h=0,cursor=-1,padding=2;
+    int w=0,h=0,cursor=-1,playhead=-1,padding=2;
     double left=0,right=0;
     void redraw() const {
         if(window)for(const auto& t:tiles)InvalidateRect(window,&t.rect,FALSE);
     }
+    void pause_decode() noexcept {if(decoder)decoder->pause();}
     void discard() {
-        if(decoder)decoder->pause();
+        pause_decode();
         redraw();
         tiles.clear();
     }
     void suspend() noexcept {
         if(!paused)discard();
         paused=true;
+    }
+    // A vertical scroll need not change the project revision. On ordinary
+    // playback recheck only the rows with pixels instead of walking the scene.
+    bool same_rows(ReaProject* project)const {
+        int last=-1;
+        for(const auto& tile:tiles) {
+            if(tile.track==last)continue;
+            last=tile.track;
+            auto* track=GetTrack(project,last);
+            if(!track || !GetMediaTrackInfo_Value(track,"B_SHOWINTCP") ||
+               tile.top!=int(GetMediaTrackInfo_Value(track,"I_TCPY")) ||
+               tile.height!=int(GetMediaTrackInfo_Value(track,"I_TCPH")))return false;
+        }
+        return !tiles.empty();
     }
     void paint(HDC output=nullptr,const RECT* dirty=nullptr) const {
         if(!window || tiles.empty() || GetCapture())return;
@@ -41,7 +58,7 @@ struct Overlay {
         const auto dc=output?output:GetDC(window);
         if(!dc)return;
 #ifdef _WIN32
-        // Keep the native edit cursor visible, even on a full Arrange repaint.
+        // Keep both native cursors visible, even on a full Arrange repaint.
         const int saved=SaveDC(dc);
         if(!saved || !thumbnail::prepare_blit(dc)){
             if(saved)RestoreDC(dc,saved);
@@ -50,6 +67,7 @@ struct Overlay {
         }
         if(dirty)IntersectClipRect(dc,dirty->left,dirty->top,dirty->right,dirty->bottom);
         if(cursor>=0)ExcludeClipRect(dc,cursor-padding,0,cursor+padding+1,h);
+        if(playhead>=0)ExcludeClipRect(dc,playhead-padding,0,playhead+padding+1,h);
         BITMAPINFO info{};
         info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
         info.bmiHeader.biWidth=thumbnail::width;
@@ -65,15 +83,13 @@ struct Overlay {
             StretchDIBits(dc,r.left,r.top,r.right-r.left,r.bottom-r.top,0,0,
                           thumbnail::width,thumbnail::height,t.pixels->data(),&info,DIB_RGB_COLORS,SRCCOPY);
 #elif defined(__linux__)
-            // SWELL has no ExcludeClipRect. Split only the tile under the cursor.
             auto blit=[&](int a,int b){
                 if(!StretchBltFromMem || a>=b)return;
                 const auto u=[&](int x){return (x-r.left)*thumbnail::width/(r.right-r.left);};
                 StretchBltFromMem(dc,a,r.top,b-a,r.bottom-r.top,t.pixels->data()+u(a),
-                                  u(b)-u(a),thumbnail::height,thumbnail::width);
+                                  std::max(1,int(u(b)-u(a))),thumbnail::height,thumbnail::width);
             };
-            if(cursor<0 || cursor+padding<r.left || cursor-padding>=r.right)blit(r.left,r.right);
-            else {blit(r.left,cursor-padding);blit(cursor+padding+1,r.right);}
+            thumbnail::uncovered(r.left,r.right,cursor,playhead,padding,blit);
 #endif
         }
 #ifdef _WIN32
@@ -93,10 +109,11 @@ struct Overlay {
             self.discard();
         }
         RECT dirty{};
-        const bool paint=msg==WM_PAINT && !self.tiles.empty() && GetUpdateRect(hwnd,&dirty,FALSE);
+        const bool paint=msg==WM_PAINT && !self.tiles.empty();
+        const bool clipped=paint && GetUpdateRect(hwnd,&dirty,FALSE);
         const auto result=DefSubclassProc(hwnd,msg,wp,lp);
         if(self.window==hwnd) {
-            if(paint)self.paint(nullptr,&dirty);
+            if(paint)self.paint(nullptr,clipped?&dirty:nullptr);
             else if(msg==WM_PRINTCLIENT && wp)self.paint(reinterpret_cast<HDC>(wp));
         }
         return result;
@@ -123,19 +140,31 @@ struct Overlay {
         window=hwnd;
         return true;
     }
-    void tick(ReaProject* project,bool busy,bool editing) {
+    void tick(ReaProject* project,bool busy,bool editing,bool playback) {
         const auto now=Clock::now();
         if(owner!=project) {
             suspend();
             owner=project;
             revision=0;
         }
-        if(!rm_workspace::thumbnail_start(busy,editing,project && !audio_workspace)) {
+        const bool live=project && !audio_workspace;
+        const bool reuse=rm_workspace::thumbnail_reuse(busy,playback,editing,live);
+        if(!reuse && !rm_workspace::thumbnail_start(busy,editing,live)) {
             suspend();
             next=now+std::chrono::milliseconds(180);
             return;
         }
-        if(now<next)return;
+        // Playback has already cancelled decoding on the timer. No new worker,
+        // source lookup or file access is allowed while serving the cache.
+        if(reuse && (!decoder || !decoder->generation()))return;
+        const auto update_head=[&]{
+            playhead=-1;
+            if(reuse && right>left && (GetPlayStateEx(project)&1)) {
+                const auto at=GetPlayPositionEx(project);
+                if(at>=left && at<right)playhead=rm_workspace::thumbnail_pixel(at-left,w/(right-left),w);
+            }
+        };
+        if(now<next){update_head();return;}
         paused=false;
         next=now+std::chrono::milliseconds(125);
         const auto snapshot=worker->snapshot(project);
@@ -165,15 +194,17 @@ struct Overlay {
             // Wait for zoom/scroll and native item rectangles to settle.
             discard();
             w=client.right;h=client.bottom;left=a;right=b;revision=snapshot->revision;
-            return;
+            if(!reuse)return;
         }
         const auto px=[dpi](int n){return (n*dpi+50)/100;};
         const auto x=[&](double t){return rm_workspace::thumbnail_pixel(t-left,zoom,w);};
         const auto at=GetCursorPositionEx(project);
         const int cx=at>=left && at<right?x(at):-1;
+        update_head();
         if(cx!=cursor || padding!=px(2)){cursor=cx;padding=px(2);redraw();}
+        if(reuse && same_rows(project)){paint();return;}
         std::vector<thumbnail::Request> requests;
-        std::vector<RECT> boxes;
+        std::vector<Tile> boxes;
         const auto& scene=snapshot->scene;
         for(const auto& row:snapshot->thumbs) {
             if(requests.size()>=thumbnail::capacity)break;
@@ -208,25 +239,26 @@ struct Overlay {
                         return curve.sample(time.to_double()*scene.frame_rate.to_double());
                     };
                 }
-                requests.push_back({clip.id,asset,thumbnail::sample_time(scene,clip,std::move(remap))});
-                boxes.push_back({tx,ty,tx+tw,ty+th});
+                requests.push_back({clip.id,asset,thumbnail::source_time(asset,scene,clip,std::move(remap))});
+                boxes.push_back({{tx,ty,tx+tw,ty+th},{},row.track,top,height});
             }
         }
         if(requests.empty()) {discard();return;}
-        if(!decoder)decoder=std::make_unique<thumbnail::Worker>();
-        if(!decoder->update(requests)){discard();return;}
-        std::vector<Tile> nextTiles;
+        if(!reuse) {
+            if(!decoder)decoder=std::make_unique<thumbnail::Worker>();
+            if(!decoder->update(requests))return;
+        }
         for(std::size_t i=0;i<requests.size();++i)
-            if(auto image=decoder->find(requests[i].key))nextTiles.push_back({boxes[i],std::move(image)});
-        if(nextTiles!=tiles) {
+            if(!decoder->cached(requests[i],boxes[i].pixels))return;
+        boxes.erase(std::remove_if(boxes.begin(),boxes.end(),[](const Tile& t){return !t.pixels;}),boxes.end());
+        if(boxes!=tiles) {
             redraw();
-            tiles=std::move(nextTiles);
+            tiles=std::move(boxes);
             redraw();
         }
-#ifndef _WIN32
-        // Like the ruler on SWELL, do not replace the host window procedure.
+        // REAPER can repaint Arrange outside a dirty WM_PAINT. Restore cached
+        // pixels on the existing 125 ms cadence without invalidating the host.
         paint();
-#endif
     }
 };
 Overlay overlay;

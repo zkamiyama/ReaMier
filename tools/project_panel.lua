@@ -402,10 +402,19 @@ local function insertFile(e,index,time,mode)
     track=r.GetTrack(0,n)
     newTrack=track
     -- Keep a new lane silent even before the host's next routing pass.
-    return track and r.SetMediaTrackInfo_Value(track,"B_MAINSEND",0)
+    local ready=track and r.SetMediaTrackInfo_Value(track,"B_MAINSEND",0)
       and r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.kind","video",true)
       and (scope=="" or r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.scope",scope,true))
       and r.GetSetMediaTrackInfo_String(track,"P_NAME","Video",true)
+    -- Same ownership marker as the native Set Video / Return to Sound actions.
+    if ready and r.GetMediaTrackInfo_Value(track,"I_CUSTOMCOLOR")==0 then
+      local tint=r.ColorToNative(0xc8,0x48,0x48)|0x1000000
+      if r.SetMediaTrackInfo_Value(track,"I_CUSTOMCOLOR",tint) and
+         not r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.videoTint","c84848",true) then
+        r.SetMediaTrackInfo_Value(track,"I_CUSTOMCOLOR",0)
+      end
+    end
+    return ready
   end
   local function add(tr)
     local src=r.PCM_Source_CreateFromFile(e.path)

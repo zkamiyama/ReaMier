@@ -32,6 +32,17 @@ float4 blend(float4 a, float4 b, float t) { return a * (1.f-t) + b * t; }
 [ForceInline]
 float4 over(float4 a, float4 b) { return a + b * (1.f-a.a); }
 
+#define RM_MERGE_SLANG
+#include "../../../include/reamier/merge.hpp"
+#undef RM_MERGE_SLANG
+float4 mergeLayers(float4 a,float4 b,int mode) {
+    if(mode==0)return over(a,b);
+    return float4(merge_channel(mode,a.r,a.a,b.r,b.a,false),
+                  merge_channel(mode,a.g,a.a,b.g,b.a,false),
+                  merge_channel(mode,a.b,a.a,b.b,b.a,false),
+                  merge_channel(mode,a.a,a.a,b.a,b.a,true));
+}
+
 #ifndef RM_CPU
 float2 unpackHalf2x16(uint word) {
     return spirv_asm { result:$$float2 = OpExtInst glsl450 UnpackHalf2x16 $word };

@@ -663,6 +663,72 @@ def ofxSample (first inside exact budget : Bool) := first && inside && exact && 
 theorem ofx_sample_sound (a b c d : Bool) (ok : ofxSample a b c d = true) :
     a = true ∧ b = true ∧ c = true ∧ d = true := by
   simpa [ofxSample,and_assoc] using ok
+
+-- The Auto setting is a ceiling in bytes. At each healthy sample only
+-- additional history competes with the host's remaining free memory.
+def previewRamAuto (total : Nat) := if total = 0 then 536870912 else total / 2
+def previewRamLimit (total used available : Nat) :=
+  if available < 2147483648 then 0
+  else min (previewRamAuto total) (used + (available - 2147483648))
+theorem preview_ram_half (total : Nat) (known : total ≠ 0) :
+    2 * previewRamAuto total ≤ total ∧ total < 2 * previewRamAuto total + 2 := by
+  simp only [previewRamAuto, if_neg known]
+  omega
+theorem preview_ram_growth (t u a : Nat) :
+    previewRamLimit t u a ≤ previewRamAuto t ∧
+    previewRamLimit t u a - u ≤ a - 2147483648 := by
+  unfold previewRamLimit
+  split <;> omega
+theorem preview_ram_full (t u a : Nat) (room : previewRamAuto t + 2147483648 ≤ u + a)
+    (healthy : 2147483648 ≤ a) : previewRamLimit t u a = previewRamAuto t := by
+  unfold previewRamLimit
+  split <;> omega
+theorem preview_ram_pressure (t u a : Nat) (low : a < 2147483648) :
+    previewRamLimit t u a = 0 := by
+  simp [previewRamLimit, low]
+
+-- High bits identify the merge at the end of an ordinary or fused pass.
+def mergeDispatch (op mode : Nat) := op + mode * 2097152
+theorem merge_dispatch_exact (op mode : Nat) (bound : op < 2097152) :
+    mergeDispatch op mode / 2097152 = mode ∧ mergeDispatch op mode % 2097152 = op := by
+  unfold mergeDispatch
+  omega
+theorem merge_dispatch_legacy (op : Nat) : mergeDispatch op 0 = op := by
+  simp [mergeDispatch]
+
+-- Inputs are in half units, results in quarters. Test channels separately
+-- so that the display's final 8-bit saturation cannot hide HDR regressions.
+def mergeOpaque (mode : Nat) (x y : Int) : Int :=
+  match mode with
+  | 1 | 14 => 2*y
+  | 2 => 2*(x+y)
+  | 3 => 2*(x-y)
+  | 4 => 2*(y-x)
+  | 5 => if x < 0 ∧ y < 0 then 2*x else x*y
+  | 6 => if x > 2 ∧ y > 2 then 2 * max x y else 2*(x+y)-x*y
+  | 7 => if x < y then 2*(y-x) else 2*(x-y)
+  | 8 => 2 * min x y
+  | 9 => 2 * max x y
+  | 11 | 13 | 15 => 0
+  | _ => 2*x
+theorem merge_negative (x y : Int) (a : x < 0) (b : y < 0) :
+    mergeOpaque 5 x y = 2*x := by simp [mergeOpaque, a, b]
+theorem merge_hdr (x y : Int) (a : x > 2) (b : y > 2) :
+    mergeOpaque 6 x y = 2 * max x y := by simp [mergeOpaque, a, b]
+theorem merge_direction (x y : Int) :
+    mergeOpaque 3 x y = mergeOpaque 4 y x := by rfl
+def mergeCoverage (mode a b : Nat) :=
+  match mode with
+  | 10 | 14 => a*b
+  | 11 => a*(2-b)
+  | 12 => 2*b
+  | 13 => a*(2-b)+b*(2-a)
+  | 15 => b*(2-a)
+  | 16 => 2*a
+  | _ => 2*a+2*b-a*b
+theorem merge_stencil (b : Nat) : mergeCoverage 15 2 b = 0 := by simp [mergeCoverage]
+theorem merge_copy (a b : Nat) : mergeCoverage 16 a b = 2*a := by rfl
+
 def useBake (preview enabled valid full allow : Bool) :=
   enabled && valid && (preview || (full && allow))
 -- Keeping a disabled proxy in the project must not install a reader on
@@ -3240,6 +3306,35 @@ end ReaMier
 
 namespace ReaMier
 
+-- Resolution is local to the viewer. Auto uses the largest factor whose
+-- sampled image still covers the projected extent. Empty views fail to Full.
+def previewScale (requested source drawn : Nat) : Nat :=
+  if requested = 0 then
+    if drawn = 0 then 1 else max 1 (min 4 (source / drawn))
+  else if requested ≤ 4 then requested else 1
+
+def viewerExtent (n d : Nat) := (n + d - 1) / d
+def backdrop (enabled : Bool) (x y : Nat) : Nat :=
+  if enabled then if (x / 8 + y / 8) % 2 = 0 then 96 else 144 else 0
+def overGrid (p a bg : Nat) := min 255 (p + ((255 - a) * bg + 127) / 255)
+def idleBackoff (elapsed : Nat) := max 4000000 (min 50000000 (elapsed / 4))
+
+theorem preview_scale_bounds (r s d : Nat) :
+    1 ≤ previewScale r s d ∧ previewScale r s d ≤ 4 := by
+  unfold previewScale
+  split <;> split <;> omega
+theorem preview_full_exact (s d : Nat) : previewScale 1 s d = 1 ∧ viewerExtent s 1 = s := by
+  simp [previewScale, viewerExtent]
+theorem grid_off (x y : Nat) : backdrop false x y = 0 := rfl
+theorem grid_transparent (b : Nat) (h : b ≤ 255) : overGrid 0 0 b = b := by
+  simp only [overGrid, Nat.sub_zero, Nat.zero_add]
+  omega
+theorem grid_opaque (p bg : Nat) (h : p ≤ 255) : overGrid p 255 bg = p := by
+  simp [overGrid, Nat.min_eq_right h]
+theorem grid_bounded (p a b : Nat) : overGrid p a b ≤ 255 := Nat.min_le_left _ _
+theorem idle_backoff_bounds (n : Nat) :
+    4000000 ≤ idleBackoff n ∧ idleBackoff n ≤ 50000000 := by unfold idleBackoff; omega
+
 -- Idle work has a single admission slot. Quiet time is insufficient if
 -- transport is active, a foreground request is pending or a resource is busy.
 def idleAdmit (stopped quiet foregroundFree cpu gpu budget inRange : Bool) :=
@@ -3635,14 +3730,10 @@ theorem disk_dash_visible (t r : Nat) (valid : 0 < r) : 0 < diskDash t r := by
 end ReaMier
 
 namespace ReaMier
--- Setup saves a single MiB count. A validated snapshot survives updates.
--- With no snapshot, use half of installed KiB rounded down to MiB.
-def diskAutoMiB (saved totalKiB : Nat) :=
-  if saved > 0 then saved else if totalKiB ≥ 2048 then totalKiB / 2048 else 1024
-theorem disk_install_half (k : Nat) (ok : 2048 ≤ k) :
-    diskAutoMiB 0 k * 2048 ≤ k ∧ k < (diskAutoMiB 0 k + 1) * 2048 := by
-  simp [diskAutoMiB, ok]
-  omega
+-- Legacy installations keep saved settings. New disk budgets are independent of RAM.
+def diskAutoMiB (saved _totalKiB : Nat) :=
+  if saved > 0 then saved else 1024
+theorem disk_install_independent (k n : Nat) : diskAutoMiB 0 k = diskAutoMiB 0 n := rfl
 theorem disk_install_preserved (saved k : Nat) (ok : 0 < saved) :
     diskAutoMiB saved k = saved := by simp [diskAutoMiB, ok]
 theorem disk_install_unknown : diskAutoMiB 0 0 = 1024 := by decide
@@ -4201,11 +4292,22 @@ theorem lock_clearance (h : Nat) (ok : 14 ≤ h ∧ h ≤ 96) :
   unfold lockRadius
   omega
 
--- Only original video on an eligible, visible item. Pixel bounds are
+-- Only original video or stills on an eligible, visible item. Pixel bounds are
 -- device-scaled once; playback, input and host work preempt new decodes.
 def thumbnailVisible (video : Bool) (w h dpi : Nat) : Bool :=
   video && decide (120 * dpi ≤ 100 * w ∧ 54 * dpi ≤ 100 * h)
 def thumbnailStart (busy editing live : Bool) : Bool := !busy && !editing && live
+-- During ordinary playback only existing cached pixels may be displayed.
+-- Recording, an underrun and project loads revoke the playback permit.
+def thumbnailReuse (busy playback editing live : Bool) : Bool :=
+  busy && playback && !editing && live
+theorem thumbnail_reuse_exact (b p e l : Bool) :
+    thumbnailReuse b p e l = true ↔ b ∧ p ∧ e = false ∧ l := by
+  cases b <;> cases p <;> cases e <;> cases l <;> decide
+theorem thumbnail_reuse_no_decode (b p e l : Bool) (ok : thumbnailReuse b p e l = true) :
+    thumbnailStart b e l = false := by
+  have busy := ((thumbnail_reuse_exact b p e l).mp ok).1
+  simp [thumbnailStart, busy]
 -- A prefix may be skipped only if even its latest end is out of view.
 -- Milliseconds and hundredths of a pixel/second. Scrollbar width changes
 -- clipping only; the host's native horizontal zoom determines the pixel.
@@ -4231,6 +4333,21 @@ theorem thumbnail_short (w h dpi : Nat) (small : 100 * h < 54 * dpi) :
 theorem thumbnail_no_play (e l : Bool) : thumbnailStart true e l = false := by simp [thumbnailStart]
 theorem thumbnail_no_edit (b l : Bool) : thumbnailStart b true l = false := by simp [thumbnailStart]
 theorem thumbnail_no_stale (b e : Bool) : thumbnailStart b e false = false := by simp [thumbnailStart]
+
+-- Explicit track commands only. Native color zero is unset. The ownership
+-- marker may be stale if the user has since recolored the track.
+def videoTint (video tagged : Bool) (color red : Nat) : Nat × Bool :=
+  if video ∧ color = 0 then (red, true)
+  else if tagged ∧ color = red then (if video then red else 0, video)
+  else (color, false)
+theorem video_tint_custom (v t : Bool) (c r : Nat) (custom : c ≠ 0) (other : c ≠ r) :
+    videoTint v t c r = (c, false) := by simp [videoTint, custom, other]
+theorem video_tint_unowned (c r : Nat) :
+    videoTint false false c r = (c, false) := by simp [videoTint]
+theorem video_tint_default (t : Bool) (r : Nat) : videoTint true t 0 r = (r, true) := by
+  simp [videoTint]
+theorem video_tint_restore (r : Nat) : videoTint false true r r = (0, false) := by
+  simp [videoTint]
 
 -- A failed host query is distinct from valid black.
 def tabColor (rgb : Int) (fallback : Nat) :=

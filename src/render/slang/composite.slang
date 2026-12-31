@@ -61,7 +61,7 @@ uint4 outputBytes(float4 v, int op) {
     if (op == 13) v = convertPixel(v,p.in_space,1,1);
     return rgba8(v);
 }
-float4 sourcePixel(int2 xy, int i, int op) {
+float4 sourcePixel(int2 xy, int i, int op, int mergeMode) {
     if (op == 9) return p.color;
     if (op == 0 || op == 10 || op == 3) return sampleImage(xy,op);
     float4 a;
@@ -72,7 +72,7 @@ float4 sourcePixel(int2 xy, int i, int op) {
     if (op == 1 || op == 2) return pointEffect(op,a,p.amount,p.managed != 0);
     if (op == 4) return blend(a,readB(i),p.amount);
     if (op == 7) return blend(a,readB(i),p.amount*readMask(i).a);
-    if (op == 6) return over(a,readB(i));
+    if (op == 6) return mergeLayers(a,readB(i),mergeMode);
     if (op == 5 || op == 13) return previewOverlay(float4(outputBytes(a,op))/255.f,xy,i);
     return a;
 }
@@ -90,7 +90,7 @@ float4 finishPixel(float4 v, int i, int code, int depth) {
             v = pointEffect(stage,v,control((op==3?8:0)+j),p.managed != 0);
         }
     }
-    if ((code & (1<<20)) != 0) v = over(storePrecision(v,depth),readB(i));
+    if ((code & (1<<20)) != 0) v = mergeLayers(storePrecision(v,depth),readB(i),code>>21);
     return v;
 }
 void evaluatePixel(int2 xy, int i, int code) {
@@ -113,7 +113,7 @@ void evaluatePixel(int2 xy, int i, int code) {
     }
 #endif
     int op = code & 15;
-    float4 v = finishPixel(sourcePixel(xy,i,op),i,code,p.formats.w);
+    float4 v = finishPixel(sourcePixel(xy,i,op,code>>21),i,code,p.formats.w);
     writePixel(i,v);
 }
 

@@ -39,7 +39,7 @@ inline bool split(std::string_view text,char delimiter,std::array<std::string_vi
 }
 
 // This tiny, installer-owned snapshot is consulted once at startup. A ZIP
-// installation or invalid snapshot falls back to total RAM, never free RAM.
+// installation or invalid snapshot uses the independent 1 GiB disk default.
 inline std::uint64_t viewer_auto_bytes(const std::filesystem::path& root,std::uint64_t totalBytes) {
     std::uint64_t saved=0;
     std::ifstream file(root/"viewer-cache-mib.txt",std::ios::binary);
@@ -123,7 +123,8 @@ inline bool read_preview_dialog(std::string_view text,RendererOptions& options) 
         if(i==1 && !shared && !automatic(f[i]))wire+="GiB";
     }
     auto next=options;
-    if(!read_preview_performance(wire,next,{}))return false;
+    const auto memory=options.preview_quota?options.preview_quota->last_observation():preview_ram::HostRam{};
+    if(!read_preview_performance(wire,next,memory))return false;
     next.viewer_cache_parent=std::string(f[5]);
     options=std::move(next);
     return true;

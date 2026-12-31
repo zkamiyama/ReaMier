@@ -1030,6 +1030,34 @@ colorspaces:
             require(gpu->diagnostics().gpu_submissions>=3,"command banks did not rotate");
         }
         if(initial.gpu_frames){
+            {
+                auto layers=scene(root);
+                VideoTrack background;
+                background.id="back";
+                background.clips={clip("blue","background")};
+                layers.tracks.push_back(background);
+                auto& top=layers.tracks[0].clips[0];
+                auto& bottom=layers.tracks[1].clips[0];
+                top.kind=bottom.kind=LayerKind::solid;
+                top.rgb=0xcc3300;
+                bottom.rgb=0x3366ff;
+                top.merge=Merge::multiply;
+                uniform(compare(cpu,*gpu,layers,0,"multiply across tracks"),{41,20,0,255},"multiply");
+                layers.tracks[0].opacity=.5;
+                uniform(compare(cpu,*gpu,layers,0,"fused multiply"),{46,61,128,255},"opacity then multiply");
+                bottom.opacity=.75;
+                for(auto name:merge_names) {
+                    top.merge=parse_merge(name).value();
+                    compare(cpu,*gpu,layers,0,std::string("merge ")+name);
+                }
+                layers.tracks[0].opacity=1;
+                top.merge=Merge::from;
+                top.stack_order=1;
+                bottom.opacity=1;
+                layers.tracks[0].clips.push_back(bottom);
+                layers.tracks.pop_back();
+                uniform(compare(cpu,*gpu,layers,0,"same track"),{0,51,255,255},"from");
+            }
             // Do not perturb the existing parity counters or warm its cache.
             // This independent oracle checks all new effects on odd strips.
             auto pointOptions=options;

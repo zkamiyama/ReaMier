@@ -35,6 +35,21 @@ inline Time sample_time(const Scene& scene,const Clip& clip,ParameterEvaluator r
     return video_source_time(sampling,clip,clip.range.start);
 }
 
+inline Time source_time(const MediaAsset& asset,const Scene& scene,const Clip& clip,ParameterEvaluator remap) {
+    return asset.is_still_image?Time(0):sample_time(scene,clip,std::move(remap));
+}
+
+// SWELL has no ExcludeClipRect. Emit only spans outside both cursor bands.
+template<class Blit> void uncovered(int first,int after,int edit,int play,int radius,Blit blit) {
+    for(int x:{std::min(edit,play),std::max(edit,play)}) {
+        if(x<0)continue;
+        const int end=std::min(after,x-radius);
+        if(first<end)blit(first,end);
+        first=std::max(first,x+radius+1);
+    }
+    if(first<after)blit(first,after);
+}
+
 // Reader supplies straight RGBA, including source rotation. Fit to a black
 // matte and sample four subpixels without allocating another full-size frame.
 inline Image fit(const DecodedFrame& frame,const original::Cancel& cancel) {
@@ -189,6 +204,20 @@ public:
         if(lock)for(int i=0;i<visible_;++i)
             if(cache_[i]->request.key==key)return cache_[i]->image;
         return {};
+    }
+    // A paused worker can serve already completed images, even after a
+    // scroll. A key alone cannot distinguish a trim or a replaced original.
+    // A contended lookup leaves the UI's last complete set intact.
+    bool cached(const Request& request,Image& image) {
+        std::unique_lock<std::mutex> lock(mutex_,std::try_to_lock);
+        if(!lock)return false;
+        image.reset();
+        if(request.asset.direct_original && request.asset.state==MediaState::ready)
+            for(const auto& slot:cache_) {
+                if(!slot)break;
+                if(slot->matches(request)){image=slot->image;break;}
+            }
+        return true;
     }
 };
 } // namespace reamier::thumbnail

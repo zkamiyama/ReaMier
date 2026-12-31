@@ -1,4 +1,5 @@
 #pragma once
+#include "merge.hpp"
 #include "working.hpp"
 
 #include <array>
@@ -189,6 +190,7 @@ struct Clip {
     Boundary boundary = automatic_view;
     bool reverse_composition = false;
     Time composition_start{}, composition_length{};
+    Merge merge=Merge::over;
 };
 
 double clip_opacity_at(const Clip& clip, Time time);

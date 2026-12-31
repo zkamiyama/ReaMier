@@ -45,9 +45,9 @@ struct IdleRenderer {
         const auto q=opt.preview_quota;
         const auto& scene=w.snap->scene;
         const bool surface=native_surface(w.snap,w.settings,opt,w.idle_cpu);
-        const int width=surface?scene.width:w.target.w,height=surface?scene.height:w.target.h;
+        const int width=surface?w.render_width():w.target.w,height=surface?w.render_height():w.target.h;
         const auto bytes=ram::Bytes(width)*height*4;
-        const auto working=ram::Bytes(scene.width)*scene.height*16*5;
+        const auto working=ram::Bytes(w.render_width())*w.render_height()*16*5;
         auto room=resources.probe(opt,0);
         if(!room.ram || !q || bytes>q->limit(ram::tier)) {
             result.reason="Not enough preview RAM for one frame";
@@ -253,7 +253,7 @@ struct IdleController {
     void interrupt() {
         admission.invalidate();
         reason=nullptr;
-        next=perf::ns()+800'000'000ULL;
+        next=perf::ns()+300'000'000ULL;
     }
     ~IdleController(){interrupt();}
     void discard() {
@@ -285,7 +285,7 @@ struct IdleController {
             }
             if(result->report && result->report->epoch==w.coverage_epoch && result->report->current) {
                 report=result->report;
-                if(result->rendered && (report->bytes==ram::Bytes(w.snap->scene.width)*w.snap->scene.height*4 ||
+                if(result->rendered && (report->bytes==ram::Bytes(w.render_width())*w.render_height()*4 ||
                    result->shared || (selection.count && ram::contiguous(*report,selection)==selection.count &&
                    ram::contiguous(*report,{0,ram::Bytes(end)})==ram::Bytes(end)))) {
                     clog::emit(clog::Level::trace,"viewer","Idle cache ready",

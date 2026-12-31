@@ -136,8 +136,8 @@ void set_item_text(MediaItem* item, const char* key, const std::string& value) {
 void set_take_text(MediaItem_Take* take, const char* key, const std::string& value) {
     GetSetMediaItemTakeInfo_String(take, key, const_cast<char*>(value.c_str()), true);
 }
-void set_track_text(MediaTrack* track, const char* key, const std::string& value) {
-    GetSetMediaTrackInfo_String(track, key, const_cast<char*>(value.c_str()), true);
+bool set_track_text(MediaTrack* track, const char* key, const std::string& value) {
+    return GetSetMediaTrackInfo_String(track, key, const_cast<char*>(value.c_str()), true);
 }
 Json read_json(const std::string& text) {
     if (text.empty()) return Json::object();
@@ -145,6 +145,20 @@ Json read_json(const std::string& text) {
 }
 bool video_track(MediaTrack* track) {
     return track_text(track, "P_EXT:ReaMier.kind") == "video";
+}
+// Only explicit creation and role changes, within their existing Undo block.
+// A native color does not reserve any space in the Sound track controls.
+void set_track_kind(MediaTrack* track,bool video) {
+    if(!track || !set_track_text(track,"P_EXT:ReaMier.kind",video?"video":"sound"))
+        throw std::runtime_error("Cannot set track type");
+    constexpr auto key="P_EXT:ReaMier.videoTint";
+    const bool tagged=track_text(track,key)=="c84848";
+    const int red=ColorToNative(0xc8,0x48,0x48)|0x1000000;
+    const int color=int(GetMediaTrackInfo_Value(track,"I_CUSTOMCOLOR"));
+    const auto next=rm_workspace::video_tint(video,tagged,color,red);
+    if(next.color!=color && !SetMediaTrackInfo_Value(track,"I_CUSTOMCOLOR",next.color))return;
+    if(next.owned!=tagged && !set_track_text(track,key,next.owned?"c84848":"") && next.owned)
+        SetMediaTrackInfo_Value(track,"I_CUSTOMCOLOR",color);
 }
 Rational frame_rate(ReaProject* project) {
     const double fps = TimeMap_curFrameRate(project, nullptr);
@@ -870,7 +884,7 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
         InsertTrackAtIndex(index,true);
         track = GetTrack(project,index);
         if (!track) throw std::runtime_error("Cannot create layer track");
-        set_track_text(track,"P_EXT:ReaMier.kind","video");
+        set_track_kind(track,true);
         set_scope(track,owner);
         set_track_text(track,"P_NAME",motion ? title : "Video");
         if(motion)park_audio_routing(track,true);
@@ -1070,6 +1084,8 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                 PreparationResult result;
                 double reference_origin = 0;
                 const auto reference = take_text(take, "P_EXT:ReaMier.video_reference");
+                const auto merge=item_text(item,"P_EXT:ReaMier.merge");
+                if(!merge.empty())clip.merge=parse_merge(merge).value_or(Merge::over);
                 clip.parent = item_text(item,parent_key);
                 const auto keys = item_text(item,keys_key);
                 if (!keys.empty()) {
@@ -1176,7 +1192,7 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                     clip.source_id = result.asset.id;
                     const auto indexOf=added_sources.emplace(clip.source_id,prepared->scene.media.size());
                     if (indexOf.second) prepared->scene.media.push_back(result.asset);
-                    if(result.asset.direct_original && !result.asset.is_still_image &&
+                    if(result.asset.direct_original &&
                        result.asset.state==MediaState::ready && !result.asset.original_file_identity.empty()) {
                         auto& entries=prepared->thumbs;
                         if(entries.empty() || entries.back().track!=index)
@@ -1885,7 +1901,7 @@ void timer() {
     bool playback_safe=!idle.busy;
     if(idle.busy || GetCapture())suspend_thumbnails();
     auto* const foreground=EnumProjects(-1,nullptr,0);
-    bool other_playing=false;
+    bool playing=false,other_playing=false;
     const bool loading=GetCurrentProjectInLoadSave()!=nullptr;
     static std::set<ReaProject*> deferred;
     std::set<ReaProject*> live;
@@ -1894,9 +1910,10 @@ void timer() {
         if (!project) break;
         live.insert(project);
         const auto state=GetPlayStateEx(project);
-        if(state&5){idle.busy=true;suspend_thumbnails();}
+        if(state&5)idle.busy=true;
+        if(state&4){playback_safe=false;suspend_thumbnails();}
+        if((state&1) && !playing){playing=true;item_pictures::overlay.pause_decode();}
         if((state&5) && project!=foreground)other_playing=true;
-        if(state&4)playback_safe=false;
         // The timer must not convert media or repair routing while recording.
         // Coalesce all project and preparation changes into one later capture.
         if(!rm_tabs::capture_allowed(loading,state&4)) {deferred.insert(project);continue;}
@@ -2019,7 +2036,8 @@ void timer() {
     update_ruler();
     try {
         item_pictures::overlay.tick(foreground,idle.busy || loading || underrun,
-            GetCapture() || idle.scrub || idle.liveInput || viewer_pick.has_value());
+            GetCapture() || idle.scrub || viewer_pick.has_value(),
+            playing && playback_safe && !loading && !underrun);
     } catch(...) {item_pictures::overlay.discard();}
     if(worker->take_refresh() && !(GetPlayStateEx(nullptr)&1)) UpdateArrange();
     in_update = false;
@@ -2117,7 +2135,9 @@ RendererOptions initial_renderer_options() {
     RendererOptions options;
     const auto root=std::filesystem::u8path(GetResourcePath())/"ReaMier";
     options.checkpoint_directory=(root/"Feedback").u8string();
-    options.viewer_auto_bytes=host::viewer_auto_bytes(root,host::system_memory().total);
+    const auto memory=host::system_memory();
+    options.preview_bytes=preview_ram::estimate(memory);
+    options.viewer_auto_bytes=host::viewer_auto_bytes(root,memory.total);
     options.backend = parse_backend(configured).value_or(RenderBackend::automatic);
     if(configured && std::strcmp(configured,"software")==0) {
         options.backend=RenderBackend::gpu;
@@ -2125,11 +2145,12 @@ RendererOptions initial_renderer_options() {
     }
     const char* software = std::getenv("REAMIER_GPU_ALLOW_SOFTWARE");
     const auto saved=GetExtState("ReaMier","performance");
-    if(saved && *saved)host::read_preview_performance(saved,options,{});
+    if(saved && *saved)host::read_preview_performance(saved,options,memory);
     else options.auto_viewer_disk=true; // preserve an explicit zero in existing profiles
     if(const auto* folder=GetExtState("ReaMier","viewer_cache_parent");folder && *folder)
         options.viewer_cache_parent=host::valid_cache_parent(folder)?folder:"Invalid path";
     configure_preview_quota(options);
+    options.preview_quota->observe(memory);
     options.allow_software_vulkan = software && std::strcmp(software, "1") == 0;
     return options;
 }
@@ -2154,7 +2175,7 @@ const char* get_render_diagnostics() {
     const auto heaps=configured.heap_quota?configured.heap_quota->stats():gpu_memory::Pool::Stats{};
     const auto host=quota?quota->last_observation():preview_ram::HostRam{};
     const auto* why=!quota?"legacy":quota->pressured()?"pressure":!configured.auto_preview_ram?"manual":
-        host.available==preview_ram::unknown?"auto-fallback":"auto-measured";
+        !host.total?"auto-fallback":"auto-measured";
     output = Json{{"configured_backend", backend_name(configured.backend)},
                   {"last_requested_backend", backend_name(diagnostic.requested_backend)},
                   {"active_backend", diagnostic.active_backend},
@@ -3058,7 +3079,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             const int index = CountTracks(project);
             InsertTrackAtIndex(index, true);
             auto* track = GetTrack(project, index);
-            set_track_text(track, "P_EXT:ReaMier.kind", "video");
+            set_track_kind(track,true);
             set_scope(track,active_scope(project));
             set_track_text(track, "P_NAME", "Video");
             SetOnlyTrackSelected(track);
@@ -3087,7 +3108,7 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             }
             for (int i = 0; i < CountSelectedTracks(project); ++i) {
                 auto* track = GetSelectedTrack(project, i);
-                set_track_text(track, "P_EXT:ReaMier.kind", video ? "video" : "sound");
+                set_track_kind(track,video);
                 if(video)set_scope(track,active_scope(project));
                 if (!video) {
                     set_track_text(track, "P_EXT:ReaMier.solo", "");

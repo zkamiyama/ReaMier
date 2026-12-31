@@ -4,6 +4,21 @@ open ReaMier
 def bit (b : Bool) : Nat := if b then 1 else 0
 
 def emitCompositionSettings : IO Unit := do
+  for mode in [:30] do
+    for op in [6,1048604] do
+      IO.println s!"mergeDispatch {mode} {op} {mergeDispatch op mode}"
+  for mode in [:17] do
+    for x in ([-1,0,1,2,4] : List Int) do
+      for y in ([-1,0,1,2,4] : List Int) do
+        IO.println s!"mergeOpaque {mode} {x} {y} {mergeOpaque mode x y}"
+    for a in [:3] do
+      for b in [:3] do
+        IO.println s!"mergeCoverage {mode} {a} {b} {mergeCoverage mode a b}"
+  let gib : Nat := 1073741824
+  for total in [0,1,16*gib+1,64*gib,128*gib,18446744073709551615] do
+    for used in [0,4*gib,8*gib] do
+      for avail in [0,2*gib-1,2*gib,3*gib,64*gib,18446744073709551615] do
+        IO.println s!"previewRam {total} {used} {avail} {previewRamAuto total} {previewRamLimit total used avail}"
   for enabled in [false,true] do
     for scale in [0,1,2,3,4,5,8] do
       IO.println s!"bindBake {bit enabled} {scale} {bit (bindBake enabled scale)}"
@@ -265,6 +280,11 @@ def emitWorkspaceCases : IO Unit := do
       IO.println s!"scopeRow {i} {h} {scopeRow i h}"
   for h in [14:97] do
     IO.println s!"lockRadius {h} {lockRadius h}"
+  for video in [false,true] do
+    for tagged in [false,true] do
+      for color in [0,0x14848c8,0x1c84848] do
+        let (result,owned) := videoTint video tagged color 0x14848c8
+        IO.println s!"videoTint {bit video} {bit tagged} {color} {result} {bit owned}"
   for rgb in [(-1 : Int),0,1,1122867,16777215,16777216] do
     IO.println s!"tabColor {rgb} {tabColor rgb 35}"
   for n in [:3] do
@@ -692,6 +712,26 @@ def emitTransportCases : IO Unit := do
         let result := transportAdvance first after frame steps
         IO.println s!"transportAdvance {first} {after} {frame} {steps} {result}"
 
+def emitViewportCases : IO Unit := do
+  for r in [0,1,2,3,4,5] do
+    for s in [1,1920,1921] do
+      for d in [0,1,480,640,960,961,1920] do
+        let k := previewScale r s d
+        IO.println s!"previewScale {r} {s} {d} {k} {viewerExtent s k}"
+  for active in [false,true] do
+    for x in [0,7,8,16] do
+      for y in [0,8] do
+        for a in [0,1,127,128,254,255] do
+          let b := backdrop active x y
+          IO.println s!"overGrid {bit active} {x} {y} {a} {b} {overGrid a a b}"
+  for n in [0,15999999,16000000,33000000,199999999,200000000,18446744073709551615] do
+    IO.println s!"idleBackoff {n} {idleBackoff n}"
+
+def emitThumbnails : IO Unit := do
+  for mask in [:16] do
+    let reuse := thumbnailReuse (mask.testBit 0) (mask.testBit 1) (mask.testBit 2) (mask.testBit 3)
+    IO.println s!"thumbReuse {mask} {bit reuse}"
+
 def emitIdleCases : IO Unit := do
   for a in [false,true] do
     for n in [0,1,4,8,4294967295] do
@@ -873,6 +913,8 @@ def main : IO Unit := do
   emitDragCases
   emitPipelineCases
   emitTransportCases
+  emitViewportCases
+  emitThumbnails
   emitIdleCases
   emitRawCases
   existingCases

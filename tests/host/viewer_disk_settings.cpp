@@ -15,12 +15,12 @@ int main(){
     const auto parent=fs::temp_directory_path()/("reamier-settings-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     if(!fs::create_directory(parent))throw std::runtime_error("test folder");
     options.checkpoint_directory=(parent/"Feedback").u8string();
-    if(host::viewer_auto_bytes(parent,32*GiB)!=16*GiB || host::viewer_auto_bytes(parent,0)!=GiB)
+    if(host::viewer_auto_bytes(parent,32*GiB)!=GiB || host::viewer_auto_bytes(parent,0)!=GiB)
         throw std::runtime_error("No installer snapshot fallback");
     const auto file=parent/"viewer-cache-mib.txt";
     for(auto invalid:{"0","-1","16384x","41.2","16384\n32","18446744073709551615","99999999999999999999999999999"}) {
         std::ofstream(file)<<invalid;
-        if(host::viewer_auto_bytes(parent,8*GiB)!=4*GiB)throw std::runtime_error("Corrupt snapshot");
+        if(host::viewer_auto_bytes(parent,8*GiB)!=GiB)throw std::runtime_error("Corrupt snapshot");
     }
     std::ofstream(file)<<"16384\n";
     options.viewer_auto_bytes=host::viewer_auto_bytes(parent,8*GiB);

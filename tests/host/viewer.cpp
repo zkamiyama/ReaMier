@@ -85,8 +85,8 @@ static void idleResources(){
     expect(!cpu_room({100,50},{201,75}) && cpu_room({100,50},{201,76}));
     expect(cpu_room({1,0},{UINT64_MAX,UINT64_MAX/2}));
     expect(!cpu_room({1,0},{UINT64_MAX,UINT64_MAX/4}));
-    expect(backoff_ns(0)==8'000'000 && backoff_ns(33'000'000)==33'000'000 &&
-           backoff_ns(UINT64_MAX)==200'000'000);
+    expect(backoff_ns(0)==4'000'000 && backoff_ns(33'000'000)==8'250'000 &&
+           backoff_ns(UINT64_MAX)==50'000'000);
 
     RendererOptions options;
     Resources resources;
@@ -164,11 +164,45 @@ static void chromeContract(){
     const auto full=layout(1080,30,100,0), compact=layout(235,30,100,0);
     expect(full.pages==1 && full.count==more && full.buttons[0].id==0);
     expect(compact.pages>1 && compact.buttons[compact.count-1].id==more);
+    // Navigation, preview, inspection, colour, comparison, lock. The two
+    // preview controls must fit on the first page of a small docker.
+    const char* groups[]={"f","qt","sri","coeg","abvwd","l"};
+    int id=0;
+    for(int group=0;group<int(std::size(groups));++group){
+        for(char key:std::string_view(groups[group])){
+            expect(id<more && controls[id].key==key && controls[id].group==group);
+            expect(controls[id].help && *controls[id].help);
+            if(id && controls[id-1].group!=group){
+                const auto& previous=full.buttons[id-1];
+                expect(full.buttons[id].x-previous.x-previous.w>=8);
+            }
+            ++id;
+        }
+    }
+    expect(id==more && *controls[more].help);
+    expect(compact.count>=4 && controls[compact.buttons[1].id].key=='q' &&
+           controls[compact.buttons[2].id].key=='t');
     State s;
+    expect(!active('t',s) && s.resolution==1);
+    s.checker=true;
+    expect(active('t',s));
+    const char* names[]={"Auto","Full","Half","Third","Quarter"};
+    for(int row=0;row<5;++row){
+        s.resolution=row;
+        expect(label(controls[full.find('q').id],s)==names[row] && resolutionKey(row)=="56789"[row]);
+        const auto menu=popupBox({50,12,72,24},154,125,{0,0,160,290});
+        expect(menu.x==6 && menu.y==36 && menu.w==154 && menu.h==125);
+        expect(resolutionHit(menu,menu.x,menu.y+row*25)==row);
+        expect(resolutionHit(menu,menu.x+153,menu.y+row*25+24)==row);
+        expect(resolutionHit(menu,menu.x-1,menu.y)<0 && resolutionHit(menu,menu.x+154,menu.y)<0);
+        expect(resolutionHit(menu,menu.x,menu.y+125)<0 && resolutionHit(menu,menu.x,menu.y-1)<0);
+    }
+    expect(!resolutionKey(-1) && !resolutionKey(5));
+    expect(popupBox({-100,260,72,24},154,125,{-300,0,300,290}).y==135);
     expect(active('a',s) && !active('b',s) && !active('r',s) && !active('l',s));
     s.mode=3;s.channel=4;s.stored=s.roi=s.inspect=s.locked=true;
     expect(!active('a',s) && active('d',s) && active('v',s) && active('i',s) &&
-           active('r',s) && active('l',s) && label(controls[5],s)=="Alpha");
+           active('r',s) && active('l',s) && label(controls[full.find('c').id],s)=="Alpha");
 }
 int main(){
     pipelineContract();

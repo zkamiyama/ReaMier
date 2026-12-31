@@ -18,6 +18,9 @@ struct Settings {
     std::string path,display,view,look;
     float exposure=0,gamma=1;
     int channel=0,mode=0;
+    bool checker=false;
+    int resolution=1; // Auto=0, otherwise a divisor from 1 to 4.
+    int step=1,renderStep=1; // Resolved display grid and safe scene reduction.
     unsigned colorRevision=0;
     double wipe=.5,zoom=1,overscan=0,panX=0,panY=0;
     bool roi=false,inspect=false,raw=false;
@@ -37,6 +40,11 @@ struct Window {
     int w=0,h=0,mx=0,my=0,buttons=0;
     int nativePercent=100,userPercent=100,dpi=100;
     int clientHeight=0,hover=-1,page=0,pointerMask=0;
+    // One non-activating popup shared by hover help and preview resolution.
+    uintptr_t popup=0;
+    chrome::Box popupArea{};
+    int tip=-1,menuRow=-1,resolution=1;
+    std::uint64_t tooltipAt=0;
     bool chromeDirty=true,focused=false,scaleChanged=false;
     reamier::appearance::Palette theme=reamier::appearance::dark;
     void setFocus(bool focus) {if(focused!=focus){focused=focus;chromeDirty=true;}}

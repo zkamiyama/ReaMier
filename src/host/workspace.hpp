@@ -4,6 +4,12 @@
 #include <algorithm>
 #include <cmath>
 namespace rm_workspace {
+struct TrackTint {int color;bool owned;};
+constexpr TrackTint video_tint(bool video,bool tagged,int color,int red) {
+    if(video && !color)return {red,true};
+    if(tagged && color==red)return {video?red:0,video};
+    return {color,false};
+}
 constexpr bool show_scrub(bool same,bool current,bool moving){ return same && current && moving; }
 constexpr int menu_workspace(std::string_view mode){
     return mode=="Audio" ? 1 : (mode=="Video" || mode=="Compositing") ? 2 : 0;
@@ -68,6 +74,9 @@ constexpr bool thumbnail_visible(bool video,int width,int height,int dpi) {
     return video && 100LL*width>=120LL*dpi && 100LL*height>=54LL*dpi;
 }
 constexpr bool thumbnail_start(bool busy,bool editing,bool live) {return !busy && !editing && live;}
+constexpr bool thumbnail_reuse(bool busy,bool playback,bool editing,bool live) {
+    return busy && playback && !editing && live;
+}
 struct Layout { int project,controls,viewer,log; };
 // Prefer a free bottom docker. If necessary share the Viewer docker.
 inline int log_slot(const int (&sides)[16],const bool (&used)[16],int viewer) {

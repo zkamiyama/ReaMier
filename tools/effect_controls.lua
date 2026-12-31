@@ -862,6 +862,39 @@ local function editTransaction(proj,name,f)
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
   return ok
 end
+-- The operation belongs to the media item. The active take owns its effects.
+-- Keep the menu order stable for keyboard navigation and saved projects.
+local mergeModes={
+  "over","under","plus","minus","from","multiply","screen","difference","min","max",
+  "in","out","atop","xor","mask","stencil","copy","average","divide","exclusion",
+  "geometric","hard-light","overlay","soft-light","conjoint-over","disjoint-over",
+  "matte","color-burn","color-dodge","hypot"
+}
+local function mergeTitle(key)
+  return (key:gsub("^%l",string.upper):gsub("%-(%l)",function(c) return " "..c:upper() end))
+end
+local function mergeMenu(item,w,row,edit,mayEdit)
+  local key="P_EXT:ReaMier.merge"
+  local function readMode()
+    local _,mode=r.GetSetMediaItemInfo_String(item,key,"",false)
+    return mode and mode~="" and mode or "over"
+  end
+  local mode=readMode()
+  local width=math.min(152,w//2)
+  if not row(w-width,25,width,mergeTitle(mode),false,"choice",24,nil,
+      "Layer merge mode: "..mergeTitle(mode)..". A is this layer, B is the image below.") then return end
+  local options={}
+  for i,token in ipairs(mergeModes) do
+    options[i]=(token==mode and "!" or "")..mergeTitle(token)
+  end
+  gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+  local nextMode=mergeModes[gfx.showmenu(table.concat(options,"|"))]
+  if not nextMode or nextMode==mode or not mayEdit() or readMode()~=mode then return end
+  edit("Layer merge / "..mergeTitle(nextMode),function()
+    assert(r.GetSetMediaItemInfo_String(item,key,nextMode,true),"Cannot change the layer merge mode")
+    r.UpdateItemInProject(item)
+  end)
+end
 local function loop()
   if not panelVisible() then selection.reset(selectionState) addCatalog=nil cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil searchFocus=false hoverTip(nil) scrub("") return end
   local key,unicode=gfx.getchar()
@@ -1182,6 +1215,10 @@ local function loop()
   local function edit(name,f)
     if not mayEdit() then return false end
     return editTransaction(frame.project,name,f)
+  end
+  if take and item and not easing and not (metadata or ""):match('"kind"%s*:%s*"adjustment"')
+     and not (metadata or ""):match('"kind"%s*:%s*"null"') then
+    mergeMenu(item,w,row,edit,mayEdit)
   end
   local function readLabels()
     local ok,raw=ext(target,effectLabels.field,"",false)

@@ -554,6 +554,7 @@ reaper.GetSetMediaTrackInfo_String=function(track,k,v,set)
     assert(track.new,"a track from another scope must not be reassigned")
     if k=="P_EXT:ReaMier.scope" then track.owner=v
     elseif k=="P_EXT:ReaMier.kind" then track.kind=v
+    elseif k=="P_EXT:ReaMier.videoTint" then track.tint=v
     else assert(k=="P_NAME",k) end
     return true,v
   end
@@ -616,13 +617,23 @@ gfx.showmenu=showmenu
 
 -- A new lane is owned and silent before footage is attached. Ownership
 -- write failure must roll back both the new item and the new Video track.
+local templateColor=0
 reaper.InsertTrackInProject=function(project,index,flags)
   assert(project==0 and index==#tracks and flags==0)
-  tracks[#tracks+1]={new=true}
+  tracks[#tracks+1]={new=true,color=templateColor}
+end
+reaper.ColorToNative=function(red,green,blue)
+  assert(red==0xc8 and green==0x48 and blue==0x48)
+  return red|(green<<8)|(blue<<16)
+end
+reaper.GetMediaTrackInfo_Value=function(track,key)
+  assert(track.new and key=="I_CUSTOMCOLOR")
+  return track.color
 end
 reaper.SetMediaTrackInfo_Value=function(track,key,val)
-  assert(track.new and key=="B_MAINSEND")
-  track.send=val
+  assert(track.new)
+  if key=="I_CUSTOMCOLOR" then track.color=val
+  else assert(key=="B_MAINSEND") track.send=val end
   return true
 end
 reaper.TrackList_AdjustWindows=noop
@@ -639,6 +650,11 @@ assert(ui.status and #tracks==3 and #added==2 and undo==3)
 reaper.GetSetMediaItemInfo_String=owner
 ui:insert(media,0,0)
 assert(not ui.status and #tracks==4 and #added==3 and added[3].track==tracks[4] and added[3].owner==scope and undo==4)
+assert(tracks[4].color==0x14848c8 and tracks[4].tint=="c84848","new Video lane lacks native tint ownership")
+scope,scopeEpoch,templateColor="comp-d","5",0x123abcd
+ui:insert(media,0,0)
+assert(not ui.status and #tracks==5 and tracks[5].color==templateColor and not tracks[5].tint and undo==5,
+       "an existing custom color should survive footage insertion")
 print("Project scoped footage insertion and Root-only audio commands passed")
 
 -- Native Sound media should be visible before any panel Import. Discovery

@@ -146,6 +146,11 @@ void refresh(unsigned checks) {
         last=p;
         shown_epoch=ws.epoch;
     }
+#if defined(__linux__) && defined(_WDL_SWELL_H_) && defined(SWELL_PROVIDED_BY_APP)
+    using Tooltip=void(*)(const char*,int,int,bool);
+    static const auto tip=reinterpret_cast<Tooltip>(reaper_host->GetFunc("TrackCtl_SetToolTip"));
+    strip.set_tooltip(tip);
+#endif
     strip.update(reaper_host->hwnd_main,p,rows,colors,checks);
 }
 } // namespace native_tabs

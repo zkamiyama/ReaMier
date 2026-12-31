@@ -18,7 +18,8 @@ namespace pipeline { class Activity; }
 namespace gpu_memory { class Pool; }
 namespace native_coverage {class Mailbox;}
 // Borrowed VkDevice and tightly packed VkBuffer after completion. RGBA32F
-// unless the native playback lease explicitly identifies opaque RGBA8.
+// unless the native playback lease explicitly identifies packed RGBA8.
+// Both formats retain display alpha with premultiplied RGB.
 // Finish access during the callback. Do not reenter the renderer.
 struct VulkanPreview { void* device; void* buffer;
     void* instance=nullptr; void* physical=nullptr; void* queue=nullptr;
@@ -124,7 +125,7 @@ struct RendererOptions {
     bool software_only = false;
     int tile_rows = 0; // Zero selects a bounded automatic strip height.
     std::uint64_t buffer_limit=1024ULL*1024*1024;
-    std::uint64_t preview_bytes=512ULL<<20;
+    std::uint64_t preview_bytes=preview_ram::estimate({}); // until the first host memory sample
     std::uint64_t disk_bytes=0;
     bool compress_preview=true;
     int preview_divisor=1;
@@ -134,7 +135,7 @@ struct RendererOptions {
     std::string checkpoint_directory{};
     bool viewer_surface=false;
     bool viewer_ram_history=false;
-    bool auto_preview_ram=false;
+    bool auto_preview_ram=true;
     std::shared_ptr<preview_ram::Quota> preview_quota;
     std::shared_ptr<gpu_memory::Pool> heap_quota;
     std::shared_ptr<native_coverage::Mailbox> viewer_coverage{};
@@ -143,7 +144,7 @@ struct RendererOptions {
     void (*worker_start)() noexcept=nullptr;
     // The idle-only Viewer cache never borrows from the Bridge or export.
     bool auto_viewer_disk=false;
-    std::uint64_t viewer_auto_bytes=1ULL<<30; // unmeasured fallback
+    std::uint64_t viewer_auto_bytes=1ULL<<30; // independent Viewer disk default
     std::uint64_t viewer_disk_bytes=0; // dedicated manual cap, zero for legacy shared mode
     std::shared_ptr<pipeline::Activity> pipeline_activity{};
     std::string viewer_cache_parent{}; // empty selects the REAPER resource default

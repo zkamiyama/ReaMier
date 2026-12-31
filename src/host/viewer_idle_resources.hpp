@@ -56,7 +56,7 @@ constexpr bool cpu_room(CpuSample before,CpuSample after) noexcept {
     return idle<=total && idle>=total/4+(total%4!=0);
 }
 constexpr std::uint64_t backoff_ns(std::uint64_t work) noexcept {
-    return std::clamp<std::uint64_t>(work,8'000'000,200'000'000);
+    return std::clamp<std::uint64_t>(work/4,4'000'000,50'000'000);
 }
 inline bool gpu_room(const reamier::RendererOptions& options,std::uint64_t bytes) noexcept {
     if(options.backend==reamier::RenderBackend::cpu)return true;

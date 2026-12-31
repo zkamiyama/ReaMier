@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "item_thumbnail.hpp"
+#include "workspace.hpp"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -66,6 +67,21 @@ static void shrink_colors() {
 #endif
 
 int main() {
+    for(int mask=0;mask<16;++mask) {
+        const bool reuse=rm_workspace::thumbnail_reuse(mask&1,mask&2,mask&4,mask&8);
+        assert(reuse==(mask==11));
+        if(reuse)assert(!rm_workspace::thumbnail_start(mask&1,mask&4,mask&8));
+    }
+    // Both the edit cursor and moving playhead retain their native pixels.
+    for(int cursor:{-1,0,8,13,24,35})for(int play:{-1,1,9,15,23,37}) {
+        std::array<int,32> covered{};
+        uncovered(0,32,cursor,play,2,[&](int a,int b) {
+            assert(a<b && a>=0 && b<=32);
+            for(int x=a;x<b;++x)++covered[x];
+        });
+        for(int x=0;x<32;++x)
+            assert(covered[x]==int((cursor<0 || std::abs(x-cursor)>2) && (play<0 || std::abs(x-play)>2)));
+    }
 #ifdef _WIN32
     shrink_colors();
 #endif
@@ -117,8 +133,22 @@ int main() {
     until([&]{return worker.generation()>=5;});
     until([&]{const auto fresh=worker.find(a.key);return fresh && fresh!=held && worker.find(b.key);});
     assert(calls==5);
+    // Playback may use already published pixels. A new trim, an external
+    // replacement and a cache miss must not start another decoder job.
+    worker.pause();
+    auto trim=a,changed=a;
+    trim.source=Time(4);
+    changed.asset.original_file_identity="v3";
+    auto playback=[&](const Request& r){
+        Image cached;
+        until([&]{return worker.cached(r,cached);});
+        return cached;
+    };
+    assert(playback(a) && !playback(trim) && !playback(changed) && !playback(request("unseen")));
+    assert(worker.generation()==5 && calls==5);
     update({});
     assert(!worker.find(b.key));
+    assert(playback(b)); // Scrolled out of view, still in the bounded cache.
     update({a,b,c});
     until([&]{return bool(worker.find(b.key));});
     assert(calls==5);
@@ -157,5 +187,9 @@ int main() {
         until([&]{return started==4;});
     }
     assert(cancelled==3); // Destruction joins before the decoder resolver is cleared.
+    auto still=request("still");
+    still.asset.is_still_image=true;
+    assert(source_time(still.asset,scene,clip,captured)==Time(0));
+    assert(source_time(a.asset,scene,clip,captured)==Time(13,4));
     std::cout<<"Item thumbnails: fit, alpha, deduplication, bounded cache, cancellation and shutdown passed\n";
 }

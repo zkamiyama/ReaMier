@@ -20,7 +20,7 @@ inline const Clip* packed_clip(const Scene& scene,Time time,bool retained) {
        !tr.dissolves.empty() || tr.clips.size()!=1)return nullptr;
     const auto& c=tr.clips.front();
     if(!c.enabled || !c.range.contains(time) || c.kind!=LayerKind::media || !c.effects.empty() ||
-       c.opacity!=1 || c.fade_in || c.fade_out || !c.parent.empty() || !c.parent_keys.empty() ||
+       c.merge!=Merge::over || c.opacity!=1 || c.fade_in || c.fade_out || !c.parent.empty() || !c.parent_keys.empty() ||
        !c.owner.empty() || c.mask_transform || c.bypass || c.boundary!=automatic_view)return nullptr;
     const auto it=std::find_if(scene.media.begin(),scene.media.end(),[&](const MediaAsset& a){return a.id==c.source_id;});
     if(it==scene.media.end() || !it->direct_original || it->is_still_image || !it->exr_path.empty() ||

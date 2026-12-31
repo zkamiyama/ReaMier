@@ -86,6 +86,66 @@ void expect_error(Renderer& renderer, const Scene& scene, RenderErrorCode code, 
     throw std::runtime_error(label + " unexpectedly rendered a frame");
 }
 
+void merge_tests(Renderer& renderer) {
+    Scene s;
+    s.width=s.height=16;
+    s.frame_rate=25;
+    VideoTrack front,back;
+    front.id="front";
+    back.id="back";
+    auto a=clip("A",""),b=clip("B","");
+    a.kind=b.kind=LayerKind::solid;
+    a.stack_order=1;
+    a.rgb=0xcc3300;
+    b.rgb=0x3366ff;
+    front.clips={a};
+    back.clips={b};
+    s.tracks={front,back};
+    auto check=[&](Merge mode,Color rgba) {
+        s.tracks[0].clips[0].merge=mode;
+        solid(renderer.render(s,0),rgba,merge_name(mode),1);
+    };
+    require(a.merge==Merge::over && !parse_merge("wrong-mode"),"invalid or missing merge mode");
+    check(Merge::over,{204,51,0,255});
+    check(Merge::under,{51,102,255,255});
+    check(Merge::plus,{255,153,255,255});
+    check(Merge::minus,{153,0,0,255});
+    check(Merge::from,{0,51,255,255});
+    check(Merge::difference,{153,51,255,255});
+    check(Merge::screen,{214,133,255,255});
+    check(Merge::multiply,{41,20,0,255});
+    check(Merge::min,{51,51,0,255});
+    check(Merge::max,{204,102,255,255});
+    check(Merge::average,{128,77,128,255});
+    check(Merge::divide,{255,128,0,255});
+    check(Merge::exclusion,{173,112,255,255});
+    check(Merge::geometric,{82,68,0,255});
+    check(Merge::hard_light,{173,41,0,255});
+    check(Merge::overlay,{82,41,255,255});
+    check(Merge::soft_light,{90,78,255,255});
+    check(Merge::color_burn,{0,0,255,255});
+    check(Merge::color_dodge,{255,128,255,255});
+    check(Merge::hypot,{210,114,255,255});
+    check(Merge::xor_,{0,0,0,0});
+    s.tracks[0].opacity=.5; // Fused track opacity must retain its terminal merge.
+    check(Merge::multiply,{46,61,128,255});
+    check(Merge::mask,{26,51,128,128});
+    check(Merge::stencil,{26,51,128,128});
+    check(Merge::matte,{77,64,128,255});
+    check(Merge::copy,{102,26,0,128});
+    s.tracks[1].opacity=.5;
+    check(Merge::conjoint_over,{102,26,0,128});
+    check(Merge::disjoint_over,{128,77,128,255});
+    check(Merge::atop,{64,38,64,128});
+    check(Merge::out,{51,13,0,64});
+    s.tracks={front};
+    check(Merge::in,{0,0,0,0}); // A single clip still has a transparent backdrop.
+    s.tracks[0].clips.push_back(b);
+    check(Merge::multiply,{41,20,0,255});
+    check(Merge::from,{0,51,255,255});
+    check(Merge::over,{204,51,0,255});
+}
+
 void static_prefix_tests() {
     Scene scene;
     scene.width=scene.height=16;
@@ -197,6 +257,9 @@ void raw_graph_tests() {
     auto d=warm.diagnostics();
     require(compare(6).raw_group_hits>=d.raw_group_hits+2,"Expected two independent cached groups");
     require(hdr,"Lost HDR highlights on RAW reuse");
+    scene.tracks[1].clips[0].merge=Merge::in;
+    compare(6); // A merge change invalidates the accumulated group.
+    scene.tracks[1].clips[0].merge=Merge::over;
     scene.tracks[1].clips[0].rgb=0xff00dd;
     d=warm.diagnostics();
     require(compare(9).raw_group_hits>d.raw_group_hits,"Logo edit invalidated unrelated background");
@@ -987,6 +1050,7 @@ int main(int argc, char** argv) {
             solid(renderer.render(scene,0),{188,0,0,255},"EXR retains highlight above one",1);
         }
 #endif
+        merge_tests(renderer);
         effect_tests(renderer, root);
         static_prefix_tests();
         raw_graph_tests();

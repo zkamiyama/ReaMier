@@ -3,6 +3,8 @@
 #include "ui_scale.hpp"
 #include "ui_theme.hpp"
 #include <algorithm>
+#include <chrono>
+#include <string_view>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -29,10 +31,28 @@ struct Tab {
         return active==t.active && pinned==t.pinned && id==t.id && label==t.label;
     }
 };
-// Keep the optional REAPER preset order up to Parent. Drawing and input share
-// one row of buttons and the same device-pixel boundaries as the tabs.
+// Stable command IDs index native_toolbar::commands. Visual order belongs to
+// Row, so rearranging the strip never remaps a shortcut or toggle state.
 enum class Tool {audio,video,layout,create,viewer,ram,dock,lock,tabs,parent,settings,more};
 constexpr int tool_count=int(Tool::more)+1;
+enum class Group {workspace,viewer,composition,menu};
+struct ToolInfo {Group group;std::string_view help;};
+inline constexpr ToolInfo tools[]={
+    {Group::workspace,"Audio workspace"},
+    {Group::workspace,"Video workspace"},
+    {Group::workspace,"Workspace layout"},
+    {Group::composition,"Create video track"},
+    {Group::viewer,"Show or hide Viewer"},
+    {Group::viewer,"Start or stop RAM preview of the time selection"},
+    {Group::viewer,"Dock or float Viewer"},
+    {Group::viewer,"Lock or unlock Viewer"},
+    {Group::composition,"Compositions and Viewer target"},
+    {Group::composition,"Return to parent and sync edits"},
+    {Group::composition,"Composition Settings (Ctrl+K)"},
+    {Group::menu,"ReaMier menu"}
+};
+static_assert(std::size(tools)==tool_count);
+constexpr std::string_view tool_help(Tool tool){return tools[int(tool)].help;}
 constexpr int tool_pitch(int height) {return (5*height+3)/4;}
 constexpr int button_count(int width,int height) {
     if(height<14 || height>96 || width>32768 || width<8*height)return 0;
@@ -115,13 +135,20 @@ struct Row {
     Tool tool_at(int i) const {
         // Keep the most useful commands and a way to reach all others.
         if(i==buttons-1)return Tool::more;
-        if(buttons==tool_count)return static_cast<Tool>(i);
+        constexpr Tool full[]={Tool::audio,Tool::video,Tool::layout,
+            Tool::viewer,Tool::ram,Tool::dock,Tool::lock,
+            Tool::create,Tool::tabs,Tool::parent,Tool::settings};
+        static_assert(std::size(full)==tool_count-1);
+        if(buttons==tool_count)return full[i];
         // This row is only visible in Video, so keep the switch back to
         // Audio before showing a button for the current workspace.
-        constexpr Tool compact[]={Tool::viewer,Tool::ram,Tool::settings,Tool::lock,Tool::create,
-            Tool::tabs,Tool::parent,Tool::dock,Tool::audio,Tool::layout};
+        constexpr Tool compact[]={Tool::viewer,Tool::ram,Tool::settings,Tool::create,
+            Tool::tabs,Tool::parent,Tool::dock,Tool::lock,Tool::audio,Tool::layout};
         static_assert(std::size(compact)==tool_count-2);
         return compact[i];
+    }
+    bool divider(int i) const {
+        return !i || tools[int(tool_at(i))].group!=tools[int(tool_at(i-1))].group;
     }
     Hit hit(int x,int y) const {
         if(x<0 || x>=width || y<0 || y>=height)return {};
@@ -206,6 +233,43 @@ private:
     }
 #else
     RECT reserved{};
+    using Clock=std::chrono::steady_clock;
+    Clock::time_point hoverSince{};
+    strip::Hit tipTarget{};
+    bool tipVisible=false;
+    void (*hostTip)(const char*,int,int,bool)=nullptr;
+    // SWELL does not provide Win32 tooltip controls. Call REAPER only from
+    // the existing UI tick and only when a hint actually changes.
+    void clearTip(){
+        if(tipVisible && hostTip)hostTip("",0,0,false);
+        tipVisible=false;tipTarget={};
+    }
+    void updateTip(){
+        if(!hostTip)return;
+        if(moving || GetCapture() || hover.part==strip::Part::none){clearTip();return;}
+        if(!(tipTarget==hover)){
+            clearTip();
+            tipTarget=hover;
+            hoverSince=Clock::now();
+            return;
+        }
+        if(tipVisible || Clock::now()-hoverSince<std::chrono::milliseconds(450))return;
+        std::string text;
+        using strip::Part;
+        if(hover.part==Part::tool)text=strip::tool_help(hover.tool);
+        else if(hover.part==Part::previous)text="Previous tabs";
+        else if(hover.part==Part::next)text="Next tabs";
+        else if(hover.index>=0 && hover.index<int(tabs.size())){
+            const auto& tab=tabs[hover.index];
+            text=tab.label;
+            if(hover.part==Part::pin)text=tab.pinned?"Unlock Viewer":"Lock Viewer to "+text;
+            if(hover.part==Part::close)text="Close "+text;
+        }
+        if(text.empty())return;
+        POINT p{};GetCursorPos(&p);
+        hostTip(text.c_str(),p.x,p.y+height,false);
+        tipVisible=true;
+    }
     static int monitor(HWND) {
         return SWELL_GetScaling256?std::clamp((SWELL_GetScaling256()*100+128)/256,100,400):100;
     }
@@ -327,8 +391,8 @@ private:
             const auto fg=on?c.selected_text:c.text;
             const auto bg=on?c.selected:c.background;
             if(on || hot)fill(dc,x+line,0,x+pitch-line,h,hot?blend(bg,blend(fg,bg)):bg);
-            if(!i || tool==strip::Tool::create || tool==strip::Tool::tabs)
-                fill(dc,x,h/5,x+line,h-h/5,blend(c.background,blend(c.background,c.text)));
+            if(row.divider(i))
+                fill(dc,x,h/6,x+line,h-h/6,blend(c.background,c.text));
             tool_glyph(dc,x+pitch/2,tool,fg);
         }
         if(old)SelectObject(dc,old);
@@ -370,12 +434,8 @@ private:
         if(hover.part==Part::previous)hint=L"Previous tabs";
         else if(hover.part==Part::next)hint=L"Next tabs";
         else if(hover.part==Part::tool) {
-            constexpr const wchar_t* names[]={L"Audio workspace",L"Video workspace",
-                L"Workspace layout",L"Create video track",L"Show or hide Viewer",L"RAM preview of time selection",
-                L"Dock or float Viewer",L"Lock or unlock Viewer",L"Compositions and Viewer target",
-                L"Return to parent",L"Composition Settings (Ctrl+K)",L"ReaMier menu"};
-            static_assert(std::size(names)==strip::tool_count);
-            hint=names[int(hover.tool)];
+            const auto name=strip::tool_help(hover.tool);
+            hint.assign(name.begin(),name.end());
         } else if(hover.index>=0) {
             hint=labels[hover.index];
             if(hover.part==Part::pin)
@@ -653,10 +713,15 @@ private:
     }
 #endif
 public:
+#ifndef _WIN32
+    void set_tooltip(void (*callback)(const char*,int,int,bool)){hostTip=callback;}
+#endif
     void clear() {
 #ifdef _WIN32
         if(tip && IsWindow(tip))DestroyWindow(tip);
         tip=nullptr;
+#else
+        clearTip();
 #endif
         if(bar && IsWindow(bar))DestroyWindow(bar);
         bar=nullptr;
@@ -692,6 +757,7 @@ public:
             native.top-=inset;
         } else inset=0;
         if(GetCapture() && GetCapture()!=bar) {
+            clearTip();
             if(!inset && bar && IsWindowVisible(bar))ShowWindow(bar,SW_HIDE);
             return;
         }
@@ -774,6 +840,9 @@ public:
 #endif
         }
         if(changed || scaled || resize || recolor)InvalidateRect(bar,nullptr,FALSE);
+#ifndef _WIN32
+        updateTip();
+#endif
     }
 #else
     void clear() {pending.reset();}

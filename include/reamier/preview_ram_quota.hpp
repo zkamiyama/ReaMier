@@ -19,9 +19,9 @@ inline constexpr std::uint64_t delivery_limit=2ULL*8192*4608*4;
 inline constexpr std::uint64_t reserve=2*GiB;
 struct HostRam {std::uint64_t total=0,available=unknown;};
 constexpr std::uint64_t estimate(HostRam host) noexcept {
-    const auto nominal=host.total?std::min(8*GiB,host.total/8):512*MiB;
-    const auto room=host.available==unknown?GiB:(host.available>reserve?host.available-reserve:0)/3;
-    return std::min(nominal,room)/(64*MiB)*(64*MiB);
+    // Nominal ceiling only. No preallocation, and no dependence on how
+    // much of the cache is already resident at the time of the sample.
+    return host.total?host.total/2:512*MiB;
 }
 constexpr bool admit(std::uint64_t used,std::uint64_t request,std::uint64_t cap) noexcept {
     return request && used<=cap && request<=cap-used;
@@ -45,7 +45,7 @@ class Quota {
                   std::atomic<unsigned>::is_always_lock_free && std::atomic<bool>::is_always_lock_free,
                   "Preview accounting must not lock");
     std::array<std::atomic<std::uint64_t>,4> usage_{};
-    std::atomic<std::uint64_t> manual_{0},auto_{0},last_sample_{0},
+    std::atomic<std::uint64_t> manual_{0},auto_{0},auto_room_{unknown},last_sample_{0},
         sampled_total_{0},sampled_available_{unknown};
     std::atomic<bool> automatic_{false},pressure_{false};
     std::atomic<unsigned> delivery_slots_{0};
@@ -98,8 +98,12 @@ public:
     }
     std::uint64_t used(Tier tier) const noexcept {return usage_[unsigned(tier)].load(std::memory_order_acquire);}
     std::uint64_t limit(Tier tier) const noexcept {
-        return tier==Tier::delivery?delivery_limit:tier==Tier::scratch?scratch_limit:
-            tier==Tier::gpu_working?gpu_working_limit:pressured()?0:configured_history();
+        if(tier==Tier::delivery)return delivery_limit;
+        if(tier==Tier::scratch)return scratch_limit;
+        if(tier==Tier::gpu_working)return gpu_working_limit;
+        if(pressured())return 0;
+        if(!automatic())return manual_.load(std::memory_order_acquire);
+        return std::min(auto_.load(std::memory_order_acquire),auto_room_.load(std::memory_order_acquire));
     }
     bool claim_sample(std::uint64_t now) noexcept {
         auto before=last_sample_.load(std::memory_order_relaxed);
@@ -112,6 +116,12 @@ public:
     void observe(HostRam host) noexcept {
         sampled_total_.store(host.total,std::memory_order_release);
         sampled_available_.store(host.available,std::memory_order_release);
+        // Snapshot the growth allowance once per sample. Adding each new
+        // charge to the same free-memory reading would spend it repeatedly.
+        const auto charged=used(Tier::history);
+        const auto growth=host.available>reserve?host.available-reserve:0;
+        auto_room_.store(host.available==unknown?unknown:charged+std::min(unknown-charged,growth),
+                         std::memory_order_release);
         auto_.store(estimate(host),std::memory_order_release);
         if(host.available!=unknown)
             pressure_.store(host.available<(pressured()?3*GiB:reserve),std::memory_order_release);

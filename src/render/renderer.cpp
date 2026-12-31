@@ -672,7 +672,7 @@ public:
     void apply_effects(const Scene& scene,Time time,Surface& surface,
                        const std::vector<Effect>& effects,Working profile={},const Clip* input=nullptr,
                        double alpha=1,Surface* background=nullptr,const VideoTrack* track=nullptr,const std::string& owner={},
-                       const std::vector<detail::DirtyRows>* dirty=nullptr) {
+                       const std::vector<detail::DirtyRows>* dirty=nullptr,Merge merge=Merge::over) {
         detail::plan_effects(effects,alpha,background!=nullptr,[&](detail::Constants k) {
             k.managed=!scene.working.empty();
             if(k.operation==point_dispatch || k.operation==spatial_dispatch) k.in_space=k.managed?profile.space:1;
@@ -683,6 +683,7 @@ public:
             k.bounds[1]=surface.height;
             detail::spatial_clock(k,time.to_double(),scene.frame_rate.to_double());
             if(k.operation==6 || (k.operation&detail::terminal_over)) {
+                k.operation=merge_dispatch(k.operation,merge);
                 cpu_dispatch(k,background->pixels,surface.pixels,&background->pixels,nullptr,nullptr,nullptr,nullptr,dirty);
             } else if((k.operation&15)==3 || k.operation==spatial_dispatch) {
                 Surface transformed(surface.width,surface.height);
@@ -1033,9 +1034,9 @@ public:
         return surface;
     }
 
-    static void composite(Surface& result, const Surface& foreground) {
+    static void composite(Surface& result, const Surface& foreground,Merge merge) {
         auto k=detail::canvas(result.width,result.height);
-        k.operation=6;
+        k.operation=merge_dispatch(6,merge);
         cpu_dispatch(k,result.pixels,foreground.pixels,&result.pixels);
     }
 
@@ -1360,6 +1361,7 @@ public:
             ++diagnostic.static_prefix_hits;
         }
         std::optional<Surface> local;
+        Merge trackMerge=Merge::over;
         check_current(scene);
         auto& pool=cache.isolated?*cache.isolated:graphs;
         detail::pull_scene(pool,scene,time,owner,folder,[&](detail::MltTrack& node,bool children) {
@@ -1410,8 +1412,9 @@ public:
                     stop->truncate(fx);
                     apply_effects(scene,time,*local,fx,scene.profile(owner),nullptr,1,nullptr,it,owner);
                     output=std::move(*local);
-                } else apply_effects(scene,time,*local,fx,scene.profile(owner),nullptr,it->opacity,&output,it,owner,dirty);
+                } else apply_effects(scene,time,*local,fx,scene.profile(owner),nullptr,it->opacity,&output,it,owner,dirty,trackMerge);
                 local.reset();
+                trackMerge=Merge::over;
             };
             node.draw=[&,image,flush,it,target,&nodeRef=node](const Layer& layer) {
                 const auto* first = layer.outgoing ? layer.outgoing : layer.incoming;
@@ -1438,8 +1441,13 @@ public:
                         cpu_dispatch(k,a.pixels,a.pixels,&b.pixels);
                     });
                 }
-                if (!local) local.emplace(std::move(foreground));
-                else composite(*local,foreground);
+                // Keep track FX isolated. Defer its base layer's merge until
+                // the track encounters its actual backdrop, including when
+                // that backdrop is transparent. Higher layers see local RGBA.
+                if (!local) {
+                    local.emplace(std::move(foreground));
+                    trackMerge=first->merge;
+                } else composite(*local,foreground,first->merge);
             };
             if(target && stop->adjustment()) node.finish=[]{};
             else if(!skip && node.ordinal+1==tracks) {

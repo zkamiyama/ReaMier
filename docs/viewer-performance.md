@@ -64,31 +64,19 @@ The strict software-Vulkan tests read back the native pre-WSI bytes only in the 
 
 ## Shared preview RAM (experimental)
 
-The native Viewer RAM history remains off by default. Start REAPER with
-`REAMIER_VIEWER_RAM_HISTORY=1` to enable that tier. It also enables one shared
-CPU-memory account for both Bridge preview history and the native Viewer.
-`REAMIER_PREVIEW_SHARED_RAM=1` enables the account without enabling native
-Viewer RAM. The existing default and numeric Preview RAM settings otherwise
-keep their previous route. Enter **Auto** in **ReaMier Settings: Preview and
-Memory → Preview RAM** to opt into the shared account and automatic history
-sizing; a number is still a fixed MiB ceiling. After enabling the shared
-account, switching between Auto and a number in the same REAPER process does
-not discard the account or forget active charges. Set `0` to disable optional
-RAM history without disabling the current picture. Set **Viewer disk** to `0` to disable disk caching independently.
-Auto uses half the installed physical RAM as a disk ceiling. A positive integer
-sets a dedicated cap in GiB. Existing shared MiB limits retain their allocation.
-**Cache parent** selects the folder containing the dedicated `ViewerCache` directory.
+Viewer and Bridge share a RAM history budget. The new default, **Auto**, allows
+up to half the installed RAM, with no fixed 8 GiB cap. Unknown capacity uses
+512 MiB. A numeric setting is a fixed MiB limit. Zero disables optional history.
+Existing manual settings remain in force. The experimental Vulkan history tier
+is separate and still uses `REAMIER_VIEWER_RAM_HISTORY=1`.
 
-On demand, render workers sample installed and available RAM (including
-applicable Linux cgroup v2 constraints). Auto takes the smaller of an
-eighth of installed RAM (at most 8 GiB) and a third of the available RAM
-remaining after a 2 GiB reserve, rounded down in 64 MiB steps. If available
-RAM is below 2 GiB, no new history is admitted; history is admitted again
-at 3 GiB. Numeric mode still observes memory pressure. Logs/diagnostics
-distinguish manual, measured Auto, fallback Auto, and pressure. The
-`ReaMier_GetRenderDiagnostics` JSON reports sampled total/available bytes,
-the effective history ceiling and separate history, scratch and delivery
-charges. Unknown OS measurements are null.
+The renderer samples available RAM on demand, including Linux cgroup v2
+constraints. Auto allows growth only from the space above a 2 GiB reserve.
+Below 2 GiB both modes suspend admissions until at least 3 GiB is available.
+`ReaMier_GetRenderDiagnostics` reports the nominal `preview_budget`, the
+effective `preview_history_limit`, and `preview_history_charged`.
+The Viewer disk Auto limit is independently 1 GiB for new installations.
+A saved installer value or explicit manual cap takes precedence.
 
 The quota accounts for Bridge preview frames and compressed blocks until
 their consumers and caches release them, and for native host-visible Vulkan

@@ -77,6 +77,20 @@ struct Guide {
         }
     }
 };
+constexpr int preview_scale(int requested,int source,int drawn) noexcept {
+    if(requested==0)return drawn>0?std::clamp(source/drawn,1,4):1;
+    return requested>=1 && requested<=4?requested:1;
+}
+constexpr int preview_extent(int pixels,int step) noexcept {
+    return pixels/step+(pixels%step!=0);
+}
+// ROI, handles and the pixel inspector always use composition coordinates.
+// When effects need full-size inputs, sample at the centre of each block.
+constexpr int preview_sample(int p,int size,int step,int renderStep) noexcept {
+    if(step==1)return p;
+    if(renderStep==step)return p/step;
+    return std::min(size-1,(p/step)*step+step/2);
+}
 struct View {
     int w,h,iw,ih;
     double zoom,panX,panY,overscan;

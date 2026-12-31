@@ -47,6 +47,7 @@ local defs={[curveDef.plugin]=curveDef,[opacity.plugin]=opacity,[transform.plugi
   [choiceDef.plugin]=choiceDef,[checkerDef.plugin]=checkerDef}
 
 local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate,standalone)
+  local merge=""
   local selected,revision,writes,begins,ends=1,200,0,0,0
   local appearanceRaw,focusFlags,session="",0,""
   local text=virtual and "" or binding=="fixed" and video.encode({video.new(checkerDef,"checkerboard-1")}) or binding=="choices" and video.encode({video.new(choiceDef,"choices")})
@@ -156,7 +157,14 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       end
       return true,""
     end,
-    GetSetMediaItemInfo_String=function() return true,"item-guid" end,
+    GetSetMediaItemInfo_String=function(item,key,value,set)
+      if key=="P_EXT:ReaMier.merge" then
+        assert(item=="item")
+        if set then merge=value writes=writes+1 end
+        return true,merge
+      end
+      return true,"item-guid"
+    end,
     TakeFX_GetEnvelope=function(take,i,p,create)
       assert(take=="take")
       return nativeEnvelope(i,p,create)
@@ -318,7 +326,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom,_,color} end,
     getchar=function(flag) if flag==65537 then return focusFlags end local k=key key=0 return k end,
     showmenu=function(text)
-      if text:find("Film",1,true) or text:find("Enter video index...",1,true) then
+      if text:find("Multiply",1,true) or text:find("Film",1,true) or text:find("Enter video index...",1,true) then
         parameterMenu=text
         if menuChangesRevision then revision=revision+1 end
         return parameterMenuResult or 0
@@ -365,6 +373,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     wheel=function(ticks) gfx.mouse_wheel=120*ticks end,
     secondary=function(track) secondary=track end,
     invocations=invocations,exit=onExit,scratch=scratch,
+    merge=function() return merge end,
     parameterMenu=function() return parameterMenu end,
     parameterMenuPick=function(pick,stale) parameterMenuResult,menuChangesRevision=pick,stale end,
     check=function(w,b,e)
@@ -1749,3 +1758,24 @@ do
   assert(saved.text=="字幕, A" and saved.font=="Noto Sans JP")
 end
 print("Caption integration passed with UTF-8 text, font search, cancel, stale edits, retry and one Undo per commit")
+
+for _,width in ipairs({220,530}) do
+  local f=fixture(width,"choices",false,'{"kind":"solid","rgb":16744448}')
+  local button=assert(f.boxes["Over"],"Missing item merge selector")
+  local x,y=button[1]+3,button[2]+3
+  for _,pick in ipairs({0,1,6}) do
+    f.parameterMenuPick(pick,pick==6)
+    f.frame(x,y,true)
+    assert(f.parameterMenu():find("!Over",1,true))
+    f.frame(x,y,false)
+    f.check(0,0,0)
+  end
+  f.parameterMenuPick(6)
+  f.frame(x,y,true)
+  f.frame(x,y,false)
+  assert(f.merge()=="multiply" and f.drawn.Multiply)
+  f.check(1,1,1)
+  local excluded=fixture(width,"choices",false,'{"kind":"adjustment"}')
+  assert(not excluded.drawn.Over)
+end
+print("Layer merge selector, stale and cancelled menu, item persistence and Undo passed")

@@ -23,6 +23,7 @@
 #include "reamier/point_registry.hpp"
 #include "../src/render/spatial_footprint.hpp"
 #include "video_stack.hpp"
+#include "viewer_idle_resources.hpp"
 #include "viewer_math.hpp"
 #include "viewer_drag.hpp"
 #include "viewer_viewport.hpp"
@@ -309,6 +310,26 @@ int main() {
             std::uint64_t desired,earlier,refresh,predicted,expected;
             std::cin>>desired>>earlier>>refresh>>predicted>>expected;
             ok=transport_policy::choose_slot(desired,earlier,refresh,predicted)==expected;
+        } else if (op=="mergeDispatch") {
+            int mode,base,encoded;
+            std::cin>>mode>>base>>encoded;
+            const auto merge=Merge(mode);
+            ok=merge_dispatch(base,merge)==encoded && parse_merge(merge_name(merge))==merge;
+        } else if (op=="mergeOpaque" || op=="mergeCoverage") {
+            int mode,x,y,expected;
+            std::cin>>mode>>x>>y>>expected;
+            const bool alpha=op=="mergeCoverage";
+            ok=4*merge_channel(mode,x*.5f,alpha?x*.5f:1.f,y*.5f,alpha?y*.5f:1.f,alpha)==expected;
+        } else if (op=="previewRam") {
+            std::uint64_t total,used,avail,nominal,limit;
+            std::cin>>total>>used>>avail>>nominal>>limit;
+            auto quota=std::make_shared<preview_ram::Quota>();
+            quota->configure(used,false);
+            const auto held=preview_ram::Lease::take(quota,preview_ram::Tier::history,used);
+            quota->configure(0,true);
+            quota->observe({total,avail});
+            ok=quota->configured_history()==nominal && quota->limit(preview_ram::Tier::history)==limit &&
+               quota->used(preview_ram::Tier::history)==used;
         } else if (op=="settingsKey") {
             std::string key;
             int owned;
@@ -352,10 +373,24 @@ int main() {
         } else if (op=="transportPresented") {
             std::cin>>a>>b>>v;
             ok=transport_policy::presented(a,b)==bool(v);
+        } else if (op=="thumbReuse") {
+            std::cin>>a>>v;
+            ok=rm_workspace::thumbnail_reuse(a&1,a&2,a&4,a&8)==bool(v);
         } else if (op=="idleThreads") {
             unsigned ordinary,expected;
             std::cin>>a>>ordinary>>expected;
             ok=idle_policy::threads(a,ordinary)==expected;
+        } else if (op=="previewScale") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::preview_scale(a,b,c)==d && rv::preview_extent(b,d)==v;
+        } else if (op=="overGrid") {
+            unsigned alpha,bg,expected;
+            std::cin>>a>>b>>c>>alpha>>bg>>expected;
+            ok=rv::viewport::backdrop(a,b,c)==bg && rv::viewport::over(alpha,alpha,bg)==expected;
+        } else if (op=="idleBackoff") {
+            std::uint64_t elapsed,expected;
+            std::cin>>elapsed>>expected;
+            ok=rv::idle::backoff_ns(elapsed)==expected;
         } else if (op=="idleAdmit") {
             int e,f,g;
             std::cin>>a>>b>>c>>d>>e>>f>>g>>v;
@@ -746,6 +781,10 @@ int main() {
         } else if(op=="lockRadius") {
             std::cin>>a>>v;
             ok=rm_workspace::strip::lock_radius(a)==v;
+        } else if(op=="videoTint") {
+            std::cin>>a>>b>>c>>d>>v;
+            const auto result=rm_workspace::video_tint(a,b,c,0x14848c8);
+            ok=result.color==d && result.owned==bool(v);
         } else if(op=="tabColor") {
             int rgb;
             std::cin>>rgb>>v;
@@ -1174,5 +1213,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=32652;
+    return errors || cases!=33655;
 }
