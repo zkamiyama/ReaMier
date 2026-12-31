@@ -189,4 +189,4 @@
 | 181 | Motion Smear | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1) |
 | 182 | Optical Distortion | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Search 3 (1 … 8)<br>Amount 0.5 (0 … 1) |
 | 183 | Rolling Shutter | Step 1 (1 … 16)<br>Mix 1 (0 … 1)<br>Duration 2 (1 … 16) |
-| 184 | Cloner | Mode 2 (Linear / Radial / Grid)<br>Count 6 (1 … 16777216)<br>Spacing X 0.3 (-2 … 2)<br>Spacing Y 0.36 (-2 … 2)<br>Columns 3 (1 … 16777216)<br>Radius 0.32 (0 … 2)<br>Start Angle 0 (-3600 … 3600)<br>Rotation Per Copy 0 (-360 … 360)<br>Scale 0.25 (0.01 … 8)<br>Opacity 1 (0 … 1)<br>Sweep Angle 360 (-360 … 360) |
+| 184 | Cloner | Mode 2 (Linear / Radial / Grid)<br>Count 6 (1 … 2147483647)<br>Spacing X 0.3 (-2 … 2)<br>Spacing Y 0.36 (-2 … 2)<br>Columns 3 (1 … 2147483647)<br>Radius 0.32 (0 … 2)<br>Start Angle 0 (-3600 … 3600)<br>Rotation Per Copy 0 (-360 … 360)<br>Scale 0.25 (0.01 … 8)<br>Opacity 1 (0 … 1)<br>Sweep Angle 360 (-360 … 360) |

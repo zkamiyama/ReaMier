@@ -4,9 +4,9 @@ open ReaMier
 def bit (b : Bool) : Nat := if b then 1 else 0
 
 def emitMotionCases : IO Unit := do
-  for total in [1,64,65,1024,1025,16777216] do
+  for total in [1,64,65,1024,1025,16777216,16777217,2147483646,2147483647] do
     for first in [0,total/2,total-1] do
-      for step in [1,8,1024,16777216] do
+      for step in [1,8,1024,16777216,2147483647] do
         IO.println s!"cloneBatch {first} {step} {total} {cloneBatchEnd first step total}"
   for n in [:8] do
     for u in ([-1,0,270,1000,1001] : List Int) do
@@ -16,8 +16,11 @@ def emitMotionCases : IO Unit := do
     for a in [0,600,1000] do
       for b in [0,400,1000] do
         IO.println s!"easeMid {u} {a} {b} {easeMid a b}"
-  for n in [0,1,2,63,64,65,4096,1000000,16777216,16777217] do
-    IO.println s!"cloneCount {n} {cloneCount n}"
+  for n in [0,1,2,63,64,65,4096,65535,65536,65537,1000000,16777216,16777217,
+            2147483646,2147483647,2147483648] do
+    let value := cloneCount n
+    IO.println s!"cloneCount {n} {value}"
+    IO.println s!"cloneWords {value} {cloneLow value} {cloneHigh value}"
   for s in ["shape","text","solid","composition","unknown"] do
     for n in [:8] do
       let ok := motionInsert s (n.testBit 0) (n.testBit 1) (n.testBit 2)

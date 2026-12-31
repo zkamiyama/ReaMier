@@ -160,7 +160,7 @@ Stabilize accepts a fifth host control for rotation and scale. Use
 `timeVector(xy)` for block motion and `timeSample(q,otherFrame)` for sampling.
 ### Additional inputs and payloads
 
-All 183 catalog shaders live in their package directory. Spatial packages
+All 184 catalog shaders live in their package directory. Spatial packages
 can declare a zero-based `input` index pointing at a track selector. Use
 `mapFX` to sample that image. The seven-control gradient layout also binds
 a third image through `gradient_<key>`. See `gradient_wipe` for the exact ABI.

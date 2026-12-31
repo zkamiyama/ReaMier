@@ -111,12 +111,21 @@ static void cloner_samples() {
     check(1,4,{-4*width,-4,4,4*width},source);
     check(2,5,{-3*width-4,-3*width,-3*width+4,3*width-4,3*width},source);
     check(0,2,{0},Pixel{.6f,.3f,.15f,.75f});
-    // Centered half-index and integer-index layouts, including the two
-    // largest consecutive exactly representable FP32 integers.
-    for(int n:{1000,16777216}) {
+    // Parity must survive both the FP32 mantissa boundary and the full
+    // signed range. A half-index shift changes every occupied pixel.
+    for(int n:{1000,16777216,16777218,2147483646}) {
         check(0,n,{-22,-18,-14,-10,-6,-2,2,6,10,14,18,22},source);
     }
-    check(0,16777215,{-20,-16,-12,-8,-4,0,4,8,12,16,20},source);
+    for(int n:{16777215,16777217,2147483647})
+        check(0,n,{-20,-16,-12,-8,-4,0,4,8,12,16,20},source);
+    auto wide=point_fixture::effect("reamier.cloner",{{"mode",2},{"count",2147483647},
+        {"columns",2147483646},{"offset_x",4./width},{"offset_y",6./height},{"scale",1}});
+    auto sparse=draw(standalone_point(wide,*point_effect(wide.service)),input,4);
+    for(int y=0;y<height;++y)for(int x=0;x<width;++x) {
+        const bool hit=y==height/2-3 && x%4==1;
+        if(!same(sparse[y*width+x],hit?source:Pixel{}))
+            throw std::runtime_error("Cloner signed grid tail or column precision");
+    }
     // A dense fan makes three batches. The exact opacity on the pivot
     // includes the last sample and never reuses a partially published frame.
     auto fan=point_fixture::effect("reamier.cloner",{{"mode",1},{"radius",0},{"count",2049},
@@ -139,11 +148,11 @@ static void cloner_samples() {
         if(!same(rendered[i],lit?source:Pixel{}))
             throw std::runtime_error("HD Cloner culling or spacing");
     }
-    // Cancel after one submitted chunk, not after a 16M-copy sequential loop.
+    // Cancel after one submitted chunk even at the largest signed count.
     Scene pending;
     int probes=0;
     pending.cancelled=[&]{return ++probes==2;};
-    fan.parameters["count"]=16777216;
+    fan.parameters["count"]=2147483647;
     k=standalone_point(fan,*point_effect(fan.service));
     k.canvas[0]=width; k.canvas[1]=height; k.bounds[1]=height; k.formats[3]=4;
     try {

@@ -1159,7 +1159,14 @@ print("Canonical native eligibility preserves integer and existing profile-bound
 do
   local p=fixture(530,nil,false,nil,false)
   p.height(850)
-  p.frame(500,55,true)
+  p.frame(-1,-1,false)
+  local ease=assert(p.boxes.Easing)
+  p.frame(ease[1]+1,ease[2]+1,true)
+  p.frame(-1,-1,false)
+  assert(p.boxes["Create two keyframes..."],"Easing setup missing")
+  p.check(0,0,0)
+  local add=assert(p.boxes["+ Add effect..."])
+  p.frame(add[1]+1,add[2]+1,true)
   for c in ("curves"):gmatch(".") do p.frame(500,55,false,c:byte()) end
   p.frame(500,55,false,13)
   p.frame(500,55,false)
@@ -1170,7 +1177,7 @@ do
   local function box()
     local channel=assert(p.boxes["RGB"],"RGB channel tab missing")
     -- Text rows are inset within the 22 px tabs; locate the actual plot rectangle.
-    for _,r in ipairs(p.rects) do if r.color[1]==.078 then
+    for _,r in ipairs(p.rects) do if r[3]>100 and r[4]>28 and equalRGB(r.color,rgb(appearance.palette.dark.surface_input)) then
       return {x=r[1],y=r[2],size=r[3]-1},channel
     end end
     error("Curves canvas missing")
@@ -1255,7 +1262,7 @@ do
   p.wheel(-4)
   p.frame(0,0,false)
   local visible
-  for _,r in ipairs(p.rects) do if r.color[1]==.078 then
+  for _,r in ipairs(p.rects) do if r[3]>100 and r[4]>28 and equalRGB(r.color,rgb(appearance.palette.dark.surface_input)) then
     visible=true
     assert(r[3]==expected and r[2]>=math.ceil(76*scale) and r[2]+r[4]<=280,"square plot must scroll without overlaying header")
   end end

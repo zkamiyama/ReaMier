@@ -890,7 +890,7 @@ theorem kernel_split {α : Type} (store : α → α) (x : α) (l r : List (α �
     fusedPixel store x (l ++ r) = fusedPixel store (fusedPixel store x l) r := by
   simp [kernel_order, List.foldl_append]
 -- A standalone point pass has a fixed opcode and a typed ID and arity.
-def pointArity (id : Nat) : Nat :=
+private def firstPointArity (id : Nat) : Nat :=
   match id with
   | 1 => 3 | 2 => 2 | 3 => 5 | 4 => 1 | 5 => 1
   | 6 => 3 | 7 => 7 | 8 => 2 | 9 => 3 | 10 => 2
@@ -912,6 +912,10 @@ def pointArity (id : Nat) : Nat :=
   | 86 => 9 | 87 => 10 | 88 => 8 | 89 => 7 | 90 => 7
   | 91 => 8 | 92 => 6 | 93 => 8 | 94 => 12 | 95 => 8
   | 96 => 4 | 97 => 13 | 98 => 9 | 99 => 5 | 100 => 5
+  | _ => 0
+-- Keep the pattern compiler's two decision trees small as the registry grows.
+def pointArity (id : Nat) : Nat :=
+  match id with
   | 101 => 14 | 102 => 8
   | 103 => 4
   | 104 => 11
@@ -995,7 +999,7 @@ def pointArity (id : Nat) : Nat :=
   | 182 => 4
   | 183 => 3
   | 184 => 11
-  | _ => 0
+  | _ => firstPointArity id
 def spatialDispatch : Nat := 2^21 + 15
 def pointOperation (id argc : Nat) : Nat :=
   if 0 < pointArity id && (argc == pointArity id || (id == 101 && pointArity id ≤ argc))
@@ -1064,9 +1068,22 @@ theorem clone_batch_final (first step total : Nat) (pending : first ≤ total) (
     cloneBatchEnd first step total = total := by
   unfold cloneBatchEnd
   omega
-def cloneCount (n : Nat) := min 16777216 (max 1 n)
-theorem clone_count_bounded (n : Nat) : 1 ≤ cloneCount n ∧ cloneCount n ≤ 16777216 := by
+-- Slang's copy index is signed int32. Transmit it as two small numeric
+-- words to avoid rounding odd indices above the FP32 mantissa boundary.
+def cloneCount (n : Nat) := min 2147483647 (max 1 n)
+theorem clone_count_bounded (n : Nat) : 1 ≤ cloneCount n ∧ cloneCount n ≤ 2147483647 := by
   unfold cloneCount
+  omega
+def cloneLow (n : Nat) := n % 65536
+def cloneHigh (n : Nat) := n / 65536
+theorem clone_words_exact (n : Nat) (valid : n ≤ 2147483647) :
+    cloneLow n < 65536 ∧ cloneHigh n < 32768 ∧
+    cloneLow n + 65536 * cloneHigh n = n := by
+  unfold cloneLow cloneHigh
+  omega
+theorem clone_grid_tail (base column count : Nat)
+    (live : column < count - base) (valid : count ≤ 2147483647) :
+    base + column < count ∧ base + column < 2147483647 := by
   omega
 
 -- Four normalized coordinates. Only private, continuous two-key
@@ -1099,6 +1116,16 @@ theorem motion_insert_reject (s : String) (c r b : Bool)
     (stop : c = false ∨ r = false ∨ b = true) : motionInsert s c r b = false := by
   rcases stop with h | h | h <;> simp [motionInsert,h]
 theorem motion_excludes_solid : motionKind "solid" = false := by decide
+
+-- Host routing is parked before constructing a generated take. Repeated
+-- preparation preserves the first stored flag, even for already-muted tracks.
+def motionRoute (video send : Bool) (saved : Option Bool) : Bool × Option Bool :=
+  if video then (false, some (saved.getD send)) else (saved.getD send, none)
+theorem motion_route_roundtrip (send : Bool) :
+    let first := motionRoute true send none
+    let again := motionRoute true first.1 first.2
+    first.1 = false ∧ again = first ∧ motionRoute false again.1 again.2 = (send, none) := by
+  simp [motionRoute]
 def fitsStream (used count limit : Nat) : Bool := decide (used + count ≤ limit)
 def streamStart (issued completed used : Nat) : Option Nat :=
   if issued ≤ completed then some 0 else some used

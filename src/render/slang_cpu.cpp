@@ -44,7 +44,7 @@ void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b
     if(k.operation==spatial_dispatch && k.depth_code==int(PointId::cloner) && !k.parameter_span[3]) {
         auto chunk=k;
         int supportX=0,supportY=0;
-        if(k.scalar(0)!=1 && k.scalar(1)>8 && k.scalar(9)!=0) {
+        if(k.scalar(0)!=1 && (k.scalar(1)>8 || k.scalar(11)>0) && k.scalar(9)!=0) {
             // A small vector motif on a transparent canvas should only
             // sample adjacent visible copies. Include both bilinear taps
             // and non-black RGB even for zero-alpha HDR pixels.

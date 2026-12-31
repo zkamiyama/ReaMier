@@ -29,7 +29,7 @@ int main(){
     const auto& cloner=point_effects[183];
     assert(cloner.id==PointId::cloner && cloner.count==11 && cloner.spatial);
     assert(detail::spatial_halo(cloner.id,0,0)==4096 && detail::catalog_slot(184)==183);
-    assert(cloner.parameters[1].discrete && cloner.parameters[1].low==1 && cloner.parameters[1].high==16777216);
+    assert(cloner.parameters[1].discrete && cloner.parameters[1].low==1 && cloner.parameters[1].high==2147483647);
     assert(point_effects[158].count==7);
     for(auto id:{PointId::box_blur,PointId::gaussian_blur,PointId::directional_blur})
         assert(point_effects[int(id)-1].parameters[0].high==256);

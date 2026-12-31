@@ -55,7 +55,8 @@ catalog=catalog_records(ROOT)
 cloner=catalog[183]
 assert cloner["key"]=="cloner" and cloner["id"]==184 and cloner["halo"]==4096
 assert cloner["parameters"][0][-1]==["Linear","Radial","Grid"]
-assert cloner["parameters"][1]==["count","Count",6,1,16777216,1]
+assert cloner["parameters"][1]==["count","Count",6,1,2147483647,1]
+assert cloner["parameters"][4]==["columns","Columns",3,1,2147483647,1]
 assert not any(p.suffix==".jsfx" for p,_ in outputs(catalog))
 assert [p.name for p in (ROOT/"tools/jsfx").glob("*.jsfx")]==["video_control_v1.jsfx"]
 assert ".jsfx" not in header and ".jsfx" not in files["point_effects.lua"]

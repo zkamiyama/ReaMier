@@ -195,6 +195,12 @@ static void probe(int w, int h, int f, bool alt, Keys &pending) {
                 auto args = standalone_point(fx, s);
                 const auto expected = float(p.discrete ? std::floor(x + .5) : x);
                 float actual = args.scalar(j);
+                if (s.id == PointId::cloner && (j==1 || j==4)) {
+                    const auto high=args.scalar(j==1 ? 11 : 12);
+                    if (double(actual)+65536.*high!=std::floor(x+.5))
+                        throw std::runtime_error(key + " lost index precision");
+                    actual=float(double(actual)+65536.*high);
+                }
                 if (s.id == PointId::gradient_ramp && j >= 10) {
                     const int options = int(args.scalar(10));
                     actual = float(j == 10 ? options & 1 : options >> 1);

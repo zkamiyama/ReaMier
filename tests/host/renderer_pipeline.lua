@@ -305,6 +305,14 @@ local function test()
     check(gpu_verified_frames > 0 and cpu_verified_frames == 2 and backend_roundtrip_verified,
           "Software OpenGL pipeline and CPU GPU CPU switching completed")
   end
+  reaper.Main_OnCommand(reaper.NamedCommandLookup("_REAMIER_CREATE_RECTANGLE"), 0)
+  local layer = reaper.GetSelectedTrack(0, 0)
+  check(layer and layer ~= video and reaper.GetMediaTrackInfo_Value(layer, "B_MAINSEND") == 0,
+        "Generated layer is isolated from Master")
+  reaper.Main_OnCommand(reaper.NamedCommandLookup("_REAMIER_MARK_SOUND_TRACKS"), 0)
+  prepare()
+  check(reaper.GetMediaTrackInfo_Value(layer, "B_MAINSEND") == 1,
+        "Generated Video track restores its original parent send on return to Sound")
   report.passed = true
 end
 local ok, err = xpcall(test, debug.traceback)

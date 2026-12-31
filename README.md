@@ -13,6 +13,7 @@ ReaMier は REAPER の Arrange で映像を編集する拡張です。Video ト�
 - [映像と音声の設定、素材の準備](docs/editing.md)
 - [ツールバー、ワークスペースと Viewer](docs/workspace.md)
 - [キーフレーム、Envelope、Time Remap](docs/effects.md) · [エフェクト一覧](docs/slang-effects.md)
+- [テキスト、シェイプ、Cloner とイージング](docs/motion.md)
 - [調整レイヤー、フォルダー、親子付け](docs/layers.md)
 - [Project パネル、プロキシ、コンポジション](docs/project.md)
 - [描画設定とキャッシュ](docs/preview.md) · [書き出しと制約](docs/export.md)

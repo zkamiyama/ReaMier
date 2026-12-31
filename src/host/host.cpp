@@ -859,7 +859,7 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
         set_track_text(track,"P_EXT:ReaMier.kind","video");
         set_scope(track,owner);
         set_track_text(track,"P_NAME",motion ? title : "Video");
-        if(motion)SetMediaTrackInfo_Value(track,"B_MAINSEND",0);
+        if(motion)park_audio_routing(track,true);
     }
     auto* item = CreateNewMIDIItemInProj(track,start,end,nullptr);
     auto* take = item ? GetActiveTake(item) : nullptr;

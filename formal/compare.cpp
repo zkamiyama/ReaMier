@@ -810,10 +810,17 @@ int main() {
             std::cin>>a>>b>>c>>v;
             ok=detail::clone_batch_end(a,b,c)==v;
         } else if (op=="cloneCount") {
-            std::cin>>a>>v;
+            std::uint64_t n=0;
+            std::cin>>n>>v;
             const auto* e=point_effect("reamier.cloner");
             ok=e && e->count==11 && std::string_view(e->parameters[1].key)=="count" &&
-               std::clamp(double(a),double(e->parameters[1].low),double(e->parameters[1].high))==v;
+               std::string_view(e->parameters[4].key)=="columns" &&
+               std::clamp(double(n),e->parameters[1].low,e->parameters[1].high)==v &&
+               std::clamp(double(n),e->parameters[4].low,e->parameters[4].high)==v;
+        } else if (op=="cloneWords") {
+            std::cin>>a>>b>>c;
+            ok=detail::clone_low(a)==b && detail::clone_high(a)==c &&
+               detail::clone_index(float(b),float(c))==a;
         } else if (op=="motionInsert") {
             std::string kind;
             std::cin>>kind>>a>>b>>v;
@@ -1120,5 +1127,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=32254;
+    return errors || cases!=32339;
 }

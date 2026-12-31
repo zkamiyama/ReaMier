@@ -62,6 +62,11 @@ local function enumValue(param,v)
   if param and param.discrete then return math.floor(v+.5) end
   return v
 end
+local function numericTitle(param,value,ladder)
+  -- In particular, every digit of Count and Columns must survive scrubbing.
+  if param and param.kind=="integer" then return ("%.0f"):format(enumValue(param,value)) end
+  return (ladder and "%.8g" or "%.5g"):format(value)
+end
 local function clamp(v,a,b) return math.max(a,math.min(v,b)) end
 local function numericCommit(current,finished,valid,changed)
   return current and finished and valid and changed
@@ -698,7 +703,7 @@ if ...=="test" then
   return {tintChannel=tintChannel,captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,customGraph=live(customGraph),mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,toneValue=toneValue,graph=live(graph),rampValue=rampValue,effectCatalog=effectCatalog,choiceMenu=choiceMenu,sameSelection=sameSelection,
     effectChoiceTextRight=effectChoiceTextRight,effectChoiceText=effectChoiceText,effectCatalogActivation=effectCatalogActivation,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   panelFresh=panelFresh,staleGuide=staleGuide,guideEditable=guideEditable,
-  pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
+  pointByPlugin=pointByPlugin,enumValue=enumValue,numericTitle=numericTitle,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
   ownedScalarCurves=ownedScalarCurves,parameterOffset=parameterOffset} end
@@ -1179,7 +1184,7 @@ local function loop()
   local function numericField(left,y,width,id,value,lo,hi,param,commit,definition,instance,suffix,prefix,height,dragRange)
     height=height or 24
     local active=numeric and numeric.id==id and numeric
-    local title=("%.5g"):format(value)
+    local title=numericTitle(param,value)
     local function preview(candidate)
       if definition and param and active.revision then
         local owner=frame.takeID or frame.trackID
@@ -1234,7 +1239,7 @@ local function loop()
         active.value=clamp(active.value+ticks*ladder.steps[rung],lo,hi)
         local v=clamp(enumValue(param,active.value),lo,hi)
         if v~=value then preview(v) end
-        title=("%.8g"):format(v)
+        title=numericTitle(param,v,true)
       elseif active.phase=="text" then
         if key==13 then
           local v=tonumber(active.text)
@@ -1253,7 +1258,7 @@ local function loop()
         end
         title=(active.invalid and "! " or "")..active.text.."|"
       elseif active.phase=="drag" then
-        title=("%.5g"):format(clamp(enumValue(param,active.value),lo,hi))
+        title=numericTitle(param,clamp(enumValue(param,active.value),lo,hi))
       end
     end
     local mouseX,mouseY=gfx.mouse_x,gfx.mouse_y

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "fusion.hpp"
+#include "cloner.hpp"
 #include "kernel_layout.hpp"
 #include "render_parameters.hpp"
 #include "ramp_options.hpp"
@@ -135,14 +136,27 @@ inline Constants standalone_point(const Effect& fx, const PointEffect& spec) {
     if(!k.operation) throw RenderError(RenderErrorCode::unsupported_effect,"Invalid point effect manifest");
     std::set<std::string> names;
     bool neutral=spec.neutral;
-    k.values.reserve(spec.count);
+    const bool cloner=spec.id==PointId::cloner;
+    k.values.reserve(spec.count+(cloner?2:0));
+    int highCount=0,highColumns=0;
     for(int i=0;i<spec.count;++i) {
         const auto& def=spec.parameters[i];
         auto value=parameter(fx,def.key,def.initial,def.low,def.high);
         if(def.discrete) value=std::floor(value+0.5);
         neutral=neutral && value==def.initial;
+        if(cloner && (i==1 || i==4)) {
+            // Count and Columns each remain one logical parameter. Split
+            // before converting either exact double to the shader stream.
+            const auto n=int(value);
+            (i==1 ? highCount : highColumns)=clone_high(n);
+            value=clone_low(n);
+        }
         k.values.push_back(float(value));
         names.emplace(def.key);
+    }
+    if(cloner) {
+        k.values.push_back(float(highCount));
+        k.values.push_back(float(highColumns));
     }
     if(spec.id==PointId::gradient_ramp) {
         // Process-local Gradient Ramp options v1: Coverage bit 0, Edges bits

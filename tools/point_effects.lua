@@ -1293,10 +1293,10 @@ return {
   } },
   { group="Transform", name="Cloner", plugin="reamier.cloner", values={
     { key="mode", label="Mode", low=0, high=2, initial=2, discrete=true, kind="enum", hold=true, native_curve=false, choices={"Linear","Radial","Grid"} },
-    { key="count", label="Count", low=1, high=16777216, initial=6, discrete=true, kind="integer", hold=false, native_curve=true, choices={} },
+    { key="count", label="Count", low=1, high=2147483647, initial=6, discrete=true, kind="integer", hold=false, native_curve=true, choices={} },
     { key="offset_x", label="Spacing X", low=-2, high=2, initial=0.3, discrete=false, kind="float", hold=false, native_curve=true, choices={} },
     { key="offset_y", label="Spacing Y", low=-2, high=2, initial=0.36, discrete=false, kind="float", hold=false, native_curve=true, choices={} },
-    { key="columns", label="Columns", low=1, high=16777216, initial=3, discrete=true, kind="integer", hold=false, native_curve=true, choices={} },
+    { key="columns", label="Columns", low=1, high=2147483647, initial=3, discrete=true, kind="integer", hold=false, native_curve=true, choices={} },
     { key="radius", label="Radius", low=0, high=2, initial=0.32, discrete=false, kind="float", hold=false, native_curve=true, choices={} },
     { key="angle_deg", label="Start Angle", low=-3600, high=3600, initial=0, discrete=false, kind="angle", hold=false, native_curve=true, choices={} },
     { key="rotation_deg", label="Rotation Per Copy", low=-360, high=360, initial=0, discrete=false, kind="angle", hold=false, native_curve=true, choices={} },
