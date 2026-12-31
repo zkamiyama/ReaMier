@@ -133,6 +133,9 @@ struct Scrub {
 struct IdleInput {
     double end=0,left=0,right=0;
     bool busy=false;
+    // The active foreground transport can accept input even though its
+    // playback keeps idle rendering and pipeline warm-up suspended.
+    bool liveInput=false;
     // Only a live, ordinary transport may supply a positive speed.
     double speed=0,loop_start=0,loop_end=0;
     std::uint64_t sampled=0;

@@ -17,11 +17,11 @@ struct Transport {
     // Timer-only observations. Even a responsive timer doesn't authorize
     // extrapolation indefinitely when the audio device is stalled.
     Ns moved;
-    double last;
+    double last,phase;
     bool starting=true;
     Transport(const IdleInput& input,Time rate,Sample origin)
         :fps(rate.to_double()),speed(input.speed),left(input.loop_start),right(input.loop_end),
-         loop(ram::selection(left,right,rate)),latest(origin),moved(origin.at),last(origin.position){}
+         loop(ram::selection(left,right,rate)),latest(origin),moved(origin.at),last(origin.position),phase(origin.position){}
     double difference(double a,double b) const {
         return loop.count?std::remainder(a-b,right-left):a-b;
     }
@@ -34,8 +34,19 @@ struct Transport {
         // Still reject a jump beyond the elapsed audio time.
         const auto distance=difference(next.position,last);
         const bool startup=starting && distance>=0 && distance<=speed*elapsed+.5/fps;
-        if(!startup && std::abs(difference(next.position,last+speed*elapsed))>std::max(.025,1.1/fps))
-            return false;
+        // Adjacent observations of a block-quantized device include two
+        // rounding errors. At normal speed near 60 fps, confirm a forward
+        // outlier against the smoothed phase before discarding the decoder.
+        // The filter never supplies the position or extends its deadline.
+        const auto delta=difference(next.position,last+speed*elapsed);
+        const auto error=difference(next.position,phase+speed*elapsed);
+        const bool realtime=!starting && input.liveInput && speed==1 && fps>=50 && fps<=60;
+        const auto micros=[](double s) {
+            return std::uint64_t(std::ceil(std::min(1.,std::abs(s))*1e6));
+        };
+        if(!scrub_policy::clock_sample(startup || std::abs(delta)<=std::max(.025,1.1/fps),
+                                      realtime,distance>0,micros(delta),micros(error)))return false;
+        phase=starting?next.position:next.position-error*.875;
         moved=next.at;last=next.position;starting=false;
         std::unique_lock<std::mutex> guard(mutex,std::try_to_lock);
         if(guard)latest=next;
@@ -107,6 +118,9 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
     result.stamp=work.stamp;result.cancelled=true;result.clock_end=true;
     try {
         auto clock=std::move(work.transport);
+        const bool interactive=work.scrub || work.projection;
+        work.target.interactive=interactive;
+        if(work.scrub && !work.scrub->navigation())work.prepared=std::make_shared<ScrubScene>();
         auto anchor=clock->sample();
         const auto first=clock->loop.first,after=first+ram::Index(clock->loop.count);
         const auto looping=clock->loop.count!=0;
@@ -166,13 +180,14 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
             }
             const auto candidate=sampled_sequence==sequence && pulse.interval && due>0 ?
                 grid.select(perf::Nanoseconds(due)+pulse.interval/2,perf::Nanoseconds(period+.5),
-                            pulse.vblank,pulse.interval) : 0;
+                            pulse.vblank,pulse.interval,interactive) : 0;
             // A late UI heartbeat may expire between the audio due time
             // and the selected refresh. Keep observing audio until due in
             // that case, without reserving a GPU image we cannot submit.
             const auto deadline=sample.at+Transport::horizon-1;
             const auto slot=transport_policy::eligible_slot(candidate,deadline);
-            const auto begin=slot ? double(slot)-std::min(21'000'000.,period*.65) : due;
+            const double lead=interactive?.86:.65;
+            const auto begin=slot ? double(slot)-std::min(21'000'000.,period*lead) : due;
             if(double(now)<begin) {
                 wait.pause(std::max<perf::Nanoseconds>(1,perf::Nanoseconds(begin-double(now))));
                 continue;
@@ -182,6 +197,7 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
             if(double(now)>=due+delta()){advance();continue;}
             work.time=frame_time(index,work.snap->scene.frame_rate);
             work.stamp.deadline=deadline;
+            if(!play_input(work))return result;
             auto row=work.trace;
             row.ticket=sample.ticket;row.sampled_frame=std::llround(sample.position*clock->fps);
             row.frame=index;row.sequence=sequence;row.clocked=true;row.submitted=now;
@@ -193,9 +209,11 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
             if(!r.gpu) {
                 // A cache miss can take longer than a clock heartbeat.
                 // Use the ordinary retry/deadline path for the rest of this play.
-                result.clock_failed=gate.current(work.stamp);
+                result.clock_failed=gate.current(work.stamp) && !done.cancelled &&
+                    (!work.scrub || work.scrub->fresh());
                 return result;
             }
+            if(work.scrub)++work.scrub->shown;
             grid.last=slot;
             const auto& d=r.diagnostic;
             done.trace.route=d.active_backend=="vulkan-software"?perf::Route::vulkan_software:perf::Route::vulkan_hardware;

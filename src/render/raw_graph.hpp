@@ -3,6 +3,7 @@
 #include "reamier/model.hpp"
 #include "reamier/point_registry.hpp"
 #include "reamier/raw_policy.hpp"
+#include "reamier/scrub_policy.hpp"
 #include "kernel_plan.hpp"
 #include <cmath>
 #include "reamier/raw_inputs.hpp"
@@ -97,7 +98,10 @@ struct Walk {
         // A paused edit keeps the decoded input and unchanged lower tracks
         // eligible. Key the same rational source timestamp as decode_clip,
         // including trims and remaps, never the project frame number.
-        const bool interactive=scene.raw_graph->interactive;
+        // During playback the ordinary moving source advances with the
+        // clock. Do not allocate a full paused RAW plane for every frame.
+        // Still, remapped and temporal inputs keep their own rules.
+        const bool interactive=scrub_policy::hold_source(scene.raw_graph->interactive,scene.playback_epoch!=0);
         std::optional<Time> sample;
         if(!m.is_still_image && (exact || interactive))sample=video_source_time(scene,c,t);
         if(!raw_policy::exact_source(it!=scene.raw_graph->media.end(),m.is_still_image,

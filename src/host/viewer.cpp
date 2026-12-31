@@ -233,9 +233,11 @@ struct Transport;
 // Neither the UI nor a cache may retain a pointer into this mutable scene.
 struct ScrubScene {
     Scene scene;
+    Time sampleTime{};
     double* parameter=nullptr;
     double* second=nullptr;
     void prepare(const Scrub& input,Time time) {
+        sampleTime=time;
         const bool point=bool(input.motion);
         auto bind=[&](auto& effects) {
             if(input.insert)effects.push_back(*input.insert);
@@ -653,8 +655,14 @@ struct Engine {
         ScrubScene local;
         auto& prepared=work.prepared?*work.prepared:local;
         auto& scene=prepared.scene;
-        const bool initialize=!prepared.parameter;
-        if(initialize)scene=snap->scene;
+        const bool changesScene=scrub_policy::transient_frame(bool(work.scrub),
+                                                              work.scrub && work.scrub->navigation());
+        const bool initialize=!prepared.parameter || !scrub_policy::may_retain_scene(
+            scene.snapshot==snap,prepared.sampleTime==time,changesScene);
+        if(initialize) {
+            prepared.parameter=prepared.second=nullptr;
+            scene=snap->scene;
+        }
         const auto original_cancel=snap->scene.cancelled;
         scene.cancelled=[&admission,ticket,original_cancel,input=work.scrub]{
             return !admission.current(ticket) || (input && !input->fresh()) || (original_cancel && original_cancel());
@@ -689,9 +697,9 @@ struct Engine {
                 apply(track.effects);
                 for(auto& c:track.clips) if(c.owner==scene.bake_owner && c.range.contains(time)) apply(c.effects);
             }
-            if(work.scrub && !work.scrub->navigation())prepared.prepare(*work.scrub,time);
+            if(changesScene)prepared.prepare(*work.scrub,time);
         }
-        if(work.scrub && !work.scrub->navigation()) {
+        if(changesScene) {
             *prepared.parameter=work.scalar;
             if(prepared.second)*prepared.second=work.second;
             // Exact bits separate temporal checkpoints. Display history and
@@ -715,10 +723,12 @@ struct Engine {
                     View view{target.w,target.h,scene.width,scene.height,s.zoom,s.panX,s.panY,s.overscan};
                     for(size_t i=0;i<p.coords.size();++i) {
                         auto uv=p.coords[i];
-                        if(work.scrub->effect==p.effect && i<p.fields.size())
+                        if(work.scrub && !work.scrub->motion && work.scrub->effect==p.effect && i<p.fields.size())
                             drag::rebase(uv,p.fields[i],work.scrub->key,work.scalar);
                         const auto q=map_handle(canvas,uv.first,uv.second,view.iw,view.ih);
                         guide.points.push_back(view.screen(q.first,q.second));
+                        if(changesScene && work.scrub->motion && i==work.scrub->motion->slot &&
+                           i<target.guide.points.size())guide.points.back()=target.guide.points[i];
                     }
                 }
             } catch(const std::invalid_argument&){guide.points.clear();}
@@ -728,7 +738,7 @@ struct Engine {
             scene.preview_overlay_id=s.overlayId;
             scene.preview_overlay_mode=s.overlayMode;
             DisplayTransfer bytes{};
-            if(work.continuous)bytes.packed=true;
+            if(work.continuous || (ticket.playing && (work.scrub || work.projection)))bytes.packed=true;
             if(display_epoch) {
                 bytes.replay=hit?&hit->gpu:older.get();
                 bytes.packed=true;bytes.reserve_bytes=work.reserve_bytes;
@@ -795,7 +805,6 @@ struct Engine {
         stop();
         if(ticket.playing && perf::ns()>ticket.deadline)
             throw ViewerCancelled{};
-        const bool changesScene=work.scrub && !work.scrub->navigation();
         if(!cache || !scrub_policy::reuse_image(snap==previous,time==previousTime,changesScene)){
             auto a=std::make_shared<Image>();
             a->w=scene.width;a->h=scene.height;a->space=scene.profile(scene.bake_owner).space;
@@ -1140,6 +1149,51 @@ struct CoverageContext : DisplayContext {
 };
 #include "viewer_idle_disk.inc"
 #include "viewer_idle.inc"
+double sample_scalar(const std::shared_ptr<Scrub>& input) {
+    // A long host update can leave WM_MOUSEMOVE queued across a
+    // refresh. During a verified capture sample the pointer at draw
+    // time, without messaging REAPER or extending the gesture.
+#ifdef _WIN32
+    const bool held=input->captured.load() && (GetAsyncKeyState(VK_LBUTTON)&0x8000);
+    return input->sample(held,[&](int& x,bool& ctrl,bool& shift){
+        POINT point{};
+        if(!GetCursorPos(&point))return false;
+        const auto keys=input->modifiers.load();
+        x=point.x;ctrl=(keys&1)!=0;shift=(keys&2)!=0;
+        return true;
+    });
+#else
+    return input->value.load();
+#endif
+}
+drag::Sample sample_pointer(const drag::Motion& motion);
+
+// Read the latest value at the time of this audio frame. A stationary
+// pointer never suppresses the next video frame. A moving parent changes
+// the inverse mapping of the drag, including while the mouse is still.
+bool play_input(Work& work) {
+    const auto& input=work.scrub;
+    if(!input)return true;
+    if(!input->fresh())return false;
+    if(!input->motion) {
+        work.scalar=sample_scalar(input);
+        return std::isfinite(work.scalar);
+    }
+    const auto& m=*input->motion;
+    auto p=sample_pointer(m);
+    if(input->navigation()) {
+        p.apply(work.settings);
+    } else {
+        if(!p.valid)return false;
+        const auto local=guideMatrix(*work.snap,work.time,input->effect);
+        if(!local)return false;
+        p=m.at(p.mx,p.my,&*local);
+        if(!p.valid)return false;
+        work.scalar=p.x;work.second=p.y;
+    }
+    m.project(p,work.target.guide);
+    return true;
+}
 #include "viewer_transport.inc"
 #include "viewer_drag_worker.inc"
 // One producer, one latest value, at most one outstanding GPU lease. During
@@ -1167,21 +1221,7 @@ Done run_scrub(Engine& engine,Work& work,requests::Admission& gate,TransportLog*
             const auto now=perf::ns();
             if(scrub_policy::wait_for_sample(initial,now,due)){wait.pause(due-now);continue;}
             initial=false;
-            // A long host update can leave WM_MOUSEMOVE queued across a
-            // refresh. During a verified capture sample the pointer at draw
-            // time, without messaging REAPER or extending the gesture.
-#ifdef _WIN32
-            const bool held=input->captured.load() && (GetAsyncKeyState(VK_LBUTTON)&0x8000);
-            const auto value=input->sample(held,[&](int& x,bool& ctrl,bool& shift){
-                POINT point{};
-                if(!GetCursorPos(&point))return false;
-                const auto keys=input->modifiers.load();
-                x=point.x;ctrl=(keys&1)!=0;shift=(keys&2)!=0;
-                return true;
-            });
-#else
-            const auto value=input->value.load();
-#endif
+            const auto value=sample_scalar(input);
             if(!std::isfinite(value))break;
             due=scrub_policy::advance(now,due,period);
             if(input->motion && !input->navigation()) {
@@ -1287,6 +1327,7 @@ struct Session {
     std::shared_ptr<Scrub> pointer;
     std::weak_ptr<const host::PreparedProject> guideSnapshot;
     Time guideTime{};
+    bool guidePlaying=false;
     bool pendingInput=false;
     perf::Nanoseconds zoomTick=0;
     bool clock_failed=false;
@@ -1594,6 +1635,8 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     auto& v=*session;auto& w=v.window;
     v.collect();
     w.poll();
+    const bool live=playing && background.liveInput && background.speed>0 && !locked;
+    const bool canDrag=live || (!playing && !background.busy);
     const bool interaction=w.buttons || w.leftPress || !w.keys.empty() || v.dragging ||
         !request.empty() || !pick.empty() || !overlay.empty();
     if(playing || interaction || background.busy || hidden || w.close || !snap || !root) {
@@ -1602,7 +1645,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }
     if(!playing)v.clock_failed=false;
     if(!playing || v.stalled!=seconds)v.stalled.reset();
-    if(v.transport && (!playing || interaction || background.speed<=0))v.forget();
+    if(v.transport && (!playing || (interaction && !live) || background.speed<=0))v.forget();
     if(!playing && (v.play_hits || v.play_misses)) {
         clog::emit(clog::Level::info,"viewer","Ordinary playback cache",
             "idle_hits="+std::to_string(v.play_hits)+" other="+std::to_string(v.play_misses)+
@@ -1819,10 +1862,13 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         settingsRef.overlayMode=mode;
         v.dirty=true;
     }
-    if(picking || !guide_edit(!request.empty(),locked,playing,settingsRef.roi || settingsRef.mode!=0))
-        request.clear();
+    const bool armed=live && !background.guideBinding.empty();
+    const bool blocked=picking || settingsRef.roi || settingsRef.mode!=0;
+    if(!scrub_policy::allow_guide(!request.empty(),locked,playing,armed,blocked))request.clear();
     const bool guideChanged=v.guideRequest!=request;
-    if(guideChanged || (v.dragging && (v.guideSnapshot.lock()!=snap || v.guideTime!=time))) {
+    const bool validDrag=scrub_policy::valid_preview(v.dragging,v.guidePlaying,playing,
+        !guideChanged && v.guideSnapshot.lock()==snap && (live || v.guideTime==time));
+    if(guideChanged || (v.dragging && !validDrag)) {
         v.guideRequest=request;
         v.dragging=false;
         v.pointer.reset();
@@ -1865,7 +1911,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.roiPress=*pressed;
         v.dragIndex=projectHandles().hit(pressed->first,pressed->second);
         v.dragging=v.dragIndex>=0;
-        if(v.dragging){v.guideSnapshot=snap;v.guideTime=time;}
+        if(v.dragging){v.guideSnapshot=snap;v.guideTime=time;v.guidePlaying=playing;}
     }
     const auto viewportState=[&] {
         const auto& s=settingsRef;
@@ -1873,7 +1919,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     };
     const auto before=viewportState();
     const bool wheel=w.keys.find_first_of("+-=")!=std::string::npos;
-    if(w.buttons || playing || locked || picking || background.busy)v.zoomTick=0;
+    if(w.buttons || !canDrag || locked || picking)v.zoomTick=0;
     else if(wheel)v.zoomTick=now;
     else if(!w.keys.empty() || v.dirty || !v.wanted.id || !v.pointer || !v.pointer->fresh())v.zoomTick=0;
     const bool newPress=w.panPress || pressed;
@@ -1887,7 +1933,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(v.dragging) {
         const auto xy=released.value_or(std::make_pair(w.mx,w.my));
         const bool held=(w.buttons&1) && !released;
-        const auto action=scrub_policy::guide_action(true,held,
+        const auto action=scrub_policy::guide_action(validDrag || bool(pressed),held,
             inside(0,w.w,xy.first) && inside(0,w.h,xy.second),w.close);
         if(action==1)next.points[v.dragIndex]=xy;
         if(action==2 && response) {
@@ -1900,17 +1946,20 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         }
         if(!held)v.dragging=false;
     }
-    const bool movement=next.points!=v.guide.points || before!=viewportState();
+    // While playing the worker projects the guide at the frame's own
+    // time. Moving handles alone must not restart the audio clock.
+    const bool movement=(live ? next.points.size()!=v.guide.points.size() : next.points!=v.guide.points) ||
+                        before!=viewportState();
     v.guide=std::move(next);
     if(w.close){v.coverage_context.reset();v.forget();event(perf::Event::closing);return;}
     auto scrub=background.scrub;
-    if(scrub && (playing || locked || picking || !scrub->fresh() || v.preview || v.selection))
+    if(scrub && ((playing && !live) || locked || picking || !scrub->fresh() || v.preview || v.selection))
         scrub.reset();
     // Never start a gesture worker while recording, rendering, recovering
     // from an underrun or playing another project. The panel is validated
     // separately by the host, which also marks its own active preview busy.
     std::optional<drag::Kind> kind;
-    if(!scrub && !background.busy && !playing && !locked && !picking && !v.freeze &&
+    if(!scrub && canDrag && !locked && !picking && !v.freeze &&
        !v.preview && !v.selection && !snap->pending && snap->error.empty()) {
         if(v.dragging && !background.guideBinding.empty())kind=drag::Kind::point;
         else if(w.buttons&2)kind=drag::Kind::pan;
@@ -1948,7 +1997,8 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(v.pointer) {
         auto& m=*v.pointer->motion;
         m.move(w.mx,w.my);m.zoom=view.zoom;v.pointer->heartbeat=now;
-        const auto p=m.read();
+        auto p=m.read();
+        if(live && m.kind==drag::Kind::point)p=m.at(p.mx,p.my,&toLocal);
         if(p.valid){scrub=v.pointer;scalar=p.x;second=p.y;}
     }
     const bool continuous=scrub && scrub!=v.scrub_fallback.lock() &&
@@ -1956,12 +2006,14 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             !locked && !v.freeze && !v.last_surface_fallback && !snap->pending && snap->error.empty(),
             !scrub->motion,scrub->motion && !scrub->navigation(),scrub->navigation());
     const bool same=scrub && v.scrub==scrub && v.continuous==continuous;
+    const bool clockedDrag=live && scrub && !v.clock_failed && v.gpu && !v.last_surface_fallback &&
+                           native_surface(snap,v.settings,options);
     if(v.scrub!=scrub || v.continuous!=continuous || (movement && (!same || !scrub->motion)))
         v.dirty=true;
     // CPU/inspection fallback still needs confirmation by the host timer.
     // Let the current result reach the presenter before taking the latest
     // sample. Replacing the project, gesture or destination takes priority.
-    const bool changed=same && !continuous && (movement || v.scalar!=scalar || v.second!=second || v.pendingInput);
+    const bool changed=same && !continuous && !clockedDrag && (movement || v.scalar!=scalar || v.second!=second || v.pendingInput);
     const bool inFlight=v.wanted.id && v.submittedId==v.wanted.id && v.lastAccepted!=v.wanted.id;
     v.pendingInput=!v.dirty && scrub_policy::defer_update(same,inFlight,changed);
     if(changed && !v.pendingInput)v.dirty=true;
@@ -1977,11 +2029,13 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     const bool inRange=background.loop_end<=background.loop_start ||
         (loop.count && seconds>=background.loop_start && seconds<background.loop_end &&
          (background.loop_end-background.loop_start)*rate.to_double()>double(loop.count)-.75);
-    const bool pace=playing && !interaction && !locked && !picking && !v.freeze && !v.clock_failed &&
-        v.gpu && !v.last_surface_fallback && v.error.empty() && !snap->pending && snap->error.empty() &&
+    const bool supported=v.gpu && !v.last_surface_fallback && v.error.empty() &&
+        !snap->pending && snap->error.empty() && !v.settings.overlayMode && native_surface(snap,v.settings,options);
+    const bool safeClock=playing && !locked && !picking && !v.freeze && !v.clock_failed &&
         background.speed>0 && background.speed<=4 && rate.to_double()*background.speed<=120 &&
-        rate.to_double()*background.speed>=1 && seconds>=0 && seconds*rate.to_double()<1.e12 && inRange &&
-        v.guide.points.empty() && !v.settings.overlayMode && native_surface(snap,v.settings,options);
+        rate.to_double()*background.speed>=1 && seconds>=0 && seconds*rate.to_double()<1.e12 && inRange;
+    const bool pace=scrub_policy::play_route(!interaction && !scrub && v.guide.points.empty(),
+        live && (scrub || !request.empty() || !interaction),supported,safeClock);
     if(v.transport && (!pace || !v.transport->update(background,beat))) {
         if(pace && seconds==v.playhead)v.stalled=seconds;
         v.forget();
@@ -2131,7 +2185,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.collect();
         if(v.admission.current(observed->stamp)) {
             v.clock_failed=observed->clock_failed;
-            if(v.transport && v.transport->last==seconds)v.stalled=seconds;
+            if(v.transport && v.transport->last==seconds && !v.scrub)v.stalled=seconds;
             v.forget();return;
         }
         observed.reset();
@@ -2254,10 +2308,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         auto row=v.desiredTrace;
         if(row.ticket.id) row.submitted=perf::ns();
         Work ordinary=std::move(scope);
-        if(scrub && !scrub->motion && !coords.empty()) {
+        if(!coords.empty() && (live || (scrub && !scrub->motion))) {
             auto projection=std::make_shared<drag::Projection>();
             projection->effect=stageId;
-            if(scrub->effect==stageId)
+            if(scrub && scrub->effect==stageId)
                 projection->fields=drag::bindings(background.guideBinding,token,coords.size());
             projection->coords=std::move(coords);
             ordinary.projection=std::move(projection);

@@ -4098,6 +4098,195 @@ theorem drag_repress_preserves (q : Bool) (old next : Nat) :
 theorem drag_release_after_press (old next : Nat) :
     dragSaved old next (dragAcceptRelease true false) false true false = next := rfl
 
+-- While the transport owns time, preview input is subordinate to host
+-- safety, foreground ownership and audio health. Rendering a frame never
+-- commits a value. A later release must still belong to this edit.
+def playInput (playing safe foreground healthy : Bool) :=
+  playing && safe && foreground && healthy
+theorem play_input_exact (p s f h : Bool) :
+    playInput p s f h = true ↔ p ∧ s ∧ f ∧ h := by
+  simp [playInput, and_assoc]
+theorem play_input_interrupted (p s f h : Bool)
+    (bad : s = false ∨ f = false ∨ h = false) : playInput p s f h = false := by
+  rcases bad with k | k | k <;> simp [playInput, k]
+
+def playRoute (normal interactive supported safe : Bool) :=
+  safe && supported && (normal || interactive)
+theorem play_route_exact (n i d s : Bool) :
+    playRoute n i d s = true ↔ s ∧ d ∧ (n ∨ i) := by
+  simp [playRoute, and_assoc]
+theorem play_route_ordinary (d s : Bool) :
+    playRoute true false d s = (s && d) := by simp [playRoute]
+theorem play_route_gesture : playRoute false true true true = true := rfl
+theorem play_route_preempted (n i d : Bool) : playRoute n i d false = false := rfl
+
+-- A temporary effect may not use the unedited frame as a completed
+-- composition. Navigation alone leaves the underlying scene unchanged.
+def playTransient (editing navigation : Bool) := editing && !navigation
+theorem play_transient_exact (e n : Bool) :
+    playTransient e n = true ↔ e ∧ ¬ n := by simp [playTransient]
+theorem play_navigation_pure (e : Bool) : playTransient e true = false := by
+  simp [playTransient]
+
+-- The private scene can only be reused for exactly the same sample.
+-- Advancing media or replacing the project requires fresh automation.
+def playRetain (sameSource sameTime editing : Bool) :=
+  sameSource && sameTime && editing
+theorem play_retain_exact (s t e : Bool) :
+    playRetain s t e = true ↔ s ∧ t ∧ e := by simp [playRetain, and_assoc]
+theorem play_advance_resamples (s e : Bool) : playRetain s false e = false := by
+  simp [playRetain]
+theorem play_source_replaced (t e : Bool) : playRetain false t e = false := rfl
+
+def playValid (active beganPlaying playing current : Bool) :=
+  active && current && (beganPlaying == playing)
+theorem play_valid_exact (a b p c : Bool) :
+    playValid a b p c = true ↔ a ∧ c ∧ b = p := by simp [playValid, and_assoc]
+theorem play_crossing_revokes (a p c : Bool) :
+    playValid a (!p) p c = false := by cases p <;> simp [playValid]
+
+-- State here is the latest user edit and its Undo history, not the
+-- snapshot captured by the preview. Only a valid release consumes it.
+def playRelease (saved next : Nat) (history : List Nat)
+    (active beganPlaying playing current held inside cancelled : Bool) :=
+  if dragGuide (playValid active beganPlaying playing current) held inside cancelled = 2
+  then (next, saved :: history) else (saved, history)
+theorem play_release_once (now next : Nat) (history : List Nat) (p : Bool) :
+    playRelease now next history true p p true false true false = (next, now :: history) := by
+  cases p <;> rfl
+theorem play_preserve_edit (now next : Nat) (history : List Nat) (a b p c h i x : Bool)
+    (invalid : a = false ∨ b ≠ p ∨ c = false ∨ h = true ∨ i = false ∨ x = true) :
+    playRelease now next history a b p c h i x = (now, history) := by
+  unfold playRelease
+  apply if_neg
+  rw [drag_commit_exact, play_valid_exact]
+  rcases invalid with k | k | k | k | k | k <;> simp [k]
+
+-- During playback only a point with a known binding on the current
+-- foreground transport may be picked. An unarmed viewer keeps its old rule.
+def playGuide (active locked playing armed blocked : Bool) :=
+  active && !locked && (!playing || armed) && !blocked
+theorem play_guide_exact (a l p r b : Bool) :
+    playGuide a l p r b = true ↔ a ∧ ¬ l ∧ (¬ p ∨ r) ∧ ¬ b := by
+  simp [playGuide, and_assoc]
+theorem play_guide_reject_unarmed (a l b : Bool) :
+    playGuide a l true false b = false := by simp [playGuide]
+theorem play_guide_armed : playGuide true false true true false = true := rfl
+
+-- A native envelope on either axis makes the pair read-only in the
+-- Viewer. A release cannot partially change the other coordinate.
+def guideEditable (firstFree secondFree : Bool) := firstFree && secondFree
+theorem play_guide_editable (a b : Bool) :
+    guideEditable a b = true ↔ a ∧ b := by simp [guideEditable]
+theorem play_guide_bound_preserves (now next : Nat) (history : List Nat)
+    (a b p q c h i x : Bool) (bound : a = false ∨ b = false) :
+    playRelease now next history (guideEditable a b) p q c h i x = (now, history) := by
+  apply play_preserve_edit
+  left
+  rcases bound with k | k <;> simp [guideEditable, k]
+
+-- The numeric panel can complete an edit begun while stopped after Play.
+-- Edits started during playback expire on Stop, Pause or Record.
+def panelFresh (beganPlaying : Bool) (state : Nat) := !beganPlaying || decide (state = 1)
+theorem play_panel_started (s : Nat) : panelFresh true s = true ↔ s = 1 := by simp [panelFresh]
+theorem play_panel_stopped (s : Nat) : panelFresh false s = true := rfl
+
+def staleGuide (before after changed recording : Bool) :=
+  (before != after) || changed || recording
+theorem play_panel_guide_valid (p q c r : Bool) :
+    staleGuide p q c r = false ↔ p = q ∧ ¬ c ∧ ¬ r := by
+  cases p <;> cases q <;> cases c <;> cases r <;> decide
+theorem play_panel_guide_preserve (now next : Nat) (history : List Nat) (p q c r : Bool)
+    (bad : p ≠ q ∨ c = true ∨ r = true) :
+    playRelease now next history true p q (!staleGuide p q c r) false true false = (now, history) := by
+  apply play_preserve_edit
+  right; right; left
+  have stale : staleGuide p q c r = true := by
+    rcases bad with h | h | h <;> simp [staleGuide, h]
+  simp [stale]
+
+-- Moving sources advance with playback. Exact temporal/remapped keys
+-- and still images retain their regular eligibility.
+def holdSource (editing playing : Bool) := editing && !playing
+theorem play_hold_exact (e p : Bool) : holdSource e p = true ↔ e ∧ ¬ p := by
+  simp [holdSource]
+theorem play_hold_moving (c e : Bool) :
+    rawExactSource c false (holdSource e true) (holdSource e true) false = false := by
+  simp [rawExactSource, holdSource]
+theorem play_hold_temporal (c e p : Bool) :
+    rawExactSource c false true (holdSource e p) true = rawExactSource c false true e true := by
+  simp [rawExactSource]
+theorem play_hold_still (c e p m : Bool) :
+    rawExactSource c true false (holdSource e p) m = rawExactSource c true false e m := by
+  simp [rawExactSource]
+
+-- A private GPU output may bypass the host-visible display allocation
+-- only when no strip, capture or history consumer still needs its pixels.
+def directDisplay (playback packed full retained capture : Bool) :=
+  playback && packed && full && !retained && !capture
+theorem play_display_exact (p b f r c : Bool) :
+    directDisplay p b f r c = true ↔ p ∧ b ∧ f ∧ ¬ r ∧ ¬ c := by
+  simp [directDisplay, and_assoc]
+theorem play_display_readback (p b f r c : Bool) (consumer : r = true ∨ c = true) :
+    directDisplay p b f r c = false := by
+  rcases consumer with h | h <;> simp [directDisplay, h]
+theorem play_display_strips (p b r c : Bool) :
+    directDisplay p b false r c = false := by simp [directDisplay]
+theorem play_display_full : directDisplay true true true false false = true := rfl
+
+-- A command batch can stage the SDR source in the private display plane
+-- only at the matching extent. No host transport state is read here.
+def stagePixels (direct sdr sameSize recording : Bool) := direct && sdr && sameSize && recording
+theorem play_stage_exact (d s z r : Bool) :
+    stagePixels d s z r = true ↔ d ∧ s ∧ z ∧ r := by simp [stagePixels, and_assoc]
+theorem play_stage_closed (d s z : Bool) : stagePixels d s z false = false := by simp [stagePixels]
+theorem play_stage_exclusive (p b f r c s z w : Bool)
+    (hit : stagePixels (directDisplay p b f r c) s z w = true) :
+    p ∧ b ∧ f ∧ ¬ r ∧ ¬ c := by
+  exact (play_display_exact p b f r c).mp ((play_stage_exact _ _ _ _).mp hit).1
+
+-- Absolute adjacent and phase errors are in microseconds. This gate
+-- applies only after the independent transport age and loop checks.
+def clockSample (adjacentOk realtime forward : Bool) (deltaUs phaseUs : Nat) :=
+  adjacentOk || (realtime && forward && decide (deltaUs ≤ 60000) && decide (phaseUs ≤ 40000))
+theorem play_clock_adjacent (r f : Bool) (d p : Nat) : clockSample true r f d p = true := rfl
+theorem play_clock_recovery (r f : Bool) (d p : Nat) :
+    clockSample false r f d p = true ↔ r ∧ f ∧ d ≤ 60000 ∧ p ≤ 40000 := by
+  simp [clockSample, and_assoc]
+theorem play_clock_reject (r f : Bool) (d p : Nat)
+    (bad : r = false ∨ f = false ∨ 60000 < d ∨ 40000 < p) :
+    clockSample false r f d p = false := by
+  apply Bool.eq_false_iff.mpr
+  intro ok
+  obtain ⟨hr, hf, hd, hp⟩ := (play_clock_recovery r f d p).mp ok
+  rcases bad with h | h | h | h
+  · simp [h] at hr
+  · simp [h] at hf
+  · exact Nat.not_le.mpr h hd
+  · exact Nat.not_le.mpr h hp
+theorem play_clock_jitter :
+    clockSample false true true 29000 9000 = true ∧
+    clockSample false true true 40000 17000 = true ∧
+    clockSample false true true (-33000 : Int).natAbs 3000 = true := by decide
+
+-- One live input sample per refresh is appropriate only around a
+-- one-to-one ratio. The display can change phase, never the audio cursor.
+def playOneToOne (live : Bool) (period refresh : Nat) :=
+  live && decide (8000000 ≤ period) && decide (period ≤ 25000000) &&
+    decide (period - refresh + (refresh - period) ≤ period / 400)
+theorem play_grid_exact (l : Bool) (p r : Nat) :
+    playOneToOne l p r = true ↔
+      l ∧ 8000000 ≤ p ∧ p ≤ 25000000 ∧ p ≤ r + p / 400 ∧ r ≤ p + p / 400 := by
+  cases l <;> simp [playOneToOne] <;> omega
+theorem play_grid_inactive (p r : Nat) : playOneToOne false p r = false := rfl
+theorem play_grid_nonzero (l : Bool) (p r : Nat)
+    (h : playOneToOne l p r = true) : 0 < r ∧ r < 2 * p := by
+  rw [play_grid_exact] at h
+  omega
+theorem play_grid_fractional :
+    playOneToOne true 16666667 16683333 = true ∧
+    playOneToOne true 16683333 16666667 = true := by decide
+
 -- Stay on the mapped GPU path across exact 1:1 zoom only when it is
 -- already warm. Ordinary fit must not create a pipeline or resample.
 def dragMappedView (transformed interactive exactExtent ready : Bool) :=

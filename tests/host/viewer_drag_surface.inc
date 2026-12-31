@@ -1,8 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// A WaveOut observation can advance by two or three whole 1024-sample
+// blocks after a short UI interval. Replay the observed 44.1 kHz pattern.
+void playbackClockJitter() {
+    IdleInput live;
+    live.liveInput=true;live.speed=1;
+    const auto block=1024./44100.;
+    Transport clock(live,60,{0,0,{}});
+    auto feed=[&](unsigned ms,int blocks){
+        return clock.update(live,{ms*1'000'000ULL,blocks*block,{}});
+    };
+    if(!feed(23,1) || !feed(67,2) || !feed(85,4) || !feed(130,5) ||
+       !feed(162,7) || !feed(208,8) || !feed(238,11))
+        throw std::runtime_error("Quantized playback restarted the Viewer");
+    // The filter only determines whether to keep this transport. Publish
+    // the unmodified position and never renew a stalled observation.
+    if(!feed(270,11) || clock.sample().position!=11*block ||
+       clock.sample().at!=238'000'000 || feed(323,11) || feed(270,16) || feed(270,9))
+        throw std::runtime_error("Stall or seek survived the playback guard");
+    live.speed=2;
+    if(feed(270,12))throw std::runtime_error("Rate change retained the playback clock");
+}
 // Real pointer path, separate window and actual Vulkan queue. The input
 // travels beyond the hit radius before the first host tick.
 void dragSurface(Window&,const Snapshot& source,RendererOptions opt) {
     struct Close {~Close(){rv::shutdown();}} close;
+    playbackClockJitter();
     auto project=std::make_shared<host::PreparedProject>(*source);
     auto& effects=project->scene.tracks.front().clips.front().effects;
     effects.push_back(Effect{"drag","reamier.transform",true,{{"translate_x",0},{"translate_y",0}},{}});
@@ -13,9 +35,13 @@ void dragSurface(Window&,const Snapshot& source,RendererOptions opt) {
     IdleInput input;
     input.guideBinding="handle translate_x -96 96 .5 .010416666666666666 translate_y -64 64 .5 .015625";
     std::string guide="handle drag .5 .5",response;
+    bool playing=false;
+    auto origin=perf::ns();
     auto step=[&] {
         response.clear();
-        tick(&owner,&owner,project,0,opt,false,false,guide,&response,false,{},{},input);
+        const double t=playing?std::fmod(double(perf::ns()-origin)/1e9,1.):0.;
+        if(input.scrub)input.scrub->heartbeat=perf::ns();
+        tick(&owner,&owner,project,t,opt,false,false,guide,&response,playing,{},{},input);
         if(!session || !session->error.empty())throw std::runtime_error("Interactive Viewer session failed");
     };
     auto wait=[&](auto ready){
@@ -97,6 +123,55 @@ void dragSurface(Window&,const Snapshot& source,RendererOptions opt) {
     pointer(58,51,0);step();
     if(session->settings.x0!=2 || session->settings.x1!=59 || session->settings.y1!=52 || roi->fresh())
         throw std::runtime_error("Missing final ROI bounds");
+    // Drive the actual audio-clock worker. A held input must keep
+    // advancing source frames even when the pointer does not move.
+    w.keys+="rf";step();wait(settled);
+    playing=input.liveInput=input.busy=true;
+    input.speed=1;input.loop_end=1;
+    origin=perf::ns();
+    guide="handle drag .5 .5";
+    auto active=[&]{
+        return session->transport && session->scrub && !session->continuous &&
+               session->scrub->shown.load()>=3;
+    };
+    numeric=input.scrub=std::make_shared<Scrub>();
+    numeric->type="clip";numeric->id="original";numeric->effect="drag";
+    numeric->key="translate_x";numeric->value=12;
+    wait([&]{return active() && readCanvasPixel(w,60,32)==0x00ffff;});
+    const auto at=session->stamp;
+    numeric->value=-12;
+    wait([&]{return active() && session->stamp!=at && readCanvasPixel(w,36,32)==0x00ffff;});
+    numeric->active=false;input.scrub.reset();step();
+    pointer(48,32,1);pointer(65,38,1);
+    wait([&]{return active() && readCanvasPixel(w,65,38)==0x00ffff;});
+    if(!session->dragging || !response.empty())throw std::runtime_error("Premature playing guide commit");
+    pointer(65,38,0);step();
+    if(response.rfind("handle ",0)!=0 || effects.back().parameters.at("translate_x"))
+        throw std::runtime_error("Playing guide did not commit exactly on release");
+    pointer(48,32,1);step();
+    playing=input.liveInput=input.busy=false;input.speed=0;
+    pointer(54,32,0);step();
+    if(!response.empty() || session->dragging)throw std::runtime_error("Playing guide survived stop");
+    guide.clear();wait(settled);
+    playing=input.liveInput=input.busy=true;input.speed=1;origin=perf::ns();
+    pointer(20,20,2);pointer(26,26,2);wait(active);
+    const auto playingPan=session->scrub;
+    pointer(38,28,2);wait([&]{return playingPan->shown.load()>=5;});
+    pointer(42,28,0);step();
+    if(session->settings.panX!=22 || playingPan->fresh())throw std::runtime_error("Playing pan end");
+    w.wheel(120);wait(active);
+    if(!session->scrub->navigation() || session->settings.zoom!=1.25)
+        throw std::runtime_error("Playing zoom did not use the transport");
+    w.keys+="fr";step();
+    pointer(2,3,1);pointer(40,38,1);wait(active);
+    auto playingRoi=session->scrub;
+    pointer(60,45,1);wait([&]{return playingRoi->shown.load()>=5;});
+    // Host revocation is immediate, including while the left button is down.
+    interrupt_idle();
+    if(session->transport || session->scrub)throw std::runtime_error("Recording retained playback worker");
+    pointer(60,45,0);
+    playing=input.liveInput=input.busy=false;input.speed=input.loop_end=0;step();
+    if(session->settings.x1!=61 || session->settings.y1!=46)throw std::runtime_error("Playing ROI end");
     // An inspect view cannot use the direct GPU path. Pan it at every
     // timer tick. It must both progress and keep its decoded source.
     session->settings.inspect=true;session->settings.roi=false;session->dirty=true;

@@ -1465,3 +1465,170 @@ do
   p.check(1,1,1)
 end
 print("Viewer take path maps 64 vertices to local positions and preserves handles")
+
+-- Viewer releases write both coordinates. A native envelope on either
+-- axis leaves that pair to the numeric fields and Arrange.
+for _,axis in ipairs({"X","Y"}) do
+  local p=fixture(530)
+  reaper.GetPlayStateEx=function() return 1 end
+  p.raw(video.encode({video.new(defs["reamier.corner_pin"],"pin-1")}))
+  p.frame(0,0,false)
+  assert(p.boxes.View[2]==p.boxes["Bottom Left X"][2])
+  clickFixed(p,486,"Bottom Left "..axis)
+  local key="bottom_left_"..axis:lower()
+  assert(p.state(1).params[key].bridge==p.proxy().guid)
+  assert(p.boxes.View[2]~=p.boxes["Bottom Left X"][2],"View offered a native "..axis.." axis")
+  tap(p,p.boxes.View[1]+5,p.boxes["Bottom Right X"][2]+5)
+  local binding=reaper.GetExtState("ReaMier.Controls","guideBinding")
+  for _,corner in ipairs({"bottom_right","top_left","top_right"}) do
+    assert(binding:find(corner.."_x") and binding:find(corner.."_y"))
+  end
+  assert(not binding:find("bottom_left"))
+  local token=assert(binding:match("^(%S+) "))
+  reaper.SetExtState("ReaMier.Controls","commit",token.." 0.4 0.6 1",false)
+  p.frame(0,0,false)
+  local params=p.state(1).params
+  assert(params.bottom_right_x.base==.4 and params.bottom_right_y.base==.6)
+  assert(params[key].bridge==p.proxy().guid and #p.proxy().env.points==1)
+  p.check(2,2,2)
+end
+
+if arg and arg[1] then
+  local policy=assert(realLoad("../tools/effect_controls.lua"))("test")
+  local numeric,guides,editable=0,0,0
+  for line in io.lines(arg[1]) do
+    local began,state,expected=line:match("^panelFresh (%d) (%d+) (%d)$")
+    if began then
+      assert(policy.panelFresh(began=="1",tonumber(state))==(expected=="1"),line)
+      numeric=numeric+1
+    end
+    local before,after,changed,recording,stale=line:match("^staleGuide (%d) (%d) (%d) (%d) (%d)$")
+    if before then
+      assert(policy.staleGuide(before=="1",after=="1",changed=="1",recording=="1")==(stale=="1"),line)
+      guides=guides+1
+    end
+    local x,y,available=line:match("^guideEditable (%d) (%d) (%d)$")
+    if x then
+      assert(policy.guideEditable(x=="1",y=="1")==(available=="1"),line)
+      editable=editable+1
+    end
+  end
+  assert(numeric==16 and guides==16 and editable==4,"Missing Lean playback input cases")
+  print("36 Lean playback panel and guide cases passed")
+end
+
+-- The edit cursor is stationary while the transport advances. Keep the
+-- editing target fixed, even when a native envelope is evaluated elsewhere.
+do
+  local function transport()
+    local state,position=1,5
+    reaper.GetPlayStateEx=function() return state end
+    reaper.GetPlayPositionEx=function() return position end
+    return function(nextState)
+      state=nextState
+      position=position+1/30
+    end
+  end
+
+  local p=fixture(490,nil,false,"",false,4,2)
+  local advance=transport()
+  p.cursor(4.375)
+  tap(p,446,110)
+  local points=p.proxy().env.points
+  assert(#points==1 and near(points[1][1],.75))
+  local sent={}
+  reaper.ReaMier_ViewerScrub=function(wire) sent[#sent+1]=wire return true end
+  p.frame(330,110,true)
+  for i=1,8 do
+    advance(1)
+    p.frame(330+4*i,110,true)
+    assert(sent[i]:match("clip item%-guid take%-guid opacity%-1 reamier%.opacity value "))
+    assert(#points==1 and near(points[1][2],1))
+  end
+  p.frame(362,110,false)
+  assert(sent[#sent]=="" and #points==1 and near(points[1][1],.75) and points[1][2]>1)
+  p.check(1,2,2)
+
+  -- A drag begun while stopped retains its existing single-Undo behavior.
+  p=fixture(240)
+  advance=transport()
+  advance(0) p.frame(150,96,true) p.frame(166,96,true)
+  advance(1) p.frame(170,96,true)
+  advance(0) p.frame(170,96,false)
+  p.check(1,1,1)
+
+  for _,button in ipairs({1,64}) do
+    for _,stop in ipairs({0,2,5}) do
+      p=fixture(240)
+      advance=transport()
+      p.frame(150,96,button) p.frame(166,96,button)
+      assert(p.scrub()~="")
+      advance(stop) p.frame(170,96,button)
+      assert(p.scrub()=="","stale playback preview survived a transport change")
+      advance(1) p.frame(180,96,false)
+      p.check(0,0,0)
+    end
+  end
+
+  -- Release can be the first tick after the edit context changed. The
+  -- direct capture must be revoked even when the last value is in range.
+  for _,event in ipairs({"stop","record","revision","cursor","composition"}) do
+    p=fixture(240)
+    advance=transport()
+    local epoch,wire=1,nil
+    reaper.ReaMier_ProjectCommand=function(op) if op=="scopeepoch" then return epoch end end
+    reaper.ReaMier_ViewerScrub=function(msg) wire=msg return true end
+    p.frame(0,0,false)
+    p.frame(150,96,true) p.frame(162,96,true)
+    assert(wire and wire~="")
+    if event=="stop" then advance(0)
+    elseif event=="record" then advance(5)
+    elseif event=="revision" then p.revision()
+    elseif event=="cursor" then p.cursor(1)
+    else epoch=epoch+1 end
+    p.frame(162,96,false)
+    assert(wire=="" and p.scrub()=="",event)
+    p.check(0,0,0)
+  end
+
+  -- At a transport change keep the requested guide visible, but do not
+  -- apply queued releases from the previous transport or project revision.
+  p=fixture(530)
+  advance=transport()
+  advance(0)
+  p.raw(video.encode({video.new(defs["reamier.corner_pin"],"pin-1")}))
+  p.frame(0,0,false)
+  tap(p,p.boxes.View[1]+5,p.boxes["Bottom Left X"][2]+5)
+  local section="ReaMier.Controls"
+  local function token()
+    local key=assert(reaper.GetExtState(section,"guide"):match("^(%S+) "))
+    assert(reaper.GetExtState(section,"guideBinding"):match("^(%S+) ")==key)
+    return key
+  end
+  for _,nextState in ipairs({1,0,1,5,1,2,1,"edit"}) do
+    local old=token()
+    reaper.SetExtState(section,"commit",old.." 0.4 0.6 2",false)
+    if nextState=="edit" then p.revision() else advance(nextState) end
+    p.frame(0,0,false)
+    assert(reaper.GetExtState(section,"commit")=="" and token()~=old)
+    if nextState==5 then
+      local held=token()
+      reaper.SetExtState(section,"commit",held.." 0.4 0.6 2",false)
+      p.frame(0,0,false)
+      assert(token()==held and reaper.GetExtState(section,"commit")=="")
+    end
+    p.check(0,0,0)
+  end
+  local current=token()
+  for i=1,8 do advance(1) p.frame(0,0,false) assert(token()==current) end
+  reaper.SetExtState(section,"commit",current.." 0.2 0.7 2",false)
+  p.frame(0,0,false)
+  local params=p.state(1).params
+  assert(params.top_left_x.base==.2 and params.top_left_y.base==.7)
+  p.check(1,1,1)
+  reaper.SetExtState(section,"commit",token().." 0.1 0.8 2",false)
+  p.select(2) p.frame(0,0,false)
+  assert(reaper.GetExtState(section,"guide")=="" and reaper.GetExtState(section,"commit")=="")
+  p.check(1,1,1)
+end
+print("Playback previews: fixed edit time, moving transport, stop, pause, record, revision and selection changes")

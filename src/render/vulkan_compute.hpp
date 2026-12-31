@@ -2,6 +2,7 @@
 #pragma once
 #include "reamier/viewer_perf.hpp"
 #include "reamier/raw_policy.hpp"
+#include "reamier/scrub_policy.hpp"
 #include <map>
 #include "reamier/vulkan_heap_quota.hpp"
 #include <cassert>
@@ -903,6 +904,20 @@ public:
     }
     bool transfer_prefix(unsigned id,bool restore,VkDeviceSize full,VkDeviceSize tile,VkDeviceSize bytes) {
         return transfer_copy(prefix,id,restore,full,tile,bytes);
+    }
+
+    // An SDR source with the canvas dimensions can temporarily occupy
+    // the final output slot. Read it once over the bus, before the shader
+    // performs its four bilinear taps. No additional working plane.
+    unsigned playback_input(unsigned source,bool direct,bool sdr,bool sameSize,VkDeviceSize bytes) {
+        if(!scrub_policy::stage_pixels(direct,sdr,sameSize,count!=0))return source;
+        allocate(188,bytes,1,false);
+        auto& staging=buffers.at(source);
+        if(!transfer_copy(staging,188,true,0,0,bytes))return source;
+        // A subsequent layer must not rewrite this host slot before
+        // the recorded transfer completes. data() checks this flag.
+        staging.referenced=true;
+        return 188;
     }
 
     // Only the final band is offered to the Viewer. The existing full-sized
