@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cpu_rows.hpp"
+#include "cloner.hpp"
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -23,7 +24,7 @@ static StructuredBuffer<T> input(const std::vector<T>* values) {
 void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b,
                   const Pixels* mask,const std::vector<std::uint8_t>* src,
                   std::vector<std::uint8_t>* dst,const std::vector<float>* baked,
-                  const std::vector<DirtyRows>* dirty) {
+                  const std::vector<DirtyRows>* dirty,const Scene* scene) {
     const auto w=unsigned(k.canvas[0]),h=unsigned(k.canvas[1]);
     const auto n=std::size_t(w)*h, m=std::size_t(k.source_size[0])*k.source_size[1];
     const auto op=k.operation&15;
@@ -40,6 +41,34 @@ void cpu_dispatch(const Constants& k,Pixels& out,const Pixels& a,const Pixels* b
     if(uses_parameter_stream(k.operation) &&
        (k.parameter_span[0]!=0 || k.parameter_span[1]<=0 || std::size_t(k.parameter_span[1])!=k.values.size()))
         throw std::invalid_argument("Invalid CPU parameter span");
+    if(k.operation==spatial_dispatch && k.depth_code==int(PointId::cloner) && !k.parameter_span[3]) {
+        auto chunk=k;
+        int supportX=0,supportY=0;
+        if(k.scalar(0)!=1 && k.scalar(1)>8 && k.scalar(9)!=0) {
+            // A small vector motif on a transparent canvas should only
+            // sample adjacent visible copies. Include both bilinear taps
+            // and non-black RGB even for zero-alpha HDR pixels.
+            for(unsigned y=0;y<h && (supportX<int(w)+1 || supportY<=k.bounds[1]);++y) {
+                for(unsigned x=0;x<w;++x) {
+                    const auto& v=a[y*w+x];
+                    if(v.x==0 && v.y==0 && v.z==0 && v.w==0)continue;
+                    supportX=std::max(supportX,std::abs(2*int(x)+1-int(w))+2);
+                    supportY=std::max(supportY,std::abs(2*(int(y)+k.bounds[0])+1-k.bounds[1])+2);
+                }
+            }
+            if(!supportX)chunk.values[9]=0;
+        }
+        clone_batches(chunk,k.bounds[1],[&](int remaining) {
+            if(scene && scene->cancelled && scene->cancelled())
+                throw RenderError(RenderErrorCode::cancelled,"Cloner request superseded");
+            // Input A is immutable. B reads only this pixel from the previous
+            // completed chunk, never another output row or neighboring pixel.
+            chunk.formats[3]=remaining==1 ? k.formats[3] : 4;
+            cpu_dispatch(chunk,out,a,chunk.parameter_span[2]?&out:nullptr,nullptr,
+                         nullptr,nullptr,nullptr,dirty);
+        },supportX,supportY);
+        return;
+    }
     std::memcpy(&params,static_cast<const PushConstants*>(&k),sizeof(params));
     GlobalParams_0 globals{&params,input(&a),input(b),input(mask),{out.data(),out.size()},
                             input(src),{dst?dst->data():nullptr,dst?dst->size():0},input(baked),input(&k.values)};

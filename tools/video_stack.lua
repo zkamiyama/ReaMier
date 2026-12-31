@@ -157,6 +157,14 @@ local function unhex(s,limit)
   assert(utf8.len(raw) and not raw:find("%z"))
   return raw
 end
+local function validEase(e)
+  return #e==4 and e[1]>=0 and e[1]<=1 and e[2]>=0 and e[2]<=1 and
+    e[3]>=0 and e[3]<=1 and e[4]>=0 and e[4]<=1
+end
+function M.hasEase(c)
+  for i=1,#c.keys-1 do if c.keys[i].ease then return true end end
+  return false
+end
 function M.encode(stack)
   local a,prior={"RM1"},{}
   for _,e in ipairs(stack) do
@@ -201,6 +209,14 @@ function M.encode(stack)
         a[#a+1]=(p.key=="map_track" and "R " or "G ")..c.target
       end
       for _,k in ipairs(c.keys) do a[#a+1]=num(k[1]).." "..num(k[2]) end
+      for index=1,#c.keys-1 do
+        local k=c.keys[index]
+        if k.ease then
+          local h=k.ease
+          assert(validEase(h) and c.bridge=="-")
+          a[#a+1]=table.concat({"Z",p.key,num(k[1]),num(h[1]),num(h[2]),num(h[3]),num(h[4])}," ")
+        end
+      end
       if c.vector_range then
         assert(c.bridge~="-" and not c.target and #c.keys==0)
         a[#a+1]="V "..p.key.." "..num(c.vector_range[1]).." "..num(c.vector_range[2])
@@ -351,6 +367,16 @@ function M.decode(text,defs,pos,nested)
       assert(not k.auto and not k.outgoing)
       k.outgoing,k.incoming=assert(math.tointeger(number())),assert(math.tointeger(number()))
       assert(k.outgoing>=0 and k.outgoing<=k.incoming and k.incoming<=1000000)
+    elseif token=="Z" then
+      local field=nextWord()
+      assert(e and seen[field])
+      local c=e.params[field]
+      local t=number()
+      local i=M.find(c,t,true)
+      local k=c.keys[i]
+      local h={number(),number(),number(),number()}
+      assert(c.bridge=="-" and k and k[1]==t and c.keys[i+1] and not k.ease and validEase(h))
+      k.ease=h
     elseif token=="V" then
       local field=nextWord()
       assert(e and seen[field])
@@ -415,11 +441,27 @@ function M.put(c,t,v)
   local i,here=M.find(c,t)
   if here then c.keys[i][2]=v else table.insert(c.keys,i+1,{t,v}) end
 end
+local function cubic(u,a,b)
+  local v=1-u
+  return u*(3*v*(v*a+u*b)+u*u)
+end
+function M.ease(e,t)
+  if t<=0 then return 0 elseif t>=1 then return 1 end
+  local lo,hi=0,1
+  for _=1,32 do
+    local u=(lo+hi)*.5
+    local x=cubic(u,e[1],e[3])
+    if x==t then return cubic(u,e[2],e[4]) end
+    if x<t then lo=u else hi=u end
+  end
+  return cubic((lo+hi)*.5,e[2],e[4])
+end
 function M.eval(c,t,hold)
   local i=M.find(c,t,true)
   local a,b=c.keys[i],c.keys[i+1]
   if not a then return b and b[2] or c.base end
-  if hold or not b then return a[2] end
+  if hold or not b or t==a[1] then return a[2] end
+  if a.ease then return a[2]+(b[2]-a[2])*M.ease(a.ease,(t-a[1])/(b[1]-a[1])) end
   return a[2]+(b[2]-a[2])*(t-a[1])/(b[1]-a[1])
 end
 return M

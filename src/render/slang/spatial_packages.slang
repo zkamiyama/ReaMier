@@ -21,6 +21,7 @@
 #include "../../../tools/effects/chroma_key/effect.slang"
 #include "../../../tools/effects/chroma_smoothing/effect.slang"
 #include "../../../tools/effects/chromatic_aberration/effect.slang"
+#include "../../../tools/effects/cloner/effect.slang"
 #include "../../../tools/effects/color_adaptation/effect.slang"
 #include "../../../tools/effects/color_bars/effect.slang"
 #include "../../../tools/effects/color_dip/effect.slang"
@@ -171,6 +172,7 @@ float4 packageSpatial(int id,int2 xy,float4 center) {
     if(id==151) return effect_chroma_key(xy,center);
     if(id==121) return effect_chroma_smoothing(xy,center);
     if(id==137) return effect_chromatic_aberration(xy,center);
+    if(id==184) return effect_cloner(xy,center);
     if(id==113) return effect_color_adaptation(xy,center);
     if(id==140) return effect_color_bars(xy,center);
     if(id==167) return effect_color_dip(xy,center);

@@ -37,3 +37,13 @@ for _,invalid in ipairs({"",session:sub(1,-2),session.."1","2:"..session:sub(3),
   assert(appearance.read(host)==appearance.palette.dark)
 end
 print("Appearance: 36 Lean/profile cases plus live session colors, overrides and missing snapshots")
+
+-- Native faces can switch text polarity without changing the background.
+session="2:3c3c3c3c3c3c757575"..string.rep("101010",13)..
+    "ffffff000000cccccc"..string.rep("a0a0a0",6).."000000000005"
+local live=appearance.read(host)
+assert(live.surface_panel==0x3c3c3c and live.surface_raised==0x757575)
+assert(live.raised.text_primary==0xffffff and live.selected.text_primary==0 and live.hover.line_control==0xcccccc)
+assert(live.tint_header==0 and live.tint_body==5 and live==appearance.read(host))
+session=session:sub(1,-2).."6" -- an invalid tint cannot escape the modelled bound
+assert(appearance.read(host)==appearance.palette.dark)

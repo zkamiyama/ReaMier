@@ -47,7 +47,7 @@ local defs={[curveDef.plugin]=curveDef,[opacity.plugin]=opacity,[transform.plugi
 
 local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate)
   local selected,revision,writes,begins,ends=1,200,0,0,0
-  local appearanceRaw,focusFlags="",0
+  local appearanceRaw,focusFlags,session="",0,""
   local text=virtual and "" or binding=="fixed" and video.encode({video.new(checkerDef,"checkerboard-1")}) or binding=="choices" and video.encode({video.new(choiceDef,"choices")})
     or binding and withEnvelope or keyFixture and withKeys or initial
   local cursor,clock,tip=keyFixture and 1 or (clipStart or 0),0,""
@@ -261,7 +261,10 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       end
       return true,""
     end,
-    GetExtState=function(section,k) return section==appearance.section and appearanceRaw or scratch[k] or "" end,
+    GetExtState=function(section,k)
+      if section==appearance.section then return k=="sessionPalette" and session or appearanceRaw end
+      return scratch[k] or ""
+    end,
     SetExtState=function(_,k,v) scratch[k]=v end,
     Undo_BeginBlock2=function(p) assert(p==project) begins=begins+1 end,
     Undo_EndBlock2=function(p,label,flags)
@@ -352,7 +355,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       nextFrame()
     end,
     select=function(track) selected=track end,
-    setTheme=function(raw,flags) appearanceRaw,focusFlags=raw,flags or 0 end,
+    setTheme=function(raw,flags,palette) appearanceRaw,focusFlags,session=raw,flags or 0,palette or "" end,
     width=function(px) gfx.w=px end,
     height=function(px) gfx.h=px end,
     wheel=function(ticks) gfx.mouse_wheel=120*ticks end,
@@ -827,6 +830,18 @@ for _,width in ipairs({220,255,530}) do
   v.check(0,0,0)
 end
 print("Inspector Dark/Light focus, actual swatch color, choice ink, layout, and in-progress numeric edit preserved at 220/255/530")
+
+do
+  local live=fixture(530,"choices")
+  local before=live.raw()
+  live.setTheme("1:follow",7,"2:3c3c3c3c3c3c757575"..string.rep("101010",13)..
+    "ffffff000000cccccc"..string.rep("a0a0a0",6).."000000000005")
+  live.frame(-1,-1,false)
+  assert(equalRGB(live.boxes["Choice FX"][6],rgb(0xffffff)),"Header must pair with the inactive Docker face")
+  assert(equalRGB(live.boxes["Choice mode"][6],rgb(0x101010)),"Body must use its own ink")
+  assert(live.raw()==before)
+  live.check(0,0,0)
+end
 
 
 do

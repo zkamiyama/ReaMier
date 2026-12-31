@@ -120,7 +120,7 @@ def package_metadata(source, key, *, catalog=False):
     if (entry["key"] != key or (spatial and "temporal" in entry) or len(entry["parameters"]) > (64 if spatial else 8)
             or (spatial and not ((type(halo) is int and 0 <= halo <= 4096) or (isinstance(halo,str) and halo in HALO)))
             or (not spatial and "halo" in entry)
-            or not (entry["id"] >= 1024 or (catalog and entry["id"]<=183))
+            or not (entry["id"] >= 1024 or (catalog and entry["id"]<=184))
             or entry.get("group","Color") not in ("Color","Blur and detail","Transform","Generate","Stylize","Matte and transition","Time")):
         raise ValueError(f"Invalid package {key}")
     return entry
@@ -234,7 +234,7 @@ def package_outputs(root):
             body.append(overlay.read_text(encoding="utf8").rstrip())
             overlays.append(f"    if(id=={entry['id']}) return overlay_{key}(shown,stage,xy);")
         # Nonuniform generators and filters use the catalog image oracle.
-        if entry["id"]<=168 and entry["id"] not in (8,19):
+        if entry["id"]<=184 and "temporal" not in entry and entry["id"] not in (8,19):
             continue
         tests = json.loads((directory / "tests/defaults.json").read_text(encoding="utf8"))
         for color, rgb in (("black",0),("white",16777215)):

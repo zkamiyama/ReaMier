@@ -81,7 +81,7 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
         previous=c.group;
         const auto background=on?style.state_selected:over?style.state_hover:style.surface_raised;
         draw.rect(b.x,b.y,b.w,b.h,background);
-        const auto ink=on?style.accent_action:style.text_primary;
+        const auto ink=on?style.text_selected:over?style.text_hover:style.text_raised;
         const int icon=c.icon!=chrome::Icon::none?px(chrome::icon_logical_size):0;
         auto label=fitText(chrome::label(c,state),b.w-px(7)-icon-(icon?px(4):0));
         const int textSize=draw.width(label);
@@ -93,7 +93,7 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
         }
         // Draw the selected/hover rule after blitting the small tile so the
         // tile cannot overwrite it at any integral DPI rounding boundary.
-        if(on || over)draw.rect(b.x,b.y+b.h-px(2),b.w,px(2),on?style.accent_action:style.text_secondary);
+        if(on || over)draw.rect(b.x,b.y+b.h-px(2),b.w,px(2),ink);
         if(!label.empty())draw.text(start+icon+spacing,b.y+b.h/2,label,ink);
     }
     std::string hoverHelp;

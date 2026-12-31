@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "ui_scale.hpp"
-#include "ui_theme_tokens.hpp"
+#include "ui_theme.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -61,7 +61,7 @@ constexpr int row_height(int dpi,int native=0) {
 }
 constexpr int lock_radius(int height) {return (height+2)/4;}
 constexpr unsigned tab_color(int rgb,unsigned fallback) {
-    return rgb>=0 && rgb<=0xffffff ? unsigned(rgb) : fallback;
+    return reamier::appearance::theme_rgb(rgb,fallback);
 }
 struct Colors {
     unsigned background,selected,face,selected_text,text;
@@ -73,11 +73,10 @@ struct Colors {
 template<class Read>
 inline Colors colors(Read read,reamier::appearance::Theme theme) {
     const auto& f=reamier::appearance::palette(theme);
-    return {tab_color(read("docker_bg"),f.surface_panel),
-            tab_color(read("docker_selface"),f.state_selected),
-            tab_color(read("docker_unselface"),f.surface_raised),
-            tab_color(read("docker_text_sel"),f.text_primary),
-            tab_color(read("docker_text"),f.text_secondary)};
+    const auto d=reamier::appearance::DockerColors::sample(read);
+    return {tab_color(d.background,f.surface_panel),tab_color(d.selected,f.state_selected),
+            tab_color(d.face,f.surface_raised),tab_color(d.selected_text,f.text_primary),
+            tab_color(d.text,f.text_secondary)};
 }
 inline Colors defaults() {
     return colors([](const char*){return -1;},reamier::appearance::fallback);

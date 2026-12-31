@@ -20,7 +20,7 @@ example=dict(key="third_party", id=1024, name="Sample", neutral=False,
              parameters=[["strength","Strength",1,0,2,0.01]])
 literal=lambda e:"return [=["+json.dumps(e)+"]=]"
 assert package_metadata(literal(example),"third_party")==example
-for invalid in ["os.execute('bad')",literal(dict(example,id=183)),
+for invalid in ["os.execute('bad')",literal(dict(example,id=183)),literal(dict(example,id=184)),
                 literal(dict(example,parameters=example["parameters"]*9)),
                 literal(dict(example,spatial=True)),literal(dict(example,key="another"))]:
     try:
@@ -52,6 +52,10 @@ for change in [dict(temporal="unknown"),dict(temporal="motion"),dict(halo=0),
 
 from generate_point_effects import catalog_records, ROOT
 catalog=catalog_records(ROOT)
+cloner=catalog[183]
+assert cloner["key"]=="cloner" and cloner["id"]==184 and cloner["halo"]==4096
+assert cloner["parameters"][0][-1]==["Linear","Radial","Grid"]
+assert cloner["parameters"][1]==["count","Count",6,1,16777216,1]
 assert not any(p.suffix==".jsfx" for p,_ in outputs(catalog))
 assert [p.name for p in (ROOT/"tools/jsfx").glob("*.jsfx")]==["video_control_v1.jsfx"]
 assert ".jsfx" not in header and ".jsfx" not in files["point_effects.lua"]

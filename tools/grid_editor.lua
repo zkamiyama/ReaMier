@@ -21,7 +21,7 @@ function M.resize(old,w,h)
   end
   return g
 end
-function M.draw(ui,grid,x,y,width,height,click,commit)
+function M.draw(ui,grid,x,y,width,height,click,commit,ink)
   local dx,dy=width/grid.w,height/grid.h
   for j=0,grid.h-1 do
     for i=0,grid.w-1 do
@@ -30,11 +30,11 @@ function M.draw(ui,grid,x,y,width,height,click,commit)
       if grid.channels==3 then
         ui.set(grid[n],grid[n+1],grid[n+2],1)
       else
-        ui.set(.14,.17,.22,1)
+        if ink then ink("surface_input") else ui.set(.14,.17,.22,1) end
       end
       ui.rect(left,top,math.max(1,dx-1),math.max(1,dy-1))
       if grid.channels==2 then
-        ui.set(.4,.9,1,1)
+        if ink then ink("accent_action") else ui.set(.4,.9,1,1) end
         local cx,cy=left+dx*.5,top+dy*.5
         ui.line(cx,cy,cx+grid[n]*dx*.5,cy+grid[n+1]*dy*.5)
         ui.circle(cx,cy,1,true)

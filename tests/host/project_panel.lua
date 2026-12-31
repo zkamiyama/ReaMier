@@ -4,6 +4,7 @@ local recorded,notices,rects,ink={},{},{},{}
 local positions={}
 local rgb=0
 local profile,profileWrites,flags="",0,7
+local session=""
 local opens,nativeActions={},{}
 local scope,scopeEpoch="@root","1"
 local ext={
@@ -23,6 +24,7 @@ reaper={
    return ""
  end,
  GetExtState=function(section,key)
+   if section=="ReaMier.Appearance" and key=="sessionPalette" then return session end
    return section=="ReaMier.Appearance" and key=="projectDensity" and profile or ""
  end,
  SetExtState=function(section,key,value,persist)
@@ -88,6 +90,13 @@ for _,w in ipairs({48,70,127,128,200,267,268,280,479,480,960}) do
 end
 draw()
 assert(visible("Import") and visible("Find"))
+session="2:3c3c3c3c3c3c757575"..string.rep("101010",13)..
+  "ffffff000000cccccc"..string.rep("a0a0a0",6).."000000000005"
+ui.selected="f"
+draw(-1,-1)
+assert(ink.Import==0xffffff and ink["編集素材"]==0 and write==0 and profileWrites==0)
+session=""
+ui.selected=nil
 ui:go("f")
 draw()
 assert(visible("Root / 編集素材") and visible("素材 0001 ロングタイトル") and visible("Offline"))

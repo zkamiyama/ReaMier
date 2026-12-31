@@ -13,6 +13,8 @@ python3 ../tests/parameter_schema.py
 "$tmp/temporal"
 "${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/video_stack.cpp -o "$tmp/stack"
 "$tmp/stack"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/motion.lua && "${REAMIER_LUA:-lua5.4}" tests/host/easing_panel.lua)
+"${REAMIER_LUA:-lua5.4}" ../tests/host/easing_graph.lua
 "${CXX:-c++}" -std=c++17 -I../include ../tests/working.cpp ../src/core/model.cpp -o "$tmp/working"
 "$tmp/working"
 "${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/release_policy.cpp -o "$tmp/update-policy"

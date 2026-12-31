@@ -776,6 +776,7 @@ constexpr auto parent_key = "P_EXT:ReaMier.parent";
 void read_layer(Clip& clip, const Json& data) {
     const auto kind = data.at("kind").get<std::string>();
     if (kind == "solid") clip.kind = LayerKind::solid;
+    else if (video::motion_kind(kind)) clip.kind = LayerKind::graphics;
     else if (kind == "null") clip.kind = LayerKind::controller;
     else if (kind == "adjustment") clip.kind = LayerKind::adjustment;
     else if (kind == "composition") clip.kind = LayerKind::composition;
@@ -806,7 +807,8 @@ std::vector<MediaItem*> video_selection(ReaProject* project) {
 
 std::string new_id();
 
-void create_layer(ReaProject* project, const std::string& kind, bool parent_selected, int rgb=0xffffff) {
+void create_layer(ReaProject* project, const std::string& kind, bool parent_selected, int rgb=0xffffff,
+                  const std::string& graphics={},const char* title=nullptr) {
     const auto items = video_selection(project);
     const bool composition = kind == "composition";
     if ((composition || parent_selected) && items.empty()) throw std::runtime_error("Select Video items first");
@@ -845,7 +847,10 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
     if (end <= start) { start = GetCursorPositionEx(project); end = start + 5; }
     if (!track && CountSelectedTracks(project) == 1 && video_track(GetSelectedTrack(project,0)) && track_scope(GetSelectedTrack(project,0))==owner)
         track = GetSelectedTrack(project,0);
-    const bool insert = !track || (kind == "adjustment" && !items.empty());
+    // Generated artwork gets a separate track so that an overlapping take
+    // never hides the selected footage or changes its audio routing.
+    const bool motion=video::motion_kind(kind);
+    const bool insert = motion || !track || (kind == "adjustment" && !items.empty());
     if (insert) {
         const int index = track ? static_cast<int>(GetMediaTrackInfo_Value(track,"IP_TRACKNUMBER")) - 1 : 0;
         InsertTrackAtIndex(index,true);
@@ -853,7 +858,8 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
         if (!track) throw std::runtime_error("Cannot create layer track");
         set_track_text(track,"P_EXT:ReaMier.kind","video");
         set_scope(track,owner);
-        set_track_text(track,"P_NAME","Video");
+        set_track_text(track,"P_NAME",motion ? title : "Video");
+        if(motion)SetMediaTrackInfo_Value(track,"B_MAINSEND",0);
     }
     auto* item = CreateNewMIDIItemInProj(track,start,end,nullptr);
     auto* take = item ? GetActiveTake(item) : nullptr;
@@ -873,10 +879,19 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
         data["duration"] = end - start;
     }
     if (kind=="null") append_video(nullptr,take,REAMIER_SERVICE_TRANSFORM);
-    set_take_text(take,"P_NAME",kind == "null" ? "Null" : composition ? "Composition" :
+    set_take_text(take,"P_NAME",motion ? title : kind == "null" ? "Null" : composition ? "Composition" :
         kind == "solid" ? "Solid" : "Adjustment");
     set_take_text(take,layer_key,data.dump());
     set_item_text(item,owner_key,owner);
+    if(motion) {
+        set_take_text(take,stack_key,graphics);
+        if(take_text(take,stack_key)!=graphics || take_text(take,layer_key)!=data.dump() ||
+           item_text(item,owner_key)!=owner || !video_track(track) || track_scope(track)!=owner ||
+           GetMediaTrackInfo_Value(track,"B_MAINSEND")!=0) {
+            DeleteTrack(track);
+            throw std::runtime_error("Unable to save graphic layer. Insert cancelled.");
+        }
+    }
     for (auto* child : items) {
         if (composition) set_item_text(child,owner_key,id);
         if (parent_selected) set_item_text(child,parent_key,id);
@@ -2301,7 +2316,7 @@ void bake_selected(ReaProject* project,bool toggle) {
 
 }
 
-enum class Command { ram_preview, trace_start, trace_save, command_log, ui_follow, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, workspace_layout, toolbar, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { ram_preview, trace_start, trace_save, command_log, ui_follow, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, workspace_layout, toolbar, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_text, create_rectangle, create_ellipse, create_shape, create_stroke, cloner, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
@@ -2349,6 +2364,12 @@ Action actions[] = {
 
     {"REAMIER_CREATE_ADJUSTMENT", "ReaMier: Create Adjustment Layer", Command::create_adjustment},
     {"REAMIER_PICK_SOLID", "ReaMier: Create Solid with color picker", Command::pick_solid},
+    {"REAMIER_CREATE_TEXT", "ReaMier: Create Text Layer...", Command::create_text},
+    {"REAMIER_CREATE_RECTANGLE", "ReaMier: Create Rectangle Layer", Command::create_rectangle},
+    {"REAMIER_CREATE_ELLIPSE", "ReaMier: Create Ellipse Layer", Command::create_ellipse},
+    {"REAMIER_CREATE_SHAPE", "ReaMier: Create Polygon Layer", Command::create_shape},
+    {"REAMIER_CREATE_STROKE", "ReaMier: Create Shape Stroke Layer", Command::create_stroke},
+    {"REAMIER_ADD_CLONER", "ReaMier: Add Cloner", Command::cloner},
     {"REAMIER_CREATE_SOLID", "ReaMier: Create Solid", Command::create_solid},
     {"REAMIER_CREATE_NULL", "ReaMier: Create Null", Command::create_null},
     {"REAMIER_PARENT_NULL", "ReaMier: Create Null and parent selected items", Command::parent_null},
@@ -2558,6 +2579,12 @@ void build_menu(const char* name,void* native,int phase,bool row_context) {
     });
     submenu("Create",[&](HMENU sub) {
         add(sub,Command::create_video,"Video Track");
+        add(sub,Command::create_text,"Text Layer...");
+        add(sub,Command::create_rectangle,"Rectangle Layer");
+        add(sub,Command::create_ellipse,"Ellipse Layer");
+        add(sub,Command::create_shape,"Polygon Layer");
+        add(sub,Command::create_stroke,"Shape Stroke Layer");
+        add(sub,Command::cloner,"Add Cloner to selection");
         add(sub,Command::create_solid,"Solid");
         add(sub,Command::create_adjustment,"Adjustment Layer");
         add(sub,Command::create_null,"Null");
@@ -2630,6 +2657,39 @@ void prepare_workspace(const std::string& mode,bool reset) {
         static unsigned long long generation=0;
         put(prefix+"epoch",std::to_string(++generation));
     }
+}
+
+struct GraphicPreset { Command command; const char *request,*title,*plugin; };
+constexpr GraphicPreset graphics_presets[]={
+    {Command::create_text,"text","Text","reamier.readout"},
+    {Command::create_rectangle,"rectangle","Rectangle","reamier.shape_fill"},
+    {Command::create_ellipse,"ellipse","Ellipse","reamier.ellipse"},
+    {Command::create_shape,"polygon","Polygon","reamier.shape_fill"},
+    {Command::create_stroke,"stroke","Stroke","reamier.shape_stroke"}
+};
+// No host pointers cross the synchronous Lua call. The caption prompt and
+// glyph generation finish before Undo_BeginBlock2 and PreventUIRefresh.
+std::string prepare_graphic(const GraphicPreset& preset,ReaProject* project) {
+    static int script=0;
+    if(!script) {
+        const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/"motion_layer.lua";
+        script=AddRemoveReaScript(true,0,path.u8string().c_str(),true);
+    }
+    if(!script)throw std::runtime_error("Install the matching ReaMier layer scripts.");
+    constexpr auto section="ReaMier.Motion";
+    SetExtState(section,"result","",false);
+    SetExtState(section,"request",preset.request,false);
+    Main_OnCommandEx(script,0,project);
+    SetExtState(section,"request","",false);
+    const auto* raw=GetExtState(section,"result");
+    const std::string result=raw ? raw : "";
+    SetExtState(section,"result","",false);
+    if(result.empty())return {};
+    const auto entries=video::parse(result);
+    if(entries.size()!=1 || entries.front().plugin!=preset.plugin ||
+       (preset.command==Command::create_text && entries.front().maskHex.empty()))
+        throw std::runtime_error("Invalid motion layer recipe");
+    return result;
 }
 
 bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
@@ -2803,11 +2863,32 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         }
         return true;
     }
+    const auto* preset=std::find_if(std::begin(graphics_presets),std::end(graphics_presets),
+        [cmd](const auto& p){return cmd==p.command;});
+    const bool motion=preset!=std::end(graphics_presets);
+    std::string recipe,kind;
+    if(motion || cmd==Command::cloner) {
+        if(!project || (GetPlayStateEx(project)&4) || pending_render || in_native_render_command ||
+           GetCurrentProjectInLoadSave())return true;
+        if(motion) {
+            const auto before=native_tabs::load_generation;
+            const auto scope=active_scope(project);
+            const auto revision=GetProjectStateChangeCount(project);
+            kind=cmd==Command::create_text ? "text" : "shape";
+            try { recipe=prepare_graphic(*preset,project); }
+            catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier",0);return true; }
+            if(project!=EnumProjects(-1,nullptr,0) || before!=native_tabs::load_generation)return true;
+            const bool current=!GetCurrentProjectInLoadSave() && !pending_render && !in_native_render_command &&
+                revision==GetProjectStateChangeCount(project) && scope==active_scope(project);
+            if(!video::motion_insert(kind,current,!recipe.empty(),GetPlayStateEx(project)&4))return true;
+        }
+    }
     bool undo = action->command != Command::refresh && action->command != Command::prepare_render && action->command != Command::native_chain && action->command != Command::status && action->command != Command::cancel_render && action->command != Command::performance && action->command != Command::render_backend;
     if (undo) { Undo_BeginBlock2(project); PreventUIRefresh(1); }
     try {
         const auto op = action->command;
-        if(op==Command::feedback) {
+        if(motion)create_layer(project,kind,false,0,recipe,preset->title);
+        else if(op==Command::feedback) {
             auto items=video_selection(project);
             if(items.empty()) throw std::runtime_error("Select a Video item");
             char value[64]="0.5";
@@ -3227,9 +3308,9 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
         } else if (action->command == Command::time_remap) {
             add_time_remap(project);
         } else if (action->command == Command::native_chain || action->command == Command::opacity ||
-                   action->command == Command::transform || action->command == Command::brightness) {
+                   action->command == Command::transform || action->command == Command::brightness || action->command == Command::cloner) {
             const bool show = action->command == Command::native_chain;
-            const char* plugin = action->command == Command::opacity ? REAMIER_SERVICE_OPACITY : action->command == Command::transform ? REAMIER_SERVICE_TRANSFORM : REAMIER_SERVICE_BRIGHTNESS;
+            const char* plugin = action->command == Command::cloner ? "reamier.cloner" : action->command == Command::opacity ? REAMIER_SERVICE_OPACITY : action->command == Command::transform ? REAMIER_SERVICE_TRANSFORM : REAMIER_SERVICE_BRIGHTNESS;
             bool handled = false;
             for (int i = 0; i < CountSelectedMediaItems(project); ++i) {
                 auto* item = GetSelectedMediaItem(project, i);

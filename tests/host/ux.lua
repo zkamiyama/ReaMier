@@ -167,7 +167,7 @@ local controls=assert(loadfile("tools/effect_controls.lua"))("test")
 local catalog=assert(loadfile("tools/point_effects.lua"))()
 local takeCatalog=controls.effectCatalog(catalog,"",true)
 local trackCatalog=controls.effectCatalog(catalog,"",false)
-assert(#takeCatalog==#catalog+4 and #trackCatalog==#catalog+3 and catalog[183].name=="Rolling Shutter")
+assert(#takeCatalog==#catalog+4 and #trackCatalog==#catalog+3 and catalog[183].name=="Rolling Shutter" and catalog[184].name=="Cloner")
 local filtered=controls.effectCatalog(catalog,"lens",false)
 assert(#filtered==3 and filtered[3].name=="Lens Reveal" and filtered[1].name=="Lens" and filtered[2].name=="Lens Flare")
 local samples={}

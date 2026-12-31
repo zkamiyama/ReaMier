@@ -4,6 +4,7 @@
 #include <array>
 #include "ramp_v2.hpp"
 #include <cmath>
+#include <iterator>
 #include <locale>
 #include <iomanip>
 #include <map>
@@ -54,12 +55,39 @@ inline int slot(const std::vector<std::string>& tracks,const std::string& id) {
     }
     return index;
 }
+inline bool motion_kind(const std::string& kind) {
+    return kind=="text" || kind=="shape";
+}
+inline bool motion_insert(const std::string& kind,bool current,bool ready,bool recording) {
+    return motion_kind(kind) && current && ready && !recording;
+}
+using Ease=std::array<double,4>;
+inline bool can_ease(bool key,bool next,bool bound,const Ease& e) {
+    return key && next && !bound &&
+        std::all_of(e.begin(),e.end(),[](double x){return 0<=x && x<=1;});
+}
+// Invert the time component before evaluating the value component. Bisection
+// stays stable even with vertical tangents. Only sampled on project capture.
+inline double ease(const Ease& e,double t) {
+    auto cubic=[](double u,double a,double b){
+        const auto v=1-u;
+        return u*(3*v*(v*a+u*b)+u*u);
+    };
+    double lo=0,hi=1;
+    for(int i=0;i<32;++i) {
+        const double u=(hi+lo)*.5, x=cubic(u,e[0],e[2]);
+        if(x==t)return cubic(u,e[1],e[3]);
+        if(x<t)lo=u;else hi=u;
+    }
+    return cubic((lo+hi)*.5,e[1],e[3]);
+}
 struct Curve {
     std::string target;
     double base{};
     std::string bridge;
     std::map<double,double> keys;
     std::optional<std::pair<double,double>> vector_range;
+    std::map<double,Ease> easing; // keyed by outgoing local time
     double eval(double t,bool hold=false) const {
         if(keys.empty()) return base;
         auto right=keys.lower_bound(t);
@@ -67,7 +95,12 @@ struct Curve {
         if(right==keys.begin() || right->first==t) return right->second;
         auto left=std::prev(right);
         if(hold) return left->second;
-        return left->second+(right->second-left->second)*((t-left->first)/(right->first-left->first));
+        double u=(t-left->first)/(right->first-left->first);
+        if(!easing.empty()) {
+            auto it=easing.find(left->first);
+            if(it!=easing.end())u=ease(it->second,u);
+        }
+        return left->second+(right->second-left->second)*u;
     }
 };
 inline bool valid_stop(int previous,int x) { return previous<x && x<=1000000; }
@@ -242,6 +275,16 @@ inline std::vector<Entry> parse(const std::string& data,bool nested=false) {
             require(!entries.empty() && !entries.back().stops.empty());
             auto& k=entries.back().stops.back();
             require(!k.automatic && k.outgoing<0 && bool(in>>k.outgoing>>k.incoming) && valid_handles(k.outgoing,k.incoming));
+        } else if(token=="Z") {
+            std::string name;
+            double t;
+            Ease e;
+            require(!entries.empty() && bool(in>>name>>t>>e[0]>>e[1]>>e[2]>>e[3]) &&
+                    std::isfinite(t) && entries.back().params.count(name));
+            auto& c=entries.back().params.at(name);
+            auto it=c.keys.find(t);
+            require(can_ease(it!=c.keys.end(),it!=c.keys.end() && std::next(it)!=c.keys.end(),
+                             c.bridge!="-",e) && c.easing.emplace(t,e).second);
         } else if(token=="V") {
             std::string field;
             double low,high;
@@ -347,6 +390,10 @@ inline std::string shifted(const std::vector<Entry>& entries,double delta) {
             out<<" P "<<pair.first<<" "<<c.base<<" "<<c.bridge<<" "<<c.keys.size();
             if(!c.target.empty()) out<<(pair.first=="map_track"?" R ":" G ")<<c.target;
             for(auto k:c.keys) out<<" "<<k.first-delta<<" "<<k.second;
+            for(const auto& [t,ease]:c.easing) {
+                out<<" Z "<<pair.first<<" "<<t-delta;
+                for(double value:ease)out<<" "<<value;
+            }
             if(c.vector_range) out<<" V "<<pair.first<<" "<<c.vector_range->first<<" "<<c.vector_range->second;
         }
     }

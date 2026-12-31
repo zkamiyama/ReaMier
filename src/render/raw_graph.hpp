@@ -77,6 +77,7 @@ struct Walk {
     bool source(Key& k,const Clip& c,Time t,bool exact,unsigned depth) {
         k.add(c.kind,c.id,c.source_id,c.fit,c.boundary);
         if(c.kind==LayerKind::solid) {k.put(c.rgb);return true;}
+        if(c.kind==LayerKind::graphics)return true;
         if(c.kind==LayerKind::composition) {
             if(scene.baked || scene.float_baked || c.boundary==display_view || c.source_id.empty())return false;
             // Repeated instances may consume an intra-frame packed copy.

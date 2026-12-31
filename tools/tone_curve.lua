@@ -109,7 +109,7 @@ function M.move(drag,box,x,y)
   drag.changed=drag.added or drag.knots[n].x~=drag.baseX or drag.knots[n].y~=drag.baseY
 end
 local palette={{.73,.87,1},{1,.46,.47},{.53,.84,.57},{.49,.68,1},{.88,.9,.92}}
-function M.draw(g,box,knots,channel,selected,top,bottom)
+function M.draw(g,box,knots,channel,selected,top,bottom,ink)
   local x,y,s=box.x,box.y,box.size
   if y>=bottom or y+s<top then return end
   local y0,y1=math.max(top,y),math.min(bottom-1,y+s)
@@ -120,14 +120,15 @@ function M.draw(g,box,knots,channel,selected,top,bottom)
     if by>y1 then bx=ax+(bx-ax)*(y1-ay)/(by-ay) by=y1 end
     g.line(ax,ay,bx,by,1)
   end
-  g.set(.078,.09,.11,1) g.rect(x,y0,s+1,y1-y0+1)
-  g.set(.22,.25,.30,1)
+  if ink then ink("surface_input") else g.set(.078,.09,.11,1) end
+  g.rect(x,y0,s+1,y1-y0+1)
+  if ink then ink("line_divider") else g.set(.22,.25,.30,1) end
   for i=0,4 do
     local d=i*s/4
     line(x+d,y,x+d,y+s)
     line(x,y+d,x+s,y+d)
   end
-  g.set(.29,.34,.40,1)
+  if ink then ink("line_control") g.a=.5 else g.set(.29,.34,.40,1) end
   line(x,y+s,x+s,y)
   local c=palette[channel]
   g.set(c[1],c[2],c[3],1)
@@ -148,7 +149,8 @@ function M.draw(g,box,knots,channel,selected,top,bottom)
   for _,k in ipairs(knots) do
     local px,py=pixel(box,k)
     if py-5>=top and py+5<bottom then
-      g.set(.07,.08,.1,1) g.circle(px,py,5,true,1)
+      if ink then ink("surface_input") else g.set(.07,.08,.1,1) end
+      g.circle(px,py,5,true,1)
       g.set(c[1],c[2],c[3],1) g.circle(px,py,4,k.id==selected,1)
     end
   end

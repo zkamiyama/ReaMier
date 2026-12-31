@@ -562,9 +562,9 @@ local function folderPath(data,id)
   for i=#parts,1,-1 do path[#path+1]=parts[i] end
   return table.concat(path," / ")
 end
-local function typeIcon(e,x,y)
+local function typeIcon(e,x,y,face)
   local kind=assetType(e)
-  color(style.text_secondary)
+  color((face or style).text_secondary)
   if kind=="Folder" then
     gfx.rect(x,y+5,13,8,0)
     gfx.line(x,y+4,x+5,y+4)
@@ -1043,14 +1043,16 @@ function UI:draw()
   local buttons=h>=topBar and toolbar(w) or {}
   local hot=buttonAt(buttons,x,y)
   local wide=w>=480
+  local bar=style.raised or style
   rect(0,0,w,h,style.surface_panel)
   if h>=topBar then
     rect(0,0,w,topBar,style.surface_raised)
-    if focused then rect(0,0,w,2,style.state_focus) end
+    if focused then rect(0,0,w,2,bar.state_focus) end
   end
   for _,b in ipairs(buttons) do
     if hot==b then rect(b.x,2,b.w,topBar-4,style.state_hover) end
-    text(b.x+4,5,b.label,b.id=="find" and style.accent_action or style.text_primary,b.w-6)
+    local ink=hot==b and style.hover or bar
+    text(b.x+4,5,b.label,b.id=="find" and ink.accent_action or ink.text_primary,b.w-6)
   end
   local folder=self.data.entries[self.path]
   if h>=folderBar and self.query~="" then
@@ -1065,19 +1067,20 @@ function UI:draw()
     local field,direction=sortLayout(w,h)
     if field then
       if inside(field,x,y) then rect(field.x,field.y,field.w,field.h,style.state_hover) end
+      local ink=inside(field,x,y) and style.hover or bar
       local caption=self.key
       for _,item in ipairs(sortFields) do if self.key==item[1] then caption=item[2] break end end
-      text(field.x+4,folderBar+3,"Sort: "..caption,style.text_primary,field.w-19)
-      color(style.text_secondary)
+      text(field.x+4,folderBar+3,"Sort: "..caption,ink.text_primary,field.w-19)
+      color(ink.text_secondary)
       local cx=field.x+field.w-9
       gfx.line(cx-3,folderBar+10,cx,folderBar+13)
       gfx.line(cx,folderBar+13,cx+3,folderBar+10)
     end
     if direction then
       if inside(direction,x,y) then rect(direction.x,direction.y,direction.w,direction.h,style.state_hover) end
-      text(direction.x+5,folderBar+3,self.desc and "Desc" or "Asc",style.text_secondary,direction.w-9)
+      text(direction.x+5,folderBar+3,self.desc and "Desc" or "Asc",(inside(direction,x,y) and style.hover or bar).text_secondary,direction.w-9)
     end
-    if wide then text(w-122,folderBar+3,"Seconds     Uses",style.text_secondary,118) end
+    if wide then text(w-122,folderBar+3,"Seconds     Uses",bar.text_secondary,118) end
   end
   for i=1,limit do
     local e=rows[i+self.scroll]
@@ -1085,31 +1088,37 @@ function UI:draw()
     local top=rowsTop+(i-1)*rowH
     local center=top+(rowH-compactPitch)//2
     local geometry=treeRow(w,top,depths[e.id] or 0,e.folder and self.query=="",rowH)
+    local ink=style
     if self.selected==e.id or self.multi[e.id] then
+      ink=style.selected or style
       rect(0,top,w,rowH,style.state_selected)
-      rect(0,top,2,rowH,style.accent_action)
-    elseif hover==e then rect(0,top,w,rowH,style.state_hover) end
-    if i%2==0 and not (self.selected==e.id or self.multi[e.id] or hover==e) then rect(0,top,w,rowH,style.surface_raised) end
+      rect(0,top,2,rowH,ink.accent_action)
+    elseif hover==e then
+      ink=style.hover or style
+      rect(0,top,w,rowH,style.state_hover)
+    elseif i%2==0 then
+      rect(0,top,w,rowH,style.raised and style.surface_input or style.surface_raised)
+    end
     local disclosure=geometry.disclosure
     if disclosure and disclosure.w>=10 then
       if inside(disclosure,x,y) then rect(disclosure.x,top+1,disclosure.w,rowH-2,style.state_selected) end
-      color(style.text_secondary)
+      color((inside(disclosure,x,y) and style.selected or ink).text_secondary)
       local x0,y0=disclosure.x+2,center+6
       if self.expanded[e.id] then gfx.triangle(x0,y0,x0+9,y0,x0+4.5,y0+6)
       else gfx.triangle(x0+1,y0-1,x0+1,y0+8,x0+7,y0+3.5) end
     end
     if geometry.swatch.w>=8 then rect(geometry.swatch.x+2,center+5,8,8,colors[1+e.label]) end
-    if geometry.icon.w>=14 then typeIcon(e,geometry.icon.x,center+1) end
+    if geometry.icon.w>=14 then typeIcon(e,geometry.icon.x,center+1,ink) end
     local available=w-geometry.textX-(wide and 126 or 4)
     local unavailable=e.offline and available>=116
-    if unavailable then text(w-(wide and 186 or 60),center+1,"Offline",style.status_error,56) end
-    text(geometry.textX,center+1,(e.offline and not unavailable and "! " or "")..e.name,style.text_primary,available-(unavailable and 58 or 0))
+    if unavailable then text(w-(wide and 186 or 60),center+1,"Offline",ink.status_error,56) end
+    text(geometry.textX,center+1,(e.offline and not unavailable and "! " or "")..e.name,ink.text_primary,available-(unavailable and 58 or 0))
     if wide and not e.folder then
-      text(w-122,center+1,("%.2f"):format(e.duration),style.text_secondary,73)
-      text(w-42,center+1,tostring(e.uses),style.text_secondary,38)
+      text(w-122,center+1,("%.2f"):format(e.duration),ink.text_secondary,73)
+      text(w-42,center+1,tostring(e.uses),ink.text_secondary,38)
     end
     if focused and self.rowsOwned~=false and self.selected==e.id and not self.drag and w>5 then
-      color(style.state_focus) gfx.rect(2,top+1,w-3,rowH-2,0)
+      color(ink.state_focus) gfx.rect(2,top+1,w-3,rowH-2,0)
     end
   end
   if #rows==0 and limit>0 then
@@ -1130,10 +1139,10 @@ function UI:draw()
         local scale=math.min(92/iw,66/ih)
         gfx.blit(0,1,0,0,0,iw,ih,4,top+3,iw*scale,ih*scale)
       end
-    else text(8,top+22,kind:upper()) end
-    text(104,top+4,preview.name)
-    text(104,top+26,preview.path,style.text_secondary)
-    text(104,top+48,"Root items: "..preview.uses.."   /   "..(preview.offline and "Offline" or "Online"))
+    else text(8,top+22,kind:upper(),bar.text_primary) end
+    text(104,top+4,preview.name,bar.text_primary)
+    text(104,top+26,preview.path,bar.text_secondary)
+    text(104,top+48,"Root items: "..preview.uses.."   /   "..(preview.offline and "Offline" or "Online"),bar.text_primary)
   end
   local drag=self.drag
   local target
@@ -1164,11 +1173,12 @@ function UI:draw()
     local overCreate=inside(create,x,y)
     if not info and overCreate then info="New folder in "..folderPath(self.data,self.path) end
     text(8,h-statusH+3,self.status or info or (#rows.." items"),
-      (self.status and self.statusIsError or target and not target.allowed) and style.status_error or style.text_secondary,w-(create and 44 or 16))
+      (self.status and self.statusIsError or target and not target.allowed) and bar.status_error or bar.text_secondary,w-(create and 44 or 16))
     if create then
       rect(create.x,create.y,create.w,create.h,overCreate and style.state_selected or style.surface_panel)
-      typeIcon({folder=true},create.x+3,create.y+1)
-      color(style.accent_action)
+      local ink=overCreate and style.selected or style
+      typeIcon({folder=true},create.x+3,create.y+1,ink)
+      color(ink.accent_action)
       gfx.line(create.x+16,create.y+12,create.x+22,create.y+12)
       gfx.line(create.x+19,create.y+9,create.x+19,create.y+15)
     end
