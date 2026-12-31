@@ -45,6 +45,18 @@ bool check_follow(){
        cache.colors.surface_panel!=0x112233 || !readable(cache.colors))return false;
     if(snapshot(cache.colors).substr(0,14)!="1:253641112233" || snapshot(cache.colors).size()!=98)return false;
     if(cache.update(Theme::follow,read))return false;
+    // The stock host combines a pale list with much darker inactive tabs.
+    // A raised color is used for alternating Project rows as well as buttons.
+    cache.update(Theme::follow,[](std::string_view k) {
+        if(k=="col_main_bg")return 0xabb1b1;
+        if(k=="genlist_bg")return 0xdcdede;
+        if(k=="docker_unselface")return 0x757575;
+        return -1;
+    });
+    const auto& native=cache.colors;
+    if(native.surface_app!=0xabb1b1 || native.surface_panel!=0xdcdede ||
+        native.surface_raised==native.surface_panel || !readable(native) ||
+        (luminance(native.surface_panel)+.05)/(luminance(native.surface_raised)+.05)>1.6)return false;
     for(int i=0;i<256;++i){
         background=i*0x010101;
         cache.update(Theme::follow,read);

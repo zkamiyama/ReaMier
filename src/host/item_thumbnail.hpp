@@ -13,6 +13,13 @@ namespace reamier::thumbnail {
 inline constexpr int width=160,height=90,capacity=48;
 using Pixels=std::array<std::uint32_t,width*height>; // opaque BGRA in little-endian memory
 using Image=std::shared_ptr<const Pixels>;
+#ifdef _WIN32
+// The caller saves and restores the host DC. The worker has already filtered
+// the image, so copy real color samples without GDI's monochrome reduction.
+inline bool prepare_blit(HDC dc) {
+    return SetStretchBltMode(dc,COLORONCOLOR)!=0;
+}
+#endif
 struct Request {
     std::string key;
     MediaAsset asset;

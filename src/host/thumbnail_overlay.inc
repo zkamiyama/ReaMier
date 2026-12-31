@@ -43,7 +43,11 @@ struct Overlay {
 #ifdef _WIN32
         // Keep the native edit cursor visible, even on a full Arrange repaint.
         const int saved=SaveDC(dc);
-        if(!saved){if(!output)ReleaseDC(window,dc);return;}
+        if(!saved || !thumbnail::prepare_blit(dc)){
+            if(saved)RestoreDC(dc,saved);
+            if(!output)ReleaseDC(window,dc);
+            return;
+        }
         if(dirty)IntersectClipRect(dc,dirty->left,dirty->top,dirty->right,dirty->bottom);
         if(cursor>=0)ExcludeClipRect(dc,cursor-padding,0,cursor+padding+1,h);
         BITMAPINFO info{};
@@ -152,7 +156,11 @@ struct Overlay {
 #endif
         double a=0,b=0;
         GetSet_ArrangeView2(project,false,0,0,&a,&b);
-        if(!std::isfinite(b-a) || b<=a) {discard();return;}
+        // The reported view span includes the vertical scrollbar on Windows.
+        // Use REAPER's pixels/second, clipping at the actual drawable edge.
+        const double zoom=GetHZoomLevel();
+        if(!std::isfinite(b-a) || b<=a || !std::isfinite(zoom) || zoom<=0){discard();return;}
+        b=a+client.right/zoom;
         if(revision!=snapshot->revision || w!=client.right || h!=client.bottom || left!=a || right!=b) {
             // Wait for zoom/scroll and native item rectangles to settle.
             discard();
@@ -160,7 +168,7 @@ struct Overlay {
             return;
         }
         const auto px=[dpi](int n){return (n*dpi+50)/100;};
-        const auto x=[&](double t){return int(std::lround(std::clamp((t-left)/(right-left),0.,1.)*w));};
+        const auto x=[&](double t){return rm_workspace::thumbnail_pixel(t-left,zoom,w);};
         const auto at=GetCursorPositionEx(project);
         const int cx=at>=left && at<right?x(at):-1;
         if(cx!=cursor || padding!=px(2)){cursor=cx;padding=px(2);redraw();}

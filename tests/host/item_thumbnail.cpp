@@ -36,7 +36,39 @@ static auto frame() {
     return f;
 }
 
+#ifdef _WIN32
+static void shrink_colors() {
+    // GDI's default monochrome reduction ANDs neighboring color bytes.
+    // Adjacent 127 and 128 gray must never become black when shrinking.
+    const auto dc=CreateCompatibleDC(nullptr);
+    assert(dc);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth=2;
+    info.bmiHeader.biHeight=-1;
+    info.bmiHeader.biPlanes=1;
+    info.bmiHeader.biBitCount=32;
+    info.bmiHeader.biCompression=BI_RGB;
+    void* bits=nullptr;
+    const auto image=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+    assert(image && bits);
+    const auto original=SelectObject(dc,image);
+    const std::uint32_t pair[]={0xff7f7f7fu,0xff808080u};
+    assert(SetStretchBltMode(dc,BLACKONWHITE));
+    assert(prepare_blit(dc));
+    assert(StretchDIBits(dc,0,0,1,1,0,0,2,1,pair,&info,DIB_RGB_COLORS,SRCCOPY)==1);
+    const auto pixel=GetPixel(dc,0,0);
+    assert(pixel==RGB(127,127,127) || pixel==RGB(128,128,128));
+    SelectObject(dc,original);
+    DeleteObject(image);
+    DeleteDC(dc);
+}
+#endif
+
 int main() {
+#ifdef _WIN32
+    shrink_colors();
+#endif
     Scene scene;
     Clip clip;
     clip.range={Time(3,2),Time(6)};

@@ -279,6 +279,10 @@ def emitWorkspaceCases : IO Unit := do
       for h in [y-1,y,y+1] do
         for video in [false,true] do
           IO.println s!"thumb {bit video} {w} {h} {dpi} {bit (thumbnailVisible video w h dpi)}"
+  for ms in [0,5000,5400,11000,52000] do
+    for zoom in [2204,2222,2241,11530] do
+      for width in [80,1136,1153] do
+        IO.println s!"thumbPixel {ms} {zoom} {width} {thumbnailPixel ms zoom width}"
   for previous in [0,3,100] do
     for last in [3,10,100] do
       for left in [0,3,10,20,100] do

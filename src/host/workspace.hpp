@@ -2,6 +2,7 @@
 #include <string_view>
 #include <string>
 #include <algorithm>
+#include <cmath>
 namespace rm_workspace {
 constexpr bool show_scrub(bool same,bool current,bool moving){ return same && current && moving; }
 constexpr int menu_workspace(std::string_view mode){
@@ -57,6 +58,9 @@ constexpr bool keep_layout(bool same_epoch,bool resetting,bool valid) {
 constexpr bool video_top(int count,bool saved) {return !saved && count>=3;}
 constexpr bool video_log(bool video,bool builtin,bool running,bool optedIn) {
     return video && builtin && !running && optedIn;
+}
+inline int thumbnail_pixel(double offset,double zoom,int width) {
+    return int(std::lround(std::clamp(offset*zoom,0.,double(width))));
 }
 constexpr double thumbnail_prefix(double previous,double last) {return std::max(previous,last);}
 constexpr bool thumbnail_candidate(double left,double prefix) {return left<prefix;}

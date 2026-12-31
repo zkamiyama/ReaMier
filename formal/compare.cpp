@@ -992,6 +992,9 @@ int main() {
         } else if(op=="thumb") {
             std::cin>>a>>b>>c>>d>>v;
             ok=rm_workspace::thumbnail_visible(a,b,c,d)==bool(v);
+        } else if(op=="thumbPixel") {
+            std::cin>>a>>b>>c>>v;
+            ok=rm_workspace::thumbnail_pixel(a/1000.,b/100.,c)==v;
         } else if(op=="thumbPrefix") {
             std::cin>>a>>b>>c>>d>>v;
             const double stop=rm_workspace::thumbnail_prefix(a,b);
@@ -1083,5 +1086,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=31960;
+    return errors || cases!=32020;
 }

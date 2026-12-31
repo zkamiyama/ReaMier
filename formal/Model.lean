@@ -4026,6 +4026,16 @@ def thumbnailVisible (video : Bool) (w h dpi : Nat) : Bool :=
   video && decide (120 * dpi ≤ 100 * w ∧ 54 * dpi ≤ 100 * h)
 def thumbnailStart (busy editing live : Bool) : Bool := !busy && !editing && live
 -- A prefix may be skipped only if even its latest end is out of view.
+-- Milliseconds and hundredths of a pixel/second. Scrollbar width changes
+-- clipping only; the host's native horizontal zoom determines the pixel.
+def thumbnailPixel (ms zoom width : Nat) := min width ((ms * zoom + 50000) / 100000)
+theorem thumbnail_client (ms zoom width : Nat) : thumbnailPixel ms zoom width ≤ width :=
+  Nat.min_le_left _ _
+theorem thumbnail_scrollbar (ms zoom a b : Nat)
+    (fit : (ms * zoom + 50000) / 100000 ≤ min a b) :
+    thumbnailPixel ms zoom a = thumbnailPixel ms zoom b := by
+  unfold thumbnailPixel
+  omega
 def thumbnailPrefix (previous last : Nat) := max previous last
 theorem thumbnail_overlap (previous last left : Nat) (visible : left < previous) :
     left < thumbnailPrefix previous last := by unfold thumbnailPrefix; omega

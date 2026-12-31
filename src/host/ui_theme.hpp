@@ -74,8 +74,20 @@ private:
         Palette p=base;
         p.surface_app=surface(value(app,base.surface_app),inspector_header_tint);
         p.surface_panel=surface(value(panel,p.surface_app),inspector_body_tint);
-        p.surface_raised=surface(value(raised,base.surface_raised));
-        p.surface_input=surface(value(input,base.surface_input));
+        // A theme may pair a light media list with very dark inactive docker
+        // tabs (or the converse). Keep alternating rows and fields close to
+        // their actual list background without losing the native tint.
+        auto adjacent=[&](unsigned rgb) {
+            const auto panelLum=luminance(p.surface_panel)+.05;
+            for(unsigned n=0;n<100;n+=10) {
+                const auto candidate=mix(rgb,p.surface_panel,n);
+                const auto lum=luminance(candidate)+.05;
+                if(lum<=1.5*panelLum && panelLum<=1.5*lum)return surface(candidate);
+            }
+            return p.surface_panel;
+        };
+        p.surface_raised=adjacent(value(raised,base.surface_raised));
+        p.surface_input=adjacent(value(input,base.surface_input));
         p.state_hover=surface(mix(p.surface_raised,ink,8));
         p.state_selected=surface(value(selected,base.state_selected));
         // Flat or high-contrast themes sometimes reuse the same color for
