@@ -134,6 +134,39 @@ int main() {
         } else if (op=="dragGuide") {
             std::cin>>a>>v;
             ok=scrub_policy::guide_action(a&1,a&2,a&4,a&8)==unsigned(v);
+        } else if (op=="playInput") {
+            std::cin>>a>>v;
+            ok=scrub_policy::allow_playback_input(a&1,a&2,a&4,a&8)==bool(v);
+        } else if (op=="playRoute") {
+            std::cin>>a>>v;
+            ok=scrub_policy::play_route(a&1,a&2,a&4,a&8)==bool(v);
+        } else if (op=="playTransient") {
+            std::cin>>a>>v;
+            ok=scrub_policy::transient_frame(a&1,a&2)==bool(v);
+        } else if (op=="playRetain") {
+            std::cin>>a>>v;
+            ok=scrub_policy::may_retain_scene(a&1,a&2,a&4)==bool(v);
+        } else if (op=="playValid") {
+            std::cin>>a>>v;
+            ok=scrub_policy::valid_preview(a&1,a&2,a&4,a&8)==bool(v);
+        } else if (op=="playRelease") {
+            std::cin>>a>>v>>w>>b;
+            const bool valid=scrub_policy::valid_preview(a&1,a&2,a&4,a&8);
+            const bool commit=scrub_policy::guide_action(valid,a&16,a&32,a&64)==2;
+            ok=(commit?57:41)==v && (commit?2:1)==w && (commit?41:19)==b;
+        } else if (op=="playGuide") {
+            std::cin>>a>>v;
+            ok=scrub_policy::allow_guide(a&1,a&2,a&4,a&8,a&16)==bool(v);
+        } else if (op=="panelFresh" || op=="staleGuide") {
+            // Checked on the real Effect Controls panel in the Lua suite.
+            std::string line;
+            std::getline(std::cin,line);
+            continue;
+        } else if (op=="playGrid") {
+            std::uint64_t period,refresh;
+            std::cin>>a>>period>>refresh>>v;
+            ok=scrub_policy::one_to_one(a,period,refresh)==bool(v);
+            if(!ok && errors<5)std::cerr<<"live "<<a<<" period "<<period<<" refresh "<<refresh<<" expected "<<v<<"\n";
         } else if (op=="dragMappedView") {
             std::cin>>a>>v;
             ok=scrub_policy::mapped_view(a&1,a&2,a&4,a&8)==bool(v);
@@ -1006,8 +1039,8 @@ int main() {
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
-        if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
+        if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=30800;
+    return errors || cases!=31260;
 }

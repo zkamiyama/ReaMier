@@ -3,6 +3,30 @@
 #include <cstdint>
 
 namespace reamier::scrub_policy {
+// A playing tab may own a preview only when the host has granted
+// foreground playback. Background work remains suspended independently.
+constexpr bool allow_playback_input(bool playing,bool safe,bool foreground,bool healthy) noexcept {
+    return playing && safe && foreground && healthy;
+}
+constexpr bool one_to_one(bool live,std::uint64_t period,std::uint64_t refresh) noexcept {
+    return live && period>=8'000'000 && period<=25'000'000 &&
+           (period>refresh?period-refresh:refresh-period)<=period/400;
+}
+constexpr bool play_route(bool normal,bool interactive,bool supported,bool safe) noexcept {
+    return (normal || interactive) && supported && safe;
+}
+constexpr bool transient_frame(bool editing,bool navigation) noexcept {
+    return editing && !navigation;
+}
+constexpr bool valid_preview(bool active,bool in_playback,bool playing,bool current) noexcept {
+    return active && in_playback==playing && current;
+}
+constexpr bool may_retain_scene(bool same_source,bool same_time,bool editing) noexcept {
+    return same_source && same_time && editing;
+}
+constexpr bool allow_guide(bool active,bool locked,bool playing,bool armed,bool blocked) noexcept {
+    return active && !locked && (!playing || armed) && !blocked;
+}
 constexpr bool mapped_view(bool transformed,bool interactive,bool exact_extent,bool ready) noexcept {
     return transformed || (interactive && exact_extent && ready);
 }

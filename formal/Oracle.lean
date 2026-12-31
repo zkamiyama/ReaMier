@@ -661,6 +661,37 @@ def emitPipelineCases : IO Unit := do
         let result := (pipelineInstall old 17 a b).getD 0
         IO.println s!"pipelinePublish {bit a} {bit b} {bit c} {bit (pipelinePublish a b c)} {result}"
 
+def emitPlayInputCases : IO Unit := do
+  for flags in [:16] do
+    let b := fun i => flags.testBit i
+    IO.println s!"playInput {flags} {bit (playInput (b 0) (b 1) (b 2) (b 3))}"
+    IO.println s!"playRoute {flags} {bit (playRoute (b 0) (b 1) (b 2) (b 3))}"
+    IO.println s!"playValid {flags} {bit (playValid (b 0) (b 1) (b 2) (b 3))}"
+  for flags in [:4] do
+    IO.println s!"playTransient {flags} {bit (playTransient (flags.testBit 0) (flags.testBit 1))}"
+  for flags in [:8] do
+    IO.println s!"playRetain {flags} {bit (playRetain (flags.testBit 0) (flags.testBit 1) (flags.testBit 2))}"
+  for f in [:32] do
+    let b := fun i => f.testBit i
+    IO.println s!"playGuide {f} {bit (playGuide (b 0) (b 1) (b 2) (b 3) (b 4))}"
+  for p in [false,true] do
+    for s in [:8] do
+      IO.println s!"panelFresh {bit p} {s} {bit (panelFresh p s)}"
+  for f in [:16] do
+    let b := fun i => f.testBit i
+    let stale := staleGuide (b 0) (b 1) (b 2) (b 3)
+    IO.println s!"staleGuide {bit (b 0)} {bit (b 1)} {bit (b 2)} {bit (b 3)} {bit stale}"
+  for live in [false,true] do
+    let last := 18446744073709551615
+    for p in [0,1,7999999,8000000,8000001,16666666,16666667,16683333,25000000,25000001,33333333,last] do
+      let d := p / 400
+      for r in [0,1,p,p-d,p-d-1,min last (p+d),min last (p+d+1),16666667,16683333,last] do
+        IO.println s!"playGrid {bit live} {p} {r} {bit (playOneToOne live p r)}"
+  for flags in [:128] do
+    let b := fun i => flags.testBit i
+    let (saved, undo) := playRelease 41 57 [19] (b 0) (b 1) (b 2) (b 3) (b 4) (b 5) (b 6)
+    IO.println s!"playRelease {flags} {saved} {undo.length} {undo.headD 0}"
+
 def emitDragCases : IO Unit := do
   for flags in [:16] do
     let b := fun i => flags.testBit i
@@ -716,6 +747,7 @@ def emitDragCases : IO Unit := do
           IO.println s!"dragVisible {u} {v} {bit roi} {x0} {y0} {x1} {y1} {bit result}"
 
 def main : IO Unit := do
+  emitPlayInputCases
   emitDragCases
   emitPipelineCases
   emitTransportCases

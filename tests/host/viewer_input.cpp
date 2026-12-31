@@ -63,6 +63,15 @@ int main() {
     input.clear();
     assert(input.update(&editor,source,anchor,0,1));
     auto first=input.session(&editor,42,source);
+    auto live=anchor;live.playing=true;
+    assert(!input.renew(&editor,live));
+    assert(!input.session(&editor,42,source,true) && !first->active);
+    assert(input.update(&editor,source,live,0,1));
+    auto inPlay=input.session(&editor,42,source,true);
+    assert(inPlay && input.renew(&editor,live));
+    assert(!input.session(&editor,42,source,false) && !inPlay->active);
+    assert(input.update(&editor,source,anchor,0,1));
+    first=input.session(&editor,42,source);
     assert(first && first->effect=="track-1|fx-1" && first->key=="value");
     const auto beat=first->heartbeat.load();
     input.move(210,true,true);

@@ -2,6 +2,7 @@
 #pragma once
 #include "viewer_requests.hpp"
 #include "reamier/transport_policy.hpp"
+#include "reamier/scrub_policy.hpp"
 
 namespace rv {
 // The display clock sets the phase within a refresh, never the frame
@@ -9,9 +10,10 @@ namespace rv {
 struct RefreshGrid {
     using Ns=std::uint64_t;
     Ns last=0;
-    Ns select(Ns desired,Ns period,Ns vblank,Ns refresh) const noexcept {
+    Ns select(Ns desired,Ns period,Ns vblank,Ns refresh,bool interactive=false) const noexcept {
+        const bool one=reamier::scrub_policy::one_to_one(interactive,period,refresh);
         if(!vblank || refresh<3'000'000 || refresh>25'000'000 ||
-           period<refresh || period>100'000'000 || desired<2*refresh ||
+           (!one && period<refresh) || period>100'000'000 || desired<2*refresh ||
            desired>UINT64_MAX-2*refresh)return 0;
         const auto distance=desired>vblank?desired-vblank:vblank-desired;
         // The next frame can be many refreshes away on a fast monitor.
@@ -19,7 +21,7 @@ struct RefreshGrid {
         const auto beats=(period+refresh/2)/refresh;
         const auto stride=beats*refresh;
         // Only near-integer cadence, e.g. 30 fps at 60 or 59.94 Hz.
-        if(beats<2 || (period>stride?period-stride:stride-period)>period/400)return 0;
+        if((beats<2 && !one) || (period>stride?period-stride:stride-period)>period/400)return 0;
         // Queue halfway between vblanks. A small shift in either the audio
         // sample or the vblank timestamp must not alternate 1 and 3 beats.
         const auto phase=(vblank%refresh+refresh/2)%refresh;

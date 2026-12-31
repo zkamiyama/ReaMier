@@ -16,9 +16,10 @@ struct ScrubRequest {
     double value=0;
     int x=0;
     double step=0;
+    bool playing=false;
 
     bool same_target(const ScrubRequest& b) const {
-        return state==b.state && type==b.type && id==b.id && owner==b.owner &&
+        return playing==b.playing && state==b.state && type==b.type && id==b.id && owner==b.owner &&
                instance==b.instance && plugin==b.plugin && key==b.key &&
                (step>0)==(b.step>0);
     }
@@ -99,9 +100,10 @@ public:
         drag_->modifiers=(ctrl?1u:0u)|(shift?2u:0u);
         drag_->value=reamier::scrub_policy::adjust(anchor_.value,anchor_.x,x,anchor_.step,low_,high_,ctrl,shift);
     }
-    std::shared_ptr<Scrub> session(void* editor,int state,const std::shared_ptr<const Project>& source) {
-        if(drag_ && !reamier::scrub_policy::reuse(source && source_.lock()==source,
-                editor==editor_ && state==anchor_.state,drag_->fresh())) clear();
+    std::shared_ptr<Scrub> session(void* editor,int state,const std::shared_ptr<const Project>& source,
+                                   bool playing=false) {
+        if(drag_ && !reamier::scrub_policy::valid_preview(drag_->fresh(),anchor_.playing,playing,
+                source && source_.lock()==source && editor==editor_ && state==anchor_.state)) clear();
         return drag_;
     }
     // The timer validates the source snapshot and transport independently.
@@ -118,7 +120,7 @@ public:
     bool update(void* editor,const std::shared_ptr<const Project>& source,ScrubRequest next,
                 double low,double high,std::optional<reamier::Effect> insert={}) {
         if(!editor || !source || !(next.value>=low && next.value<=high)) {clear();return false;}
-        if(!session(editor,next.state,source) || !anchor_.same_target(next)) {
+        if(!session(editor,next.state,source,next.playing) || !anchor_.same_target(next)) {
             clear();
             editor_=editor;
             source_=source;

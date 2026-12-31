@@ -1,12 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer_drag.hpp"
 #include "viewer_requests.hpp"
+#include "viewer_refresh.hpp"
 #include <cassert>
 #include <iostream>
 using namespace rv;
 using namespace reamier;
 int main() {
     using namespace scrub_policy;
+    // A 60 Hz gesture uses one display beat per audio frame even
+    // when a 59.94 Hz monitor reports a slightly longer period.
+    for(auto refresh:{16'666'667ULL,16'683'350ULL}) {
+        rv::RefreshGrid grid;
+        for(unsigned i=0;i<120;++i) {
+            const auto origin=1'000'000'000ULL+i*refresh;
+            const auto at=grid.select(origin+refresh/2,16'666'667,origin,refresh,true);
+            assert(at && (!i || at-grid.last==refresh));
+            grid.last=at;
+        }
+        assert(!grid.select(1'000'000'000,16'666'667,1'000'000'000,refresh));
+    }
     // An on-screen guide and a non-default viewport must allow a live preview.
     assert(interactive(true,true,true,true,false,false));
     assert(interactive(true,true,true,false,true,false));

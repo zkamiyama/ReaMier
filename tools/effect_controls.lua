@@ -66,6 +66,17 @@ local function clamp(v,a,b) return math.max(a,math.min(v,b)) end
 local function numericCommit(current,finished,valid,changed)
   return current and finished and valid and changed
 end
+-- A gesture born during playback may expire as the transport changes.
+-- Existing edits begun while stopped retain their original Undo behavior.
+local function panelFresh(beganPlaying,state)
+  return not beganPlaying or state==1
+end
+local function staleGuide(before,after,changed,recording)
+  return before~=after or changed or recording
+end
+local function playState(project)
+  return r.GetPlayStateEx and r.GetPlayStateEx(project) or 0
+end
 -- Decimal ladder: one signed tick per four logical pixels. Rebase on a
 -- rung change so choosing a different scale cannot change the value.
 local function ladderPixels(delta,remainder,changed)
@@ -719,6 +730,7 @@ if ...=="test" then
   end
   return {tintChannel=tintChannel,captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,customGraph=live(customGraph),mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,toneValue=toneValue,graph=live(graph),rampValue=rampValue,effectCatalog=effectCatalog,choiceMenu=choiceMenu,sameSelection=sameSelection,
     effectChoiceTextRight=effectChoiceTextRight,effectChoiceText=effectChoiceText,effectCatalogActivation=effectCatalogActivation,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
+  panelFresh=panelFresh,staleGuide=staleGuide,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
@@ -1181,6 +1193,7 @@ local function loop()
     local project,revision=editScope()
     return n.target==target and n.project==project and n.revision==revision
       and n.epoch==frame.epoch and n.original==original and n.pos==pos
+      and (n.beganPlaying==nil or n.phase=="text" or panelFresh(n.beganPlaying,playState(project)))
   end
   if numeric and not currentNumeric(numeric) then numeric=nil end
   if colorPick and not currentNumeric(colorPick) then cancelColorPick() end
@@ -1286,6 +1299,7 @@ local function loop()
     if (leftClick and not active) or ladder then
       local project,revision=editScope()
       numeric={id=id,target=target,project=project,revision=revision,epoch=frame.epoch,original=original,pos=pos,
+        beganPlaying=playState(project)==1,
         left=left,right=left+width,y=y,height=height,press=mouseX,last=mouseX,phase=ladder and "ladder" or "press",
         value=value,text=tostring(value),replace=true,ladder=ladder,initial=value,
         panelWidth=w,panelHeight=h,suffix=suffix}
@@ -1668,6 +1682,9 @@ local function loop()
     prepareNative(entry,param,curve,staged.keys,value)
   end
   local function sendGuide(entry)
+    -- A successful edit can change the revision during this same panel tick.
+    guide.revision=select(2,editScope())
+    guide.state=playState(frame.project)
     local owner=take and select(2,ext(target,"GUID","",false)) or r.GetTrackGUID(track)
     local fields={guide.token,owner.."|"..entry.id}
     -- Preserve the original guide wire for older Viewers. Slot order may
@@ -1695,7 +1712,23 @@ local function loop()
       clearGuide()
     else
       local msg=r.GetExtState(section,"commit")
-      if msg~="" then
+      local state=playState(frame.project)
+      local recording=state&4~=0
+      local changed=guide.revision~=frame.revision or (guide.state&4)~=(state&4)
+      if staleGuide(guide.state==1,state==1,changed,recording) then
+        -- Preserve View across Play/Stop but discard any pending release
+        -- from the old snapshot. Avoid republishing every recording tick.
+        if msg~="" then r.SetExtState(section,"commit","",false) end
+        if not recording or guide.state&4==0 then
+          for _,entry in ipairs(stack) do
+            if entry.id==guide.id then
+              guide.token=r.genGuid("")
+              sendGuide(entry)
+              break
+            end
+          end
+        end
+      elseif msg~="" then
         r.SetExtState(section,"commit","",false)
         local token,a,b,slot=msg:match("^(%S+) (%S+) (%S+) ?(%d*)$")
         local p=guide.indices[slot=="" and 1 or tonumber(slot)]

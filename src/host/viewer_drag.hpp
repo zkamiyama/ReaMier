@@ -107,7 +107,7 @@ struct Motion {
         const auto pair=xy.load();
         return at(std::int32_t(pair>>32),std::int32_t(pair));
     }
-    Sample at(int x,int y) const noexcept {
+    Sample at(int x,int y,const reamier::Affine* transform=nullptr) const noexcept {
         Sample out{view};out.mx=x;out.my=y;
         if(kind==Kind::pan) {
             out.view.panX+=double(x)-start.first;
@@ -122,7 +122,7 @@ struct Motion {
         } else {
             out.valid=inside(0,view.w,x) && inside(0,view.h,y);
             auto canvas=view.normalized(x,y);
-            auto uv=map_handle(local,canvas.first,canvas.second,view.iw,view.ih);
+            auto uv=map_handle(transform?*transform:local,canvas.first,canvas.second,view.iw,view.ih);
             out.x=fields[0].value(uv.first);out.y=fields[1].value(uv.second);
             out.valid=out.valid && std::isfinite(out.x) && std::isfinite(out.y);
         }

@@ -1710,7 +1710,10 @@ bool viewer_scrub(const char* wire) noexcept {
         auto* editor=EnumProjects(-1,nullptr,0);
         if(!request || !worker || !editor || !rv::active() || audio_workspace ||
            pending_render || in_native_render_command || GetCurrentProjectInLoadSave() ||
-           (GetPlayStateEx(editor)&5) || request->state!=GetProjectStateChangeCount(editor)) return reject();
+           request->state!=GetProjectStateChangeCount(editor)) return reject();
+        const auto state=GetPlayStateEx(editor);
+        if((state&5) && state!=1)return reject();
+        request->playing=state==1;
         const auto route=std::atomic_load(&preview_route);
         if(route && route->editor==editor) return reject();
         if(viewer_input.renew(editor,*request)) return true;
@@ -1730,7 +1733,7 @@ void* viewer_scrub_vararg(void** args,int count) {
 // They share the same transient worker, without linear extrapolation or a
 // whole-project clone on the REAPER timer.
 std::shared_ptr<rv::Scrub> panel_scrub(ReaProject* editor,
-    const std::shared_ptr<const PreparedProject>& source,bool safe) {
+    const std::shared_ptr<const PreparedProject>& source,bool safe,bool playing) {
     static rv::ViewerInput stepped;
     static std::string lastPulse;
     if(!safe || !source) {
@@ -1738,7 +1741,7 @@ std::shared_ptr<rv::Scrub> panel_scrub(ReaProject* editor,
         return {};
     }
     const auto state=GetProjectStateChangeCount(editor);
-    if(auto direct=viewer_input.session(editor,state,source)) {
+    if(auto direct=viewer_input.session(editor,state,source,playing)) {
         stepped.clear();
         return direct;
     }
@@ -1749,14 +1752,15 @@ std::shared_ptr<rv::Scrub> panel_scrub(ReaProject* editor,
         // leave the last ExtState value readable by every host tick.
         std::string pulse=raw;
         if(const auto* beat=GetExtState("ReaMier.Controls","scrubPulse"))pulse+=std::string("|")+beat;
-        auto current=stepped.session(editor,state,source);
+        request->playing=playing;
+        auto current=stepped.session(editor,state,source,playing);
         if(pulse==lastPulse)return current;
         lastPulse=std::move(pulse);
         if(current && stepped.renew(editor,*request))return current;
         auto target=scrub_target(source->scene,*request,false);
         if(target && stepped.update(editor,source,std::move(*request),target->low,target->high,
                                     std::move(target->insert)))
-            return stepped.session(editor,state,source);
+            return stepped.session(editor,state,source,playing);
     }
     stepped.clear();lastPulse.clear();
     return {};
@@ -1819,6 +1823,8 @@ void timer() {
     rv::IdleInput idle{};
     idle.busy=pending_render.has_value() || in_native_render_command || GetCurrentProjectInLoadSave();
     bool playback_safe=!idle.busy;
+    auto* const foreground=EnumProjects(-1,nullptr,0);
+    bool other_playing=false;
     const bool loading=GetCurrentProjectInLoadSave()!=nullptr;
     static std::set<ReaProject*> deferred;
     std::set<ReaProject*> live;
@@ -1828,6 +1834,7 @@ void timer() {
         live.insert(project);
         const auto state=GetPlayStateEx(project);
         if(state&5)idle.busy=true;
+        if((state&5) && project!=foreground)other_playing=true;
         if(state&4)playback_safe=false;
         // The timer must not convert media or repair routing while recording.
         // Coalesce all project and preparation changes into one later capture.
@@ -1877,14 +1884,16 @@ void timer() {
             unsigned audio=0,media=0,now=0;
             if(visible) GetUnderrunTime(&audio,&media,&now);
             const bool underrun=(audio && now-audio<5000u) || (media && now-media<5000u);
-            const bool safe=visible && root && !viewer_pick && !idle.busy && !underrun && !(state&5);
-            idle.scrub=panel_scrub(editor,snapshot,safe);
+            const bool eligible=visible && root && !viewer_pick && !underrun;
+            idle.liveInput=reamier::scrub_policy::allow_playback_input(state==1,playback_safe,
+                editor==foreground && !other_playing,eligible);
+            const bool safe=idle.liveInput || (eligible && !idle.busy && !(state&5));
+            idle.scrub=panel_scrub(editor,snapshot,safe,idle.liveInput);
             if(visible) {
                 idle.end=snapshot->timeline_end;
                 GetSet_LoopTimeRange2(editor,false,false,&idle.left,&idle.right,false);
-                const bool interrupted=idle.scrub || underrun;
-                idle.busy=idle.busy || interrupted;
-                if(state==1 && playback_safe && !interrupted && !viewer_pick) {
+                idle.busy=idle.busy || idle.scrub || underrun;
+                if(state==1 && playback_safe && !underrun && !viewer_pick) {
                     idle.speed=Master_GetPlayRate(editor);
                     if(GetSetRepeatEx(editor,-1)>0)
                         GetSet_LoopTimeRange2(editor,false,true,&idle.loop_start,&idle.loop_end,false);
@@ -1898,7 +1907,7 @@ void timer() {
             if(pinned || !root || !snapshot) finish_viewer_pick("cancel");
             rv::tick(root,id,snapshot,pinned?t*route->scale+route->offset:t,
                      worker->configuration(),pinned,audio_workspace,guide,&response,
-                     (GetPlayStateEx(editor)&5)!=0,overlay,viewer_pick ? viewer_pick->token : "",idle);
+                     (state&5)!=0,overlay,viewer_pick ? viewer_pick->token : "",idle);
             if(response.rfind("@pick ",0)==0) finish_viewer_pick(response.substr(6));
             else if(response.rfind("@rgb ",0)==0) SetExtState("ReaMier.Controls","sample",response.c_str()+5,false);
             else if(!response.empty()) SetExtState("ReaMier.Controls","commit",response.c_str(),false);
