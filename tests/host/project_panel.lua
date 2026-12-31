@@ -617,7 +617,7 @@ gfx.showmenu=showmenu
 
 -- A new lane is owned and silent before footage is attached. Ownership
 -- write failure must roll back both the new item and the new Video track.
-local templateColor=0
+local templateColor=0x40c0 -- unflagged native theme payload on REAPER 7.86
 reaper.InsertTrackInProject=function(project,index,flags)
   assert(project==0 and index==#tracks and flags==0)
   tracks[#tracks+1]={new=true,color=templateColor}

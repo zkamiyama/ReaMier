@@ -315,6 +315,8 @@ static void test_native_ruler() {
 }
 #endif
 
+static_assert(rm_workspace::video_tint(true,false,0x40c0,0x14848c8).owned);
+static_assert(!rm_workspace::video_tint(true,false,0x1000000,0x14848c8).owned);
 int main() {
     for(int m=0;m<64;++m)
         assert(rm_workspace::composition_click(m&1,m&2,m&4,m&8,m&16,m&32)==(m==63));

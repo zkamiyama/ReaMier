@@ -294,7 +294,7 @@ def emitWorkspaceCases : IO Unit := do
       IO.println s!"defaultChord {bit settings} {bit precompose} {key} {bit shift}"
   for video in [false,true] do
     for tagged in [false,true] do
-      for color in [0,0x14848c8,0x1c84848] do
+      for color in [0,0x40c0,0xffffff,0x1000000,0x14848c8,0x1c84848] do
         let (result,owned) := videoTint video tagged color 0x14848c8
         IO.println s!"videoTint {bit video} {bit tagged} {color} {result} {bit owned}"
   for rgb in [(-1 : Int),0,1,1122867,16777215,16777216] do

@@ -4374,14 +4374,16 @@ theorem chord_exclusive (x : Bool) : defaultChord x x = (0,false) := by cases x 
 theorem chord_reserve_native (a b : Bool) : defaultChord a b ≠ (67,true) := by
   cases a <;> cases b <;> decide
 
--- Explicit track commands only. Native color zero is unset. The ownership
+-- REAPER can retain a nonzero RGB payload while the custom bit is clear. The ownership
 -- marker may be stale if the user has since recolored the track.
 def videoTint (video tagged : Bool) (color red : Nat) : Nat × Bool :=
-  if video ∧ color = 0 then (red, true)
+  if video ∧ color.testBit 24 = false then (red, true)
   else if tagged ∧ color = red then (if video then red else 0, video)
   else (color, false)
-theorem video_tint_custom (v t : Bool) (c r : Nat) (custom : c ≠ 0) (other : c ≠ r) :
+theorem video_tint_custom (v t : Bool) (c r : Nat) (custom : c.testBit 24 = true) (other : c ≠ r) :
     videoTint v t c r = (c, false) := by simp [videoTint, custom, other]
+theorem video_tint_payload (c r : Nat) (off : c.testBit 24 = false) :
+    videoTint true false c r = (r,true) := by simp [videoTint, off]
 theorem video_tint_unowned (c r : Nat) :
     videoTint false false c r = (c, false) := by simp [videoTint]
 theorem video_tint_default (t : Bool) (r : Nat) : videoTint true t 0 r = (r, true) := by

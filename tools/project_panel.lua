@@ -407,7 +407,7 @@ local function insertFile(e,index,time,mode)
       and (scope=="" or r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.scope",scope,true))
       and r.GetSetMediaTrackInfo_String(track,"P_NAME","Video",true)
     -- Same ownership marker as the native Set Video / Return to Sound actions.
-    if ready and r.GetMediaTrackInfo_Value(track,"I_CUSTOMCOLOR")==0 then
+    if ready and r.GetMediaTrackInfo_Value(track,"I_CUSTOMCOLOR")&0x1000000==0 then
       local tint=r.ColorToNative(0xc8,0x48,0x48)|0x1000000
       if r.SetMediaTrackInfo_Value(track,"I_CUSTOMCOLOR",tint) and
          not r.GetSetMediaTrackInfo_String(track,"P_EXT:ReaMier.videoTint","c84848",true) then

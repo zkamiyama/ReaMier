@@ -26,7 +26,7 @@ struct PrecompSpan {
 };
 struct TrackTint {int color;bool owned;};
 constexpr TrackTint video_tint(bool video,bool tagged,int color,int red) {
-    if(video && !color)return {red,true};
+    if(video && !(color&0x1000000))return {red,true};
     if(tagged && color==red)return {video?red:0,video};
     return {color,false};
 }
