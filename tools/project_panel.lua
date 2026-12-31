@@ -590,9 +590,11 @@ local function typeIcon(e,x,y,face)
   end
 end
 Panel.toolbar,Panel.buttonAt,Panel.typeIcon=toolbar,buttonAt,typeIcon
-local function input(title,initial)
-  local ok,value=r.GetUserInputs("ReaMier Project",1,title..",extrawidth=18",initial or "")
-  if ok then return value end
+local editor=assert(loadfile(directory.."inline_editor.lua"))()
+function UI:input(title,initial,apply)
+  self.drag,self.click=nil,nil
+  self.draft={state=editor.open(title,{{label=title,value=initial}},gfx.mouse_x,gfx.mouse_y),
+    root=self.root,epoch=self.scopeEpoch,revision=r.GetProjectStateChangeCount(self.root),apply=apply}
 end
 local function menu(x,y,options)
   gfx.x,gfx.y=x,y
@@ -773,8 +775,9 @@ end
 Panel.folderTarget=folderTarget
 function UI:createFolder(parent)
   self.rowsOwned=false
-  local name=input("Folder name","New folder")
-  if not name then return end
+  self:input("Folder name","New folder",function(name) self:finishFolder(parent,name) end)
+end
+function UI:finishFolder(parent,name)
   local id=self.data:folder(name,parent)
   if not id then self.status,self.statusIsError="Could not create folder",true return end
   self.status,self.statusIsError="Created in "..folderPath(self.data,parent),false
@@ -799,7 +802,9 @@ function UI:context(e,x,y)
   if e.folder and pick==7 then self:createFolder(folderTarget(self.path,e))
   elseif pick==1 then self:open(e)
   elseif pick==2 then self:insert(e)
-  elseif pick==3 then self.data:rename(e.id,input("Name",e.name))
+  elseif pick==3 then self:input("Name",e.name,function(value)
+    if value~=e.name and not self.data:rename(e.id,value) then self:show("Could not rename item") end
+  end)
   elseif pick==4 then self:label(e,x,y)
   elseif pick==5 then self.data:move(e.id,"")
   elseif pick==6 and not self.data:remove(e.id) then self:show("Only empty folders and unused footage can be removed")
@@ -896,7 +901,7 @@ function UI:action(id,x,y)
   self.rowsOwned=false
   if id=="root" then self:go("")
   elseif id=="folder" then self:createFolder(folderTarget(self.path,nil))
-  elseif id=="find" then self:setQuery(input("Search all",self.query))
+  elseif id=="find" then self:input("Search all",self.query,function(value) self:setQuery(value) end)
   elseif id=="import" then
     local ok,file=r.GetUserFileNameForRead("","Import footage","")
     if ok and not self.data:import(file,self.path) then self:show("Unsupported footage") end
@@ -952,7 +957,7 @@ local function transportBusy()
   end
 end
 function UI:draw()
-  local key=gfx.getchar()
+  local key,unicode=gfx.getchar()
   if key<0 then return false end
   style=appearance.read(r)
   -- REAPER owns native activation; do not focus the panel just to repaint it.
@@ -992,8 +997,16 @@ function UI:draw()
     gfx.update()
     return true
   end
+  local draft=self.draft
+  local inputKey=key
+  if draft then
+    key=0
+    if draft.root~=root or draft.epoch~=epoch or draft.revision~=r.GetProjectStateChangeCount(root) then
+      self.draft=nil
+    end
+  end
   local n=0
-  while true do
+  while not draft do
     local ok,path=gfx.getdropfile(n)
     if ok~=1 then break end
     if not self.data:import(path,self.path) then self:show("Cannot import "..path) end
@@ -1182,6 +1195,20 @@ function UI:draw()
       gfx.line(create.x+16,create.y+12,create.x+22,create.y+12)
       gfx.line(create.x+19,create.y+9,create.x+19,create.y+15)
     end
+  end
+  if draft then
+    if self.draft then
+      local done,values=editor.draw(draft.state,gfx,inputKey,unicode,cap&1==1 and self.cap&1==0,style)
+      if done then
+        self.draft=nil
+        if editor.canApply(done,root==r.ReaMier_ProjectRoot(0),
+            draft.revision==r.GetProjectStateChangeCount(root) and draft.epoch==command("scopeepoch"),
+            values~=nil,r.GetPlayStateEx(root)&4~=0) then draft.apply(values[1]) end
+      end
+    end
+    self.cap=cap
+    gfx.update()
+    return true
   end
   if cap&1==1 and self.cap&1==0 then self:press(hover,x,y,now,buttons,hoverGeometry,rows) end
   if cap&2==2 and self.cap&2==0 and hover then self:context(hover,x,y) end

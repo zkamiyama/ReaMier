@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer_perf_export.hpp"
 #include "viewer_refresh.hpp"
+#include "viewer_chrome.hpp"
 #include <cassert>
 #include <iostream>
 #include <sstream>
@@ -9,9 +10,72 @@
 
 using namespace reamier::perf;
 int main(){
+    constexpr Nanoseconds refresh=16'666'667,origin=1'000'000'000;
+    // Viewer FPS is independent of developer capture. Draining many
+    // successful submissions at once must retain the worker timestamps.
+    {
+        using namespace rv::meter;
+        Meter meter;
+        meter.begin(Mode::play,origin,60);
+        for(unsigned n=0;n<=60;++n)
+            meter.present(origin+n*refresh,true,1,n+1,n%5);
+        assert(meter.read(origin+60*refresh).tenths==600);
+        assert(meter.read(origin+60*refresh).dropped==0);
+        meter.present(origin+61*refresh,false,1,62,1);
+        meter.present(origin+62*refresh,true,1,63,2);
+        meter.present(origin+62*refresh,true,1,63,2);
+        const auto dropped=meter.read(origin+62*refresh);
+        assert(dropped.warning && dropped.dropped==1 && dropped.tenths==590);
+        assert(rv::chrome::meterLabel(dropped)=="59.0 FPS   Drop 1");
+        assert(rv::chrome::meterLabel(dropped,true)=="59.0 FPS !1");
+        meter.present(origin+63*refresh,true,2,1,8000);
+        assert(meter.read(origin+63*refresh).dropped==1);
+        assert(meter.read(origin+130*refresh).tenths==0);
+        assert(!meter.read(origin+130*refresh).warning);
+        meter.begin(Mode::stopped,origin+130*refresh,0);
+        assert(meter.read(origin+130*refresh).dropped==1);
+        // A new playback clears the retained total. No transport sequence
+        // on CPU. Ignore repeat paints and re-anchor on seek or loop wrap.
+        meter.begin(Mode::play,origin,30);
+        meter.present(origin,true,4,0,8);
+        meter.present(origin+refresh,true,4,0,8);
+        meter.present(origin+4*refresh,true,4,0,10);
+        auto cpu=meter.read(origin+4*refresh);
+        assert(cpu.tenths==150 && cpu.dropped==1);
+        meter.present(origin+6*refresh,true,4,0,2000);
+        meter.present(origin+8*refresh,true,4,0,0);
+        assert(meter.read(origin+8*refresh).dropped==1);
+        meter.begin(Mode::ram,origin,60);
+        meter.preview(origin,1,0);
+        meter.preview(origin+60*refresh,55,6);
+        assert(meter.read(origin+60*refresh).tenths==540);
+        assert(meter.read(origin+60*refresh).dropped==6);
+        meter.begin(Mode::play,origin,30000./1001.);
+        for(unsigned n=0;n<=120;++n)
+            meter.present(origin+n*33'366'667ULL,true,9,n+1,n);
+        assert(meter.read(origin+120*33'366'667ULL).tenths==300);
+        // An on-the-fly speed change re-anchors the window. Clock sequence
+        // numbering may restart even if the player keeps its generation.
+        meter.begin(Mode::play,origin,120);
+        for(unsigned n=0;n<=300;++n)
+            meter.present(origin+n*8'333'333ULL,true,9,n+1,n);
+        assert(meter.read(origin+300*8'333'333ULL).tenths==1200);
+        assert(meter.read(origin+300*8'333'333ULL).dropped==0);
+        // A half-second stall leaves half of the last second empty.
+        assert(meter.read(origin+300*8'333'333ULL+500'000'000).tenths==600);
+        // Replacing a display target can restart the worker on the exact
+        // same frame. Distinguish this from a real one-frame loop.
+        meter.begin(Mode::play,origin,60);
+        for(unsigned n=0;n<6;++n)
+            meter.present(origin+n*refresh,true,n+1,1,7);
+        assert(meter.read(origin+6*refresh).tenths<0);
+        meter.present(origin+6*refresh,true,6,2,7);
+        assert(meter.read(origin+6*refresh).tenths==100);
+        meter.present(origin+8*refresh,true,6,4,7);
+        assert(meter.read(origin+8*refresh).dropped==1);
+    }
     // Alternating +/- 1 ms audio errors straddle the nearest-slot
     // midpoint. A 30 fps image should stay on every other 60 Hz refresh.
-    constexpr Nanoseconds refresh=16'666'667,origin=1'000'000'000;
     rv::RefreshGrid grid;
     Nanoseconds previous=0;
     for(unsigned i=0;i<1800;++i) {

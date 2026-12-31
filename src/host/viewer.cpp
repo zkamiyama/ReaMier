@@ -188,6 +188,7 @@ struct Progress {
     std::uint64_t loaded=0,shown=0,skipped=0;
     ram::Index index=0;
     std::uint64_t fill_ns=0,gpu_hits=0,ram_hits=0;
+    perf::Nanoseconds presented=0;
     perf::Clock::time_point expires{};
     bool retry_cpu=false;
     std::shared_ptr<const LapStats> second;
@@ -980,10 +981,9 @@ Done present_work(Done done,requests::Admission& admission,TransportWait* wait=n
         r.completed={};
     }
     done.trace.direct_api_ok=r.gpu;
-    if(sample) {
-        if(done.trace.present_begin)done.trace.present_end=perf::ns();
-        add_phases(done.trace,sample->read());
-    }
+    // Preserve the actual handoff time even outside a bounded CSV capture.
+    if((stamp.playing && r.gpu) || done.trace.present_begin)done.trace.present_end=perf::ns();
+    if(sample)add_phases(done.trace,sample->read());
     done.cancelled=!r.gpu && expired();
     done.readback_retry=!r.gpu && !done.cancelled;
     if(done.readback_retry){
@@ -1106,6 +1106,7 @@ void run_preview(Engine& engine,Work& work,requests::Admission& gate) {
             if(stats.service.size()<ram::Cache::max_entries)
                 stats.service.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(end-now).count());
         }
+        p.presented=perf::ns();
         ++p.shown;
         job->send(p);
     }
@@ -1270,6 +1271,7 @@ Done run_scrub(Engine& engine,Work& work,requests::Admission& gate,TransportLog*
 }
 
 struct Session {
+    std::uint64_t displayEdit=0;
     PipelineStatus pipelines;
     IdleController idle;
     ram::Report idle_report;
@@ -1298,6 +1300,21 @@ struct Session {
     }
 
     Window window;
+    meter::Meter playback;
+    meter::Reading reading;
+    perf::Nanoseconds meterDraw=0;
+    void refresh_meter(perf::Nanoseconds now) {
+        const auto next=playback.read(now);
+        // Limit chrome invalidations during clocked playback. A new drop
+        // turns red on the next UI poll, even in the middle of an interval.
+        if(next!=reading && (next.stopped!=reading.stopped || next.warning!=reading.warning ||
+            perf::elapsed(meterDraw,now)>=200'000'000)) {
+            reading=next;meterDraw=now;window.chromeDirty=true;
+        }
+    }
+    void clear_meter() {
+        playback={};reading={};meterDraw=0;window.chromeDirty=true;
+    }
     Settings settings;
     DisplayChips chips;
     std::string projectPath,projectDisplay,projectView;
@@ -1316,6 +1333,7 @@ struct Session {
     bool reported=false;
     bool use_display=false,preview_cpu=false;
     void stop_preview() {
+        if(preview)playback.begin(meter::Mode::stopped,perf::ns(),0);
         preview.reset();observed=missed_paints=0;reported=false;preview_status.clear();window.chromeDirty=true;
     }
     std::shared_ptr<Transport> transport;
@@ -1366,6 +1384,7 @@ struct Session {
                 idle_decodes+=row.decodes;idle_composes+=row.composes;
             } else ++play_misses;
             cadence.add(row);
+            playback.present(row.present_end,row.direct_api_ok,row.generation,row.sequence,row.frame);
             latest_original_frames=record.original;
             latest_worker_frames=record.workers;
             latest_ready_hits=record.ready;
@@ -1432,6 +1451,11 @@ struct Session {
     int dragIndex=-1;
     void input(int iw,int ih,bool picking){
         auto& s=settings;auto& w=window;
+        if(w.adjustment.key && w.keys.find(char(27))!=std::string::npos) {
+            w.adjustment.cancel();
+            w.keys.erase(w.keys.find(char(27)),1);
+        }
+        if(w.adjustment.update(s.exposure,s.gamma)) {displayEdit=0;dirty=true;}
         for(char key:w.keys){
             switch(std::tolower(static_cast<unsigned char>(key))){
             case 'p':continue; // Sampling is handled before navigation.
@@ -1449,7 +1473,7 @@ struct Session {
             case 'i':s.inspect=!s.inspect;break;
             case 'r':s.roi=!s.roi;s.x0=s.y0=0;s.x1=iw;s.y1=ih;break;
             case 'l':lock();break;
-            case 'u':s.raw=!s.raw;break;
+            case 'u':displayEdit=0;s.raw=!s.raw;break;
             case 'e':case 'g':case 'o':edit(s,char(std::tolower(static_cast<unsigned char>(key))));break;
             case 27:if(dragging) dragging=false;else w.close=true;break;
             }
@@ -1473,9 +1497,10 @@ struct Session {
         }
         buttons=w.buttons;oldX=w.mx;oldY=w.my;
     }
-    void paint(const std::vector<unsigned>& pixels={}){
+    bool paint(const std::vector<unsigned>& pixels={}){
         auto& s=settings;auto& w=window;
         chrome::State ui;
+        ui.playback=reading;
         ui.mode=s.mode;ui.channel=s.channel;ui.stored=bool(b);
         ui.roi=s.roi;ui.inspect=s.inspect;ui.overscan=s.overscan!=0;
         ui.locked=locked;ui.raw=s.raw;ui.ocio=!s.path.empty();
@@ -1509,7 +1534,7 @@ struct Session {
         if(!tab_label.empty()) meta<<tab_label<<"   |   ";
         if(!ui.pin_status) meta<<int(s.zoom*100)<<"%   |   "<<(gpu?"Vulkan":"FP32");
         ui.status=status.str();ui.meta=meta.str();
-        w.paint(pixels,tab_label.empty()?"ReaMier Viewer":"ReaMier Viewer - "+tab_label,ui);
+        return w.paint(pixels,tab_label.empty()?"ReaMier Viewer":"ReaMier Viewer - "+tab_label,ui);
     }
 };
 std::unique_ptr<Session> session;
@@ -1517,6 +1542,24 @@ appearance::Palette theme=appearance::dark;
 int profileScale=100;
 }
 bool active(){return bool(session);}
+std::uint64_t begin_display_edit(){
+    static std::uint64_t serial=0;
+    return session?(session->displayEdit=++serial):0;
+}
+bool apply_display(std::uint64_t token,char field,const Settings& draft){
+    if(!token || !session || session->displayEdit!=token || session->closing || session->window.close)return false;
+    auto& current=session->settings;
+    if(field=='e')current.exposure=draft.exposure;
+    else if(field=='g')current.gamma=draft.gamma;
+    else if(field=='o'){
+        current.path=draft.path;current.display=draft.display;
+        current.view=draft.view;current.look=draft.look;
+        current.raw=false;++current.colorRevision;
+    }else return false;
+    session->displayEdit=0;
+    session->dirty=true;
+    return true;
+}
 void set_tab_label(const std::string& label) {
     if(session && session->tab_label!=label) {
         session->tab_label=label;
@@ -1686,7 +1729,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(!w.close){
         bool visible=w.arrange(hidden,true,v.flip);
         v.flip=false;
-        if(!visible){v.idle.discard();v.coverage_context.reset();event(perf::Event::hidden);v.trace_scope(0);if(v.wanted.id)v.forget();v.dirty=true;return;}
+        if(!visible){v.idle.discard();v.coverage_context.reset();event(perf::Event::hidden);v.trace_scope(0);if(v.wanted.id)v.forget();v.clear_meter();v.dirty=true;return;}
         absorb_expose();
         if(w.dirty && v.wanted.id)v.forget();
     }
@@ -1723,7 +1766,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         event(perf::Event::no_snapshot);
         v.trace_scope(2);
         v.set_source_status({});
-        if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();}
+        if(v.owner){v.owner=nullptr;v.b.reset();v.image.reset();v.shown.reset();v.clear_meter();}
         if(w.chromeDirty)v.paint();
         return;
     }
@@ -1752,6 +1795,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         if(std::abs(seconds-*v.playhead)>std::max(.25,4*wall+2/rate.to_double())) v.forget();
     }
     v.trace_scope(locked?5:4);
+    if(v.owner!=root || v.source!=project || v.composition!=snap->scene.bake_owner)v.clear_meter();
     if(v.owner!=root){
         v.presented=-1;v.have_decode=false;v.have_gpu_decode=false;v.have_original_decode=false;v.have_playback_buffer=false;v.last_render_backend.clear();
         v.owner=root;v.b.reset();v.image.reset();v.freeze=false;v.settings={};
@@ -1760,6 +1804,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     }
     if(v.projectPath!=snap->scene.ocio_config || v.projectDisplay!=snap->scene.ocio_display ||
        v.projectView!=snap->scene.ocio_view) {
+        v.displayEdit=0;
         v.projectPath=v.settings.path=snap->scene.ocio_config;
         v.projectDisplay=v.settings.display=snap->scene.ocio_display;
         v.projectView=v.settings.view=snap->scene.ocio_view;
@@ -1767,6 +1812,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.dirty=true;
     }
     const bool changedSource=v.source!=project || v.composition!=snap->scene.bake_owner;
+    if(changedSource){v.displayEdit=0;w.adjustment={};}
     if(changedSource || options.backend!=v.currentBackend) {
         v.have_decode=false;
         v.have_gpu_decode=false;
@@ -2114,6 +2160,8 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         options.backend!=RenderBackend::cpu && !snap->pending && snap->error.empty() &&
         (!options.preview_quota || !options.preview_quota->pressured()) && idle::gpu_room(options,0));
     if(v.pipelines.update(v.wanted.id,now))w.chromeDirty=true;
+    v.playback.begin(playing?meter::Mode::play:v.preview?meter::Mode::ram:meter::Mode::stopped,
+        now,rate.to_double()*(playing && background.speed>0?background.speed:1.));
     if(!scrub && (v.idle.active || v.preview))scope.bank=v.idle.bank;
     if(v.preview) {
         Progress p;
@@ -2144,16 +2192,17 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             label<<(looping?"RAM loop ":"RAM preparing ")<<p.loaded<<" / "<<range.count;
             if(p.loaded)label<<"  ["<<range.first<<", "<<range.first+ram::Index(p.loaded)<<")";
             if(v.preview_cpu)label<<"  CPU fallback";
-            if(looping)label<<"  "<<p.fill_ns/1000000<<" ms  dropped "<<p.skipped+v.missed_paints;
+            if(looping)label<<"  "<<p.fill_ns/1000000<<" ms";
             if(label.str()!=v.preview_status){v.preview_status=label.str();w.chromeDirty=true;}
             if(looping && p.shown!=v.observed && p.report && p.report->current &&
                p.report->epoch==v.coverage_context.epoch && v.admission.current(v.wanted) &&
                options.preview_quota->limit(ram::tier)) {
                 if(p.canvas) {
                     v.missed_paints+=p.shown-v.observed-1;
-                    if(perf::Clock::now()<p.expires)v.paint(p.canvas->canvas);
-                    else ++v.missed_paints;
+                    if(perf::Clock::now()>=p.expires || !v.paint(p.canvas->canvas))++v.missed_paints;
                 }
+                v.playback.preview(p.canvas?perf::ns():p.presented,p.shown-v.missed_paints,
+                                   p.skipped+v.missed_paints);
                 v.observed=p.shown;
             }
         }
@@ -2170,6 +2219,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         case Stage::audio_only: v.set_source_status({}); break;
         }
     } else v.set_source_status({});
+    v.refresh_meter(now);
     if(w.chromeDirty)v.paint(); // Chrome is independent of canvas pixels.
     auto observed=v.presenter.try_take();
     if(observed)v.presenting=false;
@@ -2288,7 +2338,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             completed.frame_to_paint=!pixels.empty();
             std::optional<perf::Sample> painted;
             if(completed.ticket.id) painted.emplace();
-            {perf::Scope paint_call(perf::Stage::native_paint_api,painted?&*painted:nullptr);v.paint(pixels);}
+            bool submitted;
+            {perf::Scope paint_call(perf::Stage::native_paint_api,painted?&*painted:nullptr);submitted=v.paint(pixels);}
+            if(playing)v.playback.present(r.gpu?completed.present_end:perf::ns(),
+                                         r.gpu || submitted,completed.generation,0,completed.frame);
             if(painted) completed.phases[unsigned(perf::Stage::native_paint_api)]=
                 painted->read()[unsigned(perf::Stage::native_paint_api)];
             finish(perf::Event::accepted);

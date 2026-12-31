@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "viewer_meter.hpp"
 #include <algorithm>
 #include <array>
 #include <iterator>
@@ -17,8 +18,8 @@ inline constexpr Control controls[]={
     {'d',0,29,Icon::difference,"","Difference compare A / B (D)"},
     {'c',1,55,Icon::none,"RGB","Cycle RGB / R / G / B / Alpha (C)"},
     {'o',1,76,Icon::display,"sRGB","Configure OCIO display and view (O); bypass with U"},
-    {'e',1,59,Icon::none,"EV","Viewer exposure in stops (E)"},
-    {'g',1,80,Icon::none,"Gamma","Viewer gamma (G)"},
+    {'e',1,59,Icon::none,"EV","Drag exposure in stops, or click to type (E)"},
+    {'g',1,80,Icon::none,"Gamma","Drag gamma, or click to type (G)"},
     {'f',2,29,Icon::fit,"","Fit to Viewer (F); actual size with 1; wheel zoom; right drag pans"},
     {'s',2,29,Icon::overscan,"","Toggle overscan (S)"},
     {'r',2,29,Icon::roi,"","Toggle region of interest (R); drag to set region"},
@@ -78,7 +79,14 @@ struct State {
     std::string exposure="0",gamma="1",status,meta;
     bool issue=false,pin_status=false;
     int spinner=-1;
+    meter::Reading playback;
 };
+inline std::string meterLabel(const meter::Reading& r,bool compact=false) {
+    const std::string rate=r.tenths<0?"--":std::to_string(r.tenths/10)+"."+std::to_string(r.tenths%10);
+    const auto drops=std::to_string(r.dropped);
+    if(compact)return rate+" FPS"+(r.dropped?" !"+drops:"");
+    return (r.stopped && r.tenths>=0?"Last ":"")+rate+" FPS   Drop "+drops;
+}
 inline constexpr bool active(char key,const State& s) {
     switch(key){
     case 'a':return s.mode==0;

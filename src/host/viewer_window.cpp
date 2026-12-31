@@ -22,6 +22,7 @@ static_assert(icons::data::low<=chrome::scaled(chrome::icon_logical_size,75) &&
               "The Viewer icon atlas must cover every supported UI scale");
 void cancelPointer(Window& window){
     window.scaleChanged=true;
+    window.adjustment.cancel();
     window.leftPress.reset();window.panPress.reset();
     window.leftRelease.reset();window.panRelease.reset();
     if(auto live=window.gesture.lock())live->active=false;
@@ -105,6 +106,17 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
     }
     std::string message=!state.issue && !state.pin_status && !hoverHelp.empty()?hoverHelp:state.status;
     const int margin=px(10);
+    // Reserve the meter before fitting status, hover help or metadata.
+    // The spinner retains its existing anchor on the right edge.
+    const int right=w-(state.spinner>=0?px(31):margin);
+    auto meter=chrome::meterLabel(state.playback);
+    if(draw.width(meter)>right-margin)meter=chrome::meterLabel(state.playback,true);
+    meter=fitText(std::move(meter),right-margin);
+    const int left=right-draw.width(meter);
+    if(!meter.empty())draw.text(left,bar+h+bar/2,meter,
+        state.playback.warning ? style.status_error :
+        state.playback.stopped ? style.text_secondary : style.text_primary);
+    const int limit=left-margin;
     if(state.spinner>=0) {
         // Keep the advancing dots and their label in the footer, outside the
         // native canvas. Very short dockers have no footer at all.
@@ -117,14 +129,14 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
                 const auto ink=chrome::blend(style.accent_action,style.surface_app,255-28*age);
                 draw.rect(cx+offset(dx[i])-size/2,cy+offset(dy[i])-size/2,size,size,ink);
             }
-            message=fitText(std::move(message),cx-px(14)-margin);
-            if(!message.empty())draw.text(cx-px(14)-draw.width(message),cy,message,style.text_primary);
+            message=fitText(std::move(message),limit-margin);
+            if(!message.empty())draw.text(margin,cy,message,style.text_primary);
         }
     } else {
         const auto meta=fitText(
             state.pin_status?"":hoverHelp.empty()?state.meta:state.issue?hoverHelp:"",
-            w/2-margin*2);
-        int location=w-margin-draw.width(meta);
+            limit/2-margin);
+        int location=limit-draw.width(meta);
         if(!meta.empty())draw.text(location,bar+h+bar/2,meta,style.text_secondary);
         message=fitText(std::move(message),location-margin-(meta.empty()?0:margin));
         if(!message.empty())draw.text(margin,bar+h+bar/2,message,state.issue?style.status_warning:style.text_primary);
@@ -163,10 +175,15 @@ void Window::pointer(int x,int y,int mask){
         if(hit==chrome::more){
             page=(layout.page+1)%layout.pages;
             chromeDirty=true;
-        }else if(hit>=0)keys+=chrome::controls[hit].key;
+        }else if(hit>=0){
+            const auto key=chrome::controls[hit].key;
+            if(key=='e' || key=='g')adjustment.press(key,x);
+            else keys+=key;
+        }
         else if(my>=0 && my<h && x>=0 && x<w)
             leftPress=std::make_pair(x,my);
     }
+    if(const char key=adjustment.move(x,!(mask&1),dpi))keys+=key;
     if((mask&2) && !pointerMask && inside(0,h,my) && inside(0,w,x))panPress={{x,my}};
     if((buttons&1) && !(mask&1))leftRelease={{x,my}};
     if((buttons&2) && !(mask&2))panRelease={{x,my}};
@@ -322,7 +339,8 @@ void Window::poll(){
         resize(w,clientHeight);
     }
 }
-void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const chrome::State& state){
+bool Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const chrome::State& state){
+    bool submitted=false;
     auto hwnd=HWND(handle);
     if(placement!=2 && caption!=title){caption=title;SetWindowTextW(hwnd,wide(title).c_str());}
     auto dc=GetDC(hwnd);
@@ -336,10 +354,13 @@ void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,
     if(h>0 && pixels.size()==size_t(w)*h){
         BITMAPINFO b{};b.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);b.bmiHeader.biWidth=w;
         b.bmiHeader.biHeight=-h;b.bmiHeader.biPlanes=1;b.bmiHeader.biBitCount=32;
-        dc=GetDC(HWND(canvas));SetDIBitsToDevice(dc,0,0,w,h,0,0,0,h,pixels.data(),&b,DIB_RGB_COLORS);
-        ReleaseDC(HWND(canvas),dc);
+        if((dc=GetDC(HWND(canvas)))) {
+            submitted=SetDIBitsToDevice(dc,0,0,w,h,0,0,0,h,pixels.data(),&b,DIB_RGB_COLORS)==h;
+            ReleaseDC(HWND(canvas),dc);
+        }
     }
     chromeDirty=false;
+    return submitted;
 }
 Window::~Window(){
 #ifdef REAMIER_DOCK
@@ -483,7 +504,8 @@ void Window::poll(){
         resize(w,clientHeight);
     }
 }
-void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const chrome::State& state){
+bool Window::paint(const std::vector<unsigned>& pixels,const std::string& title,const chrome::State& state){
+    bool submitted=false;
     auto d=static_cast<Display*>(platform);
     auto gc=XCreateGC(d,handle,0,nullptr);
     if(caption!=title){
@@ -499,11 +521,17 @@ void Window::paint(const std::vector<unsigned>& pixels,const std::string& title,
         auto img=XCreateImage(d,DefaultVisual(d,DefaultScreen(d)),DefaultDepth(d,DefaultScreen(d)),ZPixmap,0,
             reinterpret_cast<char*>(const_cast<unsigned*>(pixels.data())),w,h,32,0);
         if(img){
-            if(img->bits_per_pixel==32) XPutImage(d,canvas,gc,img,0,0,0,0,w,h);
+            if(img->bits_per_pixel==32) {
+                // Xlib queues the request asynchronously. Never synchronize
+                // the display server just to gather a playback statistic.
+                XPutImage(d,canvas,gc,img,0,0,0,0,w,h);
+                submitted=true;
+            }
             img->data=nullptr;XDestroyImage(img);
         }
     }
     XFreeGC(d,gc);XFlush(d);chromeDirty=false;
+    return submitted;
 }
 Window::~Window(){
 #ifdef REAMIER_DOCK

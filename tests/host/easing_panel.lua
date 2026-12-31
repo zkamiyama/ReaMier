@@ -15,7 +15,7 @@ local g={w=320,h=400,mouse_x=0,mouse_y=0,set=function() end,line=function() end,
     error(menu)
   end}
 local host={
-  GetUserInputs=function() return true,input.values end,
+
   ShowMessageBox=function() input.error=true end,
   GetExtState=function() return library end,
   SetExtState=function(section,key,data,persist)
@@ -23,7 +23,15 @@ local host={
     library=data
   end
 }
-local ctx={gfx=g,host=host,ink=function() end,row=function(_,_,_,name) return name==input.pressed end,
+local form={
+  text=function(_,_,apply) apply(input.values) end,
+  numbers=function(_,_,_,apply)
+    local values={}
+    for word in input.values:gmatch("[^,]+") do values[#values+1]=tonumber(word) end
+    input.error=apply(values)
+  end
+}
+local ctx={gfx=g,host=host,form=form,ink=function() end,row=function(_,_,_,name) return name==input.pressed end,
   stack={fx},target="t",epoch=1,raw="a",pos=.5,revision=0,
   commit=function(fn) draws=draws+1 fn() return true end}
 local function update(key,values)

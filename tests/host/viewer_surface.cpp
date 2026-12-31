@@ -230,6 +230,20 @@ void smoke(){
     window.pointer(secondButton.x+1,secondButton.y+1,0);
     if(!window.chromeDirty || !window.keys.empty() || window.dirty)
         throw std::runtime_error("Hover invalidated image or generated a key");
+    // Neither hover help nor compilation status may displace the drop meter.
+    for(auto footer:{state,compiling}) {
+        footer.playback={573,3,true,false};
+        window.paint({},"Viewer smoke",footer);
+        XSync(d,False);
+        auto image=XGetImage(d,window.handle,0,window.bar()+window.h,window.w,window.bar(),AllPlanes,ZPixmap);
+        if(!image)throw std::runtime_error("Missing native Viewer footer");
+        bool red=false;
+        for(int y=0;y<window.bar();++y)for(int x=window.w/2;x<window.w;++x)
+            red|=(XGetPixel(image,x,y)&0xffffff)==window.theme.status_error;
+        XDestroyImage(image);
+        if(!red || window.dirty || center()!=0xff0000)
+            throw std::runtime_error("Drop warning missing or Viewer canvas overwritten");
+    }
     window.paint({},"Viewer smoke",state);
     const auto hover=toolbarPixel(secondButton.x+1,secondButton.y+1);
     // Check physically presented native UI pixels, not just the cached mask.
@@ -1154,6 +1168,8 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
         ++paced;
     }
     if(paced<2u*unsigned(count))throw std::runtime_error("Native playback waited for timer ticks");
+    if(!session->reading.stopped || session->reading.dropped || session->reading.tenths<=0)
+        throw std::runtime_error("Timer jitter generated false drops or lost playback FPS");
     const auto stable=session->idle_hits;
     wait(0,false);
     for(int i=0;i<5;++i)step(0,false);

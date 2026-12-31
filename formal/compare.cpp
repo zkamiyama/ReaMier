@@ -6,6 +6,8 @@
 #include "ui_scale.hpp"
 #include "reamier/idle_policy.hpp"
 #include "reamier/pipeline_policy.hpp"
+#include "viewer_meter.hpp"
+#include "inline_settings.hpp"
 #include "reamier/transport_policy.hpp"
 #include "reamier/scrub_policy.hpp"
 #include "../src/render/playback_policy.hpp"
@@ -34,6 +36,7 @@
 #include <cmath>
 #include "composition_graph.hpp"
 #include "edit_policy.hpp"
+#include "font_catalog_policy.hpp"
 #include "edit_state.hpp"
 #include "runtime.hpp"
 #include "reamier/model.hpp"
@@ -110,7 +113,10 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="pipelineCacheId") {
+        if (op=="fontCatalog") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=reamier::fonts::start_scan(a,b,c)==bool(d) && reamier::fonts::replace(a,c)==bool(v);
+        } else if (op=="pipelineCacheId") {
             std::cin>>a>>b>>c>>d>>v;
             const auto first=pipeline::cache_id(a), second=pipeline::cache_id(b);
             ok=first==c && second==d && (first==second)==bool(v);
@@ -302,6 +308,15 @@ int main() {
             std::uint64_t desired,earlier,refresh,predicted,expected;
             std::cin>>desired>>earlier>>refresh>>predicted>>expected;
             ok=transport_policy::choose_slot(desired,earlier,refresh,predicted)==expected;
+        } else if (op=="inlineAccept") {
+            int mask,expected;
+            std::cin>>mask>>expected;
+            ok=host::inline_settings::can_apply(mask&1,mask&2,mask&4,mask&8,mask&16)==bool(expected);
+        } else if (op=="viewerMeter") {
+            std::uint64_t step,shown,drops;
+            std::cin>>a>>b>>c>>step>>shown>>drops;
+            auto delta=rv::meter::delta(a,b,c,step);
+            ok=delta.shown==shown && delta.dropped==drops;
         } else if (op=="transportCanPresent") {
             std::uint64_t now,target,deadline;
             std::cin>>a>>b>>now>>target>>deadline>>v;
@@ -1137,5 +1152,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=32405;
+    return errors || cases!=32485;
 }

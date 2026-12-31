@@ -5,6 +5,7 @@
 #include "reamier/scrub_policy.hpp"
 #include "viewer_math.hpp"
 #include "viewer_drag.hpp"
+#include "inline_settings.hpp"
 #include "viewer_chrome.hpp"
 #include "ui_theme_tokens.hpp"
 #include <functional>
@@ -48,6 +49,7 @@ struct Window {
     void pointer(int x,int y,int mask);
     bool close=false,dirty=true;
     std::string keys,caption;
+    reamier::host::inline_settings::Adjustment adjustment;
     void* font=nullptr;
 #ifndef _WIN32
     void* fontSet=nullptr;
@@ -58,7 +60,7 @@ struct Window {
     void wheel(std::int16_t delta);
     void open();
     void poll();
-    void paint(const std::vector<unsigned>&,const std::string&,const chrome::State&);
+    bool paint(const std::vector<unsigned>&,const std::string&,const chrome::State&);
     ~Window();
 };
 struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{}; bool interactive=false; Settings viewport{};};
@@ -149,5 +151,7 @@ void tick(void* root,void* project,std::shared_ptr<const reamier::host::Prepared
 }
 namespace rv {
 bool edit(Settings&,char);
+std::uint64_t begin_display_edit();
+bool apply_display(std::uint64_t token,char field,const Settings& draft);
 void lock();
 }

@@ -1638,6 +1638,18 @@ theorem workspace_menu_bounded (workspace : String) : menuWorkspace workspace �
   split <;> try omega
   split <;> omega
 
+-- The panel polls one background scan. A failed refresh keeps the last list.
+def fontStart (cached busy refresh : Bool) := !busy && (!cached || refresh)
+def fontReplace (cached nonempty : Bool) := !cached || nonempty
+theorem font_pending (cached refresh : Bool) : fontStart cached true refresh = false := by
+  simp [fontStart]
+theorem font_cached : fontStart true false false = false := by decide
+theorem font_refresh (cached : Bool) : fontStart cached false true = true := by
+  simp [fontStart]
+theorem font_failed : fontReplace true false = false := by decide
+theorem font_ready (cached : Bool) : fontReplace cached true = true := by
+  simp [fontReplace]
+
 def numericCommit (current finished valid changed : Bool) :=
   current && finished && valid && changed
 
@@ -3316,6 +3328,25 @@ theorem idle_untouched_invalid (a b c d : Int)
   simp [idleUntouched]
   omega
 
+-- Successful native handoffs are the only events in the playback meter.
+-- The first frame after a seek has no predecessor in its time domain.
+def viewerMeterDelta (playing presented continuous : Bool) (step : Nat) : Nat × Nat :=
+  if !playing || !presented then (0, 0)
+  else if !continuous then (1, 0)
+  else if step == 0 then (0, 0)
+  else (1, step - 1)
+
+theorem viewer_meter_stopped (p c : Bool) (n : Nat) :
+    viewerMeterDelta false p c n = (0, 0) := by simp [viewerMeterDelta]
+theorem viewer_meter_rejected (p c : Bool) (n : Nat) :
+    viewerMeterDelta p false c n = (0, 0) := by simp [viewerMeterDelta]
+theorem viewer_meter_seek (n : Nat) :
+    viewerMeterDelta true true false n = (1, 0) := by simp [viewerMeterDelta]
+theorem viewer_meter_repeat :
+    viewerMeterDelta true true true 0 = (0, 0) := by rfl
+theorem viewer_meter_gap (n : Nat) :
+    viewerMeterDelta true true true (n + 1) = (1, n) := by simp [viewerMeterDelta]
+
 -- A transport sample is a short permission to advance the display clock.
 -- Reject future samples as well as an expired or cancelled permission.
 def transportLive (current playing unchanged : Bool) (now sampled horizon : Nat) :=
@@ -4634,4 +4665,20 @@ theorem drag_roi_clip (u v w h x y a b : Int) :
 theorem drag_no_roi (u v w h x y a b : Int) :
     dragVisible u v w h false x y a b = true ↔ 0 ≤ u ∧ u < w ∧ 0 ≤ v ∧ v < h := by
   simp [dragVisible]
+end ReaMier
+
+namespace ReaMier
+-- A deferred edit must still own its token, project and original selection.
+def inlineAccept (token project unchanged valid busy : Bool) : Bool :=
+  token && project && unchanged && valid && !busy
+
+def inlineValue (old draft : Nat) (token project unchanged valid busy : Bool) : Nat :=
+  if inlineAccept token project unchanged valid busy then draft else old
+
+theorem inline_ready (a b : Nat) : inlineValue a b true true true true false = b := by
+  simp [inlineValue, inlineAccept]
+theorem inline_preserve (a b : Nat) (t p u v busy : Bool)
+    (h : t = false ∨ p = false ∨ u = false ∨ v = false ∨ busy = true) :
+    inlineValue a b t p u v busy = a := by
+  rcases h with h | h | h | h | h <;> simp [inlineValue, inlineAccept, h]
 end ReaMier

@@ -4,6 +4,14 @@ open ReaMier
 def bit (b : Bool) : Nat := if b then 1 else 0
 
 def emitMotionCases : IO Unit := do
+  for i in [:32] do
+    let ok := inlineAccept (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3) (i.testBit 4)
+    IO.println s!"inlineAccept {i} {bit ok}"
+  for cached in [false,true] do
+    for busy in [false,true] do
+      for requested in [false,true] do
+        let start := fontStart cached busy requested
+        IO.println s!"fontCatalog {bit cached} {bit busy} {bit requested} {bit start} {bit (fontReplace cached requested)}"
   for i in [:16] do
     let ok := vectorReady (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3)
     IO.println s!"vectorReady {i} {bit ok}"
@@ -566,6 +574,12 @@ def existingCases : IO Unit := do
 
 def emitTransportCases : IO Unit := do
   let last : Nat := 18446744073709551615
+  for playing in [false,true] do
+    for presented in [false,true] do
+      for continuous in [false,true] do
+        for step in [0,1,2,19,last] do
+          let (shown,drops) := viewerMeterDelta playing presented continuous step
+          IO.println s!"viewerMeter {bit playing} {bit presented} {bit continuous} {step} {shown} {drops}"
   let stamps := [(0,0),(1,1),(2,2),(2,3),(2,4),(3,4),(last-1,last-1),
                  (last,last),(last,0),(last-1,0)]
   for (before,after) in stamps do

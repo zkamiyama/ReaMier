@@ -24,6 +24,11 @@ python3 audit.py "$tmp"
 lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tmp/cases" >&2; exit 1; }
 "${CXX:-c++}" -std=c++17 -I../include -I../src/host compare.cpp ../src/core/model.cpp ../src/host/edit_state.cpp -o "$tmp/compare"
 "$tmp/compare" < "$tmp/cases"
+"${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/inline_settings.cpp -o "$tmp/inline-settings"
+"$tmp/inline-settings"
+(cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/inline_editor.lua "$tmp/cases" &&
+  "${REAMIER_LUA:-lua5.4}" tests/host/inline_settings.lua &&
+  "${REAMIER_LUA:-lua5.4}" tests/host/font_picker.lua)
 (cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/ui_scale.lua "$tmp/cases")
 (cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/panel_scale.lua)
 "${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/ruler.cpp -o "$tmp/ruler"

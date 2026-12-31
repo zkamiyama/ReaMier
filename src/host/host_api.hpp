@@ -100,9 +100,6 @@
 #define REAPERAPI_WANT_RefreshToolbar2
 #define REAPERAPI_WANT_kbd_getTextFromCmd
 #define REAPERAPI_WANT_ShowMessageBox
-#define REAPERAPI_WANT_GetUserFileNameForRead
-#define REAPERAPI_WANT_GetUserInputs
-#define REAPERAPI_WANT_GR_SelectColor
 #define REAPERAPI_WANT_GetThemeColor
 #define REAPERAPI_WANT_ColorFromNative
 #define REAPERAPI_WANT_ShowConsoleMsg

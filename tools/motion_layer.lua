@@ -36,8 +36,8 @@ r.defer(function() end)
 local function prepare()
   local caption
   if kind=="text" then
-    local ok,text=r.GetUserInputs("Text Layer",1,"Text,extrawidth=360","ReaMier")
-    if not ok or text=="" then return end
+    local text=r.GetExtState(section,"caption")
+    if not text or text=="" then return end
     local raster=assert(loadfile(directory.."caption_mask.lua"))()
     gfx.init("ReaMier Text",1,1,0,-32000,-32000)
     local success,mask=pcall(raster,gfx,text,"Arial")

@@ -41,10 +41,6 @@ reaper={
  GetProjectStateChangeCount=function() return 0 end,
  GetPlayStateEx=function() return 0 end,
  EnumProjects=function(i) if i<=0 then return 1 end end,
- GetUserInputs=function(_,_,caption,value)
-   if caption:find("Folder name",1,true) then return folderName~=nil,folderName end
-   return true,value~="" and "" or "素材"
- end,
  genGuid=function() seed=seed+1 return "new"..seed end,
  SetProjExtState=function(_,_,id,value)
    write=write+1 lastWrite={id=id,value=value}
@@ -72,6 +68,17 @@ local function draw(x,y,cap,press)
   key=press or 0
   recorded,rects,ink,positions={},{},{},{}
   assert(ui:draw())
+end
+local function finish(text)
+  assert(ui.draft,"click did not open inline editing")
+  if text then
+    draw(0,0,0,1)
+    if text=="" then draw(0,0,0,8) end
+    for _,c in utf8.codes(text) do draw(0,0,0,c<128 and c or (117<<24)|c) end
+  end
+  draw(0,0,0,text and 13 or 27)
+  assert(not ui.draft)
+  draw()
 end
 local function visible(s)
   return table.concat(recorded,"|"):find(s,1,true)~=nil
@@ -103,6 +110,7 @@ assert(visible("Root / 編集素材") and visible("素材 0001 ロングタイ�
 assert(not visible("Seconds"))
 gfx.h=35
 draw(130,8,1)
+finish("素材")
 assert(visible("Find") and not visible("Sort:") and ui.query=="素材")
 draw(130,8,0)
 gfx.h=18
@@ -127,6 +135,7 @@ ui:setQuery("")
 assert(ui.path=="f" and ui.selected=="off" and ui.multi.off and ui.scroll==1)
 ui.scroll=0
 draw(80,10,0,6)
+finish("素材")
 assert(ui.query=="素材")
 draw(nil,nil,nil,27)
 assert(ui.query=="" and ui.selected=="off")
@@ -158,18 +167,21 @@ print("project panel: bounded toolbar, responsive rows, reversible search, guard
 ui:go("")
 folderName="Root bin"
 draw(258,330,1)
+finish(folderName)
 draw(258,330,0)
 assert(lastWrite.value=="F\t\t0\tRoot bin" and ui.selected==lastWrite.id and visible("Created in Root"))
 assert(ink["Created in Root"]==0xb2bac6,"creation feedback is not an error")
 ui:go("f")
 folderName="Current bin"
 draw(258,330,1)
+finish(folderName)
 draw(258,330,0)
 assert(lastWrite.value=="F\tf\t0\tCurrent bin" and ui.selected==lastWrite.id)
 ui:setQuery("子フォルダー")
 folderName="Nested bin"
 pick=7
 draw(80,83,2)
+finish(folderName)
 draw(80,83,0)
 assert(notices[#notices]:find("New folder inside",1,true))
 assert(lastWrite.value=="F\tg\t0\tNested bin" and ui.path=="f" and ui.query=="子フォルダー")
@@ -177,10 +189,12 @@ ui:setQuery("")
 local prior=write
 folderName=nil
 draw(258,330,1)
+finish(folderName)
 draw(258,330,0)
 assert(write==prior,"cancel folder naming does not write")
 folderName="   "
 draw(258,330,1)
+finish(folderName)
 draw(258,330,0)
 assert(write==prior and ink["Could not create folder"]==0xff9d9a,"invalid name remains an error")
 -- The sort control and order button do not edit asset metadata.
@@ -362,6 +376,7 @@ for _,width in ipairs({220,530}) do
   assert(ui.selected=="f" and ui.scroll==0)
   local priorOpens=#opens
   draw(nil,nil,nil,6)
+  finish("素材")
   assert(ui.query=="素材" and ui.rowsOwned==false)
   draw(nil,nil,nil,13)
   assert(ui.path=="" and #opens==priorOpens,"modal Enter did not drill into previous selection")

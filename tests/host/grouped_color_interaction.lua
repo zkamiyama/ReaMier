@@ -1,3 +1,4 @@
+local typeValues=dofile("../tests/host/inline_keys.lua")
 -- Actual deferred panel and bundled manifests, synthetic host/gfx.
 local load=loadfile
 local tools="../tools/"
@@ -80,12 +81,7 @@ local function fixture(width,effect,animated,seed)
     ColorToNative=function(r,g,b) return (r<<16)|(g<<8)|b end,
     ColorFromNative=function(v) return v>>16,(v>>8)&255,v&255 end,
     GR_SelectColor=function() error("Unscoped system picker must not be invoked by a swatch") end,
-    GetUserInputs=function(title,n,labels,seeded)
-      assert(title=="Low RGB" and n==3 and labels:match("^Red,Green,Blue"))
-      menus=menus+1
-      if inputEdit then inputEdit() end
-      return true,inputResult or seeded
-    end,
+    GetUserInputs=function() error("Unexpected native input") end,
     ShowMessageBox=function(msg) warning=msg end,
   }
   local function nop() end
@@ -116,6 +112,13 @@ local function fixture(width,effect,animated,seed)
     local b=assert(boxes[label],label)
     frame(x,b[2]+3,1)
     frame(x,b[2]+3,0)
+    if label=="RGB..." then
+      assert(boxes["Low RGB"] and boxes.Red and boxes.Green and boxes.Blue)
+      menus=menus+1
+      if inputEdit then inputEdit() end
+      typeValues(frame,inputResult)
+      inputEdit,inputResult=nil,nil
+    end
   end
   function f.payload() return raw end
   function f.curves() return video.decode(raw,defs,cursor)[1].params end

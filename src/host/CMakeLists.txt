@@ -27,6 +27,19 @@ if(TARGET OpenEXR::OpenEXR)
 endif()
 add_library(reaper_reamier MODULE host.cpp runtime.cpp video_source.cpp process.cpp media_preparation.cpp edit_state.cpp take_fx_state.cpp windows_runtime.cpp project_audit.cpp native_media_probe.cpp ffmpeg_tools.cpp)
 target_link_libraries(reaper_reamier PRIVATE reamier_lz4 reamier_render reamier_sdk reamier_json Threads::Threads)
+set(reamier_font_libs ${CMAKE_DL_LIBS})
+if(WIN32)
+  set(reamier_font_libs gdi32)
+elseif(APPLE)
+  set(reamier_font_libs "-framework CoreText" "-framework CoreFoundation")
+endif()
+target_link_libraries(reaper_reamier PRIVATE ${reamier_font_libs})
+if(REAMIER_BUILD_TESTS)
+  add_executable(reamier_font_catalog "${PROJECT_SOURCE_DIR}/tests/host/font_catalog.cpp")
+  target_include_directories(reamier_font_catalog PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(reamier_font_catalog PRIVATE Threads::Threads ${reamier_font_libs})
+  add_test(NAME font_catalog COMMAND reamier_font_catalog)
+endif()
 target_include_directories(reaper_reamier PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_compile_definitions(reaper_reamier PRIVATE REAMIER_VERSION="${PROJECT_VERSION}")
 # Separate display bytes produced by different renderer builds, including
@@ -89,6 +102,9 @@ install(TARGETS reaper_reamier LIBRARY DESTINATION UserPlugins RUNTIME DESTINATI
 install(FILES
     "${PROJECT_SOURCE_DIR}/tools/motion_layer.lua"
     "${PROJECT_SOURCE_DIR}/tools/caption_mask.lua"
+    "${PROJECT_SOURCE_DIR}/tools/inline_editor.lua"
+    "${PROJECT_SOURCE_DIR}/tools/inline_settings.lua"
+    "${PROJECT_SOURCE_DIR}/tools/font_picker.lua"
     "${PROJECT_SOURCE_DIR}/tools/easing.lua"
     "${PROJECT_SOURCE_DIR}/tools/easing_graph.lua"
     "${PROJECT_SOURCE_DIR}/tools/easing_panel.lua"
