@@ -1495,6 +1495,168 @@ do
 end
 print("Viewer corner order, transient bindings, single release, stale token and target change passed")
 
+-- Viewer selection is transient. Only a valid, changed release can create
+-- the default Transform, and each gesture must be a single stack write.
+do
+  local function release(p,token,values)
+    p.scratch.commit=token.." "..values
+    p.frame(0,0,false)
+    assert(p.scratch.commit=="")
+  end
+  local function transformToken(p,owner,flags)
+    local token,stage,state=(p.scratch.guide or ""):match("^(%S+) (%S+) @transform ([01] [01] [01])$")
+    assert(token and stage==owner and state==(flags or "1 1 1"),"Missing Transform gizmo for "..owner)
+    assert(p.scratch.guideBinding=="")
+    return token
+  end
+  local p=fixture(255,nil,false,"",true)
+  assert((p.scratch.guide or "")=="")
+  clickFixed(p,70,"Transform   /   Default")
+  local token=transformToken(p,"take-guid|@transform")
+  release(p,token,"0 0 1")
+  release(p,token,"2 3 7")
+  release(p,token,"1e900 5 1")
+  assert(p.raw()=="")
+  p.check(0,0,0)
+  release(p,token,"32.5 -12 1")
+  local entry=p.state(1)
+  assert(entry.params.translate_x.base==32.5 and entry.params.translate_y.base==-12)
+  local owner="take-guid|"..entry.id
+  local nextToken=transformToken(p,owner)
+  assert(nextToken~=token)
+  release(p,token,"7 1 1")
+  p.check(1,1,1)
+  release(p,nextToken,"1.25 .75 5")
+  local params=p.state(1).params
+  assert(params.scale_x.base==1.25 and params.scale_y.base==.75 and params.translate_x.base==32.5)
+  release(p,transformToken(p,owner),"-45 0 6")
+  assert(p.state(1).params.rotation_degrees.base==-45)
+  p.check(3,3,3)
+  local before=transformToken(p,owner)
+  p.cursor(1)
+  release(p,before,"40 20 1")
+  assert(transformToken(p,owner)~=before)
+  p.check(3,3,3)
+  clickFixed(p,30,"Opacity   /   Default")
+  assert(p.scratch.guide=="")
+  clickFixed(p,85,"Transform")
+  transformToken(p,owner)
+  clickFixed(p,85,"Transform")
+  assert(p.scratch.guide=="")
+  clickFixed(p,24,"Scale Y")
+  transformToken(p,owner)
+  p.exit()
+  assert(p.scratch.guide=="")
+  p.check(3,3,3)
+
+  p=fixture(530)
+  clickFixed(p,80,"Transform")
+  token=transformToken(p,"track-1|transform-1")
+  assert(p.drawn["Scale X"],"Selecting the title must not close the controls")
+  clickFixed(p,486,"Scale X")
+  local current=transformToken(p,"track-1|transform-1","1 0 1")
+  assert(token~=current and p.fxCount()==1)
+  release(p,current,"2 3 2")
+  p.check(1,1,1)
+  assert(p.state(1,2).params.scale_x.bridge==p.proxy().guid)
+  clickFixed(p,35,"Transform")
+  assert(p.scratch.guide=="" and not p.state(1,2).enabled)
+  clickFixed(p,80,"Transform")
+  assert(p.scratch.guide=="")
+  p.check(2,2,2)
+
+  p=fixture(490,nil,false,nil,true)
+  typeValue(p,330,p.boxes["Position X"][2]+5,"52")
+  assert(p.state(1).params.translate_x.base==52)
+  owner="track-1|"..p.state(1).id
+  token=transformToken(p,owner)
+  p.frame(0,0,false)
+  typeValue(p,330,p.boxes["Scale Y"][2]+5,"2")
+  assert(p.state(1).params.scale_y.base==2 and transformToken(p,owner)~=token)
+  token=transformToken(p,owner)
+  local play=1
+  reaper.GetPlayStateEx=function() return play end
+  release(p,token,"11 22 1")
+  release(p,transformToken(p,owner),"33 44 1")
+  play=2
+  release(p,transformToken(p,owner),"55 66 1")
+  p.check(2,2,2)
+  release(p,transformToken(p,owner),"77 88 1")
+  p.check(3,3,3)
+  assert(p.state(1).params.translate_x.base==77)
+  p.scratch.commit=transformToken(p,owner).." 100 100 1"
+  p.setTheme("",1) p.frame(0,0,false)
+  assert(p.scratch.guide=="" and p.scratch.commit=="")
+  p.check(3,3,3)
+end
+print("Transform title, row, virtual commit, scale, rotation, bypass, native envelope and stale release passed")
+
+do
+  local p=fixture(530)
+  local pin=defs["reamier.corner_pin"]
+  p.height(1024)
+  p.raw(video.encode({video.new(pin,"pin-1"),video.new(opacity,"opacity-1")}))
+  p.frame(0,0,false)
+  clickFixed(p,78,"Corner Pin")
+  assert(p.scratch.guide:find("track-1|pin-1",1,true))
+  assert(p.scratch.guideBinding:find("top_left_x",1,true) and p.scratch.guideBinding:find("bottom_right_y",1,true))
+  local token=p.scratch.guide:match("^(%S+) ")
+  p.scratch.commit=token.." 0.2 0.7 1"
+  clickFixed(p,75,"Opacity")
+  assert(p.scratch.guide=="" and p.scratch.guideBinding=="" and p.scratch.commit=="")
+  clickFixed(p,24,"Bottom Right Y")
+  assert(p.scratch.guide:find("track-1|pin-1",1,true) and p.scratch.guide:match("^(%S+) ")~=token)
+  local text=p.scratch.guide
+  p.revision()
+  p.scratch.commit=text:match("^(%S+) ").." 0.3 0.4 1"
+  p.frame(0,0,false)
+  assert(p.scratch.guide~=text and p.scratch.commit=="")
+  clickFixed(p,p.boxes.Hide[1]+4,"Hide")
+  assert(p.scratch.guide=="" and p.scratch.guideBinding=="")
+  p.check(0,0,0)
+  typeValue(p,360,p.boxes["Bottom Left Y"][2]+5,".6")
+  assert(p.state(1).params.bottom_left_y.base==.6)
+  local fields={}
+  for field in p.scratch.guide:gmatch("%S+") do fields[#fields+1]=field end
+  assert(#fields==10 and tonumber(fields[10])==.6,"Moved handle must follow the numeric edit")
+  p.check(1,1,1)
+
+  local zoom=assert(realLoad("../tools/effect_controls.lua"))("test").pointByPlugin["reamier.zoom_blur"]
+  defs[zoom.plugin]=zoom
+  p.raw(video.encode({video.new(pin,"pin-1"),video.new(zoom,"zoom-2")}))
+  p.frame(0,0,false)
+  clickFixed(p,22,"Amount")
+  assert(p.scratch.guide:find("track-1|zoom-2",1,true))
+  assert(p.scratch.guideBinding:find("center_x",1,true) and not p.scratch.guideBinding:find("top_left_x",1,true))
+  clickFixed(p,22,"Bottom Left Y")
+  assert(p.scratch.guide:find("track-1|pin-1",1,true))
+  p.check(1,1,1)
+end
+print("Spatial FX activation by title and row, switch to nonspatial controls, stale commit and Hide passed")
+
+do
+  local p=fixture(255,nil,false,"")
+  local function add(name)
+    tap(p,40,55)
+    for i=1,#name do p.frame(0,0,false,name:byte(i)) end
+    p.frame(0,0,false,13)
+  end
+  add("zoom blur")
+  local id=p.state(1,3).id
+  assert((p.scratch.guide or ""):find("take-guid|"..id,1,true))
+  local old=p.scratch.guide:match("^(%S+) ")
+  add("corner pin")
+  assert(p.scratch.guide:find("take-guid|"..p.state(1,4).id,1,true))
+  p.scratch.commit=old.." .1 .7 1"
+  p.frame(0,0,false)
+  assert(p.scratch.commit=="" and p.state(1,3).params.center_x.base==.5)
+  p.check(2,2,2)
+  p.storageFails()
+  add("zoom blur")
+  assert(p.error() and p.scratch.guide:find("take-guid|"..p.state(1,4).id,1,true))
+end
+print("Only successfully added spatial effects activate Viewer handles")
+
 -- At 64 vertices the final point starts at slot 378, since each record
 -- also carries four tangent components. Preview and release must map the
 -- same UV to local coordinates even with off-center, non-square bounds.

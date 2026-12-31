@@ -204,7 +204,65 @@ static void chromeContract(){
     expect(!active('a',s) && active('d',s) && active('v',s) && active('i',s) &&
            active('r',s) && active('l',s) && label(controls[full.find('c').id],s)=="Alpha");
 }
+static void guideContract() {
+    using Shape=rv::Guide::Shape;
+    constexpr unsigned cyan=0x00ffff;
+    std::array<unsigned,100*100> image{};
+    auto pixel=[&](int x,int y){return image[y*100+x];};
+    rv::Guide guide;
+    auto draw=[&](){
+        image.fill(0);
+        guide.paintColor(100,100,[&](int l,int t,int r,int b,unsigned color) {
+            expect(0<=l && l<r && r<=100 && 0<=t && t<b && b<=100);
+            for(int y=t;y<b;++y)std::fill(image.begin()+100*y+l,image.begin()+100*y+r,color);
+        });
+    };
+    guide.points={{50,55},{15,30},{85,30},{85,80},{15,80},{50,10}};
+    guide.shape=Shape::transform;
+    draw();
+    expect(pixel(15,80)==cyan && pixel(35,30)==cyan && pixel(50,20)==cyan);
+    expect(pixel(50,55)==cyan && pixel(58,55)==cyan && pixel(50,47)==cyan);
+    expect(pixel(55,10)==cyan && !pixel(54,59));
+    expect(pixel(35,31)!=cyan && pixel(35,31)!=0); // visible over a cyan frame
+    expect(guide.hit(50,55)==0 && guide.hit(59,55)==0 && guide.hit(50,10)==5 && guide.hit(50,20)<0);
+    guide.points={{0,0},{100,0},{100,100},{0,100}};
+    guide.shape=Shape::quad;
+    draw();
+    expect(pixel(0,55)==cyan && pixel(65,0)==cyan && pixel(99,99)==cyan && !pixel(50,50));
+    // An explicit View on one parameter may put that corner at slot 0.
+    // Only the outline follows geometric order. The wire remains unchanged.
+    guide.points={{85,80},{15,20},{85,20},{15,80}};
+    guide.order={1,2,0,3};
+    draw();
+    expect(pixel(15,50)==cyan && pixel(85,50)==cyan && !pixel(50,50));
+    expect(guide.hit(85,80)==0 && guide.hit(15,20)==1);
+    for(auto invalid:{0u,4u,~0u}) {
+        guide.order[3]=invalid;
+        draw();
+        expect(!pixel(15,50) && !pixel(85,50) && pixel(85,80)==cyan);
+    }
+    guide.shape=Shape::segment;
+    guide.points={{-1000000000,50},{1000000000,50}};
+    draw();
+    expect(pixel(0,50)==cyan && pixel(99,50)==cyan);
+    guide.points={{-1000000000,-1000000000},{1000000000,1000000000}};
+    int spans=0;
+    guide.paintColor(4096,2160,[&](int l,int t,int r,int b,unsigned) {
+        expect(0<=l && l<r && r<=4096 && 0<=t && t<b && b<=2160);
+        expect(++spans<=512); // clipped before rasterization, bounded presentation work
+    });
+    expect(spans>8);
+    guide.points={{-1000000000,-20},{1000000000,-20}};
+    draw();
+    expect(std::all_of(image.begin(),image.end(),[](unsigned p){return p==0;}));
+    guide.shape=Shape::target;
+    guide.points={{50,50}};
+    draw();
+    expect(pixel(50,50)==cyan && pixel(50,42)==cyan && !pixel(54,54));
+    expect(guide.hit(50,41)==0 && guide.hit(50,40)<0);
+}
 int main(){
+    guideContract();
     pipelineContract();
     idleResources();
     // Verify every generated integral DPI raster, not just scaled copies

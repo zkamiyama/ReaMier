@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "viewer_math.hpp"
+#include "viewer_transform.hpp"
 #include "reamier/model.hpp"
 #include "reamier/scrub_policy.hpp"
 #include <atomic>
@@ -11,6 +11,16 @@
 // UI creates the mapping at press. Only a packed pointer or wheel value
 // changes between host ticks. No pointer message can prolong a preview.
 namespace rv::drag {
+constexpr bool gizmo_slot(std::size_t slot,bool move,bool size,bool turn) {
+    return slot==0?move:slot<5?size:slot==5 && turn;
+}
+constexpr bool gizmo_apply(bool valid,bool stopped,bool moved,bool released) {
+    return valid && stopped && moved && released;
+}
+inline auto axes(const gizmo::Values& value,std::size_t slot) {
+    return slot==0?std::make_pair(value.x,value.y):
+        slot<5?std::make_pair(value.sx,value.sy):std::make_pair(value.degrees,0.);
+}
 enum class Kind { point, pan, zoom, roi };
 struct Field {
     std::string key;
@@ -29,6 +39,7 @@ inline bool rebase(std::pair<double,double>& uv,const Fields& fields,const std::
 }
 struct Projection {
     std::string effect;
+    bool transform=false;
     std::vector<std::pair<double,double>> coords;
     std::vector<Fields> fields;
 };
@@ -97,6 +108,13 @@ struct Motion {
     reamier::Affine local=reamier::identity_affine;
     size_t slot=0;
     std::vector<std::pair<double,double>> handles;
+    std::optional<gizmo::Frame> frame;
+    void bind_transform(std::size_t index) {
+        slot=index;
+        if(!slot)fields={Field{"translate_x"},Field{"translate_y"}};
+        else if(slot<5)fields={Field{"scale_x"},Field{"scale_y"}};
+        else fields={Field{"rotation_degrees"},Field{}};
+    }
     std::atomic<std::uint64_t> xy{0};
     std::atomic<double> zoom{1};
     std::atomic<std::uint64_t> wheelMessages{0};
@@ -119,6 +137,13 @@ struct Motion {
             out.y0=std::clamp(std::min(a.second,b.second),0,view.ih);
             out.x1=std::clamp(std::max(a.first,b.first)+1,0,view.iw);
             out.y1=std::clamp(std::max(a.second,b.second)+1,0,view.ih);
+        } else if(frame) {
+            const auto changed=frame->edit(view,slot,start,{x,y});
+            out.valid=bool(changed);
+            if(changed) {
+                const auto pair=axes(*changed,slot);
+                out.x=pair.first;out.y=pair.second;
+            }
         } else {
             out.valid=inside(0,view.w,x) && inside(0,view.h,y);
             auto canvas=view.normalized(x,y);
@@ -129,7 +154,15 @@ struct Motion {
         return out;
     }
     void project(const Sample& p,Guide& guide) const {
-        if(kind==Kind::point) {
+        if(frame) {
+            auto now=*frame;
+            if(kind==Kind::point) {
+                if(slot==0){now.values.x=p.x;now.values.y=p.y;}
+                else if(slot<5){now.values.sx=p.x;now.values.sy=p.y;}
+                else now.values.degrees=p.x;
+            }
+            guide=now.project(p.view);
+        } else if(kind==Kind::point) {
             if(slot<guide.points.size())guide.points[slot]={p.mx,p.my};
         } else if(guide.points.size()==handles.size()) {
             for(size_t i=0;i<handles.size();++i)

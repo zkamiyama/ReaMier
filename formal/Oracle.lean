@@ -428,6 +428,15 @@ def emitViewerCoverageCases : IO Unit := do
       for a in [0, 1, 63, 127, 128, 254, 255] do
         IO.println s!"viewerCoverage {i} {b} {a} {viewerCoverage i b a}"
 
+def gizmoCases : IO Unit := do
+  for slot in [0,1,2,3,4,5,6,64] do
+    for mask in [:8] do
+      let flag := fun i => mask.testBit i
+      IO.println s!"gizmoSlot {slot} {mask} {bit (gizmoSlot slot (flag 0) (flag 1) (flag 2))}"
+  for mask in [:16] do
+    let flag := fun i => mask.testBit i
+    IO.println s!"gizmoApply {mask} {bit (gizmoApply (flag 0) (flag 1) (flag 2) (flag 3))}"
+
 def existingCases : IO Unit := do
   emitViewerCoverageCases
   emitViewerColorCases
@@ -933,6 +942,7 @@ def main : IO Unit := do
   emitThumbnails
   emitIdleCases
   emitRawCases
+  gizmoCases
   existingCases
   for builtin in [false,true] do
     for frame in [0,1,7,1000000] do

@@ -40,9 +40,16 @@ using namespace reamier;
 namespace {
 using Snapshot=std::shared_ptr<const host::PreparedProject>;
 perf::Capture trace;
-// Map final canvas coordinates back to the selected effect input.
+// Virtual Transform is an insertion at the end of this owner's stack.
+// Bind only within the current composition and only while it is absent.
+struct TransformTarget {
+    gizmo::Frame frame;
+    std::string type,id;
+    bool insert=false;
+};
+// Map final canvas coordinates back to the selected effect output.
 std::optional<Affine> guideMatrix(const host::PreparedProject& project,Time time,const std::string& id,
-                                  const Scene* preview=nullptr) {
+                                  const Scene* preview=nullptr,TransformTarget* target=nullptr) {
     const auto& scene=preview?*preview:project.scene;
     ParameterEvaluator automation=[&](const std::string& fx,const std::string& key,Time t)->std::optional<double> {
         if(preview && preview->animation)return preview->animation(fx,key,t);
@@ -51,12 +58,34 @@ std::optional<Affine> guideMatrix(const host::PreparedProject& project,Time time
         return {};
     };
     Affine result=identity_affine;
-    auto scan=[&](const std::vector<Effect>& effects,bool active) {
+    const auto divider=id.find('|');
+    const bool insert=target && divider!=std::string::npos && id.substr(divider)=="|@transform";
+    auto scan=[&](const std::vector<Effect>& effects,bool active,const std::string& owner,
+                  const char* kind,const std::string& key) {
+        bool hasTransform=false;
         for(const auto& fx:effects) {
-            if(!fx.enabled) continue;
-            if(fx.id==id) active=true;
-            else if(active && fx.service=="reamier.transform")
+            hasTransform|=fx.service=="reamier.transform";
+            if(!fx.enabled)continue;
+            if(!active && fx.id==id) {
+                if(target) {
+                    if(fx.service!="reamier.transform")return false;
+                    auto evaluated=evaluate_effect(fx,time,automation);
+                    const auto value=[&](const char* name,double init=0.) {
+                        auto it=evaluated.parameters.find(name);
+                        return it==evaluated.parameters.end()?init:it->second;
+                    };
+                    target->frame.values={value("translate_x"),value("translate_y"),
+                        value("scale_x",1),value("scale_y",1),value("rotation_degrees")};
+                    target->type=kind;target->id=key;
+                }
+                active=true;
+            } else if(active && fx.service=="reamier.transform")
                 result=compose(result,transform_matrix(evaluate_effect(fx,time,automation)));
+        }
+        if(!active && insert && !hasTransform && !owner.empty() &&
+           owner.size()==divider && id.compare(0,divider,owner)==0) {
+            target->insert=true;target->type=kind;target->id=key;
+            return true;
         }
         return active;
     };
@@ -64,23 +93,31 @@ std::optional<Affine> guideMatrix(const host::PreparedProject& project,Time time
         if(!track.enabled) continue;
         bool found=false;
         for(const auto& clip:track.clips) {
-            if(clip.owner!=scene.bake_owner || !clip.enabled || !clip.range.contains(time) || !scan(clip.effects,false)) continue;
+            if(clip.owner!=scene.bake_owner || !clip.enabled || !clip.range.contains(time) || !scan(clip.effects,false,clip.take_id,"clip",clip.id)) continue;
             if(clip.kind!=LayerKind::adjustment) result=compose(result,parent_matrix(scene,clip,time,automation));
             found=true;
             break;
         }
-        if(!scan(track.effects,found)) continue;
+        if(!scan(track.effects,found,track.id,"track",track.id)) continue;
         auto parent=track.folder;
         for(int depth=0;!parent.empty();++depth) {
             if(depth>=48) return {};
             auto it=std::find_if(scene.tracks.begin(),scene.tracks.end(),[&](const auto& t){return t.id==parent;});
             if(it==scene.tracks.end() || !it->enabled) return {};
-            scan(it->effects,true);
+            scan(it->effects,true,it->id,"track",it->id);
             parent=it->folder;
         }
         return result;
     }
     return {};
+}
+std::optional<TransformTarget> transformTarget(const host::PreparedProject& project,Time time,
+                                                const std::string& stage,const Scene* preview=nullptr) {
+    TransformTarget target;
+    const auto matrix=guideMatrix(project,time,stage,preview,&target);
+    if(!matrix)return {};
+    target.frame.canvas=inverse(*matrix);
+    return target;
 }
 struct Image {
     int w=0,h=0,space=0;
@@ -249,7 +286,8 @@ struct ScrubScene {
                     // Evaluate it only in the private preview at this time.
                     if(fx.frames && input.key.rfind("vertex_",0)==0)
                         fx=evaluate_effect(fx,time,{});
-                    second=&fx.parameters.at(input.motion->fields[1].key);
+                    const auto& other=input.motion->fields[1].key;
+                    if(!other.empty())second=&fx.parameters.at(other);
                 }
                 parameter=&fx.parameters.at(input.key);
                 return true;
@@ -258,10 +296,11 @@ struct ScrubScene {
         };
         for(auto& track:scene.tracks) {
             if(point && !track.enabled)continue;
-            if((point || (input.type=="track" && track.id==input.id)) && bind(track.effects))return;
-            if(point || input.type=="clip")for(auto& clip:track.clips) {
-                if(clip.owner!=scene.bake_owner ||
-                   (point ? !clip.enabled || !clip.range.contains(time) : clip.id!=input.id))continue;
+            const bool search=point && !input.insert;
+            if((search || (input.type=="track" && track.id==input.id)) && bind(track.effects))return;
+            if(search || input.type=="clip")for(auto& clip:track.clips) {
+                if(clip.owner!=scene.bake_owner || (!search && clip.id!=input.id) ||
+                   (point && (!clip.enabled || !clip.range.contains(time))))continue;
                 if(bind(clip.effects))return;
             }
         }
@@ -722,9 +761,12 @@ struct Engine {
             const auto& p=*work.projection;
             auto& guide=result.projected.emplace();
             try {
-                if(const auto matrix=guideMatrix(*snap,time,p.effect,&scene)) {
+                View view{target.w,target.h,scene.width,scene.height,s.zoom,s.panX,s.panY,s.overscan};
+                if(p.transform) {
+                    if(auto stage=transformTarget(*snap,time,p.effect,&scene))guide=stage->frame.project(view);
+                } else if(const auto matrix=guideMatrix(*snap,time,p.effect,&scene)) {
                     const auto canvas=inverse(*matrix);
-                    View view{target.w,target.h,scene.width,scene.height,s.zoom,s.panX,s.panY,s.overscan};
+                    guide.shape=target.guide.shape;guide.order=target.guide.order;
                     for(size_t i=0;i<p.coords.size();++i) {
                         auto uv=p.coords[i];
                         if(work.scrub && !work.scrub->motion && work.scrub->effect==p.effect && i<p.fields.size())
@@ -857,9 +899,9 @@ struct Engine {
         }
         if(!surface)save();
         const auto& markers=result.projected?*result.projected:target.guide;
-        markers.paint(view.w,view.h,[&](int left,int top,int right,int bottom){
+        markers.paintColor(view.w,view.h,[&](int left,int top,int right,int bottom,unsigned ink){
             for(int y=top;y<bottom;++y) for(int x=left;x<right;++x)
-                result.pixels[size_t(y)*view.w+x]=0x00ffff;
+                result.pixels[size_t(y)*view.w+x]=ink;
         });
         return result;
     }
@@ -1231,10 +1273,12 @@ Done run_scrub(Engine& engine,Work& work,requests::Admission& gate,TransportLog*
             const auto value=sample_scalar(input);
             if(!std::isfinite(value))break;
             due=scrub_policy::advance(now,due,period);
+            auto sampledPosition=position;
             if(input->motion && !input->navigation()) {
                 const auto p=sample_pointer(*input->motion);
                 const auto xy=std::make_pair(p.mx,p.my);
                 if(!p.valid || position==xy)continue;
+                sampledPosition=xy;
                 input->motion->project(p,work.target.guide);
                 work.scalar=p.x;work.second=p.y;
             } else {
@@ -1261,7 +1305,7 @@ Done run_scrub(Engine& engine,Work& work,requests::Admission& gate,TransportLog*
                 break;
             }
             last=value;
-            if(input->motion)position=work.target.guide.points.at(input->motion->slot);
+            position=sampledPosition;
             if(log) {
                 auto& row=frame.trace;
                 row.route=frame.result.diagnostic.active_backend=="vulkan-software"?
@@ -1726,8 +1770,12 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     w.poll();
     const bool live=playing && background.liveInput && background.speed>0 && !locked;
     const bool canDrag=live || (!playing && !background.busy);
+    // A static guide is presentation-only. Never admit Transform gestures
+    // during playback or in a manual preview loop.
+    const bool transformWire=request.find(" @transform ")!=std::string::npos;
+    if((transformWire && playing) || v.selection || v.preview)request.clear();
     const bool interaction=w.buttons || w.leftPress || !w.keys.empty() || v.dragging ||
-        !request.empty() || !pick.empty() || !overlay.empty();
+        (playing && !request.empty()) || !pick.empty() || !overlay.empty();
     if(playing || interaction || background.busy || hidden || w.close || !snap || !root) {
         v.idle.interrupt();
         v.pipelines.interrupt();
@@ -1972,7 +2020,16 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     message.imbue(std::locale::classic());
     std::vector<std::pair<double,double>> coords;
     message>>token>>stageId;
-    while(message>>std::ws && !message.eof()) {
+    std::optional<TransformTarget> transform;
+    bool move=false,size=false,turn=false;
+    if(transformWire) {
+        std::string marker;
+        if(message>>marker>>move>>size>>turn && marker=="@transform" &&
+           (message>>std::ws).eof() && !snap->pending && snap->error.empty()) {
+            try {transform=transformTarget(*snap,time,stageId);}
+            catch(const std::invalid_argument&) {}
+        }
+    } else while(message>>std::ws && !message.eof()) {
         if(!(message>>gx>>gy) || !(std::abs(gx)<=17 && std::abs(gy)<=17) || coords.size()>=64) {
             coords.clear();
             break;
@@ -1990,8 +2047,22 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             else { toLocal=*matrix; toCanvas=inverse(toLocal); }
         } catch(const std::invalid_argument&) { coords.clear(); }
     }
+    const auto bindings=coords.size()<=4 && !coords.empty()?
+        drag::bindings(background.guideBinding,token,coords.size()):std::vector<drag::Fields>{};
     auto projectHandles=[&] {
+        if(transform)return transform->frame.project(view);
         Guide result;
+        if(!bindings.empty() && bindings[0][0].key.rfind("vertex_",0)!=0) {
+            if(bindings.size()==1 && bindings[0][0].key!="translate_x")result.shape=Guide::Shape::target;
+            if(bindings.size()==2)result.shape=Guide::Shape::segment;
+            if(bindings.size()==4) {
+                constexpr const char* keys[]={"top_left_x","top_right_x","bottom_right_x","bottom_left_x"};
+                unsigned corners=0;
+                for(unsigned i=0;i<4;++i)for(unsigned j=0;j<4;++j)
+                    if(bindings[i][0].key==keys[j]){result.order[j]=i;corners|=1u<<j;}
+                if(corners==15)result.shape=Guide::Shape::quad;
+            }
+        }
         for(auto [x,y]:coords) {
             auto uv=map_handle(toCanvas,x,y,view.iw,view.ih);
             result.points.push_back(view.screen(uv.first,uv.second));
@@ -2002,7 +2073,8 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(!picking && pressed) {
         v.roiPress=*pressed;
         v.dragIndex=projectHandles().hit(pressed->first,pressed->second);
-        v.dragging=v.dragIndex>=0;
+        v.dragging=v.dragIndex>=0 && (!transform || (canDrag &&
+            drag::gizmo_slot(v.dragIndex,move,size,turn)));
         if(v.dragging){v.guideSnapshot=snap;v.guideTime=time;v.guidePlaying=playing;}
     }
     const auto viewportState=[&] {
@@ -2019,29 +2091,39 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     v.input(snap->scene.width,snap->scene.height,picking);
     w.leftRelease.reset();w.panPress.reset();w.panRelease.reset();
     view={w.w,w.h,snap->scene.width,snap->scene.height,settingsRef.zoom,settingsRef.panX,settingsRef.panY,settingsRef.overscan};
-    if(settingsRef.roi || settingsRef.mode!=0) coords.clear();
+    if(settingsRef.roi || settingsRef.mode!=0){coords.clear();transform.reset();}
     Guide next=projectHandles();
-    if(!guide_slot(coords.size(),v.dragIndex))v.dragging=false;
+    if(!guide_slot(next.points.size(),v.dragIndex) || (transform && (!canDrag ||
+       !drag::gizmo_slot(v.dragIndex,move,size,turn) || before!=viewportState())))v.dragging=false;
     if(v.dragging) {
         const auto xy=released.value_or(std::make_pair(w.mx,w.my));
         const bool held=(w.buttons&1) && !released;
         const auto action=scrub_policy::guide_action(validDrag || bool(pressed),held,
             inside(0,w.w,xy.first) && inside(0,w.h,xy.second),w.close);
-        if(action==1)next.points[v.dragIndex]=xy;
-        if(action==2 && response) {
-            const auto canvasPoint=view.normalized(xy.first,xy.second);
-            const auto uv=map_handle(toLocal,canvasPoint.first,canvasPoint.second,view.iw,view.ih);
+        const auto commit=[&](std::pair<double,double> values) {
+            if(!response)return;
             std::ostringstream out;
             out.imbue(std::locale::classic());
-            out<<token<<" "<<std::setprecision(17)<<uv.first<<" "<<uv.second<<" "<<v.dragIndex+1;
+            out<<token<<" "<<std::setprecision(17)<<values.first<<" "<<values.second<<" "<<v.dragIndex+1;
             *response=out.str();
+        };
+        if(transform) {
+            const auto& frame=transform->frame;
+            const auto values=frame.edit(view,v.dragIndex,v.roiPress,xy);
+            if(values && action==1)next=gizmo::Frame{*values,frame.canvas}.project(view);
+            if(drag::gizmo_apply(action==2 && values.has_value(),!playing,xy!=v.roiPress,bool(released)))
+                commit(drag::axes(*values,v.dragIndex));
+        } else if(action==1)next.points[v.dragIndex]=xy;
+        else if(action==2) {
+            const auto canvasPoint=view.normalized(xy.first,xy.second);
+            commit(map_handle(toLocal,canvasPoint.first,canvasPoint.second,view.iw,view.ih));
         }
         if(!held)v.dragging=false;
     }
     // While playing the worker projects the guide at the frame's own
     // time. Moving handles alone must not restart the audio clock.
     const bool movement=(live ? next.points.size()!=v.guide.points.size() : next.points!=v.guide.points) ||
-                        before!=viewportState();
+                        next.shape!=v.guide.shape || next.order!=v.guide.order || before!=viewportState();
     v.guide=std::move(next);
     if(w.close){v.coverage_context.reset();v.forget();event(perf::Event::closing);return;}
     auto scrub=background.scrub;
@@ -2053,7 +2135,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     std::optional<drag::Kind> kind;
     if(!scrub && canDrag && !locked && !picking && !v.freeze &&
        !v.preview && !v.selection && !snap->pending && snap->error.empty()) {
-        if(v.dragging && !background.guideBinding.empty())kind=drag::Kind::point;
+        if(v.dragging && (transform || !background.guideBinding.empty()))kind=drag::Kind::point;
         else if(w.buttons&2)kind=drag::Kind::pan;
         else if((w.buttons&1) && settingsRef.roi)kind=drag::Kind::roi;
         else if(!w.buttons && scrub_policy::wheel_active(v.zoomTick!=0,perf::elapsed(v.zoomTick,now)))
@@ -2067,7 +2149,19 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         auto& m=*(input->motion=std::make_shared<drag::Motion>());
         m.kind=*kind;m.view=view;
         m.start=*kind==drag::Kind::roi?v.roiPress:std::make_pair(w.mx,w.my);
-        if(*kind==drag::Kind::point) {
+        if(transform)m.frame=transform->frame;
+        if(*kind==drag::Kind::point && transform) {
+            m.start=v.roiPress;
+            m.bind_transform(v.dragIndex);
+            input->effect=stageId;input->key=m.fields[0].key;
+            input->type=transform->type;input->id=transform->id;
+            if(transform->insert) {
+                auto& inserted=input->insert.emplace();
+                inserted.id=stageId;inserted.service="reamier.transform";
+                inserted.parameters={{"translate_x",0},{"translate_y",0},{"scale_x",1},
+                                     {"scale_y",1},{"rotation_degrees",0}};
+            }
+        } else if(*kind==drag::Kind::point) {
             auto fields=drag::binding(background.guideBinding,token,v.dragIndex,coords.size());
             if(fields) {
                 m.fields=std::move(*fields);m.slot=v.dragIndex;m.local=toLocal;
@@ -2163,7 +2257,9 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         if(v.scaleSnapshot.lock()!=snap){v.scalable=reduced_scene(*snap);v.scaleSnapshot=snap;}
         if(v.scalable)effective.renderStep=effective.step;
     }
-    Target pane{w.platform,w.canvas,w.w,w.h,v.guide};
+    // Give the idle worker a clean canvas. Add the overlay only to
+    // foreground jobs, after the cache scope and permissions are settled.
+    Target pane{w.platform,w.canvas,w.w,w.h};
     Work scope{};
     scope.snap=snap;scope.time=time;scope.options=options;scope.target=pane;
     scope.settings=effective;scope.b=v.b;scope.stamp=v.wanted;
@@ -2215,7 +2311,6 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.preview || v.use_display?"Manual RAM preview":
         picking?"Color picker active":effective.mode || v.freeze?"Comparison or freeze active":
         effective.inspect?"Inspect active":!effective.path.empty()?"Viewer OCIO active":
-        !request.empty() || !v.guide.points.empty()?"Hide Viewer guides":
         !overlay.empty() || effective.overlayMode?"Hide Viewer overlay":
         snap->pending?"Preparing media":!snap->error.empty() || !v.error.empty()?"Viewer render error":
         !cacheable?"View cannot be cached":
@@ -2234,7 +2329,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(v.pipelines.update(v.wanted.id,now))w.chromeDirty=true;
     v.playback.begin(playing?meter::Mode::play:v.preview?meter::Mode::ram:meter::Mode::stopped,
         now,rate.to_double()*(playing && background.speed>0?background.speed:1.));
-    if(!scrub && (v.idle.active || v.preview))scope.bank=v.idle.bank;
+    if(!scrub && v.guide.points.empty() && (v.idle.active || v.preview))scope.bank=v.idle.bank;
     if(v.preview) {
         Progress p;
         if(v.preview->read(p)) {
@@ -2433,9 +2528,15 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         auto row=v.desiredTrace;
         if(row.ticket.id) row.submitted=perf::ns();
         Work ordinary=std::move(scope);
-        if(!coords.empty() && (live || (scrub && !scrub->motion))) {
+        ordinary.target.guide=v.guide;
+        if(!v.guide.points.empty())ordinary.display_cache=false;
+        if((!coords.empty() || transform) && (live || (scrub && !scrub->motion))) {
             auto projection=std::make_shared<drag::Projection>();
             projection->effect=stageId;
+            projection->transform=bool(transform);
+            if(transform && transform->insert && scrub && scrub->insert &&
+               scrub->id==transform->id && scrub->type==transform->type &&
+               scrub->insert->service=="reamier.transform")projection->effect=scrub->effect;
             if(scrub && scrub->effect==stageId)
                 projection->fields=drag::bindings(background.guideBinding,token,coords.size());
             projection->coords=std::move(coords);
