@@ -308,6 +308,10 @@ int main() {
             std::uint64_t desired,earlier,refresh,predicted,expected;
             std::cin>>desired>>earlier>>refresh>>predicted>>expected;
             ok=transport_policy::choose_slot(desired,earlier,refresh,predicted)==expected;
+        } else if (op=="inlineToken") {
+            std::uint64_t last,expected;
+            std::cin>>last>>expected;
+            ok=host::inline_settings::next_token(last)==expected;
         } else if (op=="inlineAccept") {
             int mask,expected;
             std::cin>>mask>>expected;
@@ -1152,5 +1156,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=32485;
+    return errors || cases!=32491;
 }

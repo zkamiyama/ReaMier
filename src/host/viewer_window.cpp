@@ -113,9 +113,20 @@ template<class Paint> void chromePaint(Window& window,const chrome::State& state
     if(draw.width(meter)>right-margin)meter=chrome::meterLabel(state.playback,true);
     meter=fitText(std::move(meter),right-margin);
     const int left=right-draw.width(meter);
-    if(!meter.empty())draw.text(left,bar+h+bar/2,meter,
-        state.playback.warning ? style.status_error :
-        state.playback.stopped ? style.text_secondary : style.text_primary);
+    if(!meter.empty()){
+        auto ink=state.playback.stopped ? style.text_secondary : style.text_primary;
+        if(state.playback.warning){
+            // A mid-gray REAPER face can force the theme's error ink to
+            // nearly white. Keep the red and its contrast as a matched pair.
+            const auto& alert=style.surface_app==reamier::appearance::light.surface_app
+                ? reamier::appearance::light : reamier::appearance::dark;
+            ink=alert.status_error;
+            const int pad=px(4);
+            draw.rect(left-pad,bar+h+pad,right-left+2*pad,bar-2*pad,
+                      chrome::blend(ink,alert.surface_app,22));
+        }
+        draw.text(left,bar+h+bar/2,meter,ink);
+    }
     const int limit=left-margin;
     if(state.spinner>=0) {
         // Keep the advancing dots and their label in the footer, outside the

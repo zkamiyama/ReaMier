@@ -231,7 +231,13 @@ void smoke(){
     if(!window.chromeDirty || !window.keys.empty() || window.dirty)
         throw std::runtime_error("Hover invalidated image or generated a key");
     // Neither hover help nor compilation status may displace the drop meter.
+    const auto originalTheme=window.theme;
     for(auto footer:{state,compiling}) {
+        // Simulate the nearly white error color from a medium gray REAPER theme.
+        if(footer.spinner>=0) {
+            window.theme.surface_app=0x696969;
+            window.theme.status_error=0xffe2e1;
+        }
         footer.playback={573,3,true,false};
         window.paint({},"Viewer smoke",footer);
         XSync(d,False);
@@ -239,11 +245,12 @@ void smoke(){
         if(!image)throw std::runtime_error("Missing native Viewer footer");
         bool red=false;
         for(int y=0;y<window.bar();++y)for(int x=window.w/2;x<window.w;++x)
-            red|=(XGetPixel(image,x,y)&0xffffff)==window.theme.status_error;
+            red|=(XGetPixel(image,x,y)&0xffffff)==reamier::appearance::dark.status_error;
         XDestroyImage(image);
         if(!red || window.dirty || center()!=0xff0000)
             throw std::runtime_error("Drop warning missing or Viewer canvas overwritten");
     }
+    window.theme=originalTheme;
     window.paint({},"Viewer smoke",state);
     const auto hover=toolbarPixel(secondButton.x+1,secondButton.y+1);
     // Check physically presented native UI pixels, not just the cached mask.

@@ -4669,6 +4669,15 @@ end ReaMier
 
 namespace ReaMier
 -- A deferred edit must still own its token, project and original selection.
+-- All setting types draw from one sequence. Zero means no token issued.
+def inlineToken (last : Nat) : Nat :=
+  if last < 18446744073709551615 then last + 1 else 0
+
+theorem inline_token_fresh (last : Nat) :
+    inlineToken last = 0 ∨ inlineToken last > last := by
+  unfold inlineToken
+  split <;> omega
+
 def inlineAccept (token project unchanged valid busy : Bool) : Bool :=
   token && project && unchanged && valid && !busy
 

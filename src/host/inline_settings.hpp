@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <locale>
 #include <sstream>
 #include <stdexcept>
@@ -11,6 +12,9 @@
 #include <vector>
 
 namespace reamier::host::inline_settings {
+constexpr std::uint64_t next_token(std::uint64_t last) noexcept {
+    return last==UINT64_MAX ? 0 : last+1;
+}
 constexpr bool can_apply(bool token,bool project,bool unchanged,bool valid,bool busy) {
     return token && project && unchanged && valid && !busy;
 }

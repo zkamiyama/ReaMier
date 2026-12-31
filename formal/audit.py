@@ -8,7 +8,7 @@ model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
 required = set("""scope_keeps_rpp_history scope_preserves_other_view scope_roundtrip scope_reject
 root_never_closed close_releases_only_target close_missing_parent scope_cache_pair scope_row_bounds scope_row_native lock_clearance thumbnail_client thumbnail_scrollbar thumbnail_overlap thumbnail_skip thumbnail_sound thumbnail_narrow thumbnail_short thumbnail_no_play thumbnail_no_edit thumbnail_no_stale tab_color_host tab_color_missing
-inline_ready inline_preserve
+inline_ready inline_preserve inline_token_fresh
 panel_canvas_native panel_canvas_missing panel_canvas_fixed
 font_pending font_cached font_refresh font_failed font_ready
 vector_only_graphics vector_missing_keeps_source vector_cancelled vector_row_safe ease_opposite_preserved ease_applied

@@ -44,12 +44,16 @@ void show_inspector() {
     pending->inspector=true;
     Main_OnCommandEx(script,0,pending->project);
 }
-template<class Commit>
-void offer(ReaProject* p,std::string title,const Fields& fields,Commit commit) {
+void offer(ReaProject* p,std::string title,const Fields& fields,
+           std::function<void(ReaProject*,const Values&)> commit) {
+    // A template-local static would restart the sequence for each lambda type.
     static std::uint64_t serial=0;
+    const auto next=next_token(serial);
+    if(!next)throw std::runtime_error("No more settings tokens available");
+    serial=next;
     const bool shown=pending && pending->inspector;
     pending=Request{p,native_tabs::load_generation,GetProjectStateChangeCount(p),active_scope(p),
-        std::to_string(++serial),describe(std::move(title),fields),selection(p),fields.size(),std::move(commit),shown};
+        std::to_string(serial),describe(std::move(title),fields),selection(p),fields.size(),std::move(commit),shown};
     if(!shown && !controls_open())show_inspector();
 }
 

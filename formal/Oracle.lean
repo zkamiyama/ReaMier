@@ -4,6 +4,8 @@ open ReaMier
 def bit (b : Bool) : Nat := if b then 1 else 0
 
 def emitMotionCases : IO Unit := do
+  for last in [0, 1, 2, 4294967295, 18446744073709551614, 18446744073709551615] do
+    IO.println s!"inlineToken {last} {inlineToken last}"
   for i in [:32] do
     let ok := inlineAccept (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3) (i.testBit 4)
     IO.println s!"inlineAccept {i} {bit ok}"
