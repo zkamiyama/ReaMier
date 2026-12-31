@@ -1,3 +1,4 @@
+#include "../src/render/vector_path.hpp"
 #include "../src/render/cloner.hpp"
 #include "viewer_disk_policy.hpp"
 #include "preview_ram_settings.hpp"
@@ -797,6 +798,15 @@ int main() {
         } else if (op=="kernel") {
             std::cin>>a>>b>>c>>v;
             ok=detail::kernel_append(a,b)==c && detail::kernel_code(3,a,b)==unsigned(v);
+        } else if (op=="vectorReady") {
+            std::cin>>a>>v;
+            ok=detail::vector_ready(a&1,a&2,a&4,a&8)==bool(v);
+        } else if (op=="vectorRow") {
+            std::cin>>a>>b>>c>>v;
+            ok=detail::vector_row(a,b,c)==bool(v);
+        } else if (op=="easeVertical") {
+            std::cin>>a>>v;
+            ok=video::can_ease(true,true,false,{.345,a*.001,.75,-a*.001})==bool(v);
         } else if (op=="easeSegment") {
             std::cin>>a>>b>>v;
             ok=video::can_ease(a&1,a&2,a&4,{b*.001,.01,.72,1})==bool(v);
@@ -1127,5 +1137,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=32339;
+    return errors || cases!=32405;
 }

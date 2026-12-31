@@ -45,7 +45,7 @@ local choiceDef={name="Choice FX",group="Color",plugin="reamier.choice_fixture",
 local defs={[curveDef.plugin]=curveDef,[opacity.plugin]=opacity,[transform.plugin]=transform,[published.plugin]=published,
   [choiceDef.plugin]=choiceDef,[checkerDef.plugin]=checkerDef}
 
-local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate)
+local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate,standalone)
   local selected,revision,writes,begins,ends=1,200,0,0,0
   local appearanceRaw,focusFlags,session="",0,""
   local text=virtual and "" or binding=="fixed" and video.encode({video.new(checkerDef,"checkerboard-1")}) or binding=="choices" and video.encode({video.new(choiceDef,"choices")})
@@ -53,6 +53,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
   local cursor,clock,tip=keyFixture and 1 or (clipStart or 0),0,""
   local states,scratch={[1]=text,[2]=text},{}
   local labels, labelChoice, labelWrites={[1]="",[2]=""},0,0
+  local onExit
   local queued,drawn,boxes,lines,fills,rects={},{},{},{},{},{}
   local color
   local key,menu,deletes,command,guidSerial=0,0,0,7,0
@@ -137,7 +138,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     CountSelectedMediaItems=function() return takeMetadata and 1 or 0 end,
     CountSelectedTracks=function() return secondary and 2 or 1 end,
     GetSelectedMediaItem=function(_,n) if takeMetadata and (n or 0)==0 then return "item" end end,
-    NamedCommandLookup=function(name) return ({_REAMIER_ADD_TRANSFORM=100,_REAMIER_ADD_OPACITY=101,
+    NamedCommandLookup=function(name) return ({_REAMIER_SHOW_EASING=104,_REAMIER_ADD_TRANSFORM=100,_REAMIER_ADD_OPACITY=101,
       _REAMIER_ADD_BRIGHTNESS=102,_REAMIER_ADD_TIME_REMAP=103})[name] or 0 end,
     Main_OnCommand=function(id) invocations[#invocations+1]=id end,
     GetMediaItemTrack=function(item) assert(item=="item") return selected end,
@@ -278,7 +279,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       if fail=="reported" or tostring(msg):match("Append a new") or tostring(msg):match("Cannot guarantee") or tostring(msg):match("Could not") or tostring(msg):match("cannot create") or tostring(msg):match("Duplicate is unavailable") then lastError=msg return end
       error(msg)
     end,
-    atexit=function() end,
+    atexit=function(f) onExit=f end,
     defer=function(fn) queued[#queued+1]=fn end,
   }
   for _,prefix in ipairs({"TrackFX_","TakeFX_"}) do
@@ -310,7 +311,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     end)
   end
   gfx={w=width,h=600,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,
-    setfont=function() end,rect=function(x,y,w,h) rects[#rects+1]={x,y,w,h,color=color} end,
+    quit=function() end,setfont=function() end,rect=function(x,y,w,h) rects[#rects+1]={x,y,w,h,color=color} end,
     set=function(...) color={...} end,update=function() end,
     clienttoscreen=function(x,y) return x,y end,
     circle=function() end,
@@ -333,14 +334,19 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
   loadfile=function(path,...)
     if path:match("workspace%.lua$") then return function(mode)
       assert(mode=="layout")
-      return function() return function() return true end,function() end end
+      return function(role,title)
+        if standalone then assert(role=="easing" and title=="ReaMier Easing")
+        else assert(role=="controls") end
+        return function() return true end,function() end
+      end
     end end
     if binding and path:match("point_effects%.lua$") then
       return function() return {binding=="obsolete" and obsoleteDef or binding=="choices" and choiceDef or binding=="fixed" and checkerDef or published} end
     end
     return realLoad(path,...)
   end
-  local ok,err=pcall(assert(realLoad("../tools/effect_controls.lua")))
+  if standalone then scratch.controls,scratch.scrub,scratch.guide="1","active","keep" end
+  local ok,err=pcall(assert(realLoad(standalone and "../tools/easing.lua" or "../tools/effect_controls.lua")))
   loadfile=realLoad
   assert(ok,err)
   return {
@@ -360,7 +366,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     height=function(px) gfx.h=px end,
     wheel=function(ticks) gfx.mouse_wheel=120*ticks end,
     secondary=function(track) secondary=track end,
-    invocations=invocations,
+    invocations=invocations,exit=onExit,scratch=scratch,
     parameterMenu=function() return parameterMenu end,
     parameterMenuPick=function(pick,stale) parameterMenuResult,menuChangesRevision=pick,stale end,
     check=function(w,b,e)
@@ -1155,6 +1161,39 @@ do
 end
 print("Canonical native eligibility preserves integer and existing profile-bound curves, with no obsolete FX deletion")
 
+-- Real independent panel entry point. Unrelated Controls state must survive.
+do
+  local function click(p,label)
+    local b=assert(p.boxes[label],label)
+    p.frame(b[1]+1,b[2]+1,true)
+    p.frame(-1,-1,false)
+  end
+  local p=fixture(320,nil,true,nil,false,nil,nil,true)
+  assert(p.scratch["running.easing"]=="1" and not p.boxes["Find parameter..."])
+  click(p,"Ease In")
+  p.check(0,0,0)
+  click(p,"Apply")
+  assert(p.state(1).params.value.keys[1].ease[1]==.42)
+  click(p,"Apply")
+  p.check(1,1,1)
+  p.input(function() p.revision() return true,".1,0,.9,1" end)
+  click(p,"Auto")
+  click(p,"0.42, 0, 1, 1")
+  p.check(1,1,1)
+  p.frame(-1,-1,false,-1)
+  p.exit()
+  assert(p.scratch["running.easing"]=="" and p.scratch["layout2.Video.easing.hidden"]=="1")
+  assert(p.scratch.controls=="1" and p.scratch.scrub=="active" and p.scratch.guide=="keep")
+  p=fixture(380,"linked",nil,nil,false,nil,nil,true)
+  local env=p.proxy().env
+  env.points[2]={1,.9,0,0,true}
+  p.frame(-1,-1,false)
+  click(p,"Out")
+  p.check(0,1,1)
+  assert(env.points[1][3]==3 and env.points[2][5]==true)
+  p.exit()
+end
+
 -- Actual Effect Controls frame loop, including the catalog add operation.
 do
   local p=fixture(530,nil,false,nil,false)
@@ -1163,7 +1202,8 @@ do
   local ease=assert(p.boxes.Easing)
   p.frame(ease[1]+1,ease[2]+1,true)
   p.frame(-1,-1,false)
-  assert(p.boxes["Create two keyframes..."],"Easing setup missing")
+  assert(p.invocations[1]==104 and not p.boxes["Create two keyframes..."] and p.boxes["Find parameter..."],
+    "Easing command must leave Effect Controls open")
   p.check(0,0,0)
   local add=assert(p.boxes["+ Add effect..."])
   p.frame(add[1]+1,add[2]+1,true)

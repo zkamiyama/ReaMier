@@ -89,6 +89,7 @@ install(TARGETS reaper_reamier LIBRARY DESTINATION UserPlugins RUNTIME DESTINATI
 install(FILES
     "${PROJECT_SOURCE_DIR}/tools/motion_layer.lua"
     "${PROJECT_SOURCE_DIR}/tools/caption_mask.lua"
+    "${PROJECT_SOURCE_DIR}/tools/easing.lua"
     "${PROJECT_SOURCE_DIR}/tools/easing_graph.lua"
     "${PROJECT_SOURCE_DIR}/tools/easing_panel.lua"
     DESTINATION UserPlugins/ReaMier)

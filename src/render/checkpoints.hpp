@@ -54,7 +54,7 @@ inline std::string history_key(const Scene& scene,const Clip& clip,const Effect&
             h.fields(e.id,e.service,e.enabled,e.parameters.size(),e.properties.size());
             h.add(bool(e.caption));
             if(e.caption) {
-                h.fields(e.caption->width,e.caption->height,e.caption->alpha.size());
+                h.fields(e.caption->width,e.caption->height,e.caption->alpha.size(),e.caption->text,e.caption->font);
                 h.bytes(e.caption->alpha.data(),e.caption->alpha.size());
             }
             h.add(e.frames?e.frames->size():std::size_t(0));

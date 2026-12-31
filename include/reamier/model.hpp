@@ -134,6 +134,9 @@ using StructuredFrames=std::map<double,StructuredFrame>;
 struct TextMask {
     int width=0,height=0;
     std::vector<std::uint8_t> alpha;
+    // Preserve the original label even when an older project only supplies
+    // a baked fallback to the shader. Font lookup is renderer-side only.
+    std::string text{},font{};
 };
 
 struct Effect {

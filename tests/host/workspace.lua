@@ -4,7 +4,7 @@ local savedHost,savedGfx=reaper,gfx
 local vars,actions={},{}
 local deferred,choice,mixer=nil,0,1
 local ids={_REAMIER_SHOW_EFFECTS=1,_REAMIER_PROJECT_PANEL=2,_REAMIER_SHOW_VIEWER=3,
-  _REAMIER_SHOW_COMMAND_LOG=4,_REAMIER_RESET_WORKSPACE=5,_REAMIER_UI_SCALE=6}
+  _REAMIER_SHOW_COMMAND_LOG=4,_REAMIER_RESET_WORKSPACE=5,_REAMIER_UI_SCALE=6,_REAMIER_SHOW_EASING=7}
 reaper={
   GetExtState=function(section,k)
     if section=="ReaMier.Appearance" then return "" end
@@ -13,7 +13,7 @@ reaper={
   end,
   SetExtState=function(section,k,v,persist)
     assert(section=="ReaMier.UI")
-    assert(k=="mixer.hidden" or k=="mode" or k=="tabs.request" or k=="layout.request" or k:match("%.slot$") or k:match("^layout2%."))
+    assert(k=="running.easing" or k=="mixer.hidden" or k=="mode" or k=="tabs.request" or k=="layout.request" or k:match("%.slot$") or k:match("^layout2%."))
     local persistent=k:match("%.slot$") or k:match("^layout2%.")
     assert(persist==(persistent~=nil))
     vars[k]=v
@@ -47,7 +47,7 @@ local function run(expected)
   deferred=nil
 end
 
-run("40078,2,1,3")
+run("40078,2,1,7,3")
 assert(vars.mode=="Video" and menus==0 and not vars.running)
 vars.mode="Audio"
 mixer=0
@@ -55,7 +55,12 @@ run("40078")
 assert(vars["mixer.hidden"]=="")
 -- The user had already hidden the mixer. Audio must not turn it back on.
 vars.mode="Video"
+vars["layout2.Video.easing.hidden"]="1"
 run("2,1,3")
+vars["layout2.Video.easing.hidden"]=""
+vars["running.easing"]="1"
+run("2,1,3")
+vars["running.easing"]=""
 vars.mode="Audio"
 run("")
 vars.mode="Compositing"
@@ -66,6 +71,7 @@ assert(vars.mode=="Video" and vars["Compositing.slot"]=="1")
 vars.project,vars.controls,vars["running.log"]="1","1","1"
 run("40455,3")
 vars["running.log"]=""
+vars["running.easing"]="1"
 for _,slot in ipairs({"-1","4","1.5","broken"}) do
   vars["Video.slot"]=slot
   run("3") -- Invalid values must never execute an unrelated REAPER action.
@@ -150,11 +156,27 @@ run("40456,3")
 local layoutModule=assert(loadfile("tools/workspace.lua"))("test")
 assert(layoutModule.dock(2)==769 and layoutModule.dock(3)==0)
 assert(layoutModule.docked("project","Video")==769,"missing side must fall back to attached docker")
+-- Preserve visible panels. A bottom strip can be just 59 px tall.
+do
+  local base="layout2.Video."
+  for i,role in ipairs({"project","viewer","controls"}) do vars[base.."default."..role]=tostring(i+10) end
+  reaper.DockGetPosition=function(i) return i>=11 and i<=14 and 2 or 0 end
+  assert(layoutModule.docked("easing","Video")==1+14*256,"Use the spare fourth top docker")
+  vars[base.."controls"]=tostring(1+14*256)
+  assert(layoutModule.docked("easing","Video")==0,"Do not cover a saved control panel or fall back to the bottom")
+  vars[base.."controls"]=nil
+  vars[base.."viewer"]="14"
+  assert(layoutModule.docked("easing","Video")==0,"Native Viewer stores the docker index directly")
+  vars[base.."viewer"]=nil
+  reaper.DockGetPosition=function(i) return i>=11 and i<=13 and 2 or i==4 and 3 or 0 end
+  assert(layoutModule.docked("easing","Video")==1+4*256,"Prefer a free right docker to the bottom")
+  for _,role in ipairs({"project","viewer","controls"}) do vars[base.."default."..role]=nil end
+end
 reaper.DockGetPosition=function(i)return i end
 local position
 gfx.init=function(_,_,_,v) position=v end
 gfx.dock=function(v) if v>=0 then position=v end return position end
-for _,role in ipairs({"project","controls","log"}) do
+for _,role in ipairs({"project","controls","easing","log"}) do
   vars.mode="Video"
   local a="layout2.Video."
   local b="layout2.Compositing."
@@ -187,6 +209,63 @@ for mask=0,15 do
   vars["running.log"]=running and "1" or ""
   vars["layout2.Video.log.hidden"]=opt and "0" or ""
   assert(layoutModule.showLogInWorkspace(video and "Video" or "Audio",builtin and 0 or 1)==(mask==11))
+end
+-- Drive the independent script through the real workspace controller. A
+-- hidden dock tab should never poll the project or compete with playback.
+do
+  local frame,exit,reads,opens,flags,key=nil,nil,0,0,7,0
+  local function noop() end
+  vars.mode,vars["Video.slot"],vars["running.easing"]="Video","0",""
+  vars["layout2.Video.easing"],vars["layout2.Video.easing.hidden"]="513",""
+  reaper.atexit=function(fn) exit=fn end
+  reaper.defer=function(fn) assert(not frame) frame=fn end
+  reaper.EnumProjects=function() reads=reads+1 end
+  gfx.init=function(title,_,_,state)
+    assert(title=="ReaMier Easing" and state==513)
+    position,opens=state,opens+1
+  end
+  gfx.w,gfx.h,gfx.mouse_x,gfx.mouse_y,gfx.mouse_cap=325,458,0,0,0
+  gfx.rect,gfx.setfont,gfx.set,gfx.quit,gfx.update=noop,noop,noop,noop,noop
+  gfx.drawstr,gfx.line,gfx.circle,gfx.triangle=noop,noop,noop,noop
+  gfx.getchar=function(request) return request and flags or key end
+  local function tick()
+    local fn=assert(frame)
+    frame=nil
+    fn()
+  end
+  local function start() dofile("tools/easing.lua") end
+  local options
+  reaper.set_action_options=function(flags) options=flags end
+  start()
+  start()
+  assert(opens==1 and reads==1 and vars["running.easing"]=="1")
+  assert(options==2,"REAPER must ignore duplicate launches without a task-control dialog")
+  flags=1
+  tick()
+  assert(reads==1,"hidden tab still polling selection")
+  flags=7
+  tick()
+  assert(reads==2)
+  vars.mode="Audio"
+  tick()
+  assert(not frame)
+  exit()
+  start()
+  assert(opens==1 and vars["running.easing"]=="" and vars["layout2.Video.easing.hidden"]=="0")
+  vars.mode="Video"
+  start()
+  assert(opens==2 and reads==3)
+  vars["Video.slot"]="2"
+  tick()
+  assert(not frame,"switching to a custom Window Set must suspend the built-in panel")
+  exit()
+  assert(vars["layout2.Video.easing.hidden"]=="0" and vars["running.easing"]=="")
+  start() -- A deliberate open in a custom Window Set is allowed.
+  assert(opens==3)
+  key=-1
+  tick()
+  exit()
+  assert(not frame and vars["layout2.Video.easing.hidden"]=="1" and vars.controls=="1")
 end
 reaper,gfx=savedHost,savedGfx
 print("Workspace actions: no Timeline window, native Layout menu, Window Sets, log, dock and reset")

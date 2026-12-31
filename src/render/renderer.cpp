@@ -8,6 +8,7 @@
 #include "reamier/original_media.hpp"
 #include "original_playback.hpp"
 #include "kernel_plan.hpp"
+#include "vector_art.hpp"
 #include "time_graph.hpp"
 #include "slang_cpu.hpp"
 #include "cpu_raw.hpp"
@@ -1187,6 +1188,19 @@ public:
     Surface compute_prefix(const Scene& scene,const Clip& clip,Time time,const std::vector<Effect>& stages,
                            int depth,int& visits,FrameCache& cache,bool allow_stage=true,
                            const std::vector<detail::DirtyRows>* dirty=nullptr) {
+        if(clip.kind==LayerKind::graphics) {
+            const auto check=[&]{check_current(scene);};
+            auto art=detail::art::prepare(stages,scene.width,scene.height,check);
+            if(art.used) {
+                Surface surface(scene.width,scene.height);
+                detail::art::paint(art,scene.width,0,scene.height,surface.pixels.data(),check);
+                if(art.used<stages.size()) {
+                    std::vector<Effect> tail(stages.begin()+art.used,stages.end());
+                    apply_effects(scene,time,surface,tail,scene.profile(clip.owner),&clip,1,nullptr,nullptr,{},dirty);
+                }
+                return surface;
+            }
+        }
         auto cut=raw_cache.enabled()?raw::clip(scene,clip,time,stages.size()):raw::Node{};
         // A heavy prefix still has value when a transform downstream is edited.
         // Plain leaves covered by a group don't need a second allocation.

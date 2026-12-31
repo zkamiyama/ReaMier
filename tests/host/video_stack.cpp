@@ -1,12 +1,14 @@
 #include "video_stack.hpp"
 #include <cassert>
 int main() {
+    assert(video::can_ease(true,true,false,{.25,-.5,.75,1.5}));
+    assert(!video::can_ease(true,true,false,{.25,-.5,1.1,1.5}));
     const auto eased=video::parse("RM1 E fx reamier.opacity 1 P value 0 - 3 1 0 3 1 5 0 Z value 1 .25 0 .75 0");
     const auto& segment=eased.front().params.at("value");
     assert(std::abs(segment.eval(2)-.125)<1e-7 && segment.eval(2,true)==0);
     assert(segment.eval(1)==0 && segment.eval(3)==1 && segment.eval(4)==.5);
     assert(std::abs(video::parse(video::shifted(eased,2))[0].params.at("value").eval(0)-.125)<1e-7);
-    for(auto invalid:{" Z v 2 0 0 1 1"," Z v 1 -1 0 1 1"," Z v 1 0 0 1 2",
+    for(auto invalid:{" Z v 2 0 0 1 1"," Z v 1 -1 0 1 1"," Z v 1 0 0 1 17",
                       " Z v 1 0 0 1 1 Z v 1 0 0 1 1"," Z unknown 1 0 0 1 1"}) {
         try { video::parse(std::string("RM1 E e f 1 P v 0 - 2 1 0 2 1")+invalid); return 1; }
         catch(const std::runtime_error&) {}

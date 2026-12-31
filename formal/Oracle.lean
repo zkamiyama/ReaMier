@@ -4,6 +4,16 @@ open ReaMier
 def bit (b : Bool) : Nat := if b then 1 else 0
 
 def emitMotionCases : IO Unit := do
+  for i in [:16] do
+    let ok := vectorReady (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3)
+    IO.println s!"vectorReady {i} {bit ok}"
+  for start in [0,32] do
+    for h in [0,1,8] do
+      for y in [0,1,31,32,33,39,40] do
+        IO.println s!"vectorRow {start} {h} {y} {bit (vectorRow start h y)}"
+  for y in ([-16001,-16000,-1,0,1000,1001,16000,16001] : List Int) do
+    let ok := easeSegment true true false 345 y 750 (-y)
+    IO.println s!"easeVertical {y} {bit ok}"
   for total in [1,64,65,1024,1025,16777216,16777217,2147483646,2147483647] do
     for first in [0,total/2,total-1] do
       for step in [1,8,1024,16777216,2147483647] do

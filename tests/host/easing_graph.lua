@@ -7,7 +7,7 @@ local function near(x,y) return math.abs(x-y)<.0001 end
 local function run(w,h,dpi,palette)
   local x,y=7,30
   local raw={w=(w+20)*dpi,h=(h+48)*dpi,ext_retina=dpi}
-  local handles,roles,draws,curve
+  local handles,roles,draws,curve,grid
   function raw.set(r,g,b,a)
     raw.r,raw.g,raw.b,raw.a=r,g,b,a
   end
@@ -27,6 +27,7 @@ local function run(w,h,dpi,palette)
   end
   function raw.line(u,v,a,b)
     inside(u,v) inside(a,b)
+    if near(u,a) and near(u/dpi,x+10+.1*(w-20)) and near((b-v)/dpi,h-20) then grid=true end
     if math.abs(raw.b-raw.r)>.1 and raw.g>raw.r then curve=raw.g end
   end
   function raw.circle(u,v,r)
@@ -37,7 +38,7 @@ local function run(w,h,dpi,palette)
   refresh()
   local function test(points,active,press,down,a,b,progress)
     raw.mouse_x,raw.mouse_y=a*dpi,b*dpi
-    handles,roles,draws,curve={},{},0
+    handles,roles,draws,curve,grid={},{},0
     local update,drag=graph.draw(g,ink,x,y,w,h,points,active,press,down,progress)
     assert(roles.surface_input and roles.line_divider and roles.line_control)
     assert(curve and ((curve>.5)==(palette==theme.palette.dark)))
@@ -61,7 +62,7 @@ local function run(w,h,dpi,palette)
   q,i=test(p,i,false,true,a+4,b)
   assert(not q and i==1,"an off-center grip must not change the curve")
   q,i=test(p,i,false,true,x+w+30,y-80)
-  assert(i==1 and q~=p and q[1]==1 and q[2]==1 and q[3]==p[3] and q[4]==p[4])
+  assert(i==1 and q~=p and q[1]==1 and q[2]>1 and q[3]==p[3] and q[4]==p[4])
   assert(p[1]==.25 and p[2]==.75 and seen(1,1))
   q,i=test(q,i,false,false,a,b)
   assert(not q and not i)
@@ -69,6 +70,29 @@ local function run(w,h,dpi,palette)
   assert(not q and i==2)
   q,i=test(p,i,false,true,loc(.02,.83))
   assert(i==2 and near(q[3],.02) and near(q[4],.83) and p[3]==.64)
+  -- Freeze the grab projection as the graph expands for overshoot.
+  q,i=test(p,nil,true,true,loc(.25,.75))
+  q,i=test(p,i,false,true,loc(.7,-.25))
+  assert(near(q[2],-.25))
+  local stable=test(q,i,false,true,loc(.7,-.25))
+  assert(not stable,"rescaling the graph must not cause drag drift")
+  test({.1,-16,.4,16},nil,false,false,x,y,.4)
+  raw.mouse_cap=4
+  q,i=test(p,nil,true,true,loc(.25,.75))
+  q,i=test(p,i,false,true,loc(.75,.4))
+  assert(near(q[1]^2+q[2]^2,p[1]^2+p[2]^2),"Ctrl locks handle length")
+  raw.mouse_cap=16
+  q,i=test(p,nil,true,true,loc(.25,.75))
+  q,i=test(p,i,false,true,loc(.75,.4))
+  assert(near(q[1]*p[2],q[2]*p[1]),"Alt locks handle angle")
+  raw.mouse_cap=8
+  q,i=test(p,nil,true,true,loc(.25,.75))
+  q,i=test(p,i,false,true,loc(.68,.23))
+  assert(near(q[1],.7) and near(q[2],.2) and grid,"Shift snaps to visible grid cells")
+  raw.mouse_cap=12
+  q,i=test(p,i,false,true,loc(.67,1.3))
+  assert(near(q[1]+q[3],1) and near(q[2]+q[4],1))
+  raw.mouse_cap=0
   -- Either handle remains accessible if the two points coincide.
   a,b=loc(.5,.5)
   p={.5,.5,.5,.5}
