@@ -1,3 +1,4 @@
+#include "../src/render/cloner.hpp"
 #include "viewer_disk_policy.hpp"
 #include "preview_ram_settings.hpp"
 #include "ruler_coverage.hpp"
@@ -718,6 +719,17 @@ int main() {
             int rgb;
             std::cin>>rgb>>v;
             ok=rm_workspace::strip::tab_color(rgb,35)==unsigned(v) && appearance::theme_rgb(rgb,35)==unsigned(v);
+        } else if(op=="panelCanvas") {
+            std::cin>>a>>b>>v;
+            using appearance::Theme;
+            const auto mode=a==0 ? Theme::follow : a==1 ? Theme::dark : Theme::light;
+            auto sample=[&](std::string_view key) {
+                return key=="docker_bg" ? b : 0xabcdef;
+            };
+            appearance::ThemeCache cache;
+            cache.update(mode,sample);
+            const auto tabs=rm_workspace::strip::colors(sample,mode);
+            ok=cache.colors.surface_panel==unsigned(v) && (a || tabs.background==unsigned(v));
         } else if(op=="moveRow") {
             std::cin>>a>>b>>v;
             std::vector<std::string> ids{"","1","2","3"};
@@ -785,6 +797,35 @@ int main() {
         } else if (op=="kernel") {
             std::cin>>a>>b>>c>>v;
             ok=detail::kernel_append(a,b)==c && detail::kernel_code(3,a,b)==unsigned(v);
+        } else if (op=="easeSegment") {
+            std::cin>>a>>b>>v;
+            ok=video::can_ease(a&1,a&2,a&4,{b*.001,.01,.72,1})==bool(v);
+        } else if (op=="easeMid") {
+            std::cin>>a>>b>>c>>v;
+            video::Curve curve;
+            curve.keys={{0,0},{2,8000}};
+            curve.easing[0]={a*.001,b*.001,1-a*.001,c*.001};
+            ok=std::abs(curve.eval(1)-v)<1e-4;
+        } else if (op=="cloneBatch") {
+            std::cin>>a>>b>>c>>v;
+            ok=detail::clone_batch_end(a,b,c)==v;
+        } else if (op=="cloneCount") {
+            std::uint64_t n=0;
+            std::cin>>n>>v;
+            const auto* e=point_effect("reamier.cloner");
+            ok=e && e->count==11 && std::string_view(e->parameters[1].key)=="count" &&
+               std::string_view(e->parameters[4].key)=="columns" &&
+               std::clamp(double(n),e->parameters[1].low,e->parameters[1].high)==v &&
+               std::clamp(double(n),e->parameters[4].low,e->parameters[4].high)==v;
+        } else if (op=="cloneWords") {
+            std::cin>>a>>b>>c;
+            ok=detail::clone_low(a)==b && detail::clone_high(a)==c &&
+               detail::clone_index(float(b),float(c))==a;
+        } else if (op=="motionInsert") {
+            std::string kind;
+            std::cin>>kind>>a>>b>>v;
+            ok=video::motion_kind(kind)==bool(b) &&
+               video::motion_insert(kind,a&1,a&2,a&4)==bool(v);
         } else if (op=="catalogKey") {
             std::cin>>a>>b>>v;
             ok=detail::catalog_key(a,b)==v;
@@ -1086,5 +1127,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=32020;
+    return errors || cases!=32339;
 }

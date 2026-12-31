@@ -190,6 +190,7 @@ enum class PointId : int {
     motion_smear = 181,
     optical_distortion = 182,
     rolling_shutter = 183,
+    cloner = 184,
 };
 struct PointParameter { const char* key; double initial, low, high; bool discrete; bool hold; bool native_curve; bool vector_curve=false; };
 struct PointEffect {
@@ -1125,6 +1126,17 @@ inline constexpr PointParameter point_fields[] = {
         {"step", 1, 1, 16, true, false, true},
         {"mix", 1, 0, 1, false, false, true},
         {"duration", 2, 1, 16, true, false, true},
+        {"mode", 2, 0, 2, true, true, false},
+        {"count", 6, 1, 2147483647, true, false, true},
+        {"offset_x", 0.3, -2, 2, false, false, true},
+        {"offset_y", 0.36, -2, 2, false, false, true},
+        {"columns", 3, 1, 2147483647, true, false, true},
+        {"radius", 0.32, 0, 2, false, false, true},
+        {"angle_deg", 0, -3600, 3600, false, false, true},
+        {"rotation_deg", 0, -360, 360, false, false, true},
+        {"scale", 0.25, 0.01, 8, false, false, true},
+        {"opacity", 1, 0, 1, false, false, true},
+        {"sweep_deg", 360, -360, 360, false, false, true},
 };
 inline constexpr PointEffect point_effects[] = {
     {PointId::exposure, "reamier.exposure", true, false, 3, point_fields+0},
@@ -1310,6 +1322,7 @@ inline constexpr PointEffect point_effects[] = {
     {PointId::motion_smear, "reamier.motion_smear", false, true, 4, point_fields+913},
     {PointId::optical_distortion, "reamier.optical_distortion", false, true, 4, point_fields+917},
     {PointId::rolling_shutter, "reamier.rolling_shutter", false, true, 3, point_fields+921},
+    {PointId::cloner, "reamier.cloner", false, true, 11, point_fields+924},
 };
 inline constexpr const char* point_name(PointId id) {
     switch (id) {
@@ -1496,6 +1509,7 @@ inline constexpr const char* point_name(PointId id) {
     case PointId::motion_smear: return "Motion Smear";
     case PointId::optical_distortion: return "Optical Distortion";
     case PointId::rolling_shutter: return "Rolling Shutter";
+    case PointId::cloner: return "Cloner";
     default: return "effect";
     }
 }
@@ -1701,6 +1715,7 @@ inline constexpr int package_halo(int id,int first=0,int second=0) {
     case 166: return 0;
     case 167: return 0;
     case 168: return 4096;
+    case 184: return 4096;
     default: return -1;
     }
 }

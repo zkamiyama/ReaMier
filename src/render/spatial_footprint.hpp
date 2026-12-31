@@ -54,7 +54,7 @@ constexpr std::int64_t earlier_frame(std::int64_t frame,std::int64_t distance) {
     return frame<distance ? 0 : frame-distance;
 }
 constexpr int catalog_slot(int id) {
-    if(id>=catalog_first && id<=catalog_last) return id-1;
+    if((id>=catalog_first && id<=catalog_last) || id==int(PointId::cloner)) return id-1;
     if(id>=1024) {
         int slot=0;
         for(const auto& effect:point_effects) {

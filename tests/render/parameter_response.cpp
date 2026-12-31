@@ -79,7 +79,7 @@ static void probe(int w, int h, int f, bool alt, Keys &pending) {
     };
     auto a = source(f), map = source(f + 3);
     for (auto &s : point_effects) {
-        if (int(s.id) > 183)
+        if (int(s.id) > 184)
             continue;
         auto run = [&](Effect fx) {
             Pixels result = a, tmp(a.size()), b = map;
@@ -125,6 +125,8 @@ static void probe(int w, int h, int f, bool alt, Keys &pending) {
         auto base = point_fixture::effect(s.service);
         if (alt) {
             int id = int(s.id);
+            if (s.id == PointId::cloner)
+                base.parameters["mode"] = 1;
             if (id == 2)
                 base.parameters["amount"] = 2;
             if (id == 18)
@@ -179,8 +181,11 @@ static void probe(int w, int h, int f, bool alt, Keys &pending) {
             const auto &p = s.parameters[j];
             auto key = std::string(s.service) + "." + p.key;
             double peak = 0;
-            for (double x :
-                 {p.low, p.high, p.low + .3137 * (p.high - p.low), p.low + .7923 * (p.high - p.low)}) {
+            std::array<double,4> edits{p.low, p.high, p.low + .3137 * (p.high - p.low), p.low + .7923 * (p.high - p.low)};
+            // Probe the full numeric range with the sparse grid. For the
+            // dense radial fixture measure partial and complete revolutions.
+            if (alt && s.id == PointId::cloner && j == 1) edits={1,1000,67,133};
+            for (double x : edits) {
                 if (s.id == PointId::levels && ((std::string_view(p.key) == "input_black" && x >= 1) ||
                                                 (std::string_view(p.key) == "input_white" && x <= 0)))
                     continue;
@@ -190,6 +195,12 @@ static void probe(int w, int h, int f, bool alt, Keys &pending) {
                 auto args = standalone_point(fx, s);
                 const auto expected = float(p.discrete ? std::floor(x + .5) : x);
                 float actual = args.scalar(j);
+                if (s.id == PointId::cloner && (j==1 || j==4)) {
+                    const auto high=args.scalar(j==1 ? 11 : 12);
+                    if (double(actual)+65536.*high!=std::floor(x+.5))
+                        throw std::runtime_error(key + " lost index precision");
+                    actual=float(double(actual)+65536.*high);
+                }
                 if (s.id == PointId::gradient_ramp && j >= 10) {
                     const int options = int(args.scalar(10));
                     actual = float(j == 10 ? options & 1 : options >> 1);
@@ -238,7 +249,7 @@ int main() {
     hold();
     Keys pending;
     for (auto &s : point_effects)
-        if (int(s.id) <= 183)
+        if (int(s.id) <= 184)
             for (int j = 0; j < s.count; j++)
                 pending.insert(std::string(s.service) + "." + s.parameters[j].key);
     const auto count = pending.size();
@@ -248,5 +259,5 @@ int main() {
         std::cerr << "No observable response: " << k << '\n';
     transitions();
     std::cout << count - pending.size() << "/" << count << " controls changed pixels\n";
-    return mismatches || !pending.empty() || count != 924 || peaks.size() != count;
+    return mismatches || !pending.empty() || count != 935 || peaks.size() != count;
 }

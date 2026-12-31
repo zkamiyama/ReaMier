@@ -890,7 +890,7 @@ theorem kernel_split {α : Type} (store : α → α) (x : α) (l r : List (α �
     fusedPixel store x (l ++ r) = fusedPixel store (fusedPixel store x l) r := by
   simp [kernel_order, List.foldl_append]
 -- A standalone point pass has a fixed opcode and a typed ID and arity.
-def pointArity (id : Nat) : Nat :=
+private def firstPointArity (id : Nat) : Nat :=
   match id with
   | 1 => 3 | 2 => 2 | 3 => 5 | 4 => 1 | 5 => 1
   | 6 => 3 | 7 => 7 | 8 => 2 | 9 => 3 | 10 => 2
@@ -912,6 +912,10 @@ def pointArity (id : Nat) : Nat :=
   | 86 => 9 | 87 => 10 | 88 => 8 | 89 => 7 | 90 => 7
   | 91 => 8 | 92 => 6 | 93 => 8 | 94 => 12 | 95 => 8
   | 96 => 4 | 97 => 13 | 98 => 9 | 99 => 5 | 100 => 5
+  | _ => 0
+-- Keep the pattern compiler's two decision trees small as the registry grows.
+def pointArity (id : Nat) : Nat :=
+  match id with
   | 101 => 14 | 102 => 8
   | 103 => 4
   | 104 => 11
@@ -994,7 +998,8 @@ def pointArity (id : Nat) : Nat :=
   | 181 => 4
   | 182 => 4
   | 183 => 3
-  | _ => 0
+  | 184 => 11
+  | _ => firstPointArity id
 def spatialDispatch : Nat := 2^21 + 15
 def pointOperation (id argc : Nat) : Nat :=
   if 0 < pointArity id && (argc == pointArity id || (id == 101 && pointArity id ≤ argc))
@@ -1015,7 +1020,7 @@ theorem point_not_fused (id argc slots : Nat) :
 -- Strips are full width. Horizontal taps do not enlarge the vertical halo.
 -- For a fractional-direction sample count one more row for bilinear support.
 def fullSource (id : Nat) : Bool :=
-  [40,42,51,52,61,89,92,96,99,100,117,118,134,135,136,137,138,139,164,165,168].contains id || (63 ≤ id && id ≤ 81)
+  [40,42,51,52,61,89,92,96,99,100,117,118,134,135,136,137,138,139,164,165,168,184].contains id || (63 ≤ id && id ≤ 81)
 def spatialHalo (id x y : Nat) : Nat :=
   if fullSource id then 4096 else
   match id with
@@ -1037,7 +1042,7 @@ theorem global_source_covered (id x y h : Nat) (g : fullSource id = true) (bound
   simp [spatialHalo, g, Nat.min_eq_left bound]
 -- Bit 22 is outside both the fused operation and strip dispatch encodings.
 def catalogKey (op id : Nat) : Nat :=
-  if op = spatialDispatch ∧ 12 ≤ id ∧ id ≤ 168 then 4194304 + id else 0
+  if op = spatialDispatch ∧ ((12 ≤ id ∧ id ≤ 168) ∨ id = 184) then 4194304 + id else 0
 theorem catalog_roundtrip (id : Nat) (lo : 12 ≤ id) (hi : id ≤ 168) :
     catalogKey spatialDispatch id - 4194304 = id := by
   simp [catalogKey, lo, hi] <;> omega
@@ -1045,9 +1050,82 @@ theorem catalog_generic (op id : Nat) (other : op ≠ spatialDispatch) :
     catalogKey op id = 0 := by simp [catalogKey, other]
 theorem catalog_outside_chain (op id : Nat) (live : catalogKey op id ≠ 0) :
     4194304 < catalogKey op id := by
-  by_cases h : op = spatialDispatch ∧ 12 ≤ id ∧ id ≤ 168
+  by_cases h : op = spatialDispatch ∧ ((12 ≤ id ∧ id ≤ 168) ∨ id = 184)
   · rw [catalogKey, if_pos h]; omega
   · simp [catalogKey, h] at live
+theorem cloner_dispatch (x y : Nat) :
+    pointOperation 184 11 = spatialDispatch ∧ spatialHalo 184 x y = 4096 ∧
+    catalogKey spatialDispatch 184 = 4194488 := by
+  refine ⟨by decide, ?_, by decide⟩
+  have h : fullSource 184 = true := by decide
+  simp [spatialHalo,h]
+def cloneBatchEnd (first step total : Nat) := first + min step (total-first)
+theorem clone_batch_progress (first step total : Nat) (pending : first < total) (work : 1 ≤ step) :
+    first < cloneBatchEnd first step total ∧ cloneBatchEnd first step total ≤ total := by
+  unfold cloneBatchEnd
+  omega
+theorem clone_batch_final (first step total : Nat) (pending : first ≤ total) (last : total-first ≤ step) :
+    cloneBatchEnd first step total = total := by
+  unfold cloneBatchEnd
+  omega
+-- Slang's copy index is signed int32. Transmit it as two small numeric
+-- words to avoid rounding odd indices above the FP32 mantissa boundary.
+def cloneCount (n : Nat) := min 2147483647 (max 1 n)
+theorem clone_count_bounded (n : Nat) : 1 ≤ cloneCount n ∧ cloneCount n ≤ 2147483647 := by
+  unfold cloneCount
+  omega
+def cloneLow (n : Nat) := n % 65536
+def cloneHigh (n : Nat) := n / 65536
+theorem clone_words_exact (n : Nat) (valid : n ≤ 2147483647) :
+    cloneLow n < 65536 ∧ cloneHigh n < 32768 ∧
+    cloneLow n + 65536 * cloneHigh n = n := by
+  unfold cloneLow cloneHigh
+  omega
+theorem clone_grid_tail (base column count : Nat)
+    (live : column < count - base) (valid : count ≤ 2147483647) :
+    base + column < count ∧ base + column < 2147483647 := by
+  omega
+
+-- Four normalized coordinates. Only private, continuous two-key
+-- segments have custom handles. Native automation owns its own curves.
+def easePoint (a : Int) : Bool := decide (0 ≤ a ∧ a ≤ 1000)
+def easeSegment (key next bound : Bool) (a b c d : Int) : Bool :=
+  key && next && !bound && easePoint a && easePoint b && easePoint c && easePoint d
+theorem ease_no_native (k n : Bool) (a b c d : Int) :
+    easeSegment k n true a b c d = false := by simp [easeSegment]
+theorem ease_no_last (k b : Bool) (u v x y : Int) :
+    easeSegment k false b u v x y = false := by simp [easeSegment]
+theorem ease_valid (a b c d : Int) (ok : easeSegment true true false a b c d = true) :
+    0 ≤ a ∧ a ≤ 1000 ∧ 0 ≤ b ∧ b ≤ 1000 ∧ 0 ≤ c ∧ c ≤ 1000 ∧ 0 ≤ d ∧ d ≤ 1000 := by
+  simp [easeSegment, easePoint] at ok
+  omega
+-- At t = 1/2, symmetric time handles always reach x = 1/2.
+-- The Bernstein weights are (1,3,3,1)/8.
+def easeMid (a b : Nat) := 3*a + 3*b + 1000
+theorem ease_symmetric_mid (u : Nat) (h : u ≤ 1000) :
+    easeMid u (1000-u) = 4000 := by unfold easeMid; omega
+
+-- Layer creation is one transaction. External text input can be cancelled
+-- or change the active project/selection before the commit.
+def motionKind (s : String) : Bool := s == "shape" || s == "text"
+def motionInsert (s : String) (current ready recording : Bool) :=
+  motionKind s && current && ready && !recording
+theorem motion_insert_valid (s : String) (ok : motionKind s = true) :
+    motionInsert s true true false = true := by simp [motionInsert,ok]
+theorem motion_insert_reject (s : String) (c r b : Bool)
+    (stop : c = false ∨ r = false ∨ b = true) : motionInsert s c r b = false := by
+  rcases stop with h | h | h <;> simp [motionInsert,h]
+theorem motion_excludes_solid : motionKind "solid" = false := by decide
+
+-- Host routing is parked before constructing a generated take. Repeated
+-- preparation preserves the first stored flag, even for already-muted tracks.
+def motionRoute (video send : Bool) (saved : Option Bool) : Bool × Option Bool :=
+  if video then (false, some (saved.getD send)) else (saved.getD send, none)
+theorem motion_route_roundtrip (send : Bool) :
+    let first := motionRoute true send none
+    let again := motionRoute true first.1 first.2
+    first.1 = false ∧ again = first ∧ motionRoute false again.1 again.2 = (send, none) := by
+  simp [motionRoute]
 def fitsStream (used count limit : Nat) : Bool := decide (used + count ≤ limit)
 def streamStart (issued completed used : Nat) : Option Nat :=
   if issued ≤ completed then some 0 else some used
@@ -1257,7 +1335,8 @@ theorem temporal_no_spatial_pipeline (id : Nat) (h : timeStage id = true) :
     catalogKey spatialDispatch id = 0 := by
   simp [timeStage] at h
   have outside : ¬ id ≤ 168 := by omega
-  simp [catalogKey, outside]
+  have other : id ≠ 184 := by omega
+  simp [catalogKey, outside, other]
 
 def timePrefix (stages edge : Nat) : Option Nat :=
   if edge < stages then some edge else none
@@ -1473,7 +1552,7 @@ end ReaMier
 namespace ReaMier
 def packagePoint (id fields : Nat) :=
   decide (1024 ≤ id ∧ id ≤ 65535 ∧ 1 ≤ fields ∧ fields ≤ 8)
-theorem package_id_isolated (id n : Nat) (h : packagePoint id n = true) : 183 < id := by
+theorem package_id_isolated (id n : Nat) (h : packagePoint id n = true) : 184 < id := by
   simp [packagePoint] at h
   omega
 theorem package_stream_limit (id n : Nat) (h : packagePoint id n = true) : n ≤ 8 := by
@@ -1485,7 +1564,7 @@ namespace ReaMier
 def spatialPackage (id fields halo : Nat) :=
   decide (1024 ≤ id ∧ id ≤ 65535 ∧ 1 ≤ fields ∧ fields ≤ 64 ∧ halo ≤ 4096)
 theorem spatial_package_bounds (id n h : Nat) (ok : spatialPackage id n h = true) :
-    183 < id ∧ n ≤ 64 ∧ h ≤ 4096 := by
+    184 < id ∧ n ≤ 64 ∧ h ≤ 4096 := by
   simp [spatialPackage] at ok
   omega
 end ReaMier
@@ -4058,6 +4137,21 @@ theorem tab_color_host (rgb : Int) (fallback : Nat) (ok : 0 ≤ rgb ∧ rgb ≤ 
     tabColor rgb fallback = rgb.toNat := by simp [tabColor,ok]
 theorem tab_color_missing (fallback : Nat) : tabColor (-1) fallback = fallback := by
   simp [tabColor]
+
+-- The panel canvas shares its native sample and missing-value policy with
+-- the composition strip. A fixed profile never depends on host colors.
+def panelCanvas (mode : AppearanceTheme) (docker : Int) : Nat :=
+  match mode with
+  | .follow => tabColor docker 0x202327
+  | .dark => 0x202327
+  | .light => 0xf3f5f8
+
+theorem panel_canvas_native (rgb : Int) (ok : 0 ≤ rgb ∧ rgb ≤ 16777215) :
+    panelCanvas .follow rgb = rgb.toNat := tab_color_host rgb 0x202327 ok
+theorem panel_canvas_missing : panelCanvas .follow (-1) = panelCanvas .dark 0 := by decide
+theorem panel_canvas_fixed (mode : AppearanceTheme) (fixed : mode ≠ .follow) (a b : Int) :
+    panelCanvas mode a = panelCanvas mode b := by
+  cases mode <;> simp_all [panelCanvas]
 
 -- Index zero denotes Root. The remaining indices address stable IDs in
 -- the current project. Removing the moved ID leaves all other IDs in order.

@@ -89,6 +89,80 @@ static Pixels draw(Constants k,const Pixels& image,int rows) {
     return output;
 }
 
+// A single premultiplied half-alpha pixel gives unambiguous copy locations.
+static void cloner_samples() {
+    Pixels input(width*height);
+    const Pixel source{.4f,.2f,.1f,.5f};
+    const int center=(height/2)*width+width/2;
+    input[center]=source;
+    auto check=[&](int mode, int count, std::initializer_list<int> offsets, Pixel expected) {
+        auto fx=point_fixture::effect("reamier.cloner",{{"mode",mode},{"count",count},{"scale",1},
+            {"columns",3},{"radius",4./height},{"offset_x",count==2 ? 0 : 4./width},
+            {"offset_y",mode==2 ? 6./height : 0}});
+        auto output=draw(standalone_point(fx,*point_effect(fx.service)),input,4);
+        for(int i=0;i<width*height;++i) {
+            const bool occupied=std::find(offsets.begin(),offsets.end(),i-center)!=offsets.end();
+            if(!same(output[i],occupied ? expected : Pixel{}))
+                throw std::runtime_error("Cloner layout or premultiplied alpha at "+std::to_string(i));
+        }
+    };
+    check(0,1,{0},source);
+    check(0,3,{-4,0,4},source);
+    check(1,4,{-4*width,-4,4,4*width},source);
+    check(2,5,{-3*width-4,-3*width,-3*width+4,3*width-4,3*width},source);
+    check(0,2,{0},Pixel{.6f,.3f,.15f,.75f});
+    // Parity must survive both the FP32 mantissa boundary and the full
+    // signed range. A half-index shift changes every occupied pixel.
+    for(int n:{1000,16777216,16777218,2147483646}) {
+        check(0,n,{-22,-18,-14,-10,-6,-2,2,6,10,14,18,22},source);
+    }
+    for(int n:{16777215,16777217,2147483647})
+        check(0,n,{-20,-16,-12,-8,-4,0,4,8,12,16,20},source);
+    auto wide=point_fixture::effect("reamier.cloner",{{"mode",2},{"count",2147483647},
+        {"columns",2147483646},{"offset_x",4./width},{"offset_y",6./height},{"scale",1}});
+    auto sparse=draw(standalone_point(wide,*point_effect(wide.service)),input,4);
+    for(int y=0;y<height;++y)for(int x=0;x<width;++x) {
+        const bool hit=y==height/2-3 && x%4==1;
+        if(!same(sparse[y*width+x],hit?source:Pixel{}))
+            throw std::runtime_error("Cloner signed grid tail or column precision");
+    }
+    // A dense fan makes three batches. The exact opacity on the pivot
+    // includes the last sample and never reuses a partially published frame.
+    auto fan=point_fixture::effect("reamier.cloner",{{"mode",1},{"radius",0},{"count",2049},
+        {"opacity",.001},{"scale",1}});
+    auto output=draw(standalone_point(fan,*point_effect(fan.service)),input,4);
+    if(std::abs(output[center].w-(1-std::pow(.9995,2049)))>.0001)
+        throw std::runtime_error("Cloner lost a dispatch or rounded intermediate alpha");
+    // HD, 1000 copies four pixels apart. The visible middle 480 stamps
+    // have two lit pixels on each of two scanlines, with no edge clamping.
+    constexpr int w=1920,h=1080;
+    Pixels plate(w*h),rendered(w*h);
+    for(int y:{h/2-1,h/2})for(int x:{w/2-1,w/2})plate[y*w+x]=source;
+    auto many=point_fixture::effect("reamier.cloner",{{"mode",0},{"count",1000},
+        {"scale",1},{"offset_x",4./w},{"offset_y",0}});
+    auto k=standalone_point(many,*point_effect(many.service));
+    k.canvas[0]=w; k.canvas[1]=h; k.bounds[1]=h; k.formats[3]=4;
+    cpu_dispatch(k,rendered,plate);
+    for(int i=0;i<w*h;++i) {
+        bool lit=(i/w==h/2-1 || i/w==h/2) && (i%4==1 || i%4==2);
+        if(!same(rendered[i],lit?source:Pixel{}))
+            throw std::runtime_error("HD Cloner culling or spacing");
+    }
+    // Cancel after one submitted chunk even at the largest signed count.
+    Scene pending;
+    int probes=0;
+    pending.cancelled=[&]{return ++probes==2;};
+    fan.parameters["count"]=2147483647;
+    k=standalone_point(fan,*point_effect(fan.service));
+    k.canvas[0]=width; k.canvas[1]=height; k.bounds[1]=height; k.formats[3]=4;
+    try {
+        cpu_dispatch(k,output,input,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&pending);
+        throw std::runtime_error("Cloner ignored cancellation");
+    } catch(const RenderError& e) {
+        if(e.code()!=RenderErrorCode::cancelled || probes!=2)throw;
+    }
+}
+
 static void fixed_rgb(Renderer& renderer,bool gpu) {
     // The prepared host Effect contains one base value for each sampled
     // parameter. Missing fields are deliberately not queried by evaluate_effect.
@@ -326,6 +400,20 @@ static void variable_payload(Renderer& renderer,bool gpu) {
         }
     };
 #include "package_cases.inc"
+    {
+        auto scene=point_fixture::source();
+        // More than two batches, including a final one-copy tail. B is
+        // always the immediately previous FP32 output, never the source.
+        scene.tracks[0].effects={point_fixture::effect("reamier.cloner",
+            {{"mode",1},{"count",2049},{"scale",1},{"radius",0},{"opacity",.001}})};
+        const auto before=renderer.diagnostics().gpu_frames;
+        auto values=point_fixture::capture(renderer,scene);
+        const auto center=4*(scene.height/2*scene.width+scene.width/2);
+        if((gpu && renderer.diagnostics().gpu_frames!=before+1) ||
+           !std::isfinite(values[center+3]) ||
+           std::abs(values[center+3]-(1-std::pow(.9995,2049)))>.0001)
+            throw std::runtime_error("Dense Cloner lost a batch or fell back");
+    }
     {
         auto scene=point_fixture::source();
         auto label=point_fixture::effect("reamier.readout",{{"origin_x",0},{"origin_y",0},{"height_px",4}});
@@ -737,7 +825,7 @@ static int parity() {
     // cannot hide behind a solid. Reject fallback even on the last pass.
     Renderer catalogReference;
     for(const auto& spec:point_effects) {
-        if(int(spec.id)<20 || int(spec.id)>168) continue;
+        if((int(spec.id)<20 || int(spec.id)>168) && spec.id!=PointId::cloner) continue;
         auto s=point_fixture::source();
         auto background=point_fixture::effect("reamier.four_color_gradient");
         background.id="pattern";
@@ -767,7 +855,7 @@ static int parity() {
     tone_alpha(pointRenderer,true);
     color_ramps(pointRenderer,true);
     if(gradient_edges(pointRenderer,true)!=52 || gradient_directions(pointRenderer,true)!=12) return 1;
-    return frames!=149;
+    return frames!=150;
 }
 
 int main(int argc,char** argv) {
@@ -786,6 +874,7 @@ int main(int argc,char** argv) {
     }
     if(argc==2 && std::string_view(argv[1])=="--software-vulkan") return parity();
     if(argc!=1) return 2;
+    cloner_samples();
     bool fused=false;
     auto xf=point_fixture::effect("reamier.transform",{{"translate_y",4}});
     auto gain=point_fixture::effect("reamier.brightness",{{"gain",.25}});
@@ -919,7 +1008,7 @@ int main(int argc,char** argv) {
     }
     int count=0;
     for(const auto& spec:point_effects) {
-        if(int(spec.id)<20 || int(spec.id)>168) continue;
+        if((int(spec.id)<20 || int(spec.id)>168) && spec.id!=PointId::cloner) continue;
         ++count;
         for(int mode=0;mode<3;++mode) {
             Effect fx{spec.service,spec.service,true,{},{}};
@@ -947,5 +1036,5 @@ int main(int argc,char** argv) {
         }
     }
     std::cout<<count<<" effects tested at defaults and both limits\n";
-    return count!=149;
+    return count!=150;
 }

@@ -130,13 +130,13 @@ function M.start(run)
     local now=r.time_precise()
     poll(state,now)
     local colors=theme.read(r)
-    local function ink(role)
-      local c=colors[role]
+    local function ink(role,face)
+      local c=(face or colors)[role]
       gfx.set((c>>16)/255,((c>>8)&255)/255,(c&255)/255,1)
     end
-    local function text(value,x,y,right,bottom,role)
+    local function text(value,x,y,right,bottom,role,face)
       if right<=x or bottom<=y then return end
-      ink(role)
+      ink(role,face)
       gfx.x,gfx.y=x,y
       gfx.drawstr(value,0,right,bottom)
     end
@@ -157,7 +157,8 @@ function M.start(run)
       local hover=gfx.mouse_x>=x and gfx.mouse_x<right and gfx.mouse_y>=3 and gfx.mouse_y<header-2
       ink(on and "state_selected" or hover and "state_hover" or "surface_input")
       gfx.rect(x,3,right-x,header-5,1)
-      text(value,x+5,6,right-2,header-2,on and "accent_action" or "text_primary")
+      text(value,x+5,6,right-2,header-2,on and "accent_action" or "text_primary",
+           on and colors.selected or hover and colors.hover)
       return hover and click
     end
     if button(levels[state.level],4,44,state.level>1) then
@@ -175,7 +176,7 @@ function M.start(run)
     if button("Follow",151,202,state.follow) then state.follow=not state.follow end
     if w>=258 then
       local caption=state.paused and "PAUSED" or state.follow and "LIVE" or "HISTORY"
-      text(caption,212,6,w-5,header-2,state.paused and "status_warning" or "text_secondary")
+      text(caption,212,6,w-5,header-2,state.paused and "status_warning" or "text_secondary",colors.raised)
     end
     local at=viewport(state,rows,slots)
     if not state.follow and state.anchor==nil and rows[at] then state.anchor=rows[at].seq end
@@ -203,7 +204,7 @@ function M.start(run)
       for i=at,math.min(#rows,at+slots-1) do
         local row=rows[i]
         local y=header+(i-at)*rowH
-        ink(i%2==0 and "surface_panel" or "surface_app")
+        ink(i%2==0 and "surface_panel" or colors.raised and "surface_input" or "surface_app")
         gfx.rect(0,y,w,rowH,1)
         local tone=row.level=="error" and "status_error" or row.level=="warning" and "status_warning" or "text_secondary"
         local timestamp=w>=225

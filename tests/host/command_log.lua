@@ -68,6 +68,13 @@ colors={}
 frame(.90)
 assert(colors[1] and math.abs(colors[1][1]-0xe8/255)<1e-9,"actual frame uses theme")
 assert(revision==0 and drawn>8)
+ext["ReaMier.Appearance/theme"]="1:follow"
+ext["ReaMier.Appearance/sessionPalette"]="2:".."3c3c3c3c3c3c757575"..string.rep("101010",13)..
+    "ffffff202020cccccc"..string.rep("a0a0a0",6).."000000000005"
+colors={}
+frame(.95)
+assert(colors[1] and math.abs(colors[1][1]-0x3c/255)<1e-9,"Command Log misses Docker background")
+assert(colors[2] and math.abs(colors[2][1]-0x75/255)<1e-9,"Command Log misses Docker toolbar")
 frame(1.0,0,0,0,-1)
 assert(ext["ReaMier.UI/layout2.Video.log.hidden"]=="1")
 _G.onExit()

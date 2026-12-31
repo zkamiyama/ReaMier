@@ -102,7 +102,7 @@ class Analysis {
                     end=std::min(end,track(scene.tracks[index],depth+1,c.source_id,start));
                     if(end<=first+1)return first+1;
                 }
-            } else if(c.kind!=LayerKind::solid && c.kind!=LayerKind::adjustment &&
+            } else if(c.kind!=LayerKind::solid && c.kind!=LayerKind::graphics && c.kind!=LayerKind::adjustment &&
                 (c.kind!=LayerKind::media || (!remap && !find_media(scene,c.source_id).is_still_image)))return first+1;
             end=bound(first,end,boundary(c.range.end,offset),true);
             for(const auto* fade:{&c.fade_in,&c.fade_out})if(*fade) {

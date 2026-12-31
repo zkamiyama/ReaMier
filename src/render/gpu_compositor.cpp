@@ -9,6 +9,7 @@
 #include "vulkan_compute.hpp"
 #include "time_graph.hpp"
 #include "spatial_footprint.hpp"
+#include "cloner.hpp"
 #include "mlt_scene.hpp"
 #include "jobs.hpp"
 #include "raw_graph.hpp"
@@ -254,7 +255,19 @@ public:
             } else {
                 const auto format=k.operation==spatial_dispatch ?
                     blur_pass_depth(SpatialAxis(k.bounds[2]),depth) : 0;
-                pass(k.operation,texture,map,scratch,1,format);
+                if(k.operation==spatial_dispatch && k.depth_code==int(PointId::cloner)) {
+                    // Cloner has no map input. Reuse the unoccupied map slot
+                    // for ping-pong, always finishing in the caller's scratch.
+                    unsigned previous=0;
+                    clone_batches(k,fullHeight,[&](int remaining) {
+                        check_current(scene);
+                        p=k;
+                        const unsigned target=remaining%2 ? scratch : 156u;
+                        pass(k.operation,texture,previous,target,1,remaining==1 ? format : 4);
+                        if(remaining>1)vk.submitBatch();
+                        previous=target;
+                    });
+                } else pass(k.operation,texture,map,scratch,1,format);
                 std::swap(texture,scratch);
                 if(requestedGuide && requestedGuide!=5 && at==guideTime && k.stage_id==scene.preview_overlay_id &&
                    k.bounds[2]!=int(SpatialAxis::horizontal) &&
@@ -473,6 +486,8 @@ public:
                     if (!frame) { clear(target); return; }
                     if(!frame->linear_premultiplied.empty()) input_space=work.space==4?4:2;
                     fit(*frame,c.fit,target);
+                } else if (c.kind == LayerKind::graphics) {
+                    clear(target);
                 } else if (c.kind == LayerKind::solid) {
                     p=solid_kernel(width,height,c.rgb,p.managed,work);
                     pass(p.operation,0,0,target);
@@ -484,7 +499,7 @@ public:
                     if(!cached.rgba.empty() || !cached.linear_premultiplied.empty()) fit(cached,FitMode::stretch,target);
                     else child(scene,c,c.composition_start+local,decode,base+offset,visits);
                 }
-                if (p.managed && c.kind!=LayerKind::solid) {
+                if (p.managed && c.kind!=LayerKind::solid && c.kind!=LayerKind::graphics) {
                     const bool child=c.kind==LayerKind::composition;
                     convert(target,scratch,child ? scene.profile(c.source_id).space : input_space,work,
                             child ? c.boundary : automatic_view);

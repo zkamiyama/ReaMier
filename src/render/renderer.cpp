@@ -708,7 +708,7 @@ public:
                     detail::bind_gradient(k);
                 }
                 cpu_dispatch(k,transformed.pixels,surface.pixels,map,gradient?&gradient->pixels:nullptr,
-                             nullptr,nullptr,nullptr,dirty);
+                             nullptr,nullptr,nullptr,dirty,&scene);
                 surface=std::move(transformed);
             } else cpu_dispatch(k,surface.pixels,surface.pixels);
         },[&](const Effect& effect) {
@@ -1242,6 +1242,10 @@ public:
                         return child;
                     }
                     Surface fill(scene.width,scene.height);
+                    if(clip.kind==LayerKind::graphics) {
+                        std::fill(fill.pixels.begin(),fill.pixels.end(),Pixel{0,0,0,0});
+                        return fill;
+                    }
                     auto k=detail::solid_kernel(scene.width,scene.height,clip.rgb,
                                                  !scene.working.empty(),scene.profile(clip.owner));
                     cpu_dispatch(k,fill.pixels,{});

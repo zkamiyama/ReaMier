@@ -15,11 +15,11 @@ local layouts=assert(loadfile(directory.."effect_ui.lua"))()
 local appearance=assert(loadfile(directory.."ui_theme_tokens.lua"))()
 local uiPalette=appearance.palette.dark
 local function tintChannel(header,base,label)
-  local amount=header and appearance.tint.header or appearance.tint.body
+  local amount=header and (uiPalette.tint_header or appearance.tint.header) or (uiPalette.tint_body or appearance.tint.body)
   return ((100-amount)*base+amount*label+50)//100
 end
-local function uiInk(role,label,header)
-  local rgb=uiPalette[role]
+local function uiInk(role,face,label,header)
+  local rgb=(face or uiPalette)[role]
   local red,green,blue=(rgb>>16)&255,(rgb>>8)&255,rgb&255
   if label then
     red=tintChannel(header,red,math.floor(label.r*255+.5))
@@ -61,6 +61,11 @@ basic("Brightness",{field("gain","Gain",1,0,4)})
 local function enumValue(param,v)
   if param and param.discrete then return math.floor(v+.5) end
   return v
+end
+local function numericTitle(param,value,ladder)
+  -- In particular, every digit of Count and Columns must survive scrubbing.
+  if param and param.kind=="integer" then return ("%.0f"):format(enumValue(param,value)) end
+  return (ladder and "%.8g" or "%.5g"):format(value)
 end
 local function clamp(v,a,b) return math.max(a,math.min(v,b)) end
 local function numericCommit(current,finished,valid,changed)
@@ -126,7 +131,7 @@ local function drawLadder(ladder,value,suffix)
     if j==ladder.rung then
       uiInk("state_selected")
       gfx.rect(x+1,top,w-2,ladder.pitch)
-      uiInk("accent_action")
+      uiInk("accent_action",uiPalette.selected)
       local mid=top+ladder.pitch//2
       gfx.line(x+8,mid,x+15,mid,1)
       gfx.line(x+w-15,mid,x+w-8,mid,1)
@@ -493,8 +498,7 @@ local function sampleStops(a,x)
   return stopChannel(a,lo,"r",t),stopChannel(a,lo,"g",t),stopChannel(a,lo,"b",t),hi
 end
 local function customGraph(a,curve,x,y,width,height,click,edit)
-  -- Keep a neutral matte for the literal red, green and blue channel traces.
-  gfx.set(.09,.1,.13,1)
+  uiInk("surface_input")
   gfx.rect(x,y,width,height)
   if curve then
     for j,key in ipairs({"r","g","b"}) do
@@ -606,44 +610,7 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
   end)
 end
 -- Bake only on explicit edits. The renderer never calls the host font API.
-local function captionMask(g,text,font)
-  assert(#font>0 and #font<=256 and #text>0 and #text<=4096 and utf8.len(text) and utf8.len(font),
-    "Enter a font and a non-empty UTF-8 string.")
-  local dest,x,y,mode=g.dest,g.x,g.y,g.mode
-  local ok,result=pcall(function()
-    local w,h
-    for size=96,8,-4 do
-      g.setfont(2,font,size)
-      w,h=g.measurestr(text)
-      w,h=math.ceil(w)+4,math.ceil(h)+4
-      if w<=1024 and h<=128 then break end
-    end
-    assert(w<=1024 and h<=128,"Text is too wide for a 1024 x 128 mask.")
-    g.setimgdim(900,w,h)
-    local rw,rh=g.getimgdim(900)
-    assert(rw==w and rh==h,"Could not allocate text mask.")
-    g.dest,g.mode=900,0
-    g.set(0,0,0,1)
-    g.rect(0,0,w,h,1)
-    g.set(1,1,1,1)
-    g.x,g.y=2,2
-    g.drawstr(text)
-    local alpha={}
-    for j=0,h-1 do
-      for i=0,w-1 do
-        g.x,g.y=i,j
-        local r,gc,b=g.getpixel()
-        alpha[#alpha+1]=("%02x"):format(math.floor(clamp((r+gc+b)/3,0,1)*255+.5))
-      end
-    end
-    return {text=text,font=font,w=w,h=h,mask=table.concat(alpha)}
-  end)
-  g.dest,g.x,g.y,g.mode=dest,x,y,mode
-  g.setimgdim(900,-1,-1)
-  g.setfont(1)
-  if not ok then error(result) end
-  return result
-end
+local captionMask=assert(loadfile(directory.."caption_mask.lua"))()
 local function sampledRGB(raw)
   local space,a,b,c=raw:match("^(%a+%d*) (%S+) (%S+) (%S+)$")
   if not space or not ({linear=true,srgb=true,rec709=true,acescg=true})[space] then return end
@@ -736,10 +703,11 @@ if ...=="test" then
   return {tintChannel=tintChannel,captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,customGraph=live(customGraph),mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,toneValue=toneValue,graph=live(graph),rampValue=rampValue,effectCatalog=effectCatalog,choiceMenu=choiceMenu,sameSelection=sameSelection,
     effectChoiceTextRight=effectChoiceTextRight,effectChoiceText=effectChoiceText,effectCatalogActivation=effectCatalogActivation,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
   panelFresh=panelFresh,staleGuide=staleGuide,guideEditable=guideEditable,
-  pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
+  pointByPlugin=pointByPlugin,enumValue=enumValue,numericTitle=numericTitle,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
   ownedScalarCurves=ownedScalarCurves,parameterOffset=parameterOffset} end
+local easing=assert(loadfile(directory.."easing_panel.lua"))()
 local rampUI={states={}}
 local selectionState=selection.new()
 local clipboard,drag,numeric,colorPick,colorEditor,toneDrag
@@ -847,6 +815,7 @@ local function loop()
   uiPalette=appearance.read(r)
   if key==27 then cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil end
   if refreshScale() then
+    easing.cancel()
     -- Do not commit a gesture that began in a different physical viewport.
     if numeric and numeric.phase~="text" then numeric=nil end
     drag,toneDrag,rampUI.drag=nil,nil,nil
@@ -875,7 +844,7 @@ local function loop()
   if numeric and (key==27 or (click and (gfx.mouse_x<numeric.left or gfx.mouse_x>=numeric.right
       or gfx.mouse_y<numeric.y or gfx.mouse_y>=numeric.y+numeric.height))) then numeric=nil end
   local tooltip
-  local function row(x,y,width,title,highlight,style,height,icon,tip,shift)
+  local function row(x,y,width,title,highlight,style,height,icon,tip,shift,face)
     height=height or 24
     if width<1 or y<0 or y>=h or x>=w or x+width<=0 then return false end
     local right=math.min(x+width,w)
@@ -886,11 +855,15 @@ local function loop()
     local input=style=="field" or style=="choice" or style=="search" or style=="tone-tab" or
       style=="active-field" or style=="error-field"
     local editing=style=="active-field" or style=="error-field"
+    -- The host precomputes a separate ink for each Docker face. A bright
+    -- selected tab may share no readable text color with the dark canvas.
+    face=highlight and style~="disabled" and uiPalette.selected or hover and uiPalette.hover or
+      style=="heading" and uiPalette.raised or face
     if input then
       uiInk(highlight and "state_selected" or hover and "state_hover" or "surface_input")
       gfx.rect(x+1,y+2,math.max(0,right-x-2),height-4)
       if editing then
-        uiInk(style=="error-field" and "status_error" or "state_focus")
+        uiInk(style=="error-field" and "status_error" or "state_focus",face)
         gfx.rect(x+1,y+2,math.max(0,right-x-2),height-4,0)
       end
     elseif style=="key" and highlight then
@@ -903,11 +876,11 @@ local function loop()
     end
     local accent=style=="field" or style=="choice" or editing or (style=="key" and highlight)
     uiInk(style=="error-field" and "status_error" or style=="disabled" and "text_secondary" or
-      accent and "accent_action" or "text_primary")
+      accent and "accent_action" or "text_primary",face)
     if icon and right-x>=16 then
       local cx,cy=(x+right)//2+(shift or 0),y+height//2
       if icon=="left" or icon=="right" then
-        uiInk("line_control")
+        uiInk("line_control",face)
         local dir=icon=="left" and -1 or 1
         gfx.line(cx-2*dir,cy-4,cx+2*dir,cy,1)
         gfx.line(cx+2*dir,cy,cx-2*dir,cy+4,1)
@@ -915,9 +888,9 @@ local function loop()
         gfx.line(cx-4,cy-2,cx,cy+2,1)
         gfx.line(cx,cy+2,cx+4,cy-2,1)
       elseif icon=="stopwatch" then
-        if style=="disabled" then uiInk("line_control")
-        elseif highlight then uiInk("accent_action")
-        else uiInk("text_secondary") end
+        if style=="disabled" then uiInk("line_control",face)
+        elseif highlight then uiInk("accent_action",face)
+        else uiInk("text_secondary",face) end
         gfx.circle(cx,cy+1,5,false)
         gfx.line(cx,cy+1,cx+2,cy-1,1)
         gfx.line(cx,cy-4,cx,cy-7,1)
@@ -934,25 +907,25 @@ local function loop()
         if highlight then
           uiInk("state_selected") gfx.rect(bx-6,cy-6,13,13)
         end
-        uiInk("line_control") gfx.rect(bx-6,cy-6,13,13,0)
+        uiInk("line_control",face) gfx.rect(bx-6,cy-6,13,13,0)
         if highlight then
-          uiInk("accent_action")
+          uiInk("accent_action",face)
           gfx.line(bx-3,cy,bx-1,cy+2,1)
           gfx.line(bx-1,cy+2,bx+3,cy-3,1)
         end
       elseif icon=="graph" then
-        if style=="disabled" then uiInk("line_control")
-        elseif highlight then uiInk("accent_action")
-        else uiInk("text_secondary") end
+        if style=="disabled" then uiInk("line_control",face)
+        elseif highlight then uiInk("accent_action",face)
+        else uiInk("text_secondary",face) end
         gfx.line(cx-6,cy-5,cx-6,cy+5,1)
         gfx.line(cx-6,cy+5,cx+6,cy+5,1)
         gfx.line(cx-4,cy+2,cx,cy-2,1)
         gfx.line(cx,cy-2,cx+2,cy,1)
         gfx.line(cx+2,cy,cx+6,cy-4,1)
       elseif icon=="pipette" then
-        if style=="disabled" then uiInk("line_control")
-        elseif highlight then uiInk("accent_action")
-        else uiInk("text_secondary") end
+        if style=="disabled" then uiInk("line_control",face)
+        elseif highlight then uiInk("accent_action",face)
+        else uiInk("text_secondary",face) end
         gfx.line(cx-5,cy+5,cx-4,cy+2,1)
         gfx.line(cx-4,cy+2,cx+2,cy-4,1)
         gfx.line(cx-5,cy+5,cx-2,cy+4,1)
@@ -981,7 +954,7 @@ local function loop()
       end
       if style=="choice" and right-x>=22 then
         local cy=y+height//2
-        uiInk("line_control")
+        uiInk("line_control",face)
         gfx.triangle(right-12,cy-2,right-5,cy-2,right-8,cy+2)
       end
     end
@@ -1010,6 +983,7 @@ local function loop()
   -- snapshot, not a click-order event stream.
   local frame=selection.poll(r,selectionState)
   if last~=frame.ownerEpoch then
+    easing.cancel()
     scroll,colorExpanded,last=0,{},frame.ownerEpoch
     folded,toneSelection={},{}
     numeric,drag,toneDrag,rampUI.drag=nil,nil,nil,nil
@@ -1103,7 +1077,8 @@ local function loop()
     gfx.set(red,green,blue,1) gfx.rect(9,32,14,10)
     row(24,25,w-24,marker.."Solid   "..name,false,"context")
   else
-    row(0,25,w,marker..(take and "Take   " or "Track   ")..name,false,"context")
+    local kind=metadata=='{"kind":"text"}' and "Text" or metadata=='{"kind":"shape"}' and "Shape"
+    row(0,25,w,marker..(kind or (take and "Take" or "Track")).."   "..name,false,"context")
   end
   local start=item and r.GetMediaItemInfo_Value(item,"D_POSITION") or 0
   local rate=take and r.GetMediaItemTakeInfo_Value(take,"D_PLAYRATE") or 1
@@ -1209,7 +1184,7 @@ local function loop()
   local function numericField(left,y,width,id,value,lo,hi,param,commit,definition,instance,suffix,prefix,height,dragRange)
     height=height or 24
     local active=numeric and numeric.id==id and numeric
-    local title=("%.5g"):format(value)
+    local title=numericTitle(param,value)
     local function preview(candidate)
       if definition and param and active.revision then
         local owner=frame.takeID or frame.trackID
@@ -1264,7 +1239,7 @@ local function loop()
         active.value=clamp(active.value+ticks*ladder.steps[rung],lo,hi)
         local v=clamp(enumValue(param,active.value),lo,hi)
         if v~=value then preview(v) end
-        title=("%.8g"):format(v)
+        title=numericTitle(param,v,true)
       elseif active.phase=="text" then
         if key==13 then
           local v=tonumber(active.text)
@@ -1283,7 +1258,7 @@ local function loop()
         end
         title=(active.invalid and "! " or "")..active.text.."|"
       elseif active.phase=="drag" then
-        title=("%.5g"):format(clamp(enumValue(param,active.value),lo,hi))
+        title=numericTitle(param,clamp(enumValue(param,active.value),lo,hi))
       end
     end
     local mouseX,mouseY=gfx.mouse_x,gfx.mouse_y
@@ -1417,6 +1392,7 @@ local function loop()
   local function prepareNative(entry,param,curve,keys,fallback,stage,onAppend)
     assert(read()==original,"Video effects changed. Retry the edit.")
     assert(curve.bridge=="-" and not curve.target and #keys>0,"Invalid native curve transition")
+    assert(not video.hasEase(curve),"Keep custom easing in ReaMier or reset segments to Linear before publishing.")
     normalize(param,fallback)
     -- Prevalidate every key before adding the proxy: non-finite/out-of-range
     -- keys or indistinguishable times cannot be migrated losslessly.
@@ -1675,6 +1651,12 @@ local function loop()
       return save()
     end
     assertLocalTime()
+    if video.hasEase(curve) then
+      local at,exists=video.find(curve,pos)
+      if keyAction and exists then table.remove(curve.keys,at)
+      else video.put(curve,pos,nextValue or value) end
+      return save()
+    end
     local staged={keys={}}
     for k,key in ipairs(curve.keys) do staged.keys[k]={key[1],key[2]} end
     local at,exists=video.find(staged,pos)
@@ -1848,13 +1830,27 @@ local function loop()
   end
   for n,e in ipairs(stack) do
     found[e.def.name]=true
-    entries[#entries+1]={private=true,order=n,index=e,key=e.id,title=e.def.name,point=e.def,params=#e.def.values}
+    entries[#entries+1]={private=true,order=n,index=e,key=e.id,title=(e.caption and "Text" or e.def.name),point=e.def,params=#e.def.values}
   end
   if addCatalog and (addCatalog.target~=target or addCatalog.project~=frame.project or addCatalog.epoch~=frame.epoch) then addCatalog=nil end
-  if row(4,50,w-8,addCatalog and "Close effect search" or "+ Add effect...",true,nil,nil,nil,
+  local easingOpen=r.GetExtState("ReaMier.UI","easing")=="1"
+  if row(w-80,50,76,"Easing",easingOpen,"tone-tab",24,nil,"Edit interpolation between keyframes") then
+    easingOpen=not easingOpen
+    r.SetExtState("ReaMier.UI","easing",easingOpen and "1" or "",false)
+    addCatalog,numeric,drag,toneDrag,rampUI.drag=nil,nil,nil,nil,nil
+    searchFocus=false
+    easing.cancel()
+    cancelColorPick() clearGuide() clearOverlay() scrub("")
+  end
+  if row(4,50,w-86,addCatalog and "Close effect search" or "+ Add effect...",not easingOpen,nil,nil,nil,
       addCatalog and "Close effect search (Esc)" or "Search and add an effect") then
     if addCatalog then addCatalog=nil
     else
+      if easingOpen then
+        r.SetExtState("ReaMier.UI","easing","",false)
+        easingOpen=false
+        easing.cancel()
+      end
       local project,revision=editScope()
       addCatalog={target=target,project=project,revision=revision,epoch=frame.epoch,original=original,owners=selectedVideoOwners(project),
         query="",offset=0,active=1}
@@ -1865,6 +1861,49 @@ local function loop()
     end
   end
   divider(74)
+  if easingOpen and not addCatalog then
+    local project,revision=editScope()
+    local function current()
+      local now,rev=editScope()
+      return project==now and revision==rev and (playState(project)&4)==0 and mayEdit()
+    end
+    local function native(c)
+      local j=link(c)
+      local env=bridgeEnvelope(j,false)
+      if activeBridge(j,env) and r.CountAutomationItems(env)==0 then
+        return env,r.CountEnvelopePoints(env)
+      end
+    end
+    easing.draw{
+      gfx=gfx,host=r,ink=uiInk,row=row,stack=stack,raw=original,target=target,epoch=frame.epoch,
+      pos=pos,duration=item and r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate or math.huge,
+      playhead=(playState(project)&1)~=0 and localTime(r.GetPlayPositionEx(project),start,rate) or nil,
+      click=click,down=down,escape=key==27,cancel=middle or rightDown or (flags>0 and flags&1~=0 and flags&6~=6),
+      revision=revision,recording=(playState(project)&4)~=0,native=native,
+      commit=function(f)
+        if current() then change("Edit keyframe easing",f) end
+      end,
+      setNative=function(s,index,shape,tension)
+        if not current() then return end
+        bridgeIndex=nil
+        local env,count=native(s.curve)
+        if env~=s.env or count~=s.count then return end
+        edit("Edit REAPER keyframe easing",function()
+          local t,v,prior,amount,selected=getNativePoint(env,index)
+          assert(t and r.SetEnvelopePoint(env,index,nil,nil,shape,tension,nil,false),"Envelope edit failed")
+          local tt,vv,after,actual,sel=getNativePoint(env,index)
+          if t~=tt or v~=vv or shape~=after or math.abs(actual-tension)>1e-6 or sel~=selected then
+            assert(r.SetEnvelopePoint(env,index,t,v,prior,amount,selected,false),"Cannot restore keyframe")
+            error("Envelope edit could not be verified")
+          end
+          if item then r.UpdateItemInProject(item) end
+          r.MarkProjectDirty(project)
+        end)
+      end
+    }
+    hoverTip(tooltip)
+    gfx.update() r.defer(loop) return
+  end
   if addCatalog then
     local state=addCatalog
     local firstY,pitch=122,23
@@ -1977,17 +2016,17 @@ local function loop()
     local hasGrip=not e.private
     local arrow=hasGrip and 24 or 0
     local color=labelColor(e)
-    uiInk("surface_app",color,true)
+    uiInk(uiPalette.raised and "surface_raised" or "surface_app",nil,color,true)
     gfx.rect(0,y,w,paramHeight)
-    local grip=hasGrip and row(0,y,24,"",false,nil,paramHeight,"grip","Drag effect to reorder")
+    local grip=hasGrip and row(0,y,24,"",false,nil,paramHeight,"grip","Drag effect to reorder",nil,uiPalette.raised)
     local collapsed=filter=="" and folded[e.key]
     local fold=row(arrow,y,24,"",false,filter~="" and "disabled" or nil,paramHeight,collapsed and "right" or "down",
-      filter~="" and "Expanded while filtering" or (collapsed and "Expand effect" or "Collapse effect"))
-    local bypass=row(arrow+24,y,26,"",enabled,nil,paramHeight,"fx",enabled and "Bypass effect" or "Enable effect")
+      filter~="" and "Expanded while filtering" or (collapsed and "Expand effect" or "Collapse effect"),nil,uiPalette.raised)
+    local bypass=row(arrow+24,y,26,"",enabled,nil,paramHeight,"fx",enabled and "Bypass effect" or "Enable effect",nil,uiPalette.raised)
     local titleX=arrow+(color and 66 or 51)
-    local name=row(titleX,y,w-titleX-34,e.title,false,nil,paramHeight,nil,e.title)
+    local name=row(titleX,y,w-titleX-34,e.title,false,nil,paramHeight,nil,e.title,nil,uiPalette.raised)
     if color then gfx.set(color.r,color.g,color.b,1) gfx.rect(arrow+54,y+7,8,8) end
-    local more=row(w-34,y,34,"",false,nil,paramHeight,"more","Effect options")
+    local more=row(w-34,y,34,"",false,nil,paramHeight,"more","Effect options",nil,uiPalette.raised)
     if filter=="" and (fold or name) then folded[e.key]=not folded[e.key] end
     uiInk("line_divider") gfx.rect(0,y+paramHeight,w,1)
     return bypass,more,grip
@@ -2543,7 +2582,7 @@ local function loop()
     end
     local swatch,eye=w-79,w-37
     if color then
-      uiInk("surface_panel",color,false)
+      uiInk("surface_panel",nil,color,false)
       gfx.rect(0,y,w,paramHeight)
     end
     local expandTip=animated and "Expand RGB components and their existing keyframes" or "Expand RGB components"
@@ -2746,7 +2785,7 @@ local function loop()
         state.preview=type(result)=="string" and #result==6*count and result or ""
         state.previewTag=tag
       end
-      rampEditor.paint(gfx,left,y,width,height,76,h,state.preview,shown,pos,state.selected,rampModel)
+      rampEditor.paint(gfx,left,y,width,height,76,h,state.preview,shown,pos,state.selected,rampModel,uiInk)
     end
     y=y+37
     if y>=76 then
@@ -2865,7 +2904,9 @@ local function loop()
         or button.name..": Composition render size unavailable."
       if not editable then tip=tip.." Angle is not editable at this time." end
       local pick=row(left,y,pitch,"",selected,not available and "disabled" or selected and "tone-tab" or "field",24,nil,tip)
-      uiInk(not available and "text_disabled" or selected and "accent_action" or "text_primary")
+      uiInk(not available and "text_disabled" or selected and "accent_action" or "text_primary",
+        available and (selected and uiPalette.selected or
+          gfx.mouse_x>=left and gfx.mouse_x<left+pitch and gfx.mouse_y>=y and gfx.mouse_y<y+24 and uiPalette.hover))
       rampDirections.draw(gfx,left+pitch*.5,y+12,button.dx,button.dy)
       if pick and available then
         if not button.angle then
@@ -3114,7 +3155,7 @@ local function loop()
                     fx("EndParamEdit",i,n+ch-1)
                   end
                 end)
-              end)
+              end,uiInk)
           end
         end
       end
@@ -3127,7 +3168,7 @@ local function loop()
         local pick=m and gfx.showmenu("Edit text|Choose font|Restore timecode or number") or 1
         local text,font=m and m.text or "ReaMier",m and m.font or "Arial"
         if pick==1 then
-          local ok,raw=r.GetUserInputs("Readout",1,"Text,extrawidth=360",text)
+          local ok,raw=r.GetUserInputs("Text Layer",1,"Text,extrawidth=360",text)
           if not ok then return true end
           text=raw
         elseif pick==2 then
@@ -3320,7 +3361,7 @@ local function loop()
                   for j,v in ipairs(values) do g[n+j-1]=v end
                 end)
               end
-            end)
+            end,uiInk)
           end
           y=y+height+5
         end
@@ -3415,7 +3456,7 @@ local function loop()
           end
         end
         local active=toneDrag and toneDrag.id==i.id and toneDrag or nil
-        toneEditor.draw(gfx,box,active and active.knots or knots,channel,state.selected,76,h)
+        toneEditor.draw(gfx,box,active and active.knots or knots,channel,state.selected,76,h,uiInk)
         y=box.y+box.size+8
         if y>=76 and y<h then
           local index=toneEditor.index(knots,state.selected)
@@ -3536,7 +3577,7 @@ local function loop()
         if valueY>=76 and y<h then
           if color then
             local top=math.max(y,76)
-            uiInk("surface_panel",color,false)
+            uiInk("surface_panel",nil,color,false)
             gfx.rect(0,top,w,valueY+paramHeight-top)
           end
           local value,lo,hi=fx("GetParam",i,p)
@@ -3604,7 +3645,7 @@ local function loop()
                 if unified then setScalar(i,param,curve,value,liveLink,env,idx,here,false,clamp(v,lo,hi))
                 else fx("SetParam",i,p,clamp(v,lo,hi)) fx("EndParamEdit",i,p) end
               end)
-            end)
+            end,uiInk)
           end
           local showing=handleAvailable and guide and guide.id==i.id and guide.index==p
           local function toggleGuide()

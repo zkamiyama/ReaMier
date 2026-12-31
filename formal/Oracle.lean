@@ -3,6 +3,29 @@ open ReaMier
 
 def bit (b : Bool) : Nat := if b then 1 else 0
 
+def emitMotionCases : IO Unit := do
+  for total in [1,64,65,1024,1025,16777216,16777217,2147483646,2147483647] do
+    for first in [0,total/2,total-1] do
+      for step in [1,8,1024,16777216,2147483647] do
+        IO.println s!"cloneBatch {first} {step} {total} {cloneBatchEnd first step total}"
+  for n in [:8] do
+    for u in ([-1,0,270,1000,1001] : List Int) do
+      let ok := easeSegment (n.testBit 0) (n.testBit 1) (n.testBit 2) u 10 720 1000
+      IO.println s!"easeSegment {n} {u} {bit ok}"
+  for u in [0,220,500,980,1000] do
+    for a in [0,600,1000] do
+      for b in [0,400,1000] do
+        IO.println s!"easeMid {u} {a} {b} {easeMid a b}"
+  for n in [0,1,2,63,64,65,4096,65535,65536,65537,1000000,16777216,16777217,
+            2147483646,2147483647,2147483648] do
+    let value := cloneCount n
+    IO.println s!"cloneCount {n} {value}"
+    IO.println s!"cloneWords {value} {cloneLow value} {cloneHigh value}"
+  for s in ["shape","text","solid","composition","unknown"] do
+    for n in [:8] do
+      let ok := motionInsert s (n.testBit 0) (n.testBit 1) (n.testBit 2)
+      IO.println s!"motionInsert {s} {n} {bit (motionKind s)} {bit ok}"
+
 def emitOriginalAlphaCases : IO Unit := do
   for a in [false,true] do
     for d in [false,true] do
@@ -212,6 +235,10 @@ def emitWorkspaceCases : IO Unit := do
     IO.println s!"lockRadius {h} {lockRadius h}"
   for rgb in [(-1 : Int),0,1,1122867,16777215,16777216] do
     IO.println s!"tabColor {rgb} {tabColor rgb 35}"
+  for n in [:3] do
+    let mode := if n = 0 then AppearanceTheme.follow else if n = 1 then .dark else .light
+    for rgb in [(-2 : Int),-1,0,1,0x3c3c3c,0x757575,0x807060,0xffffff,0x1000000] do
+      IO.println s!"panelCanvas {n} {rgb} {panelCanvas mode rgb}"
   for i in [:5] do
     for j in [:5] do
       let out := (moveRow [1,2,3] i j).foldl (fun n x => n*10+x) 0
@@ -798,6 +825,7 @@ def emitDragCases : IO Unit := do
           IO.println s!"dragVisible {u} {v} {bit roi} {x0} {y0} {x1} {y1} {bit result}"
 
 def main : IO Unit := do
+  emitMotionCases
   emitPlayInputCases
   emitDragCases
   emitPipelineCases

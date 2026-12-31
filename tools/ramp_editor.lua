@@ -51,10 +51,10 @@ function M.packet(data,time,model)
   end
   return data.mode.." "..#points.." "..table.concat(points," ")
 end
-function M.paint(g,x,y,width,height,clipTop,clipBottom,response,data,time,selected,model)
+function M.paint(g,x,y,width,height,clipTop,clipBottom,response,data,time,selected,model,ink)
   if y>=clipBottom or y+height+9<clipTop then return end
   local top,bottom=math.max(clipTop,y),math.min(clipBottom,y+height)
-  g.set(.09,.10,.12,1)
+  if ink then ink("surface_input") else g.set(.09,.10,.12,1) end
   if bottom>top then g.rect(x,top,width,bottom-top) end
   local n=math.floor(#response/6)
   for i=0,n-1 do
@@ -71,7 +71,8 @@ function M.paint(g,x,y,width,height,clipTop,clipBottom,response,data,time,select
   for _,point in ipairs(data.points) do
     local at=model.at(point,time)
     local px=x+at/model.unit*width
-    if selected==point.id then g.set(.57,.78,1,1) else g.set(.63,.67,.72,1) end
+    if ink then ink(selected==point.id and "accent_action" or "text_disabled")
+    elseif selected==point.id then g.set(.57,.78,1,1) else g.set(.63,.67,.72,1) end
     g.triangle(px,py,px-4,py+7,px+4,py+7)
   end
 end

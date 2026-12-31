@@ -13,6 +13,11 @@ FIELDS = (
     "accent_action", "state_hover", "state_selected", "state_focus",
     "status_warning", "status_error", "status_success",
 )
+# Paired inks are derived by the host for the transient session only. The
+# persisted profile and the manual palette schema stay at version 1.
+FACES = ("raised", "selected", "hover")
+PAIRS = tuple(f"{role}_{face}" for role in ("text", "error", "warning") for face in FACES)
+SESSION = FIELDS + PAIRS + ("tint_header", "tint_body")
 PANEL_BACKGROUNDS = ("surface_app", "surface_panel", "surface_raised", "state_hover", "state_selected")
 # Requirements are for actual semantic ink/background pairs used as chrome, not
 # arbitrary token combinations (unused disabled ink is not a status label).
@@ -85,9 +90,14 @@ def generate(data):
         f"inline constexpr unsigned inspector_header_tint={tint['header']}, inspector_body_tint={tint['body']};",
         "struct Palette {",
         *[f"    unsigned {role};" for role in FIELDS],
-        f"    constexpr std::array<unsigned,{len(FIELDS)}> rgb() const {{",
+        *[f"    unsigned {role}=" + ("accent_action;" if role == "text_selected" else
+          "text_primary;" if role.startswith("text") else "status_" + role.split("_")[0] + ";") for role in PAIRS],
+        "    unsigned tint_header=inspector_header_tint, tint_body=inspector_body_tint;",
+        f"    constexpr std::array<unsigned,{len(SESSION)}> rgb() const {{",
         "        return {" + ", ".join(FIELDS[:8]) + ",",
-        "                " + ", ".join(FIELDS[8:]) + "};",
+        "                " + ", ".join(FIELDS[8:]) + ",",
+        "                " + ", ".join(PAIRS[:6]) + ",",
+        "                " + ", ".join(SESSION[-5:]) + "};",
         "    }",
         "    bool operator==(const Palette& other) const {return rgb()==other.rgb();}",
         "    bool operator!=(const Palette& other) const {return !(*this==other);}",
@@ -110,7 +120,13 @@ def generate(data):
         f'function M.parse(raw) return raw=="{prefix}light" and "light" or raw=="{prefix}dark" and "dark" or M.fallback end',
         f'function M.wire(theme) return theme=="light" and "{prefix}light" or theme=="dark" and "{prefix}dark" or "{prefix}follow" end',
         "function M.shouldWrite(raw,desired) return M.parse(raw)~=desired end",
-        "local fields={" + ",".join(json.dumps(k) for k in FIELDS) + "}",
+        "local fields={" + ",".join(json.dumps(k) for k in SESSION) + "}",
+        "local function face(p,name)",
+        '  local ink=p["text_"..name]',
+        "  return {text_primary=ink,text_secondary=ink,text_disabled=ink,accent_action=ink,",
+        "    line_control=ink,state_focus=ink,status_success=ink,",
+        '    status_error=p["error_"..name],status_warning=p["warning_"..name]}',
+        "end",
         "local previous,colors",
         "function M.read(host)",
         "  if not host.GetExtState then return M.palette.dark end",
@@ -120,11 +136,19 @@ def generate(data):
         '  local snapshot=host.GetExtState(M.section,"sessionPalette") or ""',
         "  if snapshot==previous then return colors end",
         "  previous,colors=snapshot,M.palette.dark",
-        f'  if #snapshot=={len(prefix)+6*len(FIELDS)} and snapshot:match("^{prefix}%x+$") then',
+        f'  local paired=#snapshot=={2+6*len(SESSION)} and snapshot:match("^2:%x+$")',
+        f'  if paired or (#snapshot=={2+6*len(FIELDS)} and snapshot:match("^1:%x+$")) then',
         "    colors={}",
-        "    for i,role in ipairs(fields) do",
-        f"      local first={len(prefix)+1}+6*(i-1)",
-        "      colors[role]=tonumber(snapshot:sub(first,first+5),16)",
+        f"    for i=1,paired and #fields or {len(FIELDS)} do",
+        "      local first=3+6*(i-1)",
+        "      colors[fields[i]]=tonumber(snapshot:sub(first,first+5),16)",
+        "    end",
+        "    if paired then",
+        "      if colors.tint_header>M.tint.header or colors.tint_body>M.tint.body then",
+        "        colors=M.palette.dark",
+        "      else",
+        *[f'        colors.{name}=face(colors,"{name}")' for name in FACES],
+        "      end",
         "    end",
         "  end",
         "  return colors",

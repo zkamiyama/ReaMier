@@ -28,9 +28,21 @@ struct Palette {
     unsigned status_warning;
     unsigned status_error;
     unsigned status_success;
-    constexpr std::array<unsigned,16> rgb() const {
+    unsigned text_raised=text_primary;
+    unsigned text_selected=accent_action;
+    unsigned text_hover=text_primary;
+    unsigned error_raised=status_error;
+    unsigned error_selected=status_error;
+    unsigned error_hover=status_error;
+    unsigned warning_raised=status_warning;
+    unsigned warning_selected=status_warning;
+    unsigned warning_hover=status_warning;
+    unsigned tint_header=inspector_header_tint, tint_body=inspector_body_tint;
+    constexpr std::array<unsigned,27> rgb() const {
         return {surface_app, surface_panel, surface_raised, surface_input, line_divider, line_control, text_primary, text_secondary,
-                text_disabled, accent_action, state_hover, state_selected, state_focus, status_warning, status_error, status_success};
+                text_disabled, accent_action, state_hover, state_selected, state_focus, status_warning, status_error, status_success,
+                text_raised, text_selected, text_hover, error_raised, error_selected, error_hover,
+                warning_raised, warning_selected, warning_hover, tint_header, tint_body};
     }
     bool operator==(const Palette& other) const {return rgb()==other.rgb();}
     bool operator!=(const Palette& other) const {return !(*this==other);}

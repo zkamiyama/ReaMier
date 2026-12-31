@@ -42,7 +42,13 @@ local M={section="ReaMier.Appearance",key="theme",fallback="follow",
 function M.parse(raw) return raw=="1:light" and "light" or raw=="1:dark" and "dark" or M.fallback end
 function M.wire(theme) return theme=="light" and "1:light" or theme=="dark" and "1:dark" or "1:follow" end
 function M.shouldWrite(raw,desired) return M.parse(raw)~=desired end
-local fields={"surface_app","surface_panel","surface_raised","surface_input","line_divider","line_control","text_primary","text_secondary","text_disabled","accent_action","state_hover","state_selected","state_focus","status_warning","status_error","status_success"}
+local fields={"surface_app","surface_panel","surface_raised","surface_input","line_divider","line_control","text_primary","text_secondary","text_disabled","accent_action","state_hover","state_selected","state_focus","status_warning","status_error","status_success","text_raised","text_selected","text_hover","error_raised","error_selected","error_hover","warning_raised","warning_selected","warning_hover","tint_header","tint_body"}
+local function face(p,name)
+  local ink=p["text_"..name]
+  return {text_primary=ink,text_secondary=ink,text_disabled=ink,accent_action=ink,
+    line_control=ink,state_focus=ink,status_success=ink,
+    status_error=p["error_"..name],status_warning=p["warning_"..name]}
+end
 local previous,colors
 function M.read(host)
   if not host.GetExtState then return M.palette.dark end
@@ -52,11 +58,21 @@ function M.read(host)
   local snapshot=host.GetExtState(M.section,"sessionPalette") or ""
   if snapshot==previous then return colors end
   previous,colors=snapshot,M.palette.dark
-  if #snapshot==98 and snapshot:match("^1:%x+$") then
+  local paired=#snapshot==164 and snapshot:match("^2:%x+$")
+  if paired or (#snapshot==98 and snapshot:match("^1:%x+$")) then
     colors={}
-    for i,role in ipairs(fields) do
+    for i=1,paired and #fields or 16 do
       local first=3+6*(i-1)
-      colors[role]=tonumber(snapshot:sub(first,first+5),16)
+      colors[fields[i]]=tonumber(snapshot:sub(first,first+5),16)
+    end
+    if paired then
+      if colors.tint_header>M.tint.header or colors.tint_body>M.tint.body then
+        colors=M.palette.dark
+      else
+        colors.raised=face(colors,"raised")
+        colors.selected=face(colors,"selected")
+        colors.hover=face(colors,"hover")
+      end
     end
   end
   return colors

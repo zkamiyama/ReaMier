@@ -158,7 +158,9 @@ struct FadeCurve {
     double evaluate(double phase) const;
 };
 
-enum class LayerKind { media, solid, adjustment, controller, composition };
+// Keep existing numeric kinds stable in saved preview keys. A graphics
+// source starts transparent and acquires pixels only through its effect stack.
+enum class LayerKind { media, solid, adjustment, controller, composition, graphics };
 
 struct Clip {
     std::string id;

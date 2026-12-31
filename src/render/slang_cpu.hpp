@@ -7,6 +7,7 @@
 #endif
 #include <slang-cpp-prelude.h>
 #include <vector>
+namespace reamier { struct Scene; }
 namespace reamier::detail {
 using Pixel=rm_host::float4;
 using Pixels=std::vector<Pixel>;
@@ -16,5 +17,5 @@ void cpu_dispatch(const Constants&,Pixels& out,const Pixels& a,
                   const std::vector<std::uint8_t>* src=nullptr,
                   std::vector<std::uint8_t>* dst=nullptr,
                   const std::vector<float>* baked=nullptr,
-                  const std::vector<DirtyRows>* dirty=nullptr);
+                  const std::vector<DirtyRows>* dirty=nullptr,const Scene* scene=nullptr);
 }

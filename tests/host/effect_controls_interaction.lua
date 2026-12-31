@@ -47,7 +47,7 @@ local defs={[curveDef.plugin]=curveDef,[opacity.plugin]=opacity,[transform.plugi
 
 local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate)
   local selected,revision,writes,begins,ends=1,200,0,0,0
-  local appearanceRaw,focusFlags="",0
+  local appearanceRaw,focusFlags,session="",0,""
   local text=virtual and "" or binding=="fixed" and video.encode({video.new(checkerDef,"checkerboard-1")}) or binding=="choices" and video.encode({video.new(choiceDef,"choices")})
     or binding and withEnvelope or keyFixture and withKeys or initial
   local cursor,clock,tip=keyFixture and 1 or (clipStart or 0),0,""
@@ -261,7 +261,10 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       end
       return true,""
     end,
-    GetExtState=function(section,k) return section==appearance.section and appearanceRaw or scratch[k] or "" end,
+    GetExtState=function(section,k)
+      if section==appearance.section then return k=="sessionPalette" and session or appearanceRaw end
+      return scratch[k] or ""
+    end,
     SetExtState=function(_,k,v) scratch[k]=v end,
     Undo_BeginBlock2=function(p) assert(p==project) begins=begins+1 end,
     Undo_EndBlock2=function(p,label,flags)
@@ -352,7 +355,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       nextFrame()
     end,
     select=function(track) selected=track end,
-    setTheme=function(raw,flags) appearanceRaw,focusFlags=raw,flags or 0 end,
+    setTheme=function(raw,flags,palette) appearanceRaw,focusFlags,session=raw,flags or 0,palette or "" end,
     width=function(px) gfx.w=px end,
     height=function(px) gfx.h=px end,
     wheel=function(ticks) gfx.mouse_wheel=120*ticks end,
@@ -828,6 +831,18 @@ for _,width in ipairs({220,255,530}) do
 end
 print("Inspector Dark/Light focus, actual swatch color, choice ink, layout, and in-progress numeric edit preserved at 220/255/530")
 
+do
+  local live=fixture(530,"choices")
+  local before=live.raw()
+  live.setTheme("1:follow",7,"2:3c3c3c3c3c3c757575"..string.rep("101010",13)..
+    "ffffff000000cccccc"..string.rep("a0a0a0",6).."000000000005")
+  live.frame(-1,-1,false)
+  assert(equalRGB(live.boxes["Choice FX"][6],rgb(0xffffff)),"Header must pair with the inactive Docker face")
+  assert(equalRGB(live.boxes["Choice mode"][6],rgb(0x101010)),"Body must use its own ink")
+  assert(live.raw()==before)
+  live.check(0,0,0)
+end
+
 
 do
   local narrow=fixture(280)
@@ -1144,7 +1159,14 @@ print("Canonical native eligibility preserves integer and existing profile-bound
 do
   local p=fixture(530,nil,false,nil,false)
   p.height(850)
-  p.frame(500,55,true)
+  p.frame(-1,-1,false)
+  local ease=assert(p.boxes.Easing)
+  p.frame(ease[1]+1,ease[2]+1,true)
+  p.frame(-1,-1,false)
+  assert(p.boxes["Create two keyframes..."],"Easing setup missing")
+  p.check(0,0,0)
+  local add=assert(p.boxes["+ Add effect..."])
+  p.frame(add[1]+1,add[2]+1,true)
   for c in ("curves"):gmatch(".") do p.frame(500,55,false,c:byte()) end
   p.frame(500,55,false,13)
   p.frame(500,55,false)
@@ -1155,7 +1177,7 @@ do
   local function box()
     local channel=assert(p.boxes["RGB"],"RGB channel tab missing")
     -- Text rows are inset within the 22 px tabs; locate the actual plot rectangle.
-    for _,r in ipairs(p.rects) do if r.color[1]==.078 then
+    for _,r in ipairs(p.rects) do if r[3]>100 and r[4]>28 and equalRGB(r.color,rgb(appearance.palette.dark.surface_input)) then
       return {x=r[1],y=r[2],size=r[3]-1},channel
     end end
     error("Curves canvas missing")
@@ -1240,7 +1262,7 @@ do
   p.wheel(-4)
   p.frame(0,0,false)
   local visible
-  for _,r in ipairs(p.rects) do if r.color[1]==.078 then
+  for _,r in ipairs(p.rects) do if r[3]>100 and r[4]>28 and equalRGB(r.color,rgb(appearance.palette.dark.surface_input)) then
     visible=true
     assert(r[3]==expected and r[2]>=math.ceil(76*scale) and r[2]+r[4]<=280,"square plot must scroll without overlaying header")
   end end

@@ -320,6 +320,19 @@ void time_and_decode_tests(Renderer& renderer, const std::filesystem::path& root
     auto scene = scene_for(root);
     solid(renderer.render(scene, 0), {0, 0, 0, 0}, "empty scene");
     {
+        auto layer=clip("shape","generated:shape");
+        layer.kind=LayerKind::graphics;
+        auto art=scene;
+        art.tracks.front().clips={layer};
+        solid(renderer.render(art,0),{0,0,0,0},"graphics starts transparent");
+        art.tracks.front().clips.front().effects={effect("poly","reamier.shape_fill",{
+            {"center_x",.5},{"center_y",.5},{"width",.75},{"height",.75},{"sides",5},
+            {"color_r",1},{"color_g",0},{"color_b",0}})};
+        auto result=renderer.render(art,0);
+        pixel(result,8,8,{255,0,0,255},"shape interior");
+        pixel(result,0,0,{0,0,0,0},"shape exterior");
+    }
+    {
         auto capture=scene;
         capture.working[""]={4,2};
         bool received=false;

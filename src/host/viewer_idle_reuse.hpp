@@ -115,7 +115,7 @@ inline bool local(const host::PreparedProject& p) {
         if(!t.folder.empty() || !fits(t.clips.size()) || !fits(t.dissolves.size()) || !closed(t.effects))return false;
         for(const auto& c:t.clips) {
             if(!c.owner.empty() || !c.parent.empty() || !c.parent_keys.empty() || c.boundary==display_view ||
-               (c.kind!=LayerKind::solid && c.kind!=LayerKind::media && c.kind!=LayerKind::adjustment) ||
+               (c.kind!=LayerKind::solid && c.kind!=LayerKind::graphics && c.kind!=LayerKind::media && c.kind!=LayerKind::adjustment) ||
                !closed(c.effects) || !fits(c.mapping.markers.size()))return false;
         }
     }

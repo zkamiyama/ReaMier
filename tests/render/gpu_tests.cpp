@@ -406,6 +406,11 @@ int main(int argc, char** argv) {
             }
             detail::GpuCompositor mixed(gpu_fixture(device=="software"));
             test_paused_inputs(root,device=="software",mixed);
+            {
+                auto art=scene(root);
+                art.tracks.front().clips.front().kind=LayerKind::graphics;
+                uniform(mixed.render(art,0,{}),{0,0,0,0},"clear graphics source");
+            }
             if(std::getenv("REAMIER_REQUIRE_MLT_VULKAN")) {
                 require(mixed.info().shared,"Missing shared MLT Vulkan device");
                 require(mixed.info().timeline && initial.gpu_shared_device && initial.gpu_timeline,

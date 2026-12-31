@@ -35,6 +35,10 @@ assert(tint.name=="Tint" and #tint.values==7 and tint.values[7].initial==1)
 local swizzle=assert(fx.pointByPlugin["reamier.channel_swizzle"])
 assert(swizzle.values[2].initial==1 and swizzle.values[2].choices[5]=="Luminance")
 assert(fx.enumValue(swizzle.values[2],1.5)==2 and fx.enumValue(tint.values[7],.25)==.25)
+local count=fx.pointByPlugin["reamier.cloner"].values[2]
+for _,n in ipairs({6,1000001,16777217,2147483647}) do
+  assert(fx.numericTitle(count,n)==tostring(n) and fx.numericTitle(count,n,true)==tostring(n))
+end
 assert(not fx.pointByPlugin["reamier.unregistered"])
 local matte=assert(fx.pointByPlugin["reamier.matte_morphology"])
 assert(#matte.values==3 and matte.values[2].choices[2]=="Contract" and matte.values[3].initial==1)
@@ -167,7 +171,7 @@ local controls=assert(loadfile("tools/effect_controls.lua"))("test")
 local catalog=assert(loadfile("tools/point_effects.lua"))()
 local takeCatalog=controls.effectCatalog(catalog,"",true)
 local trackCatalog=controls.effectCatalog(catalog,"",false)
-assert(#takeCatalog==#catalog+4 and #trackCatalog==#catalog+3 and catalog[183].name=="Rolling Shutter")
+assert(#takeCatalog==#catalog+4 and #trackCatalog==#catalog+3 and catalog[183].name=="Rolling Shutter" and catalog[184].name=="Cloner")
 local filtered=controls.effectCatalog(catalog,"lens",false)
 assert(#filtered==3 and filtered[3].name=="Lens Reveal" and filtered[1].name=="Lens" and filtered[2].name=="Lens Flare")
 local samples={}

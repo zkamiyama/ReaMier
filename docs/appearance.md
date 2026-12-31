@@ -2,7 +2,7 @@
 
 既定の **Follow REAPER Theme** では、REAPER のテーマを変えると、Project、Effect Controls、Command Log と、Viewer のツールバーやステータス行の色も変わります。再生・録音中やドラッグ中に変えたテーマは、操作が終わってから反映されます。
 
-文字や選択項目が背景に埋もれないように、必要に応じて明暗差を調整します。テーマの色を取得できないときは Studio Dark の配色を使います。
+各パネルはコンポジションタブと同じ Docker の背景色、未選択と選択の面色、各状態の文字色を使います。文字が読みにくいときは背景色を保ったまま文字の明暗を調整します。テーマの色を取得できないときは Studio Dark の配色を使います。
 
 色を固定するには **ReaMier → Settings → Appearance** で Studio Dark または Studio Light を選びます。旧版でどちらかを選んでいた場合は、その設定を引き継ぎます。REAPER のテーマに合わせるには同じメニューで Follow REAPER Theme を選びます。
 
