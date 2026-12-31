@@ -156,6 +156,22 @@ run("40456,3")
 local layoutModule=assert(loadfile("tools/workspace.lua"))("test")
 assert(layoutModule.dock(2)==769 and layoutModule.dock(3)==0)
 assert(layoutModule.docked("project","Video")==769,"missing side must fall back to attached docker")
+-- Preserve visible panels. A bottom strip can be just 59 px tall.
+do
+  local base="layout2.Video."
+  for i,role in ipairs({"project","viewer","controls"}) do vars[base.."default."..role]=tostring(i+10) end
+  reaper.DockGetPosition=function(i) return i>=11 and i<=14 and 2 or 0 end
+  assert(layoutModule.docked("easing","Video")==1+14*256,"Use the spare fourth top docker")
+  vars[base.."controls"]=tostring(1+14*256)
+  assert(layoutModule.docked("easing","Video")==0,"Do not cover a saved control panel or fall back to the bottom")
+  vars[base.."controls"]=nil
+  vars[base.."viewer"]="14"
+  assert(layoutModule.docked("easing","Video")==0,"Native Viewer stores the docker index directly")
+  vars[base.."viewer"]=nil
+  reaper.DockGetPosition=function(i) return i>=11 and i<=13 and 2 or i==4 and 3 or 0 end
+  assert(layoutModule.docked("easing","Video")==1+4*256,"Prefer a free right docker to the bottom")
+  for _,role in ipairs({"project","viewer","controls"}) do vars[base.."default."..role]=nil end
+end
 reaper.DockGetPosition=function(i)return i end
 local position
 gfx.init=function(_,_,_,v) position=v end
@@ -218,9 +234,12 @@ do
     fn()
   end
   local function start() dofile("tools/easing.lua") end
+  local options
+  reaper.set_action_options=function(flags) options=flags end
   start()
   start()
   assert(opens==1 and reads==1 and vars["running.easing"]=="1")
+  assert(options==2,"REAPER must ignore duplicate launches without a task-control dialog")
   flags=1
   tick()
   assert(reads==1,"hidden tab still polling selection")

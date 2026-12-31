@@ -33,6 +33,25 @@ local function docked(role,mode)
   end
   local slot=tonumber(get(base.."default."..role))
   if attached(slot) then return 1+256*slot end
+  if role=="easing" then
+    -- Leave the three editing panes visible. A short bottom docker used by
+    -- the log or transport cannot accommodate the curve and its controls.
+    if not r.DockGetPosition then return 0 end
+    local used={}
+    for _,name in ipairs({"project","viewer","controls","log"}) do
+      local default=math.tointeger(get(base.."default."..name))
+      local state=math.tointeger(get(base..name))
+      if default then used[default]=true end
+      if state and name=="viewer" then used[state]=true
+      elseif state and state&1==1 then used[state>>8]=true end
+    end
+    for _,side in ipairs({2,3}) do
+      for i=0,15 do
+        if not used[i] and r.DockGetPosition(i)==side then return 1+256*i end
+      end
+    end
+    return 0
+  end
   if not r.DockGetPosition then return 1 end
   local side=role=="log" and 0 or (role=="project" and 1 or 3)
   local preferred=dock(side)
