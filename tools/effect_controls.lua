@@ -497,7 +497,7 @@ local function sampleStops(a,x)
   local t=clamp((x-p.x)/(q.x-p.x),0,1)
   return stopChannel(a,lo,"r",t),stopChannel(a,lo,"g",t),stopChannel(a,lo,"b",t),hi
 end
-local function customGraph(a,curve,x,y,width,height,click,edit)
+local function customGraph(a,curve,x,y,width,height,click,edit,form)
   uiInk("surface_input")
   gfx.rect(x,y,width,height)
   if curve then
@@ -545,15 +545,14 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
       local u,v
       if pick==4 then u,v=0,1000000
       elseif pick==5 then
-        local ok,raw=r.GetUserInputs("Bezier to next stop",2,"Outgoing,Incoming",
-          (k.outgoing or 333333)/1e6 ..","..(k.incoming or 666667)/1e6)
-        if not ok then return end
-        local a0,b0=raw:match("^([^,]+),([^,]+)$")
-        u,v=tonumber(a0),tonumber(b0)
-        if not (u and v and 0<=u and u<=v and v<=1) then
-          r.ShowMessageBox("Use 0 <= Outgoing <= Incoming <= 1.","Bezier",0) return
-        end
-        u,v=math.floor(u*1e6+.5),math.floor(v*1e6+.5)
+        form.numbers("Bezier to next stop","Outgoing,Incoming",
+          {(k.outgoing or 333333)/1e6,(k.incoming or 666667)/1e6},function(values)
+            if values[1]>values[2] then return "Outgoing must not exceed Incoming" end
+            edit("Change stop interpolation",function()
+              k.outgoing,k.incoming,k.auto=math.floor(values[1]*1e6+.5),math.floor(values[2]*1e6+.5),nil
+            end)
+          end,0,1)
+        return
       end
       edit("Change stop interpolation",function()
         k.outgoing,k.incoming=u,v
@@ -580,34 +579,25 @@ local function customGraph(a,curve,x,y,width,height,click,edit)
     values[5],values[6]=interp("size"),interp("opacity")
     labels=labels..",Size,Opacity"
   end
-  local ok,s=r.GetUserInputs("Stop (0 to 1)",#values,labels,table.concat(values,","))
-  if not ok then return end
-  local fields={}
-  for word in (s..","):gmatch("(.-),") do
-    local v=tonumber(word)
-    if not v or not (v>=0 and v<=1) then
-      r.ShowMessageBox("Enter values from 0 to 1.","Stop",0) return
+  form.numbers("Stop (0 to 1)",labels,values,function(fields)
+    local pos,cr,cg,cb=table.unpack(fields)
+    local tick=math.floor(pos*1e6+.5)
+    local left,right=a[index-1],a[near and index+1 or index]
+    if (left and tick<=left.x) or (right and tick>=right.x) or
+       (not left and tick~=0) or (not right and tick~=1000000) then
+      return "Keep endpoints fixed and positions in order"
     end
-    fields[#fields+1]=v
-  end
-  if #fields~=#values then return end
-  local pos,cr,cg,cb=table.unpack(fields)
-  local tick=math.floor(pos*1e6+.5)
-  local left,right=a[index-1],a[near and index+1 or index]
-  if (left and tick<=left.x) or (right and tick>=right.x) or
-     (not left and tick~=0) or (not right and tick~=1000000) then
-    r.ShowMessageBox("Keep endpoints fixed and positions strictly ordered.","Stop",0) return
-  end
-  edit("Edit stop",function()
-    local k={id=near and a[index].id or r.genGuid(""),x=tick,r=cr,g=cg,b=cb,size=fields[5],opacity=fields[6]}
-    if near then
-      k.outgoing,k.incoming,k.auto=a[index].outgoing,a[index].incoming,a[index].auto
-      a[index]=k
-    else
-      k.auto=curve and left and left.auto or nil
-      table.insert(a,index,k)
-    end
-  end)
+    edit("Edit stop",function()
+      local k={id=near and a[index].id or r.genGuid(""),x=tick,r=cr,g=cg,b=cb,size=fields[5],opacity=fields[6]}
+      if near then
+        k.outgoing,k.incoming,k.auto=a[index].outgoing,a[index].incoming,a[index].auto
+        a[index]=k
+      else
+        k.auto=curve and left and left.auto or nil
+        table.insert(a,index,k)
+      end
+    end)
+  end,0,1)
 end
 -- Bake only on explicit edits. The renderer never calls the host font API.
 local captionMask=assert(loadfile(directory.."caption_mask.lua"))()
@@ -708,8 +698,67 @@ if ...=="test" then
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
   ownedScalarCurves=ownedScalarCurves,parameterOffset=parameterOffset} end
 local easing=...=="easing" and assert(loadfile(directory.."easing_panel.lua"))()
+local form={
+  editor=assert(loadfile(directory.."inline_editor.lua"))(),
+  fonts=assert(loadfile(directory.."font_picker.lua"))(),
+  settings=not easing and assert(loadfile(directory.."inline_settings.lua"))()
+}
+-- Callbacks retain only a draft until the project, owner and cursor have been
+-- rechecked. No Undo block spans a defer, including a font scan or a drag.
+function form.open(title,fields,callback,state)
+  local f=selection.poll(r,form.selection)
+  if not f.target or playState(f.project)&4~=0 then return end
+  form.active={state=state or form.editor.open(title,fields,gfx.mouse_x,gfx.mouse_y),
+    font=state~=nil,apply=callback,frame=f,cursor=r.GetCursorPosition()}
+end
+function form.text(label,value,apply)
+  form.open(label,{{label=label,value=value}},function(values) return apply(values[1]) end)
+end
+function form.numbers(title,labels,values,apply,low,high,step,integer)
+  local fields={}
+  local function at(v,n) if type(v)=="table" then return v[n] end return v end
+  for label in labels:gmatch("[^,]+") do
+    local n=#fields+1
+    fields[n]={label=label,value=("%.17g"):format(values[n]),min=at(low,n),max=at(high,n),
+      step=at(step,n) or .01,integer=integer}
+  end
+  form.open(title,fields,function(raw)
+    for j,v in ipairs(raw) do raw[j]=tonumber(v) end
+    return apply(raw)
+  end)
+end
+function form.paint()
+  local input=form.input
+  local a=form.active
+  if not a or not input then return end
+  local live=selection.poll(r,form.selection)
+  local valid=selection.current(a.frame,live) and a.cursor==r.GetCursorPosition()
+  if not valid or playState(live.project)&4~=0 then form.active=nil return end
+  gfx.mouse_wheel=input.wheel
+  local done,value
+  if a.font then
+    done,value=form.fonts.draw(a.state,gfx,input.key,input.unicode,input.click,uiInk,uiPalette)
+  else
+    done,value=form.editor.draw(a.state,gfx,input.key,input.unicode,input.click,uiPalette)
+  end
+  gfx.mouse_wheel=0
+  if done then
+    form.active=nil
+    live=selection.poll(r,form.selection)
+    if form.editor.canApply(a==input.owner,a.frame.project==live.project,
+        selection.current(a.frame,live) and a.cursor==r.GetCursorPosition(),value~=nil,
+        not live.project or playState(live.project)&4~=0) then
+      local errorMessage=a.apply(value)
+      if type(errorMessage)=="string" then
+        a.state.error=errorMessage
+        form.active=a
+      end
+    end
+  end
+end
 local rampUI={states={}}
 local selectionState=selection.new()
+form.selection=selectionState
 local clipboard,drag,numeric,colorPick,colorEditor,toneDrag
 local colorExpanded={}
 local toneSelection={}
@@ -794,7 +843,7 @@ refreshScale()
 gfx.setfont(1,"Arial",14)
 r.SetExtState("ReaMier.UI",running,"1",false)
 r.atexit(function()
-  if not easing then cancelColorPick() scrub("") clearOverlay() clearGuide() end
+  if not easing then form.settings.close() cancelColorPick() scrub("") clearOverlay() clearGuide() end
   hoverTip(nil)
   r.SetExtState("ReaMier.UI",running,"",false)
   savePanel()
@@ -812,6 +861,39 @@ local function editTransaction(proj,name,f)
   if r.ReaMier_RecordPanelEvent then r.ReaMier_RecordPanelEvent(ok and 1 or 2) end
   if not ok then r.ShowMessageBox(tostring(msg),"Effect Controls",0) end
   return ok
+end
+-- The operation belongs to the media item. The active take owns its effects.
+-- Keep the menu order stable for keyboard navigation and saved projects.
+local mergeModes={
+  "over","under","plus","minus","from","multiply","screen","difference","min","max",
+  "in","out","atop","xor","mask","stencil","copy","average","divide","exclusion",
+  "geometric","hard-light","overlay","soft-light","conjoint-over","disjoint-over",
+  "matte","color-burn","color-dodge","hypot"
+}
+local function mergeTitle(key)
+  return (key:gsub("^%l",string.upper):gsub("%-(%l)",function(c) return " "..c:upper() end))
+end
+local function mergeMenu(item,w,row,edit,mayEdit)
+  local key="P_EXT:ReaMier.merge"
+  local function readMode()
+    local _,mode=r.GetSetMediaItemInfo_String(item,key,"",false)
+    return mode and mode~="" and mode or "over"
+  end
+  local mode=readMode()
+  local width=math.min(152,w//2)
+  if not row(w-width,25,width,mergeTitle(mode),false,"choice",24,nil,
+      "Layer merge mode: "..mergeTitle(mode)..". A is this layer, B is the image below.") then return end
+  local options={}
+  for i,token in ipairs(mergeModes) do
+    options[i]=(token==mode and "!" or "")..mergeTitle(token)
+  end
+  gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
+  local nextMode=mergeModes[gfx.showmenu(table.concat(options,"|"))]
+  if not nextMode or nextMode==mode or not mayEdit() or readMode()~=mode then return end
+  edit("Layer merge / "..mergeTitle(nextMode),function()
+    assert(r.GetSetMediaItemInfo_String(item,key,nextMode,true),"Cannot change the layer merge mode")
+    r.UpdateItemInProject(item)
+  end)
 end
 local function loop()
   if not panelVisible() then selection.reset(selectionState) addCatalog=nil cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil searchFocus=false hoverTip(nil) scrub("") return end
@@ -835,7 +917,7 @@ local function loop()
     gfx.update() r.defer(loop) return
   end
   uiPalette=appearance.read(r)
-  if key==27 then cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil end
+  if not form.active and key==27 then cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil end
   if refreshScale() then
     if easing then easing.cancel() end
     -- Do not commit a gesture that began in a different physical viewport.
@@ -855,6 +937,18 @@ local function loop()
   local rightClick=rightDown and not wasRightDown and not previousLadder and not wasMiddle and not middle
   wasDown,wasMiddle,wasRightDown=leftDown,middle,rightDown
   local w,h=gfx.w,gfx.h
+  form.input=nil
+  if form.settings and form.settings.draw(gfx,key,unicode,click,uiPalette) then
+    form.active,numeric,drag,colorEditor,toneDrag,rampUI.drag=nil,nil,nil,nil,nil,nil
+    cancelColorPick() scrub("") hoverTip(nil)
+    gfx.update() r.defer(loop) return
+  end
+  if form.active then
+    form.input={owner=form.active,key=key,unicode=unicode,click=click,wheel=gfx.mouse_wheel}
+    key,unicode,cap,gfx.mouse_wheel=0,nil,0,0
+    down,click,rightDown,rightClick,middle,middleClick=false,false,false,false,false,false
+    numeric,drag,searchFocus=nil,nil,false
+  end
   if previousLadder then
     local flags=gfx.getchar(65537)
     local lostFocus=flags>0 and flags&1~=0 and flags&6~=6
@@ -1005,6 +1099,7 @@ local function loop()
   local frame=selection.poll(r,selectionState)
   if last~=frame.ownerEpoch then
     if easing then easing.cancel() end
+    form.active=nil
     scroll,colorExpanded,last=0,{},frame.ownerEpoch
     folded,toneSelection={},{}
     numeric,drag,toneDrag,rampUI.drag=nil,nil,nil,nil
@@ -1120,6 +1215,10 @@ local function loop()
   local function edit(name,f)
     if not mayEdit() then return false end
     return editTransaction(frame.project,name,f)
+  end
+  if take and item and not easing and not (metadata or ""):match('"kind"%s*:%s*"adjustment"')
+     and not (metadata or ""):match('"kind"%s*:%s*"null"') then
+    mergeMenu(item,w,row,edit,mayEdit)
   end
   local function readLabels()
     local ok,raw=ext(target,effectLabels.field,"",false)
@@ -1429,7 +1528,7 @@ local function loop()
       end
     end
     easing.draw{
-      gfx=gfx,host=r,ink=uiInk,row=row,stack=stack,raw=original,target=target,epoch=frame.epoch,
+      gfx=gfx,host=r,form=form,ink=uiInk,row=row,stack=stack,raw=original,target=target,epoch=frame.epoch,
       pos=pos,duration=item and r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate or math.huge,
       transport=transport,playhead=(transport&1)~=0 and localTime(r.GetPlayPositionEx(project),start,rate) or nil,
       click=click,down=down,escape=key==27,cancel=middle or rightDown or (flags>0 and flags&1~=0 and flags&6~=6),
@@ -1457,6 +1556,7 @@ local function loop()
         end)
       end
     }
+    form.paint()
     hoverTip(tooltip)
     gfx.update() r.defer(loop) return
   end
@@ -2251,28 +2351,23 @@ local function loop()
     for j=1,3 do
       local channel=("RGB"):sub(j,j)
       if row(6+(j-1)*slot,rgbY,slot,("%s %.6g"):format(channel,rgb[j]),false,"field",20,nil,
-          ("%s %s = %.17g"):format(label,channel,rgb[j])) and r.GetUserInputs then
-        local ok,raw=r.GetUserInputs(title.." "..channel,1,channel.." (float),extrawidth=90",("%.17g"):format(rgb[j]))
-        if ok then
+          ("%s %s = %.17g"):format(label,channel,rgb[j])) then
+        form.numbers(title.." "..channel,channel,{rgb[j]},function(values)
           local draft={rgb[1],rgb[2],rgb[3]}
-          draft[j]=tonumber(raw)
+          draft[j]=values[1]
           setDraft(draft)
           if not editor.validation then seedEditor(editor,draft) end
-        end
+        end)
       end
     end
     local rgbEdit=row(6,btnY,slot,"RGB...",false,"field",20,nil,"Enter precise RGB values")
     local accept=row(6+slot,btnY,slot,"Apply",editor.draft~=nil,"field",20,nil,"Apply color once")
     local cancel=row(6+2*slot,btnY,slot,"Cancel",false,"field",20,nil,"Discard color draft")
-    if rgbEdit and r.GetUserInputs then
-      local seed=("%.17g,%.17g,%.17g"):format(rgb[1],rgb[2],rgb[3])
-      local ok,raw=r.GetUserInputs(title.." RGB",3,"Red,Green,Blue,extrawidth=78",seed)
-      if ok then
-        local a,b,c=raw:match("^([^,]+),([^,]+),([^,]+)$")
-        local draft={tonumber(a),tonumber(b),tonumber(c)}
+    if rgbEdit then
+      form.numbers(title.." RGB","Red,Green,Blue",rgb,function(draft)
         setDraft(draft)
         if not editor.validation then seedEditor(editor,draft) end
-      end
+      end)
     end
     if cancel then colorEditor=nil
     elseif (accept or key==13) and not editor.validation then
@@ -2535,15 +2630,11 @@ local function loop()
     local text=list[1] and list[2] and ("%.3g, %.3g"):format(list[1].value,list[2].value) or "XY"
     if row(w-68,y,65,text,false,editable and "field" or "disabled",paramHeight,nil,
         editable and "Edit both coordinates together" or "Complete the vector's component receivers with its clock") and
-        editable and r.GetUserInputs then
+        editable then
       local scope=Vec.context()
-      local accepted,raw=r.GetUserInputs(spec.label.." XY",2,"X,Y,extrawidth=80",
-        ("%.17g,%.17g"):format(list[1].value,list[2].value))
-      if accepted then
-        local x,y=raw:match("^([^,]+),([^,]+)$")
-        x,y=tonumber(x),tonumber(y)
-        if x and y then Vec.act(e.index,p,spec,scope,false,{x,y}) end
-      end
+      form.numbers(spec.label.." XY","X,Y",{list[1].value,list[2].value},function(values)
+        Vec.act(e.index,p,spec,scope,false,values)
+      end,nil,nil,.1)
       return expanded,true
     end
     return expanded,false
@@ -2887,13 +2978,11 @@ local function loop()
           local c=rampModel.copy(data)
           local q=rampModel.find(c,selected)
           if pick==4 then
-            local ok,raw=r.GetUserInputs("Outgoing Bézier",2,"First Y handle,Second Y handle,extrawidth=105",
-              ("%.6f,%.6f"):format(q.u/rampModel.unit,q.v/rampModel.unit))
-            local a,b=(raw or ""):match("^([^,]+),([^,]+)$")
-            a,b=tonumber(a),tonumber(b)
-            if ok and a and b and a>=0 and a<=b and b<=1 then
-              q.basis,q.u,q.v=2,math.floor(a*rampModel.unit+.5),math.floor(b*rampModel.unit+.5)
-            elseif ok then warn("Bézier handles must satisfy 0 ≤ first ≤ second ≤ 1.") end
+            form.numbers("Outgoing Bézier","First Y handle,Second Y handle",{q.u/rampModel.unit,q.v/rampModel.unit},function(v)
+              if v[1]>v[2] then return "First handle must not exceed second" end
+              q.basis,q.u,q.v=2,math.floor(v[1]*rampModel.unit+.5),math.floor(v[2]*rampModel.unit+.5)
+              if q.basis~=point.basis or q.u~=point.u or q.v~=point.v then stage(c,"Edit ramp interpolation") end
+            end,0,1)
           else
             q.basis=pick==1 and 0 or pick==2 and 1 or 2
             if pick==3 then q.u,q.v=0,rampModel.unit end
@@ -3188,31 +3277,28 @@ local function loop()
     end
     if e.private and widget=="caption" and filter=="" then
       local m=i.caption
-      if y>=76 and row(12,y,w-24,m and ("Text / "..m.font.." / "..m.text) or "Use custom text") then
-        gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
-        local pick=m and gfx.showmenu("Edit text|Choose font|Restore timecode or number") or 1
-        local text,font=m and m.text or "ReaMier",m and m.font or "Arial"
-        if pick==1 then
-          local ok,raw=r.GetUserInputs("Text Layer",1,"Text,extrawidth=360",text)
-          if not ok then return true end
-          text=raw
-        elseif pick==2 then
-          local choices={"Arial","Yu Gothic","Meiryo","Noto Sans CJK JP","Noto Sans","DejaVu Sans","Custom..."}
-          local n=gfx.showmenu(table.concat(choices,"|"))
-          if n<1 then return true end
-          if n==#choices then
-            local ok,raw=r.GetUserInputs("Font",1,"Family,extrawidth=160",font)
-            if not ok then return true end
-            font=raw
-          else font=choices[n] end
-        elseif pick==3 then edit("Restore Readout",function() i.caption=nil end) end
-        if pick==1 or pick==2 then
-          local ok,mask=pcall(captionMask,nativeGfx,text,font)
-          if ok then edit("Set text and font",function() i.caption=mask end)
-          else r.ShowMessageBox(tostring(mask),"Readout",0) end
+      local text,font=m and m.text or "ReaMier",m and m.font or "Arial"
+      local function setCaption(nextText,nextFont)
+        if m and nextText==text and nextFont==font then return end
+        local ok,mask=pcall(captionMask,nativeGfx,nextText,nextFont)
+        if not ok then return tostring(mask):gsub("^.-:%d+: ","") end
+        if edit("Set text and font",function() i.caption=mask end) and nextFont~=font then
+          form.fonts.used(r,nextFont)
         end
       end
+      if y>=76 and row(12,y,w-24,m and ("Text   "..text) or "Use custom text",false,"field",24,nil,"Edit layer text") then
+        form.text("Text",text,function(value) return setCaption(value,font) end)
+      end
       y=y+25
+      if m then
+        if y>=76 and row(12,y,w-98,"Font   "..font,false,"choice",24,nil,"Search installed fonts and preview this text") then
+          form.open(nil,nil,function(value) return setCaption(text,value) end,form.fonts.open(r,font,text))
+        end
+        if y>=76 and row(w-84,y,72,"Restore",false,nil,24,nil,"Restore timecode or number") then
+          edit("Restore Readout",function() i.caption=nil end)
+        end
+        y=y+25
+      end
     end
     if e.private and widget=="path" and filter=="" then
       local active=guide and guide.path and guide.id==i.id
@@ -3253,18 +3339,10 @@ local function loop()
             if action==2 then edit("Split path segment",function() video.splitSegment(i.path,n,r.genGuid("")) end)
             elseif action==3 and #i.path>3 then edit("Remove path vertex",function() table.remove(i.path,n) end)
             elseif action==1 then
-              local ok,raw=r.GetUserInputs("Vertex "..n,6,"X,Y,In dx,In dy,Out dx,Out dy",table.concat(v,","))
-              if ok then
-                local nextPoint={id=v.id}
-                for text in (raw..","):gmatch("(.-),") do
-                  local value=tonumber(text)
-                  if not value or not (math.abs(value)<=16) then
-                    r.ShowMessageBox("Use values between -16 and 16.","Path",0) return true
-                  end
-                  table.insert(nextPoint,value)
-                end
-                if #nextPoint==6 then edit("Edit vertex",function() i.path[n]=nextPoint end) end
-              end
+              form.numbers("Vertex "..n,"X,Y,In dx,In dy,Out dx,Out dy",v,function(nextPoint)
+                nextPoint.id=v.id
+                edit("Edit vertex",function() i.path[n]=nextPoint end)
+              end,-16,16)
             end
           end
         end
@@ -3293,24 +3371,13 @@ local function loop()
           end)
           elseif action==1 then
             g=g or {id=r.genGuid(""),axis=1,radius=.1,gain=.2,r=1,g=1,b=1}
-            local ok,s=r.GetUserInputs("Lens ghost",6,"Axis,Radius,Gain,Red,Green,Blue",
-              table.concat({g.axis,g.radius,g.gain,g.r,g.g,g.b},","))
-            if ok then
-              local values={}
-              for word in (s..","):gmatch("(.-),") do
-                local v=tonumber(word)
-                local high=({8,4,8,1,1,1})[#values+1]
-                if not v or not high or v<(#values==0 and -8 or 0) or v>high then
-                  r.ShowMessageBox("Axis -8 to 8, radius 0 to 4, gain 0 to 8, RGB 0 to 1","Lens ghost",0)
-                  return
-                end
-                values[#values+1]=v
-              end
-              if #values==6 then edit("Set ghost",function()
-                g.axis,g.radius,g.gain,g.r,g.g,g.b=table.unpack(values)
-                i.ghosts[n]=g
-              end) end
-            end
+            form.numbers("Lens ghost","Axis,Radius,Gain,Red,Green,Blue",
+              {g.axis,g.radius,g.gain,g.r,g.g,g.b},function(values)
+                edit("Set ghost",function()
+                  g.axis,g.radius,g.gain,g.r,g.g,g.b=table.unpack(values)
+                  i.ghosts[n]=g
+                end)
+              end,{-8,0,0,0,0,0},{8,4,8,1,1,1})
           end
         end
         return true
@@ -3353,18 +3420,13 @@ local function loop()
           local pick=g and gfx.showmenu("Resize grid|Restore original grid") or 1
           if pick==2 then edit("Restore grid",function() i.grid=nil end)
           elseif pick==1 then
-            local ok,s=r.GetUserInputs("Grid size (2 to 64)",2,"Columns,Rows",g and g.w..","..g.h or "3,3")
-            if ok then
-              local nw,nh=s:match("^(%d+),(%d+)$")
-              nw,nh=tonumber(nw),tonumber(nh)
-              if nw and nh and nw>=2 and nh>=2 and nw<=64 and nh<=64 then
-                if not g then
-                  g={w=3,h=3,channels=channels}
-                  for n=1,9*channels do g[n]=fx("GetParam",i,n-1) end
-                end
-                edit("Resize grid",function() i.grid=gridEditor.resize(g,nw,nh) end)
-              else r.ShowMessageBox("Choose 2 to 64 columns and rows.","Grid",0) end
-            end
+            form.numbers("Grid size","Columns,Rows",g and {g.w,g.h} or {3,3},function(v)
+              if not g then
+                g={w=3,h=3,channels=channels}
+                for n=1,9*channels do g[n]=fx("GetParam",i,n-1) end
+              end
+              edit("Resize grid",function() i.grid=gridEditor.resize(g,v[1],v[2]) end)
+            end,2,64,1,true)
           end
           return true
         end
@@ -3373,19 +3435,12 @@ local function loop()
           local height=math.max(120,math.min(320,g.h*30))
           if y>=76 and y<h then
             gridEditor.draw(gfx,g,16,y,w-32,height,click,function(n)
-              local ok,s=r.GetUserInputs(name,channels,channels==2 and "Offset X,Offset Y" or "Red,Green,Blue",table.concat(g,",",n,n+channels-1))
-              if not ok then return end
-              local values={}
-              for word in (s..","):gmatch("(.-),") do
-                local v=tonumber(word)
-                if not v or v<(channels==2 and -1 or 0) or v>1 then return end
-                values[#values+1]=v
-              end
-              if #values==channels then
-                edit("Set grid vertex",function()
-                  for j,v in ipairs(values) do g[n+j-1]=v end
-                end)
-              end
+              form.numbers(name,channels==2 and "Offset X,Offset Y" or "Red,Green,Blue",
+                {table.unpack(g,n,n+channels-1)},function(values)
+                  edit("Set grid vertex",function()
+                    for j,v in ipairs(values) do g[n+j-1]=v end
+                  end)
+                end,channels==2 and -1 or 0,1)
             end,uiInk)
           end
           y=y+height+5
@@ -3398,19 +3453,16 @@ local function loop()
         local pick=i.weights and gfx.showmenu("Edit weights|Restore original controls") or 1
         if pick==2 then edit("Restore sample weights",function() i.weights=nil end)
         elseif pick==1 then
-          local ok,text=r.GetUserInputs("Sample weights",1,"Weights separated by spaces,extrawidth=360",i.weights and table.concat(i.weights," ") or "1")
-          if ok then
+          form.text("Sample weights",i.weights and table.concat(i.weights," ") or "1",function(text)
             local weights={}
             for word in text:gmatch("%S+") do
               local v=tonumber(word)
-              if not v or v<0 or v>1 or #weights>=256 then
-                r.ShowMessageBox("Enter 1 to 256 weights in the range 0 to 1.","Weights",0)
-                return true
-              end
+              if not v or not (v>=0 and v<=1) or #weights>=256 then return "Use 1–256 weights from 0 to 1" end
               weights[#weights+1]=v
             end
-            if #weights>0 then edit("Set sample weights",function() i.weights=weights end) end
-          end
+            if #weights==0 then return "Enter at least one weight" end
+            edit("Set sample weights",function() i.weights=weights end)
+          end)
         end
       end
       y=y+25
@@ -3533,7 +3585,7 @@ local function loop()
           y=y+25
         end
         if y>=76 and y<h and e.private and i.stops then
-          customGraph(i.stops,widget=="curve",16,y,w-32,height,click,edit)
+          customGraph(i.stops,widget=="curve",16,y,w-32,height,click,edit,form)
         elseif not extra and y>=76 and y<h then
           graph(graphKind,16,y,w-32,function(n) return (fx("GetParam",i,n)) end,
             function(n,v)
@@ -3701,14 +3753,10 @@ local function loop()
             if key:match("_x$") and values[p+2] and values[p+2].key==key:gsub("_x$","_y")
                 and (not curve or (not bound and #curve.keys==0
                   and i.params[values[p+2].key].bridge=="-" and #i.params[values[p+2].key].keys==0)) then
-              local ok,result=r.GetUserInputs("Point",2,"X,Y",value..","..fx("GetParam",i,p+1))
-              if ok and mayEdit() then
-                local x,y=result:match("^([^,]+),([^,]+)$")
-                if tonumber(x) and tonumber(y) then
-                  local _,low,high=fx("GetParam",i,p+1)
-                  edit("Set point",function() put(p,clamp(tonumber(x),lo,hi)) put(p+1,clamp(tonumber(y),low,high)) end)
-                end
-              end
+              local other,low,high=fx("GetParam",i,p+1)
+              form.numbers("Point","X,Y",{value,other},function(v)
+                edit("Set point",function() put(p,v[1]) put(p+1,v[2]) end)
+              end,{lo,low},{hi,high})
             end
           end
           local choices=param and param.choices or {}
@@ -3761,13 +3809,31 @@ local function loop()
             isChoice and "choice" or "field",paramHeight,nil,isChoice and (label..": "..choice) or nil)) then
             local project,revision=editScope()
             local selectedId
+            local function applyChoice(ok,v)
+              local now,version=editScope()
+              if ok and tonumber(v) and now==project and version==revision and mayEdit() then
+                local candidate=clamp(enumValue(param,tonumber(v)),lo,hi)
+                local sameChoice=isChoice and (not isTrack and candidate==value
+                  or isTrack and (selectedId and curve and selectedId==curve.target
+                    or not selectedId and candidate==value and (not curve or not curve.target)))
+                if not sameChoice and (not unified or candidate~=value) then edit("Set "..label,function()
+                  if unified then setScalar(i,param,curve,value,liveLink,env,idx,here,false,candidate)
+                  else
+                    fx("SetParam",i,p,candidate) fx("EndParamEdit",i,p)
+                    if curve then curve.target=selectedId end
+                  end
+                end) end
+              end
+            end
             local ok,v=true,param and param.initial or defaults(e.title,p)
             if not reset then
               if isToggle then v=1-selectedIndex
               elseif isTrack then
                 gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
                 local pick=gfx.showmenu(table.concat(choiceMenu(options,selectedIndex),"|").."|Enter video index...")
-                if pick==#options+1 then ok,v=r.GetUserInputs(label,1,"Video index",tostring(value))
+                if pick==#options+1 then
+                  ok=false
+                  form.numbers(label,"Video index",{value},function(values) applyChoice(true,values[1]) end,lo,hi,1,true)
                 else
                   ok,v=pick>0 and pick<=#options,pick-1
                   if curve and #curve.keys==0 then selectedId=ids[v] end
@@ -3778,20 +3844,7 @@ local function loop()
                 ok,v=pick>0 and pick<=#choices,pick-1
               end
             end
-            local now,version=editScope()
-            if ok and tonumber(v) and now==project and version==revision and mayEdit() then
-              local candidate=clamp(enumValue(param,tonumber(v)),lo,hi)
-              local sameChoice=isChoice and (not isTrack and candidate==value
-                or isTrack and (selectedId and curve and selectedId==curve.target
-                  or not selectedId and candidate==value and (not curve or not curve.target)))
-              if not sameChoice and (not unified or candidate~=value) then edit("Set "..label,function()
-                if unified then setScalar(i,param,curve,value,liveLink,env,idx,here,false,candidate)
-                else
-                  fx("SetParam",i,p,candidate) fx("EndParamEdit",i,p)
-                  if curve then curve.target=selectedId end
-                end
-              end) end
-            end
+            applyChoice(ok,v)
           end
           local prev=row(prevX,valueY,keyWidth,"",false,nil,paramHeight,"left","Previous keyframe",5)
           local nextKey=row(nextX,valueY,keyWidth,"",false,nil,paramHeight,"right","Next keyframe",-5)
@@ -3844,6 +3897,7 @@ local function loop()
     drawLadder(numeric.ladder,("%.8g"):format(numeric.value),numeric.suffix)
     tooltip=nil
   end
+  form.paint()
   hoverTip(tooltip)
   scroll=math.min(scroll,math.max(0,y+scroll-h+24))
   gfx.update() r.defer(loop)

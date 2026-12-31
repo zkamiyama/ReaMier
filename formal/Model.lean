@@ -247,6 +247,24 @@ theorem keep_world {α : Type} (offset old new inv : α → α)
   simp [Function.comp_def,cancel]
 
 def wrapTime (origin t : Int) := origin + (t-origin)
+-- Empty seed, then the tight hull of all selected half-open intervals.
+def precompSpan (a b pos len : Int) : Int × Int :=
+  if len ≤ 0 then (a,b)
+  else if b ≤ a then (pos,pos+len)
+  else (min a pos,max b (pos+len))
+def precompEntry (a b offset : Int) : Int :=
+  if 0 ≤ offset ∧ a + offset < b then a + offset else a
+theorem precomp_span_exact (a b p n : Int) (valid : a < b) (positive : 0 < n) :
+    precompSpan a b p n = (min a p,max b (p+n)) := by
+  simp [precompSpan, Int.not_le.mpr valid, Int.not_le.mpr positive]
+theorem precomp_span_first (p n : Int) (positive : 0 < n) :
+    precompSpan 0 0 p n = (p,p+n) := by simp [precompSpan, Int.not_le.mpr positive]
+theorem precomp_span_invalid (a b p n : Int) (bad : n ≤ 0) :
+    precompSpan a b p n = (a,b) := by simp [precompSpan, bad]
+theorem precomp_entry_inside (a b offset : Int) (ok : a < b) :
+    a ≤ precompEntry a b offset ∧ precompEntry a b offset < b := by
+  unfold precompEntry
+  split <;> omega
 theorem precompose_samples (origin t : Int) (sample : Int → α) :
     sample (wrapTime origin t) = sample t := by
   unfold wrapTime
@@ -401,6 +419,33 @@ theorem working_root (r : Nat) : workingValue r 0 = r := by simp [workingValue]
 theorem working_explicit (r s v : Nat) (h : v ≠ 0) :
     workingValue r v = v ∧ workingValue s v = v := by simp [workingValue,h]
 theorem working_reject (o d s : Nat × Nat) : updateWorking o d s false = o := rfl
+
+-- Only a complete Undo record belonging to the current project may restore
+-- color settings. Normal project loads use the existing RPP extension keys.
+def settingsSnapshot (undo valid current : Bool) := undo && valid && current
+def settingsOwned (key : String) : Bool :=
+  let k := key.toLower
+  k.startsWith "working." || ["width", "height", "ocio_config", "ocio_display", "ocio_view"].contains k
+theorem settings_key_case (a b : String) (h : a.toLower = b.toLower) :
+    settingsOwned a = settingsOwned b := by simp [settingsOwned, h]
+theorem settings_snapshot_guard (u v c : Bool)
+    (h : settingsSnapshot u v c = true) : u = true ∧ v = true ∧ c = true := by
+  simpa [settingsSnapshot, and_assoc] using h
+
+-- A project with no explicit working profile must remain unconfigured on
+-- unrelated edits. An absent target never accepts a local override.
+def settingsWrite (valid target override changed : Bool) :=
+  valid && (target || !override) && changed
+def settingsApply (old draft : Nat) (valid target override changed : Bool) :=
+  if settingsWrite valid target override changed then draft else old
+theorem settings_no_change (old draft : Nat) (v t o : Bool) :
+    settingsApply old draft v t o false = old := by simp [settingsApply, settingsWrite]
+theorem settings_no_target (old draft : Nat) (v c : Bool) :
+    settingsApply old draft v false true c = old := by simp [settingsApply, settingsWrite]
+theorem settings_valid (old draft : Nat) (o : Bool) :
+    settingsApply old draft true true o true = draft := by simp [settingsApply, settingsWrite]
+theorem settings_invalid (old draft : Nat) (t o c : Bool) :
+    settingsApply old draft false t o c = old := by simp [settingsApply, settingsWrite]
 end ReaMier
 
 namespace ReaMier
@@ -636,8 +681,84 @@ def ofxSample (first inside exact budget : Bool) := first && inside && exact && 
 theorem ofx_sample_sound (a b c d : Bool) (ok : ofxSample a b c d = true) :
     a = true ∧ b = true ∧ c = true ∧ d = true := by
   simpa [ofxSample,and_assoc] using ok
+
+-- The Auto setting is a ceiling in bytes. At each healthy sample only
+-- additional history competes with the host's remaining free memory.
+def previewRamAuto (total : Nat) := if total = 0 then 536870912 else total / 2
+def previewRamLimit (total used available : Nat) :=
+  if available < 2147483648 then 0
+  else min (previewRamAuto total) (used + (available - 2147483648))
+theorem preview_ram_half (total : Nat) (known : total ≠ 0) :
+    2 * previewRamAuto total ≤ total ∧ total < 2 * previewRamAuto total + 2 := by
+  simp only [previewRamAuto, if_neg known]
+  omega
+theorem preview_ram_growth (t u a : Nat) :
+    previewRamLimit t u a ≤ previewRamAuto t ∧
+    previewRamLimit t u a - u ≤ a - 2147483648 := by
+  unfold previewRamLimit
+  split <;> omega
+theorem preview_ram_full (t u a : Nat) (room : previewRamAuto t + 2147483648 ≤ u + a)
+    (healthy : 2147483648 ≤ a) : previewRamLimit t u a = previewRamAuto t := by
+  unfold previewRamLimit
+  split <;> omega
+theorem preview_ram_pressure (t u a : Nat) (low : a < 2147483648) :
+    previewRamLimit t u a = 0 := by
+  simp [previewRamLimit, low]
+
+-- High bits identify the merge at the end of an ordinary or fused pass.
+def mergeDispatch (op mode : Nat) := op + mode * 2097152
+theorem merge_dispatch_exact (op mode : Nat) (bound : op < 2097152) :
+    mergeDispatch op mode / 2097152 = mode ∧ mergeDispatch op mode % 2097152 = op := by
+  unfold mergeDispatch
+  omega
+theorem merge_dispatch_legacy (op : Nat) : mergeDispatch op 0 = op := by
+  simp [mergeDispatch]
+
+-- Inputs are in half units, results in quarters. Test channels separately
+-- so that the display's final 8-bit saturation cannot hide HDR regressions.
+def mergeOpaque (mode : Nat) (x y : Int) : Int :=
+  match mode with
+  | 1 | 14 => 2*y
+  | 2 => 2*(x+y)
+  | 3 => 2*(x-y)
+  | 4 => 2*(y-x)
+  | 5 => if x < 0 ∧ y < 0 then 2*x else x*y
+  | 6 => if x > 2 ∧ y > 2 then 2 * max x y else 2*(x+y)-x*y
+  | 7 => if x < y then 2*(y-x) else 2*(x-y)
+  | 8 => 2 * min x y
+  | 9 => 2 * max x y
+  | 11 | 13 | 15 => 0
+  | _ => 2*x
+theorem merge_negative (x y : Int) (a : x < 0) (b : y < 0) :
+    mergeOpaque 5 x y = 2*x := by simp [mergeOpaque, a, b]
+theorem merge_hdr (x y : Int) (a : x > 2) (b : y > 2) :
+    mergeOpaque 6 x y = 2 * max x y := by simp [mergeOpaque, a, b]
+theorem merge_direction (x y : Int) :
+    mergeOpaque 3 x y = mergeOpaque 4 y x := by rfl
+def mergeCoverage (mode a b : Nat) :=
+  match mode with
+  | 10 | 14 => a*b
+  | 11 => a*(2-b)
+  | 12 => 2*b
+  | 13 => a*(2-b)+b*(2-a)
+  | 15 => b*(2-a)
+  | 16 => 2*a
+  | _ => 2*a+2*b-a*b
+theorem merge_stencil (b : Nat) : mergeCoverage 15 2 b = 0 := by simp [mergeCoverage]
+theorem merge_copy (a b : Nat) : mergeCoverage 16 a b = 2*a := by rfl
+
 def useBake (preview enabled valid full allow : Bool) :=
   enabled && valid && (preview || (full && allow))
+-- Keeping a disabled proxy in the project must not install a reader on
+-- the prepared scene. A disabled reader can never supply a preview/export.
+def bindBake (enabled : Bool) (scale : Nat) :=
+  enabled && decide (scale = 1 ∨ scale = 2 ∨ scale = 4)
+theorem bake_disabled_inert (scale : Nat) (p v f a : Bool) :
+    bindBake false scale = false ∧ useBake p false v f a = false := by
+  simp [bindBake, useBake]
+theorem bake_reader_enabled (scale : Nat) (enabled : Bool) :
+    bindBake enabled scale = true ↔ enabled ∧ (scale = 1 ∨ scale = 2 ∨ scale = 4) := by
+  simp [bindBake]
 theorem bake_master (e v f a : Bool) (h : useBake false e v f a = true) :
     e = true ∧ v = true ∧ f = true ∧ a = true := by
   simpa [useBake,and_assoc] using h
@@ -1637,6 +1758,18 @@ theorem workspace_menu_bounded (workspace : String) : menuWorkspace workspace �
   split <;> try omega
   split <;> try omega
   split <;> omega
+
+-- The panel polls one background scan. A failed refresh keeps the last list.
+def fontStart (cached busy refresh : Bool) := !busy && (!cached || refresh)
+def fontReplace (cached nonempty : Bool) := !cached || nonempty
+theorem font_pending (cached refresh : Bool) : fontStart cached true refresh = false := by
+  simp [fontStart]
+theorem font_cached : fontStart true false false = false := by decide
+theorem font_refresh (cached : Bool) : fontStart cached false true = true := by
+  simp [fontStart]
+theorem font_failed : fontReplace true false = false := by decide
+theorem font_ready (cached : Bool) : fontReplace cached true = true := by
+  simp [fontReplace]
 
 def numericCommit (current finished valid changed : Bool) :=
   current && finished && valid && changed
@@ -3191,6 +3324,35 @@ end ReaMier
 
 namespace ReaMier
 
+-- Resolution is local to the viewer. Auto uses the largest factor whose
+-- sampled image still covers the projected extent. Empty views fail to Full.
+def previewScale (requested source drawn : Nat) : Nat :=
+  if requested = 0 then
+    if drawn = 0 then 1 else max 1 (min 4 (source / drawn))
+  else if requested ≤ 4 then requested else 1
+
+def viewerExtent (n d : Nat) := (n + d - 1) / d
+def backdrop (enabled : Bool) (x y : Nat) : Nat :=
+  if enabled then if (x / 8 + y / 8) % 2 = 0 then 96 else 144 else 0
+def overGrid (p a bg : Nat) := min 255 (p + ((255 - a) * bg + 127) / 255)
+def idleBackoff (elapsed : Nat) := max 4000000 (min 50000000 (elapsed / 4))
+
+theorem preview_scale_bounds (r s d : Nat) :
+    1 ≤ previewScale r s d ∧ previewScale r s d ≤ 4 := by
+  unfold previewScale
+  split <;> split <;> omega
+theorem preview_full_exact (s d : Nat) : previewScale 1 s d = 1 ∧ viewerExtent s 1 = s := by
+  simp [previewScale, viewerExtent]
+theorem grid_off (x y : Nat) : backdrop false x y = 0 := rfl
+theorem grid_transparent (b : Nat) (h : b ≤ 255) : overGrid 0 0 b = b := by
+  simp only [overGrid, Nat.sub_zero, Nat.zero_add]
+  omega
+theorem grid_opaque (p bg : Nat) (h : p ≤ 255) : overGrid p 255 bg = p := by
+  simp [overGrid, Nat.min_eq_right h]
+theorem grid_bounded (p a b : Nat) : overGrid p a b ≤ 255 := Nat.min_le_left _ _
+theorem idle_backoff_bounds (n : Nat) :
+    4000000 ≤ idleBackoff n ∧ idleBackoff n ≤ 50000000 := by unfold idleBackoff; omega
+
 -- Idle work has a single admission slot. Quiet time is insufficient if
 -- transport is active, a foreground request is pending or a resource is busy.
 def idleAdmit (stopped quiet foregroundFree cpu gpu budget inRange : Bool) :=
@@ -3315,6 +3477,25 @@ theorem idle_untouched_invalid (a b c d : Int)
     idleUntouched a b c d = false := by
   simp [idleUntouched]
   omega
+
+-- Successful native handoffs are the only events in the playback meter.
+-- The first frame after a seek has no predecessor in its time domain.
+def viewerMeterDelta (playing presented continuous : Bool) (step : Nat) : Nat × Nat :=
+  if !playing || !presented then (0, 0)
+  else if !continuous then (1, 0)
+  else if step == 0 then (0, 0)
+  else (1, step - 1)
+
+theorem viewer_meter_stopped (p c : Bool) (n : Nat) :
+    viewerMeterDelta false p c n = (0, 0) := by simp [viewerMeterDelta]
+theorem viewer_meter_rejected (p c : Bool) (n : Nat) :
+    viewerMeterDelta p false c n = (0, 0) := by simp [viewerMeterDelta]
+theorem viewer_meter_seek (n : Nat) :
+    viewerMeterDelta true true false n = (1, 0) := by simp [viewerMeterDelta]
+theorem viewer_meter_repeat :
+    viewerMeterDelta true true true 0 = (0, 0) := by rfl
+theorem viewer_meter_gap (n : Nat) :
+    viewerMeterDelta true true true (n + 1) = (1, n) := by simp [viewerMeterDelta]
 
 -- A transport sample is a short permission to advance the display clock.
 -- Reject future samples as well as an expired or cancelled permission.
@@ -3567,14 +3748,10 @@ theorem disk_dash_visible (t r : Nat) (valid : 0 < r) : 0 < diskDash t r := by
 end ReaMier
 
 namespace ReaMier
--- Setup saves a single MiB count. A validated snapshot survives updates.
--- With no snapshot, use half of installed KiB rounded down to MiB.
-def diskAutoMiB (saved totalKiB : Nat) :=
-  if saved > 0 then saved else if totalKiB ≥ 2048 then totalKiB / 2048 else 1024
-theorem disk_install_half (k : Nat) (ok : 2048 ≤ k) :
-    diskAutoMiB 0 k * 2048 ≤ k ∧ k < (diskAutoMiB 0 k + 1) * 2048 := by
-  simp [diskAutoMiB, ok]
-  omega
+-- Legacy installations keep saved settings. New disk budgets are independent of RAM.
+def diskAutoMiB (saved _totalKiB : Nat) :=
+  if saved > 0 then saved else 1024
+theorem disk_install_independent (k n : Nat) : diskAutoMiB 0 k = diskAutoMiB 0 n := rfl
 theorem disk_install_preserved (saved k : Nat) (ok : 0 < saved) :
     diskAutoMiB saved k = saved := by simp [diskAutoMiB, ok]
 theorem disk_install_unknown : diskAutoMiB 0 0 = 1024 := by decide
@@ -3966,8 +4143,8 @@ theorem workspace_toolbar_stable (n s : Nat) (o : Bool) :
 def rowPitch (h : Nat) := (5*h+3)/4
 def rowButtons (w h : Nat) :=
   if h < 14 ∨ 96 < h ∨ 32768 < w then 0 else
-    min 11 (min (w - 8*h) (w/2) / rowPitch h)
-theorem row_buttons_bounded (w h : Nat) : rowButtons w h ≤ 11 := by
+    min 12 (min (w - 8*h) (w/2) / rowPitch h)
+theorem row_buttons_bounded (w h : Nat) : rowButtons w h ≤ 12 := by
   unfold rowButtons
   split
   · omega
@@ -3978,11 +4155,25 @@ theorem row_buttons_room (w h : Nat) (fits : 8*h ≤ w) :
   split
   · simp [fits]
   · have remaining := Nat.mul_le_mul_right (rowPitch h)
-      (Nat.min_le_right 11 (min (w - 8*h) (w/2) / rowPitch h))
+      (Nat.min_le_right 12 (min (w - 8*h) (w/2) / rowPitch h))
     have bound := Nat.div_mul_le_self (min (w - 8*h) (w/2)) (rowPitch h)
     omega
 theorem row_buttons_tight (w h : Nat) (narrow : w ≤ 8*h) : rowButtons w h = 0 := by
   simp [rowButtons, Nat.sub_eq_zero_of_le narrow]
+
+-- The menu keeps the last slot. On a compact row the two preview
+-- controls precede Settings. A full row puts Settings next to the menu.
+def rowSettings (buttons index : Nat) :=
+  decide (4 ≤ buttons ∧ index = if buttons = 12 then 10 else 2)
+theorem row_settings_before_menu (n i : Nat) (h : rowSettings n i) : i + 1 < n := by
+  simp [rowSettings] at h
+  split at h <;> omega
+theorem row_settings_available (n : Nat) (h : 4 ≤ n) : ∃ i, rowSettings n i = true := by
+  exact ⟨if n = 12 then 10 else 2, by simp [rowSettings, h]⟩
+theorem row_settings_unique (n i j : Nat) (a : rowSettings n i) (b : rowSettings n j) :
+    i = j := by
+  simp [rowSettings] at a b
+  exact a.2.trans b.2.symm
 
 -- Revalidate a deferred click and a native popup result, including the
 -- current RPP and tab generation. A dismissed or stale request is inert.
@@ -4119,11 +4310,32 @@ theorem lock_clearance (h : Nat) (ok : 14 ≤ h ∧ h ≤ 96) :
   unfold lockRadius
   omega
 
--- Only original video on an eligible, visible item. Pixel bounds are
+-- Only unmodified Arrange double clicks on a live composition instance
+-- are consumed. Recheck project identity and scope before deferred opening.
+def compositionClick (plain video safe hit sameScope fresh : Bool) : Bool :=
+  plain && video && safe && hit && sameScope && fresh
+theorem composition_click_exact (a b c d e f : Bool) :
+    compositionClick a b c d e f = true ↔ a ∧ b ∧ c ∧ d ∧ e ∧ f := by
+  simp [compositionClick, and_assoc]
+theorem composition_click_stale (a b c d e : Bool) :
+    compositionClick a b c d e false = false := by simp [compositionClick]
+
+-- Only original video or stills on an eligible, visible item. Pixel bounds are
 -- device-scaled once; playback, input and host work preempt new decodes.
 def thumbnailVisible (video : Bool) (w h dpi : Nat) : Bool :=
   video && decide (120 * dpi ≤ 100 * w ∧ 54 * dpi ≤ 100 * h)
 def thumbnailStart (busy editing live : Bool) : Bool := !busy && !editing && live
+-- During ordinary playback only existing cached pixels may be displayed.
+-- Recording, an underrun and project loads revoke the playback permit.
+def thumbnailReuse (busy playback editing live : Bool) : Bool :=
+  busy && playback && !editing && live
+theorem thumbnail_reuse_exact (b p e l : Bool) :
+    thumbnailReuse b p e l = true ↔ b ∧ p ∧ e = false ∧ l := by
+  cases b <;> cases p <;> cases e <;> cases l <;> decide
+theorem thumbnail_reuse_no_decode (b p e l : Bool) (ok : thumbnailReuse b p e l = true) :
+    thumbnailStart b e l = false := by
+  have busy := ((thumbnail_reuse_exact b p e l).mp ok).1
+  simp [thumbnailStart, busy]
 -- A prefix may be skipped only if even its latest end is out of view.
 -- Milliseconds and hundredths of a pixel/second. Scrollbar width changes
 -- clipping only; the host's native horizontal zoom determines the pixel.
@@ -4149,6 +4361,35 @@ theorem thumbnail_short (w h dpi : Nat) (small : 100 * h < 54 * dpi) :
 theorem thumbnail_no_play (e l : Bool) : thumbnailStart true e l = false := by simp [thumbnailStart]
 theorem thumbnail_no_edit (b l : Bool) : thumbnailStart b true l = false := by simp [thumbnailStart]
 theorem thumbnail_no_stale (b e : Bool) : thumbnailStart b e false = false := by simp [thumbnailStart]
+
+-- Default Main-section bindings. Preserve native Ctrl+Shift+C and leave
+-- unrelated actions unbound, including ambiguous command classifications.
+def defaultChord (settings precompose : Bool) : Nat × Bool :=
+  if settings && !precompose then (75, false)
+  else if precompose && !settings then (80, true) else (0, false)
+
+theorem chord_precompose : defaultChord false true = (80,true) := rfl
+theorem chord_settings : defaultChord true false = (75,false) := rfl
+theorem chord_exclusive (x : Bool) : defaultChord x x = (0,false) := by cases x <;> rfl
+theorem chord_reserve_native (a b : Bool) : defaultChord a b ≠ (67,true) := by
+  cases a <;> cases b <;> decide
+
+-- REAPER can retain a nonzero RGB payload while the custom bit is clear. The ownership
+-- marker may be stale if the user has since recolored the track.
+def videoTint (video tagged : Bool) (color red : Nat) : Nat × Bool :=
+  if video ∧ color.testBit 24 = false then (red, true)
+  else if tagged ∧ color = red then (if video then red else 0, video)
+  else (color, false)
+theorem video_tint_custom (v t : Bool) (c r : Nat) (custom : c.testBit 24 = true) (other : c ≠ r) :
+    videoTint v t c r = (c, false) := by simp [videoTint, custom, other]
+theorem video_tint_payload (c r : Nat) (off : c.testBit 24 = false) :
+    videoTint true false c r = (r,true) := by simp [videoTint, off]
+theorem video_tint_unowned (c r : Nat) :
+    videoTint false false c r = (c, false) := by simp [videoTint]
+theorem video_tint_default (t : Bool) (r : Nat) : videoTint true t 0 r = (r, true) := by
+  simp [videoTint]
+theorem video_tint_restore (r : Nat) : videoTint false true r r = (0, false) := by
+  simp [videoTint]
 
 -- A failed host query is distinct from valid black.
 def tabColor (rgb : Int) (fallback : Nat) :=
@@ -4634,4 +4875,38 @@ theorem drag_roi_clip (u v w h x y a b : Int) :
 theorem drag_no_roi (u v w h x y a b : Int) :
     dragVisible u v w h false x y a b = true ↔ 0 ≤ u ∧ u < w ∧ 0 ≤ v ∧ v < h := by
   simp [dragVisible]
+end ReaMier
+
+namespace ReaMier
+-- A deferred edit must still own its token, project and original selection.
+-- All setting types draw from one sequence. Zero means no token issued.
+def inlineToken (last : Nat) : Nat :=
+  if last < 18446744073709551615 then last + 1 else 0
+
+theorem inline_token_fresh (last : Nat) :
+    inlineToken last = 0 ∨ inlineToken last > last := by
+  unfold inlineToken
+  split <;> omega
+
+-- A copy must never delete text. A cut may remove the selection only
+-- after the clipboard owner has accepted its entire contents.
+def inlineCut (cut selected written : Bool) := cut && selected && written
+theorem inline_cut_exact (cut selected written : Bool) :
+    inlineCut cut selected written = true ↔ cut = true ∧ selected = true ∧ written = true := by
+  simp [inlineCut, and_assoc]
+theorem inline_cut_failed (cut selected : Bool) : inlineCut cut selected false = false := by
+  simp [inlineCut]
+
+def inlineAccept (token project unchanged valid busy : Bool) : Bool :=
+  token && project && unchanged && valid && !busy
+
+def inlineValue (old draft : Nat) (token project unchanged valid busy : Bool) : Nat :=
+  if inlineAccept token project unchanged valid busy then draft else old
+
+theorem inline_ready (a b : Nat) : inlineValue a b true true true true false = b := by
+  simp [inlineValue, inlineAccept]
+theorem inline_preserve (a b : Nat) (t p u v busy : Bool)
+    (h : t = false ∨ p = false ∨ u = false ∨ v = false ∨ busy = true) :
+    inlineValue a b t p u v busy = a := by
+  rcases h with h | h | h | h | h <;> simp [inlineValue, inlineAccept, h]
 end ReaMier

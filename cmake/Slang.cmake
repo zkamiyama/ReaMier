@@ -33,6 +33,7 @@ add_custom_command(OUTPUT ${outputs}
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_kernels.py"
           "${REAMIER_SLANGC}" "${kernels}/composite.slang" "${generated}"
   DEPENDS ${package_sources} tools/compile_kernels.py "${REAMIER_SLANGC}" "${kernels}/composite.slang"
+          "${CMAKE_CURRENT_SOURCE_DIR}/include/reamier/merge.hpp"
           "${kernels}/pixel.slang" "${kernels}/storage.slang" "${kernels}/overlay.slang"
           "${kernels}/packages.slang" "${kernels}/spatial_packages.slang" "${kernels}/point_effects.slang" "${kernels}/point_ids.slang" "${kernels}/spatial_effects.slang"
           "${kernels}/ramp_v2.slang" "${kernels}/procedural.slang" "${kernels}/warp.slang" "${kernels}/generate.slang" "${kernels}/extended.slang" "${kernels}/temporal.slang" "${kernels}/time_packages.slang"

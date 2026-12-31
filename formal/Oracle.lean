@@ -3,7 +3,47 @@ open ReaMier
 
 def bit (b : Bool) : Nat := if b then 1 else 0
 
+def emitCompositionSettings : IO Unit := do
+  for mode in [:30] do
+    for op in [6,1048604] do
+      IO.println s!"mergeDispatch {mode} {op} {mergeDispatch op mode}"
+  for mode in [:17] do
+    for x in ([-1,0,1,2,4] : List Int) do
+      for y in ([-1,0,1,2,4] : List Int) do
+        IO.println s!"mergeOpaque {mode} {x} {y} {mergeOpaque mode x y}"
+    for a in [:3] do
+      for b in [:3] do
+        IO.println s!"mergeCoverage {mode} {a} {b} {mergeCoverage mode a b}"
+  let gib : Nat := 1073741824
+  for total in [0,1,16*gib+1,64*gib,128*gib,18446744073709551615] do
+    for used in [0,4*gib,8*gib] do
+      for avail in [0,2*gib-1,2*gib,3*gib,64*gib,18446744073709551615] do
+        IO.println s!"previewRam {total} {used} {avail} {previewRamAuto total} {previewRamLimit total used avail}"
+  for enabled in [false,true] do
+    for scale in [0,1,2,3,4,5,8] do
+      IO.println s!"bindBake {bit enabled} {scale} {bit (bindBake enabled scale)}"
+  for key in ["WORKING.", "working.", "WORKING.{7A}", "working.{7A}", "Working.ID", "OCIO_CONFIG",
+      "OCIO_DISPLAY", "OCIO_VIEW", "Width", "HEIGHT", "working", "WORKING_OTHER", "OCIO_VIEW_2", "unrelated"] do
+    IO.println s!"settingsKey {key} {bit (settingsOwned key)}"
+  for i in [:16] do
+    let write := settingsWrite (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3)
+    let restore := settingsSnapshot (i.testBit 0) (i.testBit 1) (i.testBit 2)
+    IO.println s!"settingsPolicy {i} {bit write} {bit restore}"
+
 def emitMotionCases : IO Unit := do
+  for i in [:8] do
+    let remove := inlineCut (i.testBit 0) (i.testBit 1) (i.testBit 2)
+    IO.println s!"inlineCut {i} {bit remove}"
+  for last in [0, 1, 2, 4294967295, 18446744073709551614, 18446744073709551615] do
+    IO.println s!"inlineToken {last} {inlineToken last}"
+  for i in [:32] do
+    let ok := inlineAccept (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3) (i.testBit 4)
+    IO.println s!"inlineAccept {i} {bit ok}"
+  for cached in [false,true] do
+    for busy in [false,true] do
+      for requested in [false,true] do
+        let start := fontStart cached busy requested
+        IO.println s!"fontCatalog {bit cached} {bit busy} {bit requested} {bit start} {bit (fontReplace cached requested)}"
   for i in [:16] do
     let ok := vectorReady (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3)
     IO.println s!"vectorReady {i} {bit ok}"
@@ -238,11 +278,25 @@ def emitCoreCases : IO Unit := do
       IO.println s!"bits {d} {s} {proxyBits d s}"
 
 def emitWorkspaceCases : IO Unit := do
+  for (a,b,p,n) in ([(0,0,17,4),(17,21,8,3),(8,21,19,7),(8,21,9,2),
+                      (8,21,3,0),(8,21,32,-1)] : List (Int × Int × Int × Int)) do
+    let (x,y) := precompSpan a b p n
+    for offset in [-1,2,y-x] do
+      IO.println s!"precompSpan {a} {b} {p} {n} {offset} {x} {y} {precompEntry x y offset}"
   for i in [0,50,74,75,99,100,125,150,175,200,250,300,400,401,800] do
     for h in [0,13,14,16,17,24,32,96,97,4096] do
       IO.println s!"scopeRow {i} {h} {scopeRow i h}"
   for h in [14:97] do
     IO.println s!"lockRadius {h} {lockRadius h}"
+  for settings in [false,true] do
+    for precompose in [false,true] do
+      let (key,shift) := defaultChord settings precompose
+      IO.println s!"defaultChord {bit settings} {bit precompose} {key} {bit shift}"
+  for video in [false,true] do
+    for tagged in [false,true] do
+      for color in [0,0x40c0,0xffffff,0x1000000,0x14848c8,0x1c84848] do
+        let (result,owned) := videoTint video tagged color 0x14848c8
+        IO.println s!"videoTint {bit video} {bit tagged} {color} {result} {bit owned}"
   for rgb in [(-1 : Int),0,1,1122867,16777215,16777216] do
     IO.println s!"tabColor {rgb} {tabColor rgb 35}"
   for n in [:3] do
@@ -285,8 +339,12 @@ def emitWorkspaceCases : IO Unit := do
     IO.println s!"nativeTab {f} {nativeDestination 17 23 a b c d} {bit (keepTabLink a b c)} {bit (nativeHandoff a b c d)} {bit (mayLabelTab a b c d)}"
   for h in [0,13,14,16,17,20,24,28,32,48,64,96,97] do
     let u := rowPitch h
-    for w in [0,8*h-1,8*h,8*h+u-1,8*h+u,8*h+3*u,8*h+11*u,8*h+12*u-1,8*h+12*u,32768,32769] do
+    for w in [0,8*h-1,8*h,8*h+u-1,8*h+u,8*h+3*u,8*h+11*u,8*h+12*u-1,8*h+12*u,
+              24*u-1,24*u,32768,32769] do
       IO.println s!"rowTools {w} {h} {u} {rowButtons w h}"
+  for n in [:13] do
+    for i in [:n+1] do
+      IO.println s!"rowSettings {n} {i} {bit (rowSettings n i)}"
   for mask in [:32] do
     let ok := rowAllowed (mask.testBit 0) (mask.testBit 1) (mask.testBit 2) (mask.testBit 3) (mask.testBit 4)
     IO.println s!"rowAllowed {mask} {bit ok}"
@@ -566,6 +624,12 @@ def existingCases : IO Unit := do
 
 def emitTransportCases : IO Unit := do
   let last : Nat := 18446744073709551615
+  for playing in [false,true] do
+    for presented in [false,true] do
+      for continuous in [false,true] do
+        for step in [0,1,2,19,last] do
+          let (shown,drops) := viewerMeterDelta playing presented continuous step
+          IO.println s!"viewerMeter {bit playing} {bit presented} {bit continuous} {step} {shown} {drops}"
   let stamps := [(0,0),(1,1),(2,2),(2,3),(2,4),(3,4),(last-1,last-1),
                  (last,last),(last,0),(last-1,0)]
   for (before,after) in stamps do
@@ -659,6 +723,30 @@ def emitTransportCases : IO Unit := do
       for steps in [0,1,2,8,9,29,30,9223372036854775807,last] do
         let result := transportAdvance first after frame steps
         IO.println s!"transportAdvance {first} {after} {frame} {steps} {result}"
+
+def emitViewportCases : IO Unit := do
+  for r in [0,1,2,3,4,5] do
+    for s in [1,1920,1921] do
+      for d in [0,1,480,640,960,961,1920] do
+        let k := previewScale r s d
+        IO.println s!"previewScale {r} {s} {d} {k} {viewerExtent s k}"
+  for active in [false,true] do
+    for x in [0,7,8,16] do
+      for y in [0,8] do
+        for a in [0,1,127,128,254,255] do
+          let b := backdrop active x y
+          IO.println s!"overGrid {bit active} {x} {y} {a} {b} {overGrid a a b}"
+  for n in [0,15999999,16000000,33000000,199999999,200000000,18446744073709551615] do
+    IO.println s!"idleBackoff {n} {idleBackoff n}"
+
+def emitThumbnails : IO Unit := do
+  for mask in [:64] do
+    let openItem := compositionClick (mask.testBit 0) (mask.testBit 1) (mask.testBit 2)
+      (mask.testBit 3) (mask.testBit 4) (mask.testBit 5)
+    IO.println s!"compClick {mask} {bit openItem}"
+  for mask in [:16] do
+    let reuse := thumbnailReuse (mask.testBit 0) (mask.testBit 1) (mask.testBit 2) (mask.testBit 3)
+    IO.println s!"thumbReuse {mask} {bit reuse}"
 
 def emitIdleCases : IO Unit := do
   for a in [false,true] do
@@ -835,11 +923,14 @@ def emitDragCases : IO Unit := do
           IO.println s!"dragVisible {u} {v} {bit roi} {x0} {y0} {x1} {y1} {bit result}"
 
 def main : IO Unit := do
+  emitCompositionSettings
   emitMotionCases
   emitPlayInputCases
   emitDragCases
   emitPipelineCases
   emitTransportCases
+  emitViewportCases
+  emitThumbnails
   emitIdleCases
   emitRawCases
   existingCases

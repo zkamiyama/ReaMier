@@ -6,6 +6,9 @@
 #include "ui_scale.hpp"
 #include "reamier/idle_policy.hpp"
 #include "reamier/pipeline_policy.hpp"
+#include "viewer_meter.hpp"
+#include "inline_settings.hpp"
+#include "composition_settings.hpp"
 #include "reamier/transport_policy.hpp"
 #include "reamier/scrub_policy.hpp"
 #include "../src/render/playback_policy.hpp"
@@ -20,6 +23,7 @@
 #include "reamier/point_registry.hpp"
 #include "../src/render/spatial_footprint.hpp"
 #include "video_stack.hpp"
+#include "viewer_idle_resources.hpp"
 #include "viewer_math.hpp"
 #include "viewer_drag.hpp"
 #include "viewer_viewport.hpp"
@@ -34,6 +38,7 @@
 #include <cmath>
 #include "composition_graph.hpp"
 #include "edit_policy.hpp"
+#include "font_catalog_policy.hpp"
 #include "edit_state.hpp"
 #include "runtime.hpp"
 #include "reamier/model.hpp"
@@ -110,7 +115,10 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="pipelineCacheId") {
+        if (op=="fontCatalog") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=reamier::fonts::start_scan(a,b,c)==bool(d) && reamier::fonts::replace(a,c)==bool(v);
+        } else if (op=="pipelineCacheId") {
             std::cin>>a>>b>>c>>d>>v;
             const auto first=pipeline::cache_id(a), second=pipeline::cache_id(b);
             ok=first==c && second==d && (first==second)==bool(v);
@@ -161,8 +169,8 @@ int main() {
         } else if (op=="playGuide") {
             std::cin>>a>>v;
             ok=scrub_policy::allow_guide(a&1,a&2,a&4,a&8,a&16)==bool(v);
-        } else if (op=="panelFresh" || op=="staleGuide" || op=="guideEditable") {
-            // Checked on the real Effect Controls panel in the Lua suite.
+        } else if (op=="panelFresh" || op=="staleGuide" || op=="guideEditable" || op=="inlineCut") {
+            // Exercised by the production Lua handlers in the panel and inline editor tests.
             std::string line;
             std::getline(std::cin,line);
             continue;
@@ -302,6 +310,49 @@ int main() {
             std::uint64_t desired,earlier,refresh,predicted,expected;
             std::cin>>desired>>earlier>>refresh>>predicted>>expected;
             ok=transport_policy::choose_slot(desired,earlier,refresh,predicted)==expected;
+        } else if (op=="mergeDispatch") {
+            int mode,base,encoded;
+            std::cin>>mode>>base>>encoded;
+            const auto merge=Merge(mode);
+            ok=merge_dispatch(base,merge)==encoded && parse_merge(merge_name(merge))==merge;
+        } else if (op=="mergeOpaque" || op=="mergeCoverage") {
+            int mode,x,y,expected;
+            std::cin>>mode>>x>>y>>expected;
+            const bool alpha=op=="mergeCoverage";
+            ok=4*merge_channel(mode,x*.5f,alpha?x*.5f:1.f,y*.5f,alpha?y*.5f:1.f,alpha)==expected;
+        } else if (op=="previewRam") {
+            std::uint64_t total,used,avail,nominal,limit;
+            std::cin>>total>>used>>avail>>nominal>>limit;
+            auto quota=std::make_shared<preview_ram::Quota>();
+            quota->configure(used,false);
+            const auto held=preview_ram::Lease::take(quota,preview_ram::Tier::history,used);
+            quota->configure(0,true);
+            quota->observe({total,avail});
+            ok=quota->configured_history()==nominal && quota->limit(preview_ram::Tier::history)==limit &&
+               quota->used(preview_ram::Tier::history)==used;
+        } else if (op=="settingsKey") {
+            std::string key;
+            int owned;
+            std::cin>>key>>owned;
+            ok=host::composition_settings::owned(key)==bool(owned);
+        } else if (op=="settingsPolicy") {
+            int mask,write,restore;
+            std::cin>>mask>>write>>restore;
+            ok=host::composition_settings::should_write(mask&1,mask&2,mask&4,mask&8)==bool(write)
+                && host::composition_settings::restore(mask&1,mask&2,mask&4)==bool(restore);
+        } else if (op=="inlineToken") {
+            std::uint64_t last,expected;
+            std::cin>>last>>expected;
+            ok=host::inline_settings::next_token(last)==expected;
+        } else if (op=="inlineAccept") {
+            int mask,expected;
+            std::cin>>mask>>expected;
+            ok=host::inline_settings::can_apply(mask&1,mask&2,mask&4,mask&8,mask&16)==bool(expected);
+        } else if (op=="viewerMeter") {
+            std::uint64_t step,shown,drops;
+            std::cin>>a>>b>>c>>step>>shown>>drops;
+            auto delta=rv::meter::delta(a,b,c,step);
+            ok=delta.shown==shown && delta.dropped==drops;
         } else if (op=="transportCanPresent") {
             std::uint64_t now,target,deadline;
             std::cin>>a>>b>>now>>target>>deadline>>v;
@@ -322,10 +373,27 @@ int main() {
         } else if (op=="transportPresented") {
             std::cin>>a>>b>>v;
             ok=transport_policy::presented(a,b)==bool(v);
+        } else if (op=="compClick") {
+            std::cin>>a>>v;
+            ok=rm_workspace::composition_click(a&1,a&2,a&4,a&8,a&16,a&32)==bool(v);
+        } else if (op=="thumbReuse") {
+            std::cin>>a>>v;
+            ok=rm_workspace::thumbnail_reuse(a&1,a&2,a&4,a&8)==bool(v);
         } else if (op=="idleThreads") {
             unsigned ordinary,expected;
             std::cin>>a>>ordinary>>expected;
             ok=idle_policy::threads(a,ordinary)==expected;
+        } else if (op=="previewScale") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rv::preview_scale(a,b,c)==d && rv::preview_extent(b,d)==v;
+        } else if (op=="overGrid") {
+            unsigned alpha,bg,expected;
+            std::cin>>a>>b>>c>>alpha>>bg>>expected;
+            ok=rv::viewport::backdrop(a,b,c)==bg && rv::viewport::over(alpha,alpha,bg)==expected;
+        } else if (op=="idleBackoff") {
+            std::uint64_t elapsed,expected;
+            std::cin>>elapsed>>expected;
+            ok=rv::idle::backoff_ns(elapsed)==expected;
         } else if (op=="idleAdmit") {
             int e,f,g;
             std::cin>>a>>b>>c>>d>>e>>f>>g>>v;
@@ -716,6 +784,19 @@ int main() {
         } else if(op=="lockRadius") {
             std::cin>>a>>v;
             ok=rm_workspace::strip::lock_radius(a)==v;
+        } else if(op=="precompSpan") {
+            int offset,first,last,cursor;
+            std::cin>>a>>b>>c>>d>>offset>>first>>last>>cursor;
+            rm_workspace::PrecompSpan span{double(a),double(b)};
+            ok=span.include(c,d)==(d>0) && span.first==first && span.last==last && span.entry(offset)==cursor;
+        } else if(op=="defaultChord") {
+            std::cin>>a>>b>>c>>d;
+            const auto chord=rm_workspace::default_chord(a,b);
+            ok=chord.key==c && chord.shift==bool(d);
+        } else if(op=="videoTint") {
+            std::cin>>a>>b>>c>>d>>v;
+            const auto result=rm_workspace::video_tint(a,b,c,0x14848c8);
+            ok=result.color==d && result.owned==bool(v);
         } else if(op=="tabColor") {
             int rgb;
             std::cin>>rgb>>v;
@@ -773,6 +854,11 @@ int main() {
         } else if(op=="rowTools") {
             std::cin>>a>>b>>c>>v;
             ok=rm_workspace::strip::tool_pitch(b)==c && rm_workspace::strip::button_count(a,b)==v;
+        } else if(op=="rowSettings") {
+            std::cin>>a>>b>>v;
+            using namespace rm_workspace::strip;
+            const auto row=layout(std::max(128+a*20,a*40),16,{28});
+            ok=row.buttons==a && (row.hit(row.tools_left()+b*20,8).tool==Tool::settings)==bool(v);
         } else if(op=="rowAllowed") {
             std::cin>>a>>v;
             ok=rm_workspace::strip::allowed(a&1,a&2,a&4,a&8,a&16)==bool(v);
@@ -992,6 +1078,8 @@ int main() {
             std::cin>>a>>b>>v; ok=covers_demand(1,5,a,b)==v;
         } else if (op=="bake") {
             std::cin>>a>>v; ok=use_bake(a&1,a&2,a&4,a&8,a&16)==v;
+        } else if(op=="bindBake") {
+            std::cin>>a>>b>>v; ok=bind_bake(a,b)==bool(v);
         } else if (op=="ofxsample") {
             std::cin>>a>>v; ok=ofx_sample(a&1,a&2,a&4,a&8)==v;
         } else if (op=="join") {
@@ -1137,5 +1225,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=32405;
+    return errors || cases!=33753;
 }

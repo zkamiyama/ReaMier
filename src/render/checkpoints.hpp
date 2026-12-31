@@ -104,7 +104,7 @@ inline std::string history_key(const Scene& scene,const Clip& clip,const Effect&
             for(const auto& c:tr.clips) {
                 if(!layer(c)) return {};
                 h.fields(c.take_id,c.participant_id,c.parent,c.enabled,c.bypass,c.mask_transform,c.stack_order,
-                         c.opacity,c.in_curve.direction,c.in_curve.s,c.out_curve.direction,c.out_curve.s,
+                         c.opacity,c.merge,c.in_curve.direction,c.in_curve.s,c.out_curve.direction,c.out_curve.s,
                          bool(c.fade_in),bool(c.fade_out),c.parent_keys.size());
                 if(c.fade_in) h.add(*c.fade_in);
                 if(c.fade_out) h.add(*c.fade_out);

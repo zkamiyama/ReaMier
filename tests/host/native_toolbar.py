@@ -12,8 +12,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = Path(sys.argv.pop(1)) if len(sys.argv) == 2 else ROOT
 PRESET = Path("UserPlugins/ReaMier/toolbar/ReaMier.ReaperMenu")
-ACTIONS = ("AUDIO", "VIDEO", "LAYOUT", "CREATE_VIDEO_TRACK", "VIEWER",
-           "RAM_PREVIEW", "DOCK_VIEWER", "LOCK_VIEWER", "TABS", "APPLY_COMPOSITION")
+ACTIONS = ("AUDIO", "VIDEO", "LAYOUT", "VIEWER", "RAM_PREVIEW", "DOCK_VIEWER",
+           "LOCK_VIEWER", "CREATE_VIDEO_TRACK", "TABS", "APPLY_COMPOSITION")
 # User-saved menus can still refer to the old command and its artwork.
 COMPATIBLE = ACTIONS + ("COMPOSITING",)
 
@@ -25,12 +25,13 @@ class NativeToolbar(unittest.TestCase):
         self.assertEqual(menu.sections(), ["Floating toolbar 1"])
         section = menu["Floating toolbar 1"]
         self.assertEqual(section["title"], "ReaMier")
-        actions = []
+        actions, separators = [], []
         keys = {"title"}
         for i in range(len([k for k in section if k.startswith("item_")])):
             key = f"item_{i}"
             keys.add(key)
             if section[key] == "-1":
+                separators.append(len(actions))
                 continue
             command, label = section[key].split(" ", 1)
             self.assertTrue(command.startswith("_REAMIER_") and label.strip())
@@ -39,6 +40,7 @@ class NativeToolbar(unittest.TestCase):
             keys.add(f"icon_{i}")
             self.assertEqual(section[f"icon_{i}"], f"toolbar_reamier_{action.lower()}.png")
         self.assertEqual(set(section), keys)
+        self.assertEqual(separators, [3, 7])  # workspace | Viewer | composition
         self.assertEqual(tuple(actions), ACTIONS)
 
     def test_default_width(self):

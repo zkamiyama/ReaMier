@@ -5,6 +5,7 @@
 #include "reamier/scrub_policy.hpp"
 #include "viewer_math.hpp"
 #include "viewer_drag.hpp"
+#include "inline_settings.hpp"
 #include "viewer_chrome.hpp"
 #include "ui_theme_tokens.hpp"
 #include <functional>
@@ -17,6 +18,9 @@ struct Settings {
     std::string path,display,view,look;
     float exposure=0,gamma=1;
     int channel=0,mode=0;
+    bool checker=false;
+    int resolution=1; // Auto=0, otherwise a divisor from 1 to 4.
+    int step=1,renderStep=1; // Resolved display grid and safe scene reduction.
     unsigned colorRevision=0;
     double wipe=.5,zoom=1,overscan=0,panX=0,panY=0;
     bool roi=false,inspect=false,raw=false;
@@ -36,6 +40,11 @@ struct Window {
     int w=0,h=0,mx=0,my=0,buttons=0;
     int nativePercent=100,userPercent=100,dpi=100;
     int clientHeight=0,hover=-1,page=0,pointerMask=0;
+    // One non-activating popup shared by hover help and preview resolution.
+    uintptr_t popup=0;
+    chrome::Box popupArea{};
+    int tip=-1,menuRow=-1,resolution=1;
+    std::uint64_t tooltipAt=0;
     bool chromeDirty=true,focused=false,scaleChanged=false;
     reamier::appearance::Palette theme=reamier::appearance::dark;
     void setFocus(bool focus) {if(focused!=focus){focused=focus;chromeDirty=true;}}
@@ -48,6 +57,7 @@ struct Window {
     void pointer(int x,int y,int mask);
     bool close=false,dirty=true;
     std::string keys,caption;
+    reamier::host::inline_settings::Adjustment adjustment;
     void* font=nullptr;
 #ifndef _WIN32
     void* fontSet=nullptr;
@@ -58,7 +68,7 @@ struct Window {
     void wheel(std::int16_t delta);
     void open();
     void poll();
-    void paint(const std::vector<unsigned>&,const std::string&,const chrome::State&);
+    bool paint(const std::vector<unsigned>&,const std::string&,const chrome::State&);
     ~Window();
 };
 struct Target {void* platform; uintptr_t canvas; int w,h; Guide guide{}; bool interactive=false; Settings viewport{};};
@@ -68,6 +78,7 @@ void toggle();
 bool toggle_ram_preview(double left,double right,void* project=nullptr,
                         std::shared_ptr<const reamier::host::PreparedProject> source={});
 std::string ram_preview_status();
+std::string idle_preview_status();
 void show(bool flip=false);
 void set_theme(const reamier::appearance::Palette&);
 inline void set_theme(reamier::appearance::Theme theme){set_theme(reamier::appearance::palette(theme));}
@@ -142,6 +153,7 @@ struct IdleInput {
     std::uint64_t sampled=0;
     std::shared_ptr<Scrub> scrub{};
     std::string guideBinding;
+    bool underrun=false,other_playing=false;
 };
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,
@@ -149,5 +161,7 @@ void tick(void* root,void* project,std::shared_ptr<const reamier::host::Prepared
 }
 namespace rv {
 bool edit(Settings&,char);
+std::uint64_t begin_display_edit();
+bool apply_display(std::uint64_t token,char field,const Settings& draft);
 void lock();
 }

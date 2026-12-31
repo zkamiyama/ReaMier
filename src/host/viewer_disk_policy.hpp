@@ -6,8 +6,8 @@
 #include <filesystem>
 
 namespace rv::disk {
-constexpr std::uint64_t auto_mib(std::uint64_t saved,std::uint64_t totalKiB) noexcept {
-    return saved?saved:(totalKiB>=2048?totalKiB/2048:1024);
+constexpr std::uint64_t auto_mib(std::uint64_t saved,std::uint64_t /*totalKiB*/) noexcept {
+    return saved?saved:1024;
 }
 constexpr std::uint64_t budget(bool automatic,std::uint64_t viewer,std::uint64_t installed,
                                std::uint64_t manual) noexcept {

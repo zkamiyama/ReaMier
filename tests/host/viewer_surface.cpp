@@ -86,6 +86,45 @@ void previewScope() {
     p->preview_bake=[](const Clip&,reamier::Time,int&,int&){return std::vector<std::uint8_t>{};};
     if(resident::predictable(*p,true))throw std::runtime_error("External child admitted");
 }
+static void transparencyGrid(Window& window,const host::PreparedProject& red,RendererOptions opts) {
+    auto project=std::make_shared<host::PreparedProject>(red);
+    project->scene.tracks[0].clips[0].opacity=128./255.;
+    requests::Admission gate;
+    Engine engine{false,false};
+    Work w{};w.snap=project;w.options=opts;
+    w.target={window.platform,window.canvas,window.w,window.h};
+    w.stamp={gate.epoch(),1,0,false};
+    w.settings.checker=true;
+    const int x=(window.w/32)*16,y=(window.h/32)*16;
+    const auto pos=std::size_t(y)*window.w+x;
+    w.options.backend=RenderBackend::cpu;
+    auto cpu=engine.draw(w,gate);
+    if(!cpu.image || std::abs(cpu.image->at(1,1)[3]-128.f/255)>1.e-5f ||
+       cpu.pixels.at(pos)!=0xb03030 || cpu.pixels.at(pos+8)!=0xc84848)
+        throw std::runtime_error("Checker changed working alpha or blended incorrect CPU RGB");
+    w.settings.channel=4;
+    if(engine.draw(w,gate).pixels.at(pos)!=0x808080)
+        throw std::runtime_error("Checker leaked into alpha inspection");
+    w.settings.channel=0;
+    w.options.backend=RenderBackend::gpu;
+    for(bool packed:{false,true}) {
+        w.continuous=packed;
+        auto frame=engine.draw(w,gate);
+        if(frame.image || !frame.pixels.empty() || !frame.completed ||
+           !std::move(frame.completed).consume([&](VulkanPreview gpu,int width,int height) {
+            // Toggle and crop the same immutable lease in native presentation.
+            if(gpu.packed_rgba8!=packed)return false;
+            auto& s=w.target.viewport;
+            s=w.settings;
+            if(!present(w.target,gpu,width,height) ||
+               !awaitCanvasPixel(window,x,y,0xb03030) || !awaitCanvasPixel(window,x+8,y,0xc84848))return false;
+            s.roi=true;s.x1=s.y1=1;
+            if(!present(w.target,gpu,width,height) || !awaitCanvasPixel(window,x,y,0x121417))return false;
+            s=Settings{};
+            return present(w.target,gpu,width,height) && awaitCanvasPixel(window,x,y,0x800000);
+        }))throw std::runtime_error("Native checker failed to preserve the GPU image");
+    }
+}
 void smoke(){
     XInitThreads();
     rv::Window window;window.open();window.poll();
@@ -108,6 +147,7 @@ void smoke(){
     }
     Target target{window.platform,window.canvas,window.w,window.h};
     RendererOptions opts;opts.backend=RenderBackend::gpu;opts.allow_software_vulkan=opts.software_only=true;
+    transparencyGrid(window,*project,opts);
     Settings s;
     Engine engine;
     requests::Admission admission;
@@ -193,8 +233,9 @@ void smoke(){
         if(!file)throw std::runtime_error("Couldn't write native synthetic toolbar");
     };
     const auto chromeLayout=chrome::layout(window.w,window.bar(),window.dpi,0);
-    const auto firstButton=chromeLayout.buttons[0];
-    const auto secondButton=chromeLayout.buttons[1];
+    const auto firstButton=chromeLayout.find('a');
+    const auto secondButton=chromeLayout.find('b');
+    if(firstButton.id<0 || secondButton.id<0)throw std::runtime_error("Missing A/B controls");
     chrome::State state;
     state.status="sRGB display";state.meta="100% fit   |   F 1   |   Vulkan";
     window.paint({},"Viewer smoke",state);
@@ -230,6 +271,27 @@ void smoke(){
     window.pointer(secondButton.x+1,secondButton.y+1,0);
     if(!window.chromeDirty || !window.keys.empty() || window.dirty)
         throw std::runtime_error("Hover invalidated image or generated a key");
+    // Neither hover help nor compilation status may displace the drop meter.
+    const auto originalTheme=window.theme;
+    for(auto footer:{state,compiling}) {
+        // Simulate the nearly white error color from a medium gray REAPER theme.
+        if(footer.spinner>=0) {
+            window.theme.surface_app=0x696969;
+            window.theme.status_error=0xffe2e1;
+        }
+        footer.playback={573,3,true,false};
+        window.paint({},"Viewer smoke",footer);
+        XSync(d,False);
+        auto image=XGetImage(d,window.handle,0,window.bar()+window.h,window.w,window.bar(),AllPlanes,ZPixmap);
+        if(!image)throw std::runtime_error("Missing native Viewer footer");
+        bool red=false;
+        for(int y=0;y<window.bar();++y)for(int x=window.w/2;x<window.w;++x)
+            red|=(XGetPixel(image,x,y)&0xffffff)==reamier::appearance::dark.status_error;
+        XDestroyImage(image);
+        if(!red || window.dirty || center()!=0xff0000)
+            throw std::runtime_error("Drop warning missing or Viewer canvas overwritten");
+    }
+    window.theme=originalTheme;
     window.paint({},"Viewer smoke",state);
     const auto hover=toolbarPixel(secondButton.x+1,secondButton.y+1);
     // Check physically presented native UI pixels, not just the cached mask.
@@ -262,6 +324,68 @@ void smoke(){
     window.pointer(secondButton.x+1,window.bar()+4,1);
     if(window.keys!="b" || window.buttons)throw std::runtime_error("Toolbar click leaked into canvas drag");
     window.pointer(secondButton.x+1,window.bar()+4,0);window.keys.clear();
+    {
+        const auto q=chromeLayout.find('q'),t=chromeLayout.find('t');
+        if(q.id<0 || t.id<0)throw std::runtime_error("Missing preview controls");
+        const auto click=[&](int atX,int atY){
+            window.pointer(atX,atY,1);
+            window.pointer(atX,atY,0);
+        };
+        click(t.x,t.y);
+        if(window.keys!="t" || window.leftPress)throw std::runtime_error("Grid toggle leaked into drag");
+        window.keys.clear();
+        click(q.x,q.y);
+        XWindowAttributes attrs{};
+        if(!window.keys.empty() || !window.popup || window.menuRow!=1 ||
+           !XGetWindowAttributes(d,window.popup,&attrs) || attrs.map_state!=IsViewable)
+            throw std::runtime_error("Resolution button failed to open a native popup");
+        // The popup has its own X11 event queue entries. Select Half by
+        // sending a complete click to that surface in one UI tick.
+        for(int type:{ButtonPress,ButtonRelease}){
+            XEvent e{};
+            e.xbutton.type=type;
+            e.xbutton.window=window.popup;
+            e.xbutton.display=d;
+            e.xbutton.root=DefaultRootWindow(d);
+            e.xbutton.button=1;
+            e.xbutton.x=attrs.width/2;
+            e.xbutton.y=attrs.height/2;
+            e.xbutton.same_screen=True;
+            XSendEvent(d,window.popup,False,type==ButtonPress?ButtonPressMask:ButtonReleaseMask,&e);
+        }
+        XSync(d,False);
+        window.poll();
+        if(window.keys!="7" || window.menuRow!=-1 || window.leftPress || window.buttons || center()!=0xff0000)
+            throw std::runtime_error("Half resolution click leaked into the canvas or selected wrong quality");
+        window.keys.clear();
+        click(q.x,q.y);
+        const auto sendKey=[&](KeySym code){
+            XEvent e{};
+            e.xkey.type=KeyPress;e.xkey.window=window.handle;e.xkey.display=d;
+            e.xkey.root=DefaultRootWindow(d);e.xkey.same_screen=True;
+            e.xkey.keycode=XKeysymToKeycode(d,code);
+            XSendEvent(d,window.handle,False,KeyPressMask,&e);
+            XSync(d,False);window.poll();
+        };
+        sendKey(XK_Down);
+        if(window.menuRow!=2)throw std::runtime_error("Arrow did not navigate resolution dropdown");
+        sendKey(XK_Escape);
+        if(window.menuRow!=-1 || window.close || !window.keys.empty())
+            throw std::runtime_error("Esc in resolution menu escaped into Viewer");
+        click(q.x,q.y);
+        click(window.w/2,window.bar()+window.h/2);
+        if(window.menuRow!=-1 || window.leftPress || !window.keys.empty())
+            throw std::runtime_error("Dismissing resolution menu initiated a canvas action");
+        window.poll(); // Drain popup unmap and owner crossing events.
+        window.pointer(t.x,t.y,0);
+        window.tooltipAt=1; // Expire the hover delay without sleeping.
+        window.poll();
+        if(window.tip!=t.id || !XGetWindowAttributes(d,window.popup,&attrs) || attrs.map_state!=IsViewable)
+            throw std::runtime_error("Transparency grid has no tooltip");
+        window.pointer(-1,-1,0);
+        if(window.tip!=-1 || !window.keys.empty() || center()!=0xff0000)
+            throw std::runtime_error("Tooltip dismissal modified canvas or input");
+    }
     const int originalWidth=window.w,originalHeight=window.h+2*window.bar();
     window.resize(235,originalHeight);
     const auto narrow=chrome::layout(window.w,window.bar(),window.dpi,0);
@@ -274,6 +398,7 @@ void smoke(){
     window.paint({},"Viewer smoke",state);
     captureChrome("-narrow");
     window.page=0;window.resize(originalWidth,originalHeight);
+    target.viewport.checker=true;
     target.guide.points={{window.w/2,window.h/2},{window.w/4,window.h/4}};
     auto guide=viewerDraw(reamier::Time(0));
     if(!guide.gpu || guide.image || !guide.pixels.empty()) throw std::runtime_error("Guide forced readback");
@@ -310,7 +435,8 @@ void smoke(){
         throw std::runtime_error("Missing motion guide");
     project->automation.clear();
     scene.tracks[0].effects.clear();s.overlayId.clear();s.overlayMode=0;
-    s.inspect=true;
+    target.viewport.checker=false;
+    s.inspect=true;s.checker=true;
     auto a=viewerDraw(reamier::Time(0));
     if(!a.image || a.image->at(1,1)[0]!=1.f) throw std::runtime_error("Working pixel missing");
     s.mode=3;
@@ -356,7 +482,7 @@ colorspaces:
     if(!scene.ocio_config.empty() || !scene.ocio_view.empty())throw std::runtime_error("Viewer changed scene");
     std::remove(path);
 #endif
-    s.inspect=false;s.roi=false;s.mode=0;
+    s.inspect=false;s.roi=false;s.mode=0;s.checker=false;
     auto unusable=compose(reamier::Time(5,25));
     if(!unusable.completed || std::move(unusable.completed).consume([&](VulkanPreview v,int w,int h){
         auto no_window=target;no_window.canvas=0;return present(no_window,v,w,h);
@@ -1118,6 +1244,8 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
     // Clocked playback can consume the handoff before the timer ever
     // observes the first ordinary result. No new idle job runs during play.
     session->idle_report.reset();
+    if(coverage().find("r\t0\t600\n")==std::string::npos)
+        throw std::runtime_error("Published RAM coverage was unavailable between ticks");
     step(1,true);
     if(coverage().find("r\t0\t600\n")==std::string::npos)
         throw std::runtime_error("The transferred manual range disappeared during playback");
@@ -1154,6 +1282,8 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
         ++paced;
     }
     if(paced<2u*unsigned(count))throw std::runtime_error("Native playback waited for timer ticks");
+    if(!session->reading.stopped || session->reading.dropped || session->reading.tenths<=0)
+        throw std::runtime_error("Timer jitter generated false drops or lost playback FPS");
     const auto stable=session->idle_hits;
     wait(0,false);
     for(int i=0;i<5;++i)step(0,false);

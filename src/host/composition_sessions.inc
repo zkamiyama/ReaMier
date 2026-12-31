@@ -58,7 +58,7 @@ void separate_members(ReaProject* project,const std::vector<MediaItem*>& items) 
             auto* t=GetTrack(project,index);
             if(!t)throw std::runtime_error("Cannot allocate a composition track");
             made.push_back(t);
-            set_track_text(t,"P_EXT:ReaMier.kind","video");
+            set_track_kind(t,true);
             set_scope(t,key.first);
             set_track_text(t,"P_EXT:ReaMier.origin",guid(GetTrackGUID(original)));
             const auto name=track_text(original,"P_NAME");

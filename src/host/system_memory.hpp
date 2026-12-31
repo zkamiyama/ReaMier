@@ -10,15 +10,37 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
 #endif
 
 namespace reamier::host {
 inline preview_ram::HostRam system_memory() {
     preview_ram::HostRam result;
 #ifdef _WIN32
+    // GlobalMemoryStatusEx reports OS-usable memory. Query the installed
+    // size once at startup so firmware-reserved pages do not move Auto.
+    static const std::uint64_t installed=[]() -> std::uint64_t {
+        ULONGLONG kib=0;
+        return GetPhysicallyInstalledSystemMemory(&kib) && kib<=preview_ram::unknown/1024?kib*1024:0;
+    }();
     MEMORYSTATUSEX info{};
     info.dwLength=sizeof(info);
-    if(GlobalMemoryStatusEx(&info)) return {info.ullTotalPhys,info.ullAvailPhys};
+    if(GlobalMemoryStatusEx(&info)) return {installed?installed:info.ullTotalPhys,info.ullAvailPhys};
+#elif defined(__APPLE__)
+    std::size_t size=sizeof(result.total);
+    if(sysctlbyname("hw.memsize",&result.total,&size,nullptr,0)!=0)result.total=0;
+    const auto host=mach_host_self();
+    vm_size_t page=0;
+    vm_statistics64_data_t stats{};
+    mach_msg_type_number_t count=HOST_VM_INFO64_COUNT;
+    if(host_page_size(host,&page)==KERN_SUCCESS && page &&
+       host_statistics64(host,HOST_VM_INFO64,reinterpret_cast<host_info64_t>(&stats),&count)==KERN_SUCCESS) {
+        const auto pages=std::uint64_t(stats.free_count)+stats.inactive_count;
+        if(pages<=preview_ram::unknown/page)result.available=pages*page;
+    }
+    mach_port_deallocate(mach_task_self(),host);
 #elif defined(__linux__)
     std::ifstream mem("/proc/meminfo");
     std::string line;

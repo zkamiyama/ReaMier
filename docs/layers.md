@@ -24,3 +24,28 @@
 - `Reset parent offset and baked keys` で位置補正とBakeしたキーを消せます。
 
 Track FXはそのトラック内の映像に作用します。Videoフォルダーの親のFXは子の合成結果に作用します。アイテム端のFadeはREAPER 7.81以降の曲率とS字の設定から近似します。形を細かく調整する場合はOpacityのEnvelopeを使ってください。
+
+## 選択範囲をプリコンポーズする
+
+1. アレンジビューで同じコンポジションの Video アイテムを選びます。親子付けがある場合は親と子を一緒に選びます。
+2. **Ctrl+Shift+P** を押します。時間選択の長さにかかわらず、最も早い開始から最も遅い終了までが新しいコンポジションの範囲です。アイテム間の空白と音声との位置関係は保たれます。
+3. コンポジションのアイテムをダブルクリックして中を編集します。タブ列の親に戻るボタンで元の階層に戻ります。
+
+ショートカットは REAPER のアクションリストで `ReaMier: Pre-compose selected items` を検索して変更できます。Ctrl+K は設定を開きます。
+
+## レイヤーの合成モード
+
+Video アイテムを一つ選び、Effect Controls の名前の横にある **Over** を開きます。モードはアイテム単位でプロジェクトに保存され、Undo できます。調整レイヤーと Null は対象外です。
+
+前景を A、下の画像を B として、[Nuke の Merge 演算](https://learn.foundry.com/nuke/content/comp_environment/merging/merge_operations.html)を参考にした 30 種類を用意しました。
+
+| 目的 | モード |
+| --- | --- |
+| 重ね順と置き換え | Over、Under、Copy、Matte、Conjoint Over、Disjoint Over |
+| マットと切り抜き | In、Out、Atop、Xor、Mask、Stencil |
+| 加減算と比較 | Plus、Minus、From、Difference、Min、Max、Average、Divide、Geometric、Hypot |
+| 明暗とコントラスト | Multiply、Screen、Exclusion、Hard Light、Overlay、Soft Light、Color Burn、Color Dodge |
+
+Minus は A から B を、From は B から A を引きます。Multiply は両方の値が負なら A を残し、Screen は両方が 1 を超えると大きい方を残します。色の演算では重なる部分をストレート RGB で計算し、重ならない部分を残します。出力のアルファは両方の被覆率の和から積を引いた値です。In、Out、Mask などは各演算のアルファを使います。Nuke の全チャンネルに同じ演算をかける設定とは結果が異なる場合があります。
+
+同一トラック内では、上のアイテムが先に合成した画像に重なります。最下層のアイテムのモードはトラックのエフェクト処理後に下のトラックとの合成で使います。ディゾルブ中は切り替え元のモードを使います。

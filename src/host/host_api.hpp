@@ -63,6 +63,7 @@
 #define REAPERAPI_WANT_GetMediaItemTakeInfo_Value
 #define REAPERAPI_WANT_SetMediaItemTakeInfo_Value
 #define REAPERAPI_WANT_GetActiveTake
+#define REAPERAPI_WANT_GetItemFromPoint
 #define REAPERAPI_WANT_CountTakes
 #define REAPERAPI_WANT_GetTake
 #define REAPERAPI_WANT_GetMediaItemTake_Source
@@ -85,6 +86,7 @@
 #define REAPERAPI_WANT_GetSetRepeatEx
 #define REAPERAPI_WANT_GetPlayPositionEx
 #define REAPERAPI_WANT_TimeMap_curFrameRate
+#define REAPERAPI_WANT_EnumProjExtState
 #define REAPERAPI_WANT_GetProjExtState
 #define REAPERAPI_WANT_SetProjExtState
 #define REAPERAPI_WANT_GetSetProjectInfo
@@ -100,11 +102,9 @@
 #define REAPERAPI_WANT_RefreshToolbar2
 #define REAPERAPI_WANT_kbd_getTextFromCmd
 #define REAPERAPI_WANT_ShowMessageBox
-#define REAPERAPI_WANT_GetUserFileNameForRead
-#define REAPERAPI_WANT_GetUserInputs
-#define REAPERAPI_WANT_GR_SelectColor
 #define REAPERAPI_WANT_GetThemeColor
 #define REAPERAPI_WANT_ColorFromNative
+#define REAPERAPI_WANT_ColorToNative
 #define REAPERAPI_WANT_ShowConsoleMsg
 #define REAPERAPI_WANT_TrackFX_AddByName
 #define REAPERAPI_WANT_TrackFX_GetCount

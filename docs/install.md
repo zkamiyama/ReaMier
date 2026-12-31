@@ -43,7 +43,7 @@ Windows では [最新のセットアップ](https://github.com/zkamiyama/ReaMie
 
 依存ライブラリのソースが必要な場合は、インストール先の `ReaMier/Distribution/docs/release-notes.md` から同じ版の `ReaMier-windows-x64.zip` を取得してください。ZIP 内の `DependencySources/README.txt` にビルド手順があります。旧版が展開した `ReaMier/Distribution/DependencySources` は更新時に削除しません。
 
-Windows のインストーラーは初回に搭載 RAM の 50% を Viewer のディスクキャッシュ上限として計算し、MiB 単位で `ReaMier/viewer-cache-mib.txt` に記録します。再インストール時も記録を保持します。以前に上限を手動で指定した場合や無効にした場合は、その設定が優先されます。[上限と保存先の変更方法](preview.md#再起動後もプレビューを再利用する)を参照してください。
+RAM キャッシュの初期値は Auto です。搭載 RAM の半分まで使います。新規インストール時の Viewer ディスク上限は 1 GiB です。旧版の `ReaMier/viewer-cache-mib.txt`、手動指定の上限、無効設定は保持します。[上限と保存先の変更方法](preview.md#再起動後もプレビューを再利用する)を参照してください。
 
 ## ZIPで手動インストール
 

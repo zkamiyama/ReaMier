@@ -30,7 +30,7 @@ struct ViewportPass {
     VkDeviceMemory memory{};
     std::vector<int> axes;
     uint32_t tileRows=0;
-    struct Params { uint32_t width,height,start,rows,bgra; };
+    struct Params { uint32_t width,height,start,rows,bgra,checker; };
     void destroy(VkDevice device) {
         vkDestroyPipeline(device,pipeline,nullptr);
         vkDestroyPipelineLayout(device,program,nullptr);
@@ -111,7 +111,7 @@ struct ViewportPass {
         check(result);
     }
     void draw(VkCommandBuffer cmd,VkImage dst,VkFormat format,const View& viewport,const Settings& s) {
-        rv::viewport::indices(axes.data(),viewport,s.roi,s.x0,s.y0,s.x1,s.y1);
+        rv::viewport::indices(axes.data(),viewport,s.roi,s.x0,s.y0,s.x1,s.y1,s.step,s.renderStep);
         // vkCmdUpdateBuffer copies at most 65536 bytes per call.
         for(size_t at=0;at<axes.size();at+=16384) {
             const auto count=std::min<size_t>(16384,axes.size()-at);
@@ -128,7 +128,8 @@ struct ViewportPass {
         for(uint32_t y=0;y<height;y+=tileRows) {
             sync(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                  VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
-            Params p{width,height,y,std::min(tileRows,height-y),uint32_t(format==VK_FORMAT_B8G8R8A8_UNORM)};
+            Params p{width,height,y,std::min(tileRows,height-y),uint32_t(format==VK_FORMAT_B8G8R8A8_UNORM),
+                     uint32_t(s.checker)};
             vkCmdPushConstants(cmd,program,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
             vkCmdDispatch(cmd,(width+7)/8,(p.rows+7)/8,1);
             sync(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -263,7 +264,7 @@ struct Swap {
         // mapping for an exact 1:1 interactive canvas, without allocating
         // anything for an ordinary fit or changing scaled fit rounding.
         const bool mapped=reamier::scrub_policy::mapped_view(
-            s.roi || s.zoom!=1 || s.overscan || s.panX || s.panY,
+            s.step>1 || s.checker || s.roi || s.zoom!=1 || s.overscan || s.panX || s.panY,
             t.interactive,t.w==w && t.h==h,viewport.pipeline!=VK_NULL_HANDLE);
         if(mapped && !viewport.pipeline) {
             if(!sampleable)throw std::runtime_error("Cannot sample viewport image");
@@ -298,7 +299,7 @@ struct Swap {
         const auto access=mapped?VK_ACCESS_SHADER_READ_BIT:VK_ACCESS_TRANSFER_READ_BIT;
         barrier(src,write,layout,VK_ACCESS_TRANSFER_WRITE_BIT,access);
         if(mapped) {
-            View geometry{t.w,t.h,w,h,s.zoom,s.panX,s.panY,s.overscan};
+            View geometry{t.w,t.h,w*s.renderStep,h*s.renderStep,s.zoom,s.panX,s.panY,s.overscan};
             viewport.draw(cmd,dst,destinationFormat,geometry,s);
         } else {
             VkClearColorValue bg{{.05f,.05f,.05f,1.f}};

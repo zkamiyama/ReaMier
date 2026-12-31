@@ -4,7 +4,40 @@
 #include <stdexcept>
 #include <vector>
 using namespace rv;
+static void check_transparency() {
+    // The GPU presents short strips. Cells keep their phase across a strip
+    // boundary, and always use canvas coordinates independent of zoom.
+    for(int y:{0,7,8,15,16,1023,1024,1025})
+    for(int x=0;x<24;++x) {
+        const unsigned shade=(x%16<8)==(y%16<8)?96u:144u;
+        if(viewport::backdrop(false,x,y)!=0 || viewport::backdrop(true,x,y)!=shade)
+            throw std::runtime_error("Incorrect transparency cell");
+    }
+    for(unsigned shade:{0u,96u,144u})
+    for(unsigned a=0;a<=255;++a)
+    for(unsigned c=0;c<=a;++c) {
+        const auto expected=unsigned(std::lround(c+shade*(1.-a/255.)));
+        if(viewport::over(c,a,shade)!=expected)
+            throw std::runtime_error("Premultiplied byte changed during presentation");
+    }
+    if(viewport::composite(0x804020,.5f,true,8,0)!=0xc88868 ||
+       viewport::composite(0x804020,.5f,false,8,0)!=0x804020 ||
+       viewport::composite(0,0.f,true,0,0)!=0x606060 ||
+       viewport::composite(0xff4010,1.f,true,0,0)!=0xff4010)
+        throw std::runtime_error("Incorrect checker RGB");
+}
 int main() {
+    check_transparency();
+    for(int step=1;step<=4;++step) {
+        const View view{17,13,17,13,1,0,0,0};
+        int indices[30];
+        viewport::indices(indices,view,true,1,0,17,13,step,step);
+        for(int x=0;x<17;++x)if(indices[x]!=(x==0?-1:x/step))
+            throw std::runtime_error("Reduced preview changed ROI alignment");
+        viewport::indices(indices,view,false,0,0,0,0,step,1);
+        if(indices[16]!=16 || indices[29]!=12 || indices[0]!=step/2)
+            throw std::runtime_error("Preview sampling past last pixel");
+    }
     // Independent pixel oracle, including odd aspect ratios, subpixel edges,
     // several partially visible texels, a single texel and empty selections.
     for(double zoom:{.02,.75,1.,1.25,3.75,64.})

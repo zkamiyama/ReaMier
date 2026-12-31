@@ -37,6 +37,9 @@ int main() try {
     state.sources={3,2,1,1,1};
     state.render_wait=RenderWait::other_project;
     state.last_error="Render failure from the current project";
+    state.idle_preview="Waiting for processing headroom";
+    check(contains(message(View::rendering,state),"Idle RAM preview: "+state.idle_preview),
+          "Idle blocker missing from render status");
     state.preparation_error="Toolchain unavailable";
     state.source_errors={"C:\\assets\\broken.mov\nruntime details"};
     const auto overview=message(View::overview,state);

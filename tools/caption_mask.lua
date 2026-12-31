@@ -35,7 +35,7 @@ local function captionMask(g,text,font)
   g.dest,g.x,g.y,g.mode=dest,x,y,mode
   g.setimgdim(900,-1,-1)
   g.setfont(1)
-  if not ok then error(result) end
+  if not ok then error(result,0) end
   return result
 end
 return captionMask

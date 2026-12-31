@@ -1,3 +1,4 @@
+local typeValues=dofile("../tests/host/inline_keys.lua")
 -- Real Effect Controls frame loop over a deterministic synthetic host/gfx surface.
 local load=loadfile
 local tools="../tools/"
@@ -61,10 +62,7 @@ local function fixture(width,legacy,definition)
       if count==1 then rawPreview=rawPreview+1 return "RGB 0.25 0.5 0.75" end
       return ("406080"):rep(count)
     end,
-    GetUserInputs=function(title,n)
-      assert(title=="Ramp Point RGB" and n==3 or title=="Outgoing Bézier" and n==2)
-      return true,assert(input)
-    end,
+    GetUserInputs=function() error("Unexpected native input") end,
     ShowMessageBox=function(msg) error(msg) end,
   }
   gfx={w=width,h=665,texth=14,mouse_x=0,mouse_y=0,mouse_cap=0,mouse_wheel=0,setfont=noop,
@@ -100,6 +98,11 @@ local function fixture(width,legacy,definition)
   function f.push(label,x)
     local b=f.row(label)
     f.click(x or b[1]+3,b[2]+4)
+    if input then
+      assert(boxes["Ramp Point RGB"] or boxes["Outgoing Bézier"])
+      typeValues(f.frame,input)
+      input=nil
+    end
   end
   function f.raw() return raw end
   function f.check(count) assert(writes==count and begins==count and ends==count,("expected %d writes/Undo, got %d/%d/%d"):format(count,writes,begins,ends)) end

@@ -2,6 +2,7 @@
 #if defined(__linux__) && defined(SWELL_LOAD_SWELL_DYLIB)
 #include "swell.h"
 #endif
+#include "workspace.hpp"
 #include "tab_strip.hpp"
 #ifdef NDEBUG
 #undef NDEBUG
@@ -103,13 +104,14 @@ static void test_native_ruler() {
         e=strip.poll();
         assert(e && e->id=="one" && e->action==Action::close);
         const int right=row.right-row.left;
+        const auto expected=layout(right,h,{1});
         for(int i=0;i<tool_count;++i) {
             const int x=right-(tool_count-i)*tool_pitch(h)+tool_pitch(h)/2;
             press(x,true);
             assert(!strip.poll());
             press(x);
             e=strip.poll();
-            assert(e && e->project==&project && e->id.empty() && int(e->tool)==i);
+            assert(e && e->project==&project && e->id.empty() && e->tool==expected.tool_at(i));
             assert(e->action==(e->tool==Tool::more?Action::menu:Action::tool));
         }
         SendMessageW(bar,WM_RBUTTONUP,0,MAKELPARAM(5*h,h/2));
@@ -313,7 +315,11 @@ static void test_native_ruler() {
 }
 #endif
 
+static_assert(rm_workspace::video_tint(true,false,0x40c0,0x14848c8).owned);
+static_assert(!rm_workspace::video_tint(true,false,0x1000000,0x14848c8).owned);
 int main() {
+    for(int m=0;m<64;++m)
+        assert(rm_workspace::composition_click(m&1,m&2,m&4,m&8,m&16,m&32)==(m==63));
 #if defined(_WIN32) || (defined(__linux__) && defined(SWELL_LOAD_SWELL_DYLIB))
     test_native_ruler();
 #endif
@@ -323,14 +329,21 @@ int main() {
     assert(single.hit(899,8).part==Part::tool && single.hit(899,8).tool==Tool::more);
     // Composition editing lives in Video. No third workspace button or
     // unused click target may separate Video and Layout in a full row.
-    constexpr Tool full[]={Tool::audio,Tool::video,Tool::layout,Tool::create,Tool::viewer,
-                           Tool::ram,Tool::dock,Tool::lock,Tool::tabs,Tool::parent,Tool::more};
-    assert(single.buttons==11 && single.height==16 && single.tools_left()==680);
+    constexpr Tool full[]={Tool::audio,Tool::video,Tool::layout,Tool::viewer,Tool::ram,Tool::dock,
+                           Tool::lock,Tool::create,Tool::tabs,Tool::parent,Tool::settings,Tool::more};
+    assert(single.buttons==12 && single.height==16 && single.tools_left()==660);
     assert(single.buttons==int(std::size(full)) && single.buttons==tool_count);
-    for(int i=0;i<single.buttons;++i)assert(single.tool_at(i)==full[i]);
+    for(int i=0;i<single.buttons;++i){
+        assert(single.tool_at(i)==full[i]);
+        assert(single.divider(i)==(i==0 || i==3 || i==7 || i==11));
+        assert(!tool_help(full[i]).empty());
+    }
+    assert(tool_help(Tool::settings).find("Ctrl+K")!=std::string_view::npos);
     auto narrow=layout(400,16,{28});
     assert(narrow.buttons==10 && narrow.tool_at(0)==Tool::viewer &&
-           narrow.tool_at(8)==Tool::audio && narrow.tool_at(9)==Tool::more);
+           narrow.tool_at(2)==Tool::settings && narrow.tool_at(8)==Tool::audio && narrow.tool_at(9)==Tool::more);
+    for(int i=0;i<narrow.buttons;++i)
+        assert(narrow.divider(i)==(i==0 || i==2 || i==6 || i==8 || i==9));
     for(int h:{14,16,17,20,24,28,32,48,64,96}) {
         for(int w=8*h;w<=40*h;w+=3) {
             const auto row=layout(w,h,{1,30,200,400,400,60,200,70});
@@ -346,6 +359,7 @@ int main() {
                 seen[int(a.tool)]=true;
                 if(row.buttons==tool_count)assert(a.tool==full[i]);
             }
+            assert(seen[int(Tool::settings)]==(row.buttons>=4));
         }
     }
     static_assert(may_label(true,true,true,true));

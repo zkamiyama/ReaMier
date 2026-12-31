@@ -217,7 +217,7 @@ public:
     void effects(const Scene& scene,const DecodeClip& decode,Time at,Working profile,unsigned& texture,unsigned& scratch,
                  const std::vector<Effect>& values,const Clip* input=nullptr,
                  double opacity=1,unsigned* background=nullptr,const VideoTrack* track=nullptr,
-                 const std::string& owner={},std::size_t base=0,int* visits=nullptr) {
+                 const std::string& owner={},std::size_t base=0,int* visits=nullptr,Merge merge=Merge::over) {
         plan_effects(values,opacity,background!=nullptr,[&](Constants k) {
             k.managed=p.managed;
             if(k.operation==point_dispatch || k.operation==spatial_dispatch) k.in_space=k.managed?profile.space:1;
@@ -251,7 +251,7 @@ public:
             }
             p=k;
             if(k.operation==6 || (k.operation&terminal_over)) {
-                pass(k.operation,texture,*background,scratch);
+                pass(merge_dispatch(k.operation,merge),texture,*background,scratch);
                 std::swap(*background,scratch);
             } else {
                 const auto format=k.operation==spatial_dispatch ?
@@ -431,6 +431,8 @@ public:
             vk.transfer_prefix(output,true,row*stride,0,height*stride));
         if(restored && branch)++stats->raw_group_hits;
         reused_prefix|=restored;
+        bool hasLocal=false;
+        Merge trackMerge=Merge::over;
         pull_scene(graphs,scene,time,owner,folder,[&](MltTrack& node,bool children) {
             if(stop && !stop->includes(scene,node.track)) {
                 node.layers.clear(); node.begin=[]{}; node.finish=[]{}; return;
@@ -444,6 +446,8 @@ public:
             const auto& item=*node.track;
             node.begin=[&,children,targetNode] {
                 if(targetNode && stop->take()) return;
+                hasLocal=children;
+                trackMerge=Merge::over;
                 if (children) group(scene,time,decode,owner,item.id,base+1,visits);
                 else clear(track);
             };
@@ -454,7 +458,9 @@ public:
                     effects(scene,decode,time,work,track,scratch,fx,nullptr,1,nullptr,&item,owner,base,&visits);
                     std::swap(output,track);
                 } else effects(scene,decode,time,work,track,scratch,fx,
-                        nullptr,item.opacity,&output,&item,owner,base,&visits);
+                        nullptr,item.opacity,&output,&item,owner,base,&visits,trackMerge);
+                hasLocal=false;
+                trackMerge=Merge::over;
             };
             const auto image = [&,targetCut,stages,covered](const Clip& c, std::size_t offset) {
                 auto& target = slot(base+offset);
@@ -589,7 +595,12 @@ public:
                         std::swap(a,scratch);
                     });
                 }
-                pass(6,first,track,scratch);
+                // The base layer's mode belongs to the track's terminal
+                // dispatch. Applying it against the cleared track first
+                // would discard masks and change non-commutative modes.
+                if(!hasLocal)trackMerge=c.merge;
+                pass(merge_dispatch(6,hasLocal?c.merge:Merge::over),first,track,scratch);
+                hasLocal=true;
                 std::swap(track,scratch);
             };
             if(targetNode && stop->clip) node.finish=[]{};

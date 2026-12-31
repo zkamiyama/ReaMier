@@ -114,6 +114,7 @@ local function test()
   r.SetMediaItemSelected(item,true)
   r.UpdateArrange()
   assert(r.ReaMier_PrepareProject(root),r.ReaMier_GetLastError(root))
+  r.GetSet_LoopTimeRange2(root,true,false,.5,1.5,false)
   action("PRECOMPOSE")
   local id=assert(command("list"):match("^([^\t\n]+)\t[^\t]+\t1\t"),"missing new composition")
   assert(length(member(root,id))==3)
@@ -145,6 +146,8 @@ local function test()
     return a,b
   end
   local function near(x,y) return math.abs(x-y)<0.0001 end
+  local first,last=region()
+  assert(near(first,0) and near(last,3),"new composition inherited the parent time selection")
   local target=r.GetMediaItemTrack(member(root,id))
   assert(target~=track and visible(target) and not visible(track),"wrong comp tracks")
   local _,tag=r.GetSetMediaTrackInfo_String(target,"P_EXT:ReaMier.scope","",false)
@@ -304,6 +307,35 @@ local function test()
   assert(command("scope")=="@root" and not tabs()[id])
   assert(r.Undo_CanRedo2(root)=="Edit before closing tab")
   pass("Undo after closing the last comp restores Root tracks and preserves Redo")
+  do
+    -- Nonzero, off-grid bounds and a gap. An unrelated time selection must
+    -- never trim the children or extend the generated composition item.
+    for i=r.CountSelectedMediaItems(root)-1,0,-1 do
+      r.SetMediaItemSelected(r.GetSelectedMediaItem(root,i),false)
+    end
+    local lane=r.GetTrack(root,0)
+    for _,pair in ipairs({{12.5,2.125},{8.125,1.375}}) do
+      local child=assert(r.AddMediaItemToTrack(lane))
+      assert(r.SetMediaItemInfo_Value(child,"D_POSITION",pair[1]))
+      assert(r.SetMediaItemInfo_Value(child,"D_LENGTH",pair[2]))
+      local t=assert(r.AddTakeToMediaItem(child))
+      assert(r.SetMediaItemTake_Source(t,assert(r.PCM_Source_CreateFromFile(base.."/still.png"))))
+      r.SetMediaItemSelected(child,true)
+    end
+    r.GetSet_LoopTimeRange2(root,true,false,1,20,false)
+    r.SetEditCurPos2(root,0,false,false)
+    action("PRECOMPOSE")
+    local wrapper=assert(chosen())
+    assert(near(r.GetMediaItemInfo_Value(wrapper,"D_POSITION"),8.125) and near(length(wrapper),6.5))
+    action("OPEN_COMPOSITION")
+    local a,b=region()
+    assert(command("scope")~="@root" and near(a,8.125) and near(b,14.625))
+    assert(near(r.GetCursorPositionEx(root),8.125))
+    switch("@root")
+    a,b=region()
+    assert(near(a,1) and near(b,20) and near(r.GetCursorPositionEx(root),0))
+    pass("tight nonzero precompose, gap retained, source bounds and parent time selection")
+  end
   r.Main_SaveProject(root,false)
   -- The launcher reserves toolbar 1 for a pre-existing user action.
   local function shown(id) return r.GetToggleCommandStateEx(0,id) end

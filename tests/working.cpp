@@ -24,6 +24,9 @@ int main(){
      std::get<2>(key)=Time(2); assert(*graph.pull(key,{1,1,5,5},{0,0,8,8},4,16,get)==2);}
     assert(!demand_edge(false,false,true) && covers_demand(1,5,2,5));
     assert(!reamier::use_bake(false,true,true,false,true));
+    static_assert(!bind_bake(false,1) && !bind_bake(false,2) && !bind_bake(false,4));
+    static_assert(bind_bake(true,1) && bind_bake(true,2) && bind_bake(true,4));
+    static_assert(!bind_bake(true,-1) && !bind_bake(true,3));
     assert(lut_supported(0,1,33) && !lut_supported(1,1,33));
     assert(allow_local(6,8,1) && !allow_local(7,8,1));
     assert(!reuse_node(true,true,false,true) && !reuse_node(false,true,true,true));

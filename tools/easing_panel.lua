@@ -61,9 +61,7 @@ local function store(host)
   end
   host.SetExtState("ReaMier.Easing","presets",table.concat(data),true)
 end
-local function savePreset(host,p)
-  local ok,name=host.GetUserInputs("Save easing preset",1,"Name","")
-  if not ok then return end
+local function savePreset(host,p,name)
   name=name:match("^%s*(.-)%s*$")
   if not nameOK(name) then
     host.ShowMessageBox("Use a short name without menu separators or modifiers.","Easing",0)
@@ -138,20 +136,14 @@ local function choices(c)
   return keyed
 end
 local function initialize(c,s)
-  local r=c.host
   local d=s.param
   local t=math.max(0,c.pos)
-  local ok,res=r.GetUserInputs("Create keyframes",4,"Start (s),Start value,End (s),End value",
-    table.concat({t,s.curve.base,math.min(t+1,c.duration),s.curve.base},","))
-  if not ok then return end
-  local a,b,f,g=res:match("^([^,]+),([^,]+),([^,]+),([^,]+)$")
-  a,b,f,g=tonumber(a),tonumber(b),tonumber(f),tonumber(g)
-  if not (a and b and f and g and a>=0 and f>a+1e-7 and f<=c.duration and f<math.huge
-      and b>=d.low and b<=d.high and g>=d.low and g<=d.high) then
-    r.ShowMessageBox("Enter increasing local times and values within the parameter range.","Easing",0)
-    return
-  end
-  c.commit(function() s.curve.keys={{a,b,ease=nativePresets[4][2]},{f,g}} end)
+  c.form.numbers("Create keyframes","Start (s),Start value,End (s),End value",
+    {t,s.curve.base,math.min(t+1,c.duration),s.curve.base},function(v)
+      local a,b,f,g=table.unpack(v)
+      if not (f>a+1e-7) then return "End must be after start" end
+      c.commit(function() s.curve.keys={{a,b,ease=nativePresets[4][2]},{f,g}} end)
+    end,{0,d.low,0,d.low},{c.duration,d.high,c.duration,d.high})
 end
 local function nativeGraph(c,s,index,x,y,w,h)
   local r,g=c.host,c.gfx
@@ -248,9 +240,9 @@ function M.draw(c)
     presetsRow(active,function(_,p) c.setNative(s,i-1,p[3],0) end)
     if row(6,bottom+27,g.w-12,("REAPER   /   Bezier tension   %.2f"):format(tension),shape==5,"tone-tab")
       and not c.recording then
-      local ok,v=c.host.GetUserInputs("REAPER Bezier",1,"Tension (-1 to 1)",tostring(tension))
-      v=tonumber(v)
-      if ok and v and v>=-1 and v<=1 and (shape~=5 or v~=tension) then c.setNative(s,i-1,5,v) end
+      c.form.numbers("REAPER Bezier","Tension",{tension},function(values)
+        if shape~=5 or values[1]~=tension then c.setNative(s,i-1,5,values[1]) end
+      end,-1,1)
     end
     return
   end
@@ -299,12 +291,10 @@ function M.draw(c)
   end
   local numbers=coordinates(points)
   if row(6,bottom,g.w-12,numbers,false,"tone-tab",24,nil,"Edit X1, Y1, X2, Y2. Escape resets the draft.") and enabled then
-    local ok,values=c.host.GetUserInputs("Cubic Bezier",4,"X1,Y1,X2,Y2",coordinates(points,"%.15g,%.15g,%.15g,%.15g"))
-    if ok then
-      local p=parse(values)
-      if p then stage(p)
-      else c.host.ShowMessageBox("X must be 0 to 1 and Y must be -16 to 16.","Easing",0) end
-    end
+    c.form.numbers("Cubic Bezier","X1,Y1,X2,Y2",points,function(p)
+      if not valid(p) then return "X must be 0 to 1 and Y must be -16 to 16." end
+      stage(p)
+    end,{0,-16,0,-16},{1,16,1,16})
   end
   local function button(index,count,dy,label,active,tip)
     local width=(g.w-12)/count
@@ -316,7 +306,9 @@ function M.draw(c)
     if valid(p) then stage(p)
     else c.host.ShowMessageBox("Reversing would exceed the supported Y range.","Easing",0) end
   end
-  if button(3,4,25,"Save",false,"Save a named curve") then savePreset(c.host,points) end
+  if button(3,4,25,"Save",false,"Save a named curve") then
+    c.form.text("Preset name","",function(name) savePreset(c.host,points,name) end)
+  end
   if button(4,4,25,"Library",false,"Choose a built-in or saved curve") then stage(choosePreset(c,points)) end
   for n,label in ipairs({"Out","Both","In"}) do
     if button(n,5,50,label,direction==label,({"First key only","Both handles","Last key only"})[n]) then direction=label end

@@ -52,6 +52,7 @@ int main() {
         const auto other=key(b);
         require(!other.empty() && other!=base,name);
     };
+    changed("layer mode",[](auto&,auto& c){c.merge=Merge::screen;});
     changed("opacity",[](auto&,auto& c){c.opacity=.9;});
     changed("effect",[](auto&,auto& c){c.effects[0].parameters["amount"]=.51;});
     changed("affine",[](auto&,auto& c){c.effects[0].affine[4]=.25;});
@@ -61,6 +62,8 @@ int main() {
     changed("profile",[](auto& r,auto&){r.snap->scene.working[""]={3,2};});
     changed("fps",[](auto& r,auto&){r.snap->scene.frame_rate=30;});
     changed("backend",[](auto& r,auto&){r.options.backend=RenderBackend::gpu;});
+    changed("viewer resolution",[](auto& r,auto&){r.settings.resolution=2;});
+    changed("transparency",[](auto& r,auto&){r.settings.checker=true;});
     changed("exposure",[](auto& r,auto&){r.settings.exposure=-1;});
     changed("CPU canvas",[](auto& r,auto&){r.target.w++;});
     changed("automation samples",[](auto& r,auto&){

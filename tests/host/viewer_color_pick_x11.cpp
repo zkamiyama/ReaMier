@@ -231,8 +231,8 @@ int main() try {
     wait();
     // A/B selection must retain its actual state through light -> dark.
     const auto buttons=rv::chrome::layout(sizes.width,bar,100,0);
-    check(buttons.count>=2 && buttons.buttons[1].id==1,"Expected wide native A/B toolbar");
-    const auto b=buttons.buttons[1];
+    const auto aButton=buttons.find('a'),b=buttons.find('b');
+    check(aButton.id>=0 && b.id>=0,"Expected wide native A/B toolbar");
     click(b.x+b.w/2,b.y+b.h/2);
     wait();
     const auto afterPickCount=reamier::renders.load();
@@ -243,7 +243,6 @@ int main() try {
     wait();
     check(capture(viewer).at(underline)==reamier::appearance::dark.accent_action,"Switched palette lost selected B");
     check(frozen==capture(canvas) && afterPickCount==reamier::renders.load(),"Theme modified stored B/Viewer canvas");
-    const auto aButton=buttons.buttons[0];
     click(aButton.x+aButton.w/2,aButton.y+aButton.h/2);
     wait();
 

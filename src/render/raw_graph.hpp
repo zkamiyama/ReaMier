@@ -138,7 +138,7 @@ struct Walk {
                    (c.fade_in && c.fade_in->contains(t)) || (c.fade_out && c.fade_out->contains(t))) {
                     ok=false;break;
                 }
-                branch.add('c',c.bypass,c.mask_transform,clip_opacity_at(c,t));
+                branch.add('c',c.bypass,c.mask_transform,c.merge,clip_opacity_at(c,t));
                 if(c.kind==LayerKind::adjustment)branch.add(c.kind,c.id);
                 else if(!source(branch,c,t,false,depth)){ok=false;break;}
                 if(!effects(branch,c.effects,t)){ok=false;break;}
@@ -249,7 +249,7 @@ inline Node tile(const Scene& s,Time t,int top,int rows) noexcept {
             k.add('t',tr.id,tr.opacity);
             for(const auto& l:layers_at(tr,t,&s.bake_owner)) {
                 const auto& c=*(l.outgoing?l.outgoing:l.incoming);
-                k.add('c',clip_opacity_at(c,t));
+                k.add('c',c.merge,clip_opacity_at(c,t));
                 if(!dependency::Walk{s}.source(k,c,t,false,0))return {};
                 for(const auto& fx:c.effects)if(fx.enabled) {
                     auto e=evaluate_effect(fx,t,s.animation);

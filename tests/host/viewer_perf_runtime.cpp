@@ -18,6 +18,7 @@ int paints=0,wrong_paints=0;
 unsigned expected=0x0000ff;
 bool old_error=false,previewTest=false,expose=false,rawKey=false,previewIssue=false;
 std::vector<unsigned> previewPixels;
+rv::meter::Reading footer;
 void ticks_until(const std::function<bool()>& test,const std::function<void()>& tick,const char* why) {
     const auto bound=Clock::now()+std::chrono::seconds(3);
     while(!test() && Clock::now()<bound){
@@ -36,13 +37,15 @@ void Window::poll(){
     if(expose){dirty=true;expose=false;}
     if(rawKey){keys+="u";rawKey=false;}
 }
-void Window::paint(const std::vector<unsigned>& frame,const std::string&,const chrome::State& ui){
+bool Window::paint(const std::vector<unsigned>& frame,const std::string&,const chrome::State& ui){
+    footer=ui.playback;
     old_error=old_error || ui.status.find("Stale synthetic A error")!=std::string::npos;
     if(ui.issue && ui.status.find("RAM")!=std::string::npos)previewIssue=true;
-    if(frame.empty()) return;
-    if(previewTest){previewPixels=frame;return;}
+    if(frame.empty()) return false;
+    if(previewTest){previewPixels=frame;return true;}
     if(frame.size()!=96u*64u || frame[32u*96u+48u]!=expected) ++wrong_paints;
     else ++paints;
+    return true;
 }
 Window::~Window()=default;
 bool present(const Target&,VulkanPreview,int,int,const PresentAdmission&){return false;}
@@ -88,6 +91,7 @@ void idlePlayback() {
     auto until=Clock::now()+std::chrono::milliseconds(900);
     while(Clock::now()<until) {tick(5);std::this_thread::sleep_for(std::chrono::milliseconds(15));}
     require(!q->used(preview_ram::Tier::history),"Busy host admitted a background frame");
+    require(rv::idle_preview_status().find("busy")!=std::string::npos,"Missing host busy reason");
     idle.busy=false;
     previewPixels.clear();
     const auto selected=[&]{return bar().find("r\t200\t500\n")!=std::string::npos;};
@@ -95,6 +99,7 @@ void idlePlayback() {
          "Stopped Viewer did not autonomously fill the selection");
     require(previewPixels.empty() && rv::ram_preview_status().empty(),"Background work stole the canvas or started transport");
     require(q->used(preview_ram::Tier::history)==3*bytes,"Idle exceeded selected memory allowance");
+    require(rv::idle_preview_status().find("3 frames")!=std::string::npos,"Missing idle frame inventory");
     unsigned before=*renders;
     for(int lap=0;lap<2;++lap)for(int i=2;i<5;++i) {
         previewPixels.clear();
@@ -102,6 +107,15 @@ void idlePlayback() {
         require(previewPixels==reference[i],"Idle cache changed an ordinary playback pixel");
     }
     require(before==*renders,"Playing idle frames ran the compositor");
+    require(!footer.stopped && !footer.dropped,"An ordinary loop was counted as a drop");
+    previewPixels.clear();
+    ticks_until([]{return !previewPixels.empty();},[&]{tick(2,true);},"Missing first CPU frame");
+    previewPixels.clear();
+    ticks_until([]{return !previewPixels.empty();},[&]{tick(4,true);},"Missing CPU frame after a skip");
+    tick(4,true);
+    require(footer.dropped==1 && footer.warning,"One skipped CPU frame did not turn the meter red");
+    tick(4);
+    require(footer.stopped && footer.dropped==1,"Stop did not preserve the latest drop total");
     const auto edit=[&](int plane) {
         auto next=std::make_shared<host::PreparedProject>(*snap);
         ++next->revision;

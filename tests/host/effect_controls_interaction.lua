@@ -1,3 +1,4 @@
+local typeValues=dofile("../tests/host/inline_keys.lua")
 -- Run the actual deferred Effect Controls loop with a scratch REAPER/gfx facade.
 -- Nothing in this test drives a real REAPER process or accesses user projects.
 local realLoad=loadfile
@@ -46,6 +47,7 @@ local defs={[curveDef.plugin]=curveDef,[opacity.plugin]=opacity,[transform.plugi
   [choiceDef.plugin]=choiceDef,[checkerDef.plugin]=checkerDef}
 
 local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,clipRate,standalone)
+  local merge=""
   local selected,revision,writes,begins,ends=1,200,0,0,0
   local appearanceRaw,focusFlags,session="",0,""
   local text=virtual and "" or binding=="fixed" and video.encode({video.new(checkerDef,"checkerboard-1")}) or binding=="choices" and video.encode({video.new(choiceDef,"choices")})
@@ -64,7 +66,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
   local proxies,serial,fail,lastError,refuseStorage={},0,nil,nil,nil
   local snapshots={}
   local ownerSnapshots,restores={},0
-  local currentUndo,previousUndo,input,failCall
+  local currentUndo,previousUndo,failCall
   local function clone(data)
     if type(data)~="table" then return data end
     local result={}
@@ -129,10 +131,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       guidSerial=guidSerial+1
       return guidSerial==1 and "materialized-fixture" or "materialized-fixture-"..guidSerial
     end,
-    GetUserInputs=function(...)
-      if input then return input(...) end
-      error("Parameter search must not open a dialog")
-    end,
+    GetUserInputs=function() error("Unexpected native input") end,
     GetTrackStateChunk=ownerChunk, SetTrackStateChunk=setOwnerChunk,
     GetItemStateChunk=ownerChunk, SetItemStateChunk=setOwnerChunk,
     CountSelectedMediaItems=function() return takeMetadata and 1 or 0 end,
@@ -158,7 +157,14 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
       end
       return true,""
     end,
-    GetSetMediaItemInfo_String=function() return true,"item-guid" end,
+    GetSetMediaItemInfo_String=function(item,key,value,set)
+      if key=="P_EXT:ReaMier.merge" then
+        assert(item=="item")
+        if set then merge=value writes=writes+1 end
+        return true,merge
+      end
+      return true,"item-guid"
+    end,
     TakeFX_GetEnvelope=function(take,i,p,create)
       assert(take=="take")
       return nativeEnvelope(i,p,create)
@@ -320,7 +326,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     drawstr=function(str,_,right,bottom) drawn[str]=true boxes[str]={gfx.x,gfx.y,right,bottom,_,color} end,
     getchar=function(flag) if flag==65537 then return focusFlags end local k=key key=0 return k end,
     showmenu=function(text)
-      if text:find("Film",1,true) or text:find("Enter video index...",1,true) then
+      if text:find("Multiply",1,true) or text:find("Film",1,true) or text:find("Enter video index...",1,true) then
         parameterMenu=text
         if menuChangesRevision then revision=revision+1 end
         return parameterMenuResult or 0
@@ -367,6 +373,7 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     wheel=function(ticks) gfx.mouse_wheel=120*ticks end,
     secondary=function(track) secondary=track end,
     invocations=invocations,exit=onExit,scratch=scratch,
+    merge=function() return merge end,
     parameterMenu=function() return parameterMenu end,
     parameterMenuPick=function(pick,stale) parameterMenuResult,menuChangesRevision=pick,stale end,
     check=function(w,b,e)
@@ -393,7 +400,6 @@ local function fixture(width,binding,keyFixture,takeMetadata,virtual,clipStart,c
     failsNth=function(kind,n) failCall={kind=kind,left=n} end,
     ownerChunk=function() return select(2,ownerChunk(nil,nil,false)) end,
     restores=function() return restores end,
-    input=function(callback) input=callback end,
     undo=function() return currentUndo,previousUndo end,
     storageFails=function() refuseStorage=true end,
     error=function() return lastError end,
@@ -1176,9 +1182,11 @@ do
   assert(p.state(1).params.value.keys[1].ease[1]==.42)
   click(p,"Apply")
   p.check(1,1,1)
-  p.input(function() p.revision() return true,".1,0,.9,1" end)
   click(p,"Auto")
   click(p,"0.42, 0, 1, 1")
+  assert(p.boxes["Cubic Bezier"])
+  p.revision()
+  p.frame(-1,-1,false,13)
   p.check(1,1,1)
   p.frame(-1,-1,false,-1)
   p.exit()
@@ -1373,8 +1381,9 @@ for _,take in ipairs({false,true}) do
     originals[i][2][3], originals[i][2][4], originals[i][2][5]=5,.17,true
   end
   clickFixed(p,195,"Dark Color")
-  p.input(function(title,n,_,seed) assert(title=="Dark Color RGB" and n==3 and seed~="") return true,"0.2,0.4,0.6" end)
   clickFixed(p,33,"RGB...")
+  assert(p.boxes["Dark Color RGB"] and p.boxes.Red and p.boxes.Green and p.boxes.Blue)
+  typeValues(p.frame,"0.2,0.4,0.6")
   clickFixed(p,120,"Apply")
   for i=1,3 do
     local point=originals[i][2]
@@ -1428,15 +1437,17 @@ do
   assert(p.fxCount()==1)
   clickFixed(p,442,"Position")
   assert(p.fxCount()==2 and p.proxy(1).env.points[1][3]==5 and p.proxy(1).env.points[1][4]==.25)
-  p.input(function() p.revision(); return true,"12,34" end)
   local old=p.ownerChunk()
   clickFixed(p,482,"Position")
+  assert(p.boxes["Position XY"])
+  p.revision()
+  p.frame(-1,-1,false,13)
   assert(p.ownerChunk()==old and p.fxCount()==2 and p.undo()=="ReaMier: Key Position")
-  p.input(function() return true,"12,34" end)
   clickFixed(p,482,"Position")
+  typeValues(p.frame,"12,34")
   assert(p.fxCount()==2 and p.undo()=="ReaMier: Set Position" and p.proxy(1).env.points[1][3]==5)
 end
-print("Fixed Vec RGB/XY actual UI: track/take timeline, partial completion, native shape/tension, stale modal, shared apply, scoped rollback and final deletion passed")
+print("Fixed Vec RGB/XY actual UI: track/take timeline, partial completion, native shape/tension, stale draft, shared apply, scoped rollback and final deletion passed")
 
 -- The order on the wire starts with the selected corner, not the first
 -- parameter in the schema. Preview metadata must follow that same order.
@@ -1694,3 +1705,77 @@ do
   p.check(1,1,1)
 end
 print("Playback previews: fixed edit time, moving transport, stop, pause, record, revision and selection changes")
+
+do
+  -- Exercise the real caption mask and video stack, including a failed
+  -- rasterization. The chooser must never start an Undo block on preview.
+  local p=fixture(310,nil,false,'{"kind":"text"}')
+  for _,def in ipairs(assert(realLoad("../tools/point_effects.lua"))()) do
+    if def.plugin=="reamier.readout" then defs[def.plugin]=def end
+  end
+  local motion=assert(realLoad("../tools/motion_layer.lua"))("module")
+  local baseline=motion.make("text",function() return "caption-1" end,
+    {font="Arial",text="日本語",w=1,h=1,mask="ff"})
+  p.raw(baseline)
+  local iw,ih,font,tooWide
+  gfx.measurestr=function(text) return font==2 and tooWide and 2048 or utf8.len(text)*7,15 end
+  gfx.setfont=function(slot) font=slot end
+  gfx.setimgdim=function(_,w,h) iw,ih=w,h end
+  gfx.getimgdim=function() return iw,ih end
+  gfx.getpixel=function() return 1,1,1 end
+  reaper.ReaMier_FontFamilies=function() return "1\nArial\nYu Gothic\nNoto Sans JP\n" end
+  p.frame(0,0,false)
+  local row=assert(p.boxes["Font   Arial"])
+  tap(p,row[1]+5,row[2]+2)
+  assert(p.drawn["Noto Sans JP"])
+  p.frame(0,0,false,27)
+  p.check(0,0,0)
+  assert(p.raw()==baseline)
+  tap(p,row[1]+5,row[2]+2)
+  p.frame(0,0,false,string.byte("N"))
+  p.revision()
+  p.frame(0,0,false,13)
+  p.check(0,0,0)
+  tap(p,row[1]+5,row[2]+2)
+  p.frame(0,0,false,string.byte("N"))
+  tooWide=true
+  p.frame(0,0,false,13)
+  p.frame(0,0,false)
+  assert(p.drawn["Text is too wide for a 1024 x 128 mask."])
+  p.check(0,0,0)
+  tooWide=false
+  p.frame(0,0,false,13)
+  p.check(1,1,1)
+  local saved=p.state(1).caption
+  assert(saved.text=="日本語" and saved.font=="Noto Sans JP" and #saved.mask==2*saved.w*saved.h)
+  p.frame(0,0,false)
+  row=assert(p.boxes["Text   日本語"])
+  tap(p,row[1]+5,row[2]+2)
+  for _,cp in utf8.codes("字幕, A") do p.frame(0,0,false,(117<<24)|cp) end
+  p.frame(0,0,false,13)
+  p.check(2,2,2)
+  saved=p.state(1).caption
+  assert(saved.text=="字幕, A" and saved.font=="Noto Sans JP")
+end
+print("Caption integration passed with UTF-8 text, font search, cancel, stale edits, retry and one Undo per commit")
+
+for _,width in ipairs({220,530}) do
+  local f=fixture(width,"choices",false,'{"kind":"solid","rgb":16744448}')
+  local button=assert(f.boxes["Over"],"Missing item merge selector")
+  local x,y=button[1]+3,button[2]+3
+  for _,pick in ipairs({0,1,6}) do
+    f.parameterMenuPick(pick,pick==6)
+    f.frame(x,y,true)
+    assert(f.parameterMenu():find("!Over",1,true))
+    f.frame(x,y,false)
+    f.check(0,0,0)
+  end
+  f.parameterMenuPick(6)
+  f.frame(x,y,true)
+  f.frame(x,y,false)
+  assert(f.merge()=="multiply" and f.drawn.Multiply)
+  f.check(1,1,1)
+  local excluded=fixture(width,"choices",false,'{"kind":"adjustment"}')
+  assert(not excluded.drawn.Over)
+end
+print("Layer merge selector, stale and cancelled menu, item persistence and Undo passed")

@@ -76,7 +76,7 @@ inline bool same(const Clip& a,const Clip& b,const Changed& changed) {
     const auto fields=[](const Clip& c) {
         return std::tie(c.id,c.take_id,c.participant_id,c.source_id,c.range,c.mapping.timeline_origin,
             c.mapping.source_origin,c.mapping.rate,c.mapping.loop_range,c.fade_in,c.fade_out,c.stack_order,
-            c.enabled,c.fit,c.kind,c.rgb,c.mask_transform,c.bypass,c.boundary);
+            c.enabled,c.fit,c.kind,c.merge,c.rgb,c.mask_transform,c.bypass,c.boundary);
     };
     return fields(a)==fields(b) && bits(a.opacity,b.opacity) && bits(a.in_curve.s,b.in_curve.s) &&
         bits(a.in_curve.direction,b.in_curve.direction) && bits(a.out_curve.s,b.out_curve.s) &&

@@ -19,23 +19,9 @@ $OwnedStandard = $false
 $FakeReaper = $null
 $Pass = 0
 
-Add-Type -TypeDefinition @'
-using System.Runtime.InteropServices;
-public static class InstalledRam {
-    [DllImport("kernel32.dll")]
-    public static extern bool GetPhysicallyInstalledSystemMemory(out ulong kib);
-}
-'@
 function Test-CacheDefault([string]$Root) {
-    [UInt64]$KiB = 0
-    $Snapshot = Join-Path $Root 'ReaMier/viewer-cache-mib.txt'
-    if ([InstalledRam]::GetPhysicallyInstalledSystemMemory([ref]$KiB) -and $KiB -ge 2048) {
-        $Expected = [Math]::Floor($KiB / 2048)
-        if ((Get-Content -LiteralPath $Snapshot -Raw).Trim() -cne "$Expected") {
-            throw 'Viewer cap must be half the installed RAM in MiB.'
-        }
-    } elseif (Test-Path -LiteralPath $Snapshot) {
-        throw 'Setup stored an unknown RAM size.'
+    if (Test-Path -LiteralPath (Join-Path $Root 'ReaMier/viewer-cache-mib.txt')) {
+        throw 'Setup tied the disk cache to a physical RAM snapshot.'
     }
 }
 function Invoke-Setup([string]$Destination = '', [switch]$WarmFx, [switch]$NoToolbar, [switch]$VideoDocks) {
