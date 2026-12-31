@@ -12,6 +12,7 @@ if arg[1] then
   for line in io.lines(arg[1]) do
     local mask,ok=line:match("^inlineAccept (%d+) (%d)$")
     if mask then
+      mask=tonumber(mask)
       count=count+1
       assert(M.canApply(mask&1>0,mask&2>0,mask&4>0,mask&8>0,mask&16>0)==(ok=="1"))
     end
@@ -48,3 +49,22 @@ assert(not frame(s,13))
 s=M.open("Set",{{label="Gain",value="1e999",step=.1}},0,0)
 assert(not frame(s,13))
 print("Inline editor UTF-8, drag, validation, apply, cancel and freshness passed")
+
+-- An expanded viewport must never index past the last previously scrolled field.
+s=M.open("Settings",{{value=1},{value=2},{value=3},{value=4},{value=5},{value=6}},0,0)
+for i=1,5 do frame(s,9) end
+g.h=400
+frame(s)
+assert(s.boxes[1] and s.boxes[6] and not s.boxes[7])
+s=M.open("Cache",{{label="GiB",value="Auto",step=1,integer=true,allowText=true,dragBase=32}},0,0)
+done,v=frame(s,13)
+assert(done and v[1]=="Auto")
+frame(s)
+g.mouse_x,g.mouse_y,g.mouse_cap=s.boxes[1].x+3,s.boxes[1].y+4,1
+frame(s,0,nil,true)
+g.mouse_x=g.mouse_x+5
+frame(s)
+g.mouse_cap=0
+frame(s)
+done,v=frame(s,13)
+assert(done and v[1]=="37")

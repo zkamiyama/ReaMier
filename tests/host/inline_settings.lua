@@ -45,3 +45,62 @@ assert(step())
 settings.close()
 assert(token=="" and action=="cancel")
 print("Inline action forms keep fields on error and discard cancelled drafts")
+
+-- Simulate the same shared editor used in a real Controls panel.
+local function panel(wire)
+  local result,seen
+  local g={mouse_cap=0,mouse_x=0,mouse_y=0,mouse_wheel=0,w=490,h=350,
+    getchar=function() return 7 end,set=function() end,rect=function() end,
+    drawstr=function(t) seen[t]=true end,measurestr=function(t) return #t*6 end}
+  local face=assert(loadfile("tools/ui_theme_tokens.lua"))().palette.dark
+  reaper.ReaMier_InlineSettings=function(op,id,raw)
+    if op=="poll" then return result and "" or "panel" end
+    if op=="open" then return wire end
+    assert(op=="apply")
+    result=raw
+    return ""
+  end
+  local page=assert(loadfile("tools/inline_settings.lua"))()
+  return g,function(key,click)
+    seen={}
+    page.draw(g,key or 0,0,click or false,face)
+    return seen,result
+  end
+end
+
+local g,frame=panel("Solid\nRGB hex\t234567\thex")
+local labels=frame()
+assert(labels.Red and labels.Green and labels.Blue and labels["35"] and labels["69"] and labels["103"])
+g.mouse_cap,g.mouse_x,g.mouse_y=1,160,59
+frame(0,true)
+g.mouse_x=170
+frame()
+g.mouse_cap=0
+frame()
+local _,color=frame(13)
+assert(color=="2D4567","Drag updates packed color")
+
+g,frame=panel("Solid\nRGB hex\tFFFFFF\thex")
+frame()
+for c in ("#FF0000"):gmatch(".") do frame(c:byte()) end
+assert(frame()["255"])
+assert(select(2,frame(13))=="#FF0000")
+
+local names={"Remove filter"}
+for i=1,30 do names[#names+1]="Filter "..i end
+g,frame=panel("OpenFX\nFilter\t0\tindex\t"..table.concat(names,"\t"))
+frame()
+for c in ("TER 25"):gmatch(".") do frame(c:byte()) end
+assert(frame()["Filter 25"])
+assert(select(2,frame(13))=="25","Filtered menu preserves service index")
+
+g,frame=panel("OpenFX\nFilter\t0\tindex\t"..table.concat(names,"\t"))
+frame()
+frame(string.byte("z"))
+assert(not select(2,frame(13)),"No match must not remove the current filter")
+g,frame=panel("Solid\nRGB hex\tFFFFFF\thex")
+frame()
+frame(string.byte("z"))
+frame(9)
+assert(frame()["z"],"Changing focus must not silently restore a previous color")
+print("Inline solid RGB and OpenFX filtering passed")

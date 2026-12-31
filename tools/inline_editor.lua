@@ -39,10 +39,9 @@ local function keypress(s,f,key,unicode,cap)
   if key==1 or (ctrl and (key==65 or key==97)) then s.anchor,s.cursor=0,#text
   elseif key==22 or (ctrl and (key==86 or key==118)) then
     local host=reaper or {}
-    local paste=host.CF_GetClipboard and host.CF_GetClipboard("") or
-      (host.JS_Window_GetClipboard and host.JS_Window_GetClipboard())
+    local paste=host.CF_GetClipboard and host.CF_GetClipboard("")
     if type(paste)=="string" then replace(s,f,paste:gsub("[%c]"," "))
-    else s.error="Paste needs SWS or js_ReaScriptAPI" end
+    else s.error="Paste needs SWS" end
   elseif key==3 or key==24 then
     local copy=(reaper or {}).CF_SetClipboard
     if copy and s.anchor~=s.cursor then
@@ -89,7 +88,7 @@ local function pick(s,g,f)
   elseif f.choices then
     local labels={}
     for j,item in ipairs(f.choices) do
-      local active=f.choiceText and f.value==item or tonumber(f.value)==j-1+(f.base or 0)
+      local active=f.choiceText and f.value==item or not f.choiceText and tonumber(f.value)==j-1+(f.base or 0)
       labels[j]=(active and "!" or "")..tostring(item):gsub("[|%c]"," "):gsub("^[#!<>]+"," "):gsub("&","&&")
     end
     g.x,g.y=g.mouse_x,g.mouse_y
@@ -112,11 +111,11 @@ function M.draw(s,g,key,unicode,click,p)
     focus(s,(s.index-1+d)%#s.fields+1)
   elseif key==13 then return accept(s)
   elseif key~=0 then keypress(s,s.fields[s.index],key,unicode,cap) end
-  if g.mouse_wheel~=0 and #s.fields>rows then
+  if (g.mouse_wheel or 0)~=0 and #s.fields>rows then
     focus(s,clamp(s.index-(g.mouse_wheel>0 and 1 or -1),1,#s.fields))
   end
   g.mouse_wheel=0
-  s.first=clamp(s.first,s.index-rows+1,s.index)
+  s.first=clamp(s.first,math.max(1,s.index-rows+1),math.min(s.index,#s.fields-rows+1))
   local function ink(role)
     local rgb=p[role]
     g.set((rgb>>16)/255,((rgb>>8)&255)/255,(rgb&255)/255,1)
@@ -136,7 +135,9 @@ function M.draw(s,g,key,unicode,click,p)
   if click and (mx<x or mx>=x+w or my<y or my>=y+h) then return true end
   ink("surface_raised") g.rect(x,y,w,h)
   ink("line_control") g.rect(x,y,w,h,0)
-  label(s.title,x+8,y+5,x+w-7)
+  local page=rows<#s.fields and ("%d/%d"):format(s.index,#s.fields) or ""
+  label(s.title,x+8,y+5,x+w-7-(page~="" and 40 or 0))
+  if page~="" then label(page,x+w-42,y+5,x+w-4,"text_secondary") end
   s.boxes={}
   for n=s.first,s.first+rows-1 do
     local f=s.fields[n]
@@ -150,7 +151,7 @@ function M.draw(s,g,key,unicode,click,p)
     if click and hit then
       local current=s.index==n and s.anchor==s.cursor
       focus(s,n)
-      if extra and mx>=edge then pick(s,g,f)
+      if f.choices or (f.browse and mx>=edge) then pick(s,g,f)
       else
         local number=f.step and (tonumber(f.value) or f.dragBase)
         if number and math.abs(number)<math.huge then s.drag={x=mx,n=n,v=number} end
