@@ -8,6 +8,16 @@ namespace reamier::scrub_policy {
 constexpr bool allow_playback_input(bool playing,bool safe,bool foreground,bool healthy) noexcept {
     return playing && safe && foreground && healthy;
 }
+constexpr bool hold_source(bool editing,bool playing) noexcept {
+    return editing && !playing;
+}
+// recording means the Vulkan command batch is open.
+constexpr bool stage_pixels(bool direct,bool sdr,bool same_size,bool recording) noexcept {
+    return direct && sdr && same_size && recording;
+}
+constexpr bool direct_display(bool playback,bool packed,bool full,bool retained,bool capture) noexcept {
+    return playback && packed && full && !retained && !capture;
+}
 constexpr bool one_to_one(bool live,std::uint64_t period,std::uint64_t refresh) noexcept {
     return live && period>=8'000'000 && period<=25'000'000 &&
            (period>refresh?period-refresh:refresh-period)<=period/400;

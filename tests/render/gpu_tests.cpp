@@ -325,6 +325,11 @@ void test_paused_inputs(const std::filesystem::path& root,bool software,detail::
     graph->media["sequence"]="replacement";
     check(Time(1,25),1,"replace");
     check(Time(1,25),0,"replaced hit");
+    s.playback_epoch=1;
+    check(Time(1,25),3,"playing drag after paused cache hit");
+    check(Time(2,25),3,"advancing drag");
+    check(Time(2,25),3,"playing drag must not fill paused RAW planes");
+    s.playback_epoch=0;
     graph->interactive=false;
     check(Time(1,25),3,"resume playback");
     graph->interactive=true;

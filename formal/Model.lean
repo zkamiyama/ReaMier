@@ -4205,6 +4205,46 @@ theorem play_panel_guide_preserve (now next : Nat) (history : List Nat) (p q c r
     rcases bad with h | h | h <;> simp [staleGuide, h]
   simp [stale]
 
+-- Moving sources advance with playback. Exact temporal/remapped keys
+-- and still images retain their regular eligibility.
+def holdSource (editing playing : Bool) := editing && !playing
+theorem play_hold_exact (e p : Bool) : holdSource e p = true ↔ e ∧ ¬ p := by
+  simp [holdSource]
+theorem play_hold_moving (c e : Bool) :
+    rawExactSource c false (holdSource e true) (holdSource e true) false = false := by
+  simp [rawExactSource, holdSource]
+theorem play_hold_temporal (c e p : Bool) :
+    rawExactSource c false true (holdSource e p) true = rawExactSource c false true e true := by
+  simp [rawExactSource]
+theorem play_hold_still (c e p m : Bool) :
+    rawExactSource c true false (holdSource e p) m = rawExactSource c true false e m := by
+  simp [rawExactSource]
+
+-- A private GPU output may bypass the host-visible display allocation
+-- only when no strip, capture or history consumer still needs its pixels.
+def directDisplay (playback packed full retained capture : Bool) :=
+  playback && packed && full && !retained && !capture
+theorem play_display_exact (p b f r c : Bool) :
+    directDisplay p b f r c = true ↔ p ∧ b ∧ f ∧ ¬ r ∧ ¬ c := by
+  simp [directDisplay, and_assoc]
+theorem play_display_readback (p b f r c : Bool) (consumer : r = true ∨ c = true) :
+    directDisplay p b f r c = false := by
+  rcases consumer with h | h <;> simp [directDisplay, h]
+theorem play_display_strips (p b r c : Bool) :
+    directDisplay p b false r c = false := by simp [directDisplay]
+theorem play_display_full : directDisplay true true true false false = true := rfl
+
+-- A command batch can stage the SDR source in the private display plane
+-- only at the matching extent. No host transport state is read here.
+def stagePixels (direct sdr sameSize recording : Bool) := direct && sdr && sameSize && recording
+theorem play_stage_exact (d s z r : Bool) :
+    stagePixels d s z r = true ↔ d ∧ s ∧ z ∧ r := by simp [stagePixels, and_assoc]
+theorem play_stage_closed (d s z : Bool) : stagePixels d s z false = false := by simp [stagePixels]
+theorem play_stage_exclusive (p b f r c s z w : Bool)
+    (hit : stagePixels (directDisplay p b f r c) s z w = true) :
+    p ∧ b ∧ f ∧ ¬ r ∧ ¬ c := by
+  exact (play_display_exact p b f r c).mp ((play_stage_exact _ _ _ _).mp hit).1
+
 -- One live input sample per refresh is appropriate only around a
 -- one-to-one ratio. The display can change phase, never the audio cursor.
 def playOneToOne (live : Bool) (period refresh : Nat) :=

@@ -664,15 +664,20 @@ def emitPipelineCases : IO Unit := do
 def emitPlayInputCases : IO Unit := do
   for flags in [:16] do
     let b := fun i => flags.testBit i
+    IO.println s!"stagePixels {flags} {bit (stagePixels (b 0) (b 1) (b 2) (b 3))}"
     IO.println s!"playInput {flags} {bit (playInput (b 0) (b 1) (b 2) (b 3))}"
     IO.println s!"playRoute {flags} {bit (playRoute (b 0) (b 1) (b 2) (b 3))}"
     IO.println s!"playValid {flags} {bit (playValid (b 0) (b 1) (b 2) (b 3))}"
   for flags in [:4] do
+    let hold := holdSource (flags.testBit 0) (flags.testBit 1)
+    IO.println s!"holdSource {flags} {bit hold}"
     IO.println s!"playTransient {flags} {bit (playTransient (flags.testBit 0) (flags.testBit 1))}"
   for flags in [:8] do
     IO.println s!"playRetain {flags} {bit (playRetain (flags.testBit 0) (flags.testBit 1) (flags.testBit 2))}"
   for f in [:32] do
     let b := fun i => f.testBit i
+    let direct := directDisplay (b 0) (b 1) (b 2) (b 3) (b 4)
+    IO.println s!"directDisplay {f} {bit direct}"
     IO.println s!"playGuide {f} {bit (playGuide (b 0) (b 1) (b 2) (b 3) (b 4))}"
   for a in [false,true] do
     for b in [false,true] do

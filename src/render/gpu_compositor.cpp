@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "reamier/viewer_perf.hpp"
+#include "reamier/scrub_policy.hpp"
 #include "reamier/static_preview.hpp"
 #include "windows_loader.hpp"
 #include "gpu_compositor.hpp"
@@ -68,7 +69,7 @@ public:
     Compute vk;
     std::shared_ptr<const static_preview::Prefix> saved_prefix;
     bool save_prefix=false,reused_prefix=false,resetGraph=false;
-    bool assemble=false,record=true;
+    bool assemble=false,record=true,directOutput=false;
     int saved_rows=0;
     Constants& p=vk.p;
     unsigned mask_slot=0, victim=0;
@@ -162,7 +163,9 @@ public:
         const auto managed=p.managed;
         p=fit_kernel(width,fullHeight,image.width,image.height,mode,0,row,width,height,hdr);
         p.managed=managed;
-        pass(p.operation,source,0,target,1,hdr?4:depth);
+        const auto pixels=vk.playback_input(source,directOutput,!hdr,
+            image.width==width && image.height==height,bytes);
+        pass(p.operation,pixels,0,target,1,hdr?4:depth);
     }
 
     const Bridge* bridge=nullptr;
@@ -758,6 +761,8 @@ public:
         visibleGuide=0;
         const bool packed=sink && vk.windowed && work.display.packed && !work.capture &&
             !defer && (assemble || (!row && height==fullHeight)) && scene.preview_overlay_id.empty() && !scene.preview_overlay_mode;
+        directOutput=scrub_policy::direct_display(scene.playback_epoch!=0,packed,
+            !assemble && !row && height==fullHeight,work.history_scope!=0,work.display.capture!=nullptr);
         const auto length=std::size_t(width)*(assemble?fullHeight:height)*4;
         const auto retain=[&](const void* data){
             auto* frame=work.display.capture;
@@ -854,7 +859,12 @@ public:
         const int format=sink && !packed?4:1;
         const auto displayStride=VkDeviceSize(width)*pixel_bytes(format);
         if(assemble)vk.allocate(201,displayStride*fullHeight,format);
-        pass(fused?13:5,output,visibleGuide?177:0,assemble?188:defer?204:201,1,format);
+        // A full transient playback frame has no CPU reader. Reuse the
+        // device-local strip output as the actual presentation source, so
+        // the final shader and the swapchain copy stay on the same heap.
+        // A capture, band assembly and retained history still need slot 201.
+        const unsigned display=directOutput?188:201;
+        pass(fused?13:5,output,visibleGuide?177:0,assemble?188:defer?204:display,1,format);
         p.parameter_span[2]=p.parameter_span[3]=0;
         if(assemble) {
             if(needed<=halo)vk.append_display(outputRow*displayStride,(outputRow-row)*displayStride,
@@ -878,7 +888,7 @@ public:
             // The final pass has already quantized the display transform.
             // Read only the coherent mapped output after the existing fence.
             if(packed && work.display.capture)retain(vk.data(201));
-            auto view=vk.preview(201);view.packed_rgba8=packed;
+            auto view=vk.preview(display);view.packed_rgba8=packed;
             sink(view,width,height);
             return;
         }

@@ -162,6 +162,18 @@ int main() {
             std::string line;
             std::getline(std::cin,line);
             continue;
+        } else if (op=="holdSource") {
+            std::cin>>a>>v;
+            const bool hold=scrub_policy::hold_source(a&1,a&2);
+            ok=hold==bool(v) && raw_policy::exact_source(true,false,hold,hold,false)==bool(v) &&
+               raw_policy::exact_source(true,false,true,hold,true) &&
+               raw_policy::exact_source(true,true,false,hold,false);
+        } else if (op=="stagePixels") {
+            std::cin>>a>>v;
+            ok=scrub_policy::stage_pixels(a&1,a&2,a&4,a&8)==bool(v);
+        } else if (op=="directDisplay") {
+            std::cin>>a>>v;
+            ok=scrub_policy::direct_display(a&1,a&2,a&4,a&8,a&16)==bool(v);
         } else if (op=="playGrid") {
             std::uint64_t period,refresh;
             std::cin>>a>>period>>refresh>>v;
@@ -1042,5 +1054,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=31260;
+    return errors || cases!=31312;
 }
