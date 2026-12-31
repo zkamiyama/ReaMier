@@ -755,6 +755,12 @@ int main() {
         } else if(op=="workspaceToolbar") {
             std::cin>>a>>b>>c>>d>>v;
             ok=rm_workspace::toggle_toolbar(a,b,c,d)==bool(v);
+        } else if(op=="rowTools") {
+            std::cin>>a>>b>>c>>v;
+            ok=rm_workspace::strip::tool_pitch(b)==c && rm_workspace::strip::button_count(a,b)==v;
+        } else if(op=="rowAllowed") {
+            std::cin>>a>>v;
+            ok=rm_workspace::strip::allowed(a&1,a&2,a&4,a&8,a&16)==bool(v);
         } else if(op=="toolbarRegister") {
             std::cin>>a>>v;
             ok=rm_toolbar::auto_register(a&1,a&2,a&4,a&8,a&16)==bool(v);
@@ -1059,5 +1065,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=31536;
+    return errors || cases!=31711;
 }

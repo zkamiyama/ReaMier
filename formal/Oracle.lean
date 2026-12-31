@@ -246,6 +246,13 @@ def emitWorkspaceCases : IO Unit := do
     let c := f.testBit 2
     let d := f.testBit 3
     IO.println s!"nativeTab {f} {nativeDestination 17 23 a b c d} {bit (keepTabLink a b c)} {bit (nativeHandoff a b c d)} {bit (mayLabelTab a b c d)}"
+  for h in [0,13,14,16,17,20,24,28,32,48,64,96,97] do
+    let u := rowPitch h
+    for w in [0,8*h-1,8*h,8*h+u-1,8*h+u,8*h+3*u,8*h+11*u,8*h+12*u-1,8*h+12*u,32768,32769] do
+      IO.println s!"rowTools {w} {h} {u} {rowButtons w h}"
+  for mask in [:32] do
+    let ok := rowAllowed (mask.testBit 0) (mask.testBit 1) (mask.testBit 2) (mask.testBit 3) (mask.testBit 4)
+    IO.println s!"rowAllowed {mask} {bit ok}"
   for mask in [:32] do
     let expected := toolbarRegister (mask.testBit 0) (mask.testBit 1) (mask.testBit 2) (mask.testBit 3) (mask.testBit 4)
     IO.println s!"toolbarRegister {mask} {bit expected}"

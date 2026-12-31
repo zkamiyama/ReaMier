@@ -36,9 +36,10 @@ constexpr bool handoff(bool changed,bool live,bool editors,bool loading) {
 constexpr bool open_toolbar(int slot,int state,bool owned) {
     return owned && slot>=1 && slot<=32 && state==0;
 }
-constexpr bool toggle_toolbar(int slot,int state,int mode,bool owned) {
-    if(mode==1)return owned && slot>=1 && slot<=32 && state==1;
-    return (mode==2 || mode==3) && open_toolbar(slot,state,owned);
+// Values 1..3 are workspace selections, never native toolbar requests.
+inline constexpr int show_toolbar=4;
+constexpr bool toggle_toolbar(int slot,int state,int request,bool owned) {
+    return request==show_toolbar && open_toolbar(slot,state,owned);
 }
 constexpr int toolbar_command(int n) {
     return n<1 || n>32 ? 0 : n<=8 ? 41679+n-1 : n<=16 ? 41936+n-9 : 42713+n-17;

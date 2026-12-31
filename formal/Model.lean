@@ -3829,20 +3829,53 @@ theorem toolbar_busy_preserved (a b c e : Bool) : toolbarRegister a b c false e 
 theorem toolbar_keep_custom (a c d e : Bool) : toolbarRegister a true c d e = false := by
   simp [toolbarRegister]
 
--- Toggle only a positively identified native toolbar, when its current
--- state differs from the workspace request. Unknown modes are inert.
-def workspaceToolbar (slot state mode : Nat) (owned : Bool) :=
-  owned && (decide (1 ≤ slot ∧ slot ≤ 32)) &&
-    ((mode == 1 && state == 1) || ((mode == 2 || mode == 3) && state == 0))
+-- 0 = no request, 1..3 = workspace switches, 4 = explicit Show.
+-- A workspace transition never changes a user's native toolbar visibility.
+def workspaceToolbar (slot state request : Nat) (owned : Bool) :=
+  request == 4 && owned && decide (1 ≤ slot ∧ slot ≤ 32) && state == 0
 theorem workspace_toolbar_exact (n s m : Nat) (o : Bool) :
-    workspaceToolbar n s m o = true ↔ o ∧ (1 ≤ n ∧ n ≤ 32) ∧
-      ((m = 1 ∧ s = 1) ∨ ((m = 2 ∨ m = 3) ∧ s = 0)) := by
+    workspaceToolbar n s m o = true ↔ m = 4 ∧ o ∧ (1 ≤ n ∧ n ≤ 32) ∧ s = 0 := by
   simp [workspaceToolbar, and_assoc]
 theorem workspace_toolbar_foreign (n s m : Nat) :
-    workspaceToolbar n s m false = false := rfl
-theorem workspace_toolbar_stable (n : Nat) (o : Bool) :
-    workspaceToolbar n 0 1 o = false ∧ workspaceToolbar n 1 2 o = false ∧
-    workspaceToolbar n 1 3 o = false := by simp [workspaceToolbar]
+    workspaceToolbar n s m false = false := by simp [workspaceToolbar]
+theorem workspace_toolbar_stable (n s : Nat) (o : Bool) :
+    workspaceToolbar n s 1 o = false ∧ workspaceToolbar n s 2 o = false ∧
+    workspaceToolbar n s 3 o = false := by simp [workspaceToolbar]
+
+-- Same native tab height. Reserve room for Root, a comp and paging arrows
+-- before budgeting a bounded number of controls. A narrow row has a menu.
+def rowPitch (h : Nat) := (5*h+3)/4
+def rowButtons (w h : Nat) :=
+  if h < 14 ∨ 96 < h ∨ 32768 < w then 0 else
+    min 12 (min (w - 8*h) (w/2) / rowPitch h)
+theorem row_buttons_bounded (w h : Nat) : rowButtons w h ≤ 12 := by
+  unfold rowButtons
+  split
+  · omega
+  · exact Nat.min_le_left _ _
+theorem row_buttons_room (w h : Nat) (fits : 8*h ≤ w) :
+    8*h + rowButtons w h * rowPitch h ≤ w := by
+  unfold rowButtons
+  split
+  · simp [fits]
+  · have remaining := Nat.mul_le_mul_right (rowPitch h)
+      (Nat.min_le_right 12 (min (w - 8*h) (w/2) / rowPitch h))
+    have bound := Nat.div_mul_le_self (min (w - 8*h) (w/2)) (rowPitch h)
+    omega
+theorem row_buttons_tight (w h : Nat) (narrow : w ≤ 8*h) : rowButtons w h = 0 := by
+  simp [rowButtons, Nat.sub_eq_zero_of_le narrow]
+
+-- Revalidate a deferred click and a native popup result, including the
+-- current RPP and tab generation. A dismissed or stale request is inert.
+def rowAllowed (current generation editing safe chosen : Bool) :=
+  current && generation && editing && safe && chosen
+theorem row_allowed_exact (a b c d e : Bool) :
+    rowAllowed a b c d e = true ↔ a ∧ b ∧ c ∧ d ∧ e := by
+  simp [rowAllowed, and_assoc]
+theorem row_allowed_stale (a c d e : Bool) : rowAllowed a false c d e = false := by
+  simp [rowAllowed]
+theorem row_allowed_cancelled (a b c d : Bool) : rowAllowed a b c d false = false := by
+  simp [rowAllowed]
 
 -- Opening is implemented with REAPER's toggle actions. Only act on a
 -- positively identified preset and a known closed toolbar (state zero).

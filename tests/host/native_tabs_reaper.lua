@@ -316,14 +316,26 @@ local function test()
   assert(shown(41680)==1 and shown(41679)==0,"toolbar reopened or user toolbar toggled")
   pass("native toolbar in free slot + repeated show leaves user toolbar alone")
   local undo,redo=r.Undo_CanUndo2(root),r.Undo_CanRedo2(root)
-  for _,mode in ipairs({"AUDIO","VIDEO","AUDIO","COMPOSITING","VIDEO","AUDIO"}) do
-    action(mode)
-    local desired=mode=="AUDIO" and 0 or 1
-    wait(root,mode.." toolbar",function() return shown(41680)==desired end)
-    assert(shown(41679)==0,"workspace toggled an unrelated toolbar")
+  -- The standalone toolbar is optional. Respect both user choices across
+  -- a deferred workspace transition, checking multiple REAPER timer ticks.
+  for _,expected in ipairs({1,0}) do
+    if expected==0 then
+      r.Main_OnCommand(41680,0)
+      wait(root,"manual toolbar close",function() return shown(41680)==0 end)
+    end
+    for _,mode in ipairs({"AUDIO","VIDEO","COMPOSITING","AUDIO"}) do
+      action(mode)
+      local untilTime=r.time_precise()+.25
+      repeat
+        coroutine.yield()
+        guard(root)
+        assert(shown(41680)==expected and shown(41679)==0,"workspace toggled a toolbar")
+      until r.time_precise()>=untilTime
+      assert(r.GetExtState("ReaMier.UI","mode"):upper()==mode)
+    end
   end
   assert(r.Undo_CanUndo2(root)==undo and r.Undo_CanRedo2(root)==redo)
-  pass("workspace modes show and hide only our toolbar without editing history")
+  pass("workspace modes preserve manual toolbar visibility, user toolbar and native history")
   write("success.txt",table.concat(log,"\n"))
   r.Main_OnCommand(40004,0)
 end
