@@ -1598,6 +1598,7 @@ do
   p.raw(video.encode({video.new(pin,"pin-1"),video.new(opacity,"opacity-1")}))
   p.frame(0,0,false)
   clickFixed(p,78,"Corner Pin")
+  assert(p.scratch.guide:match("^auto:"),"Selection guide did not yield to playback")
   assert(p.scratch.guide:find("track-1|pin-1",1,true))
   assert(p.scratch.guideBinding:find("top_left_x",1,true) and p.scratch.guideBinding:find("bottom_right_y",1,true))
   local token=p.scratch.guide:match("^(%S+) ")

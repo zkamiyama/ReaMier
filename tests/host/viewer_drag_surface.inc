@@ -90,6 +90,8 @@ void dragSurface(Window&,const Snapshot& source,RendererOptions opt) {
     step();if(!response.empty())throw std::runtime_error("Duplicate handle commit");
     pointer(48,32,1);step();w.keys+=char(27);step();pointer(73,41,0);step();
     if(!response.empty())throw std::runtime_error("Escape committed guide");
+    pointer(48,32,1);pointer(48,32,0);step();
+    if(!response.empty())throw std::runtime_error("Stationary click moved a subpixel point");
     // A release from an older press must not target the next handle.
     pointer(48,32,1);pointer(55,36,0);pointer(48,32,1);step();
     if(!response.empty() || !session->dragging)
@@ -142,6 +144,15 @@ void dragSurface(Window&,const Snapshot& source,RendererOptions opt) {
     guide="other drag @transform 1 1 1";
     pointer(62,32,0);step();
     if(!response.empty())throw std::runtime_error("Old selection received a transform");
+    wait(settled);
+    pointer(48,32,1);pointer(60,30,0);
+    guide="new drag @transform 1 1 1";step();
+    if(!response.empty())throw std::runtime_error("A queued press crossed a selection change");
+    wait(settled);
+    pointer(48,32,1);step();
+    w.resize(106,64+2*w.bar());pointer(70,30,0);step();
+    if(!response.empty())throw std::runtime_error("Transform survived resize");
+    w.resize(96,64+2*w.bar());
     input.guideBinding="handle translate_x -96 96 .5 .010416666666666666 translate_y -64 64 .5 .015625";
     guide.clear();wait(settled);
     pointer(20,20,2);pointer(30,24,2);wait(showing);

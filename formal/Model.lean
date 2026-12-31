@@ -1637,6 +1637,16 @@ end ReaMier
 namespace ReaMier
 -- Transform slots are local to the chosen stage. Disabled envelopes can
 -- prevent editing just one group without changing the other bindings.
+def gizmoVisible (selection playing loop : Bool) : Bool :=
+  !loop && !(selection && playing)
+theorem gizmo_no_loop (s p : Bool) : gizmoVisible s p true = false := by simp [gizmoVisible]
+theorem gizmo_audio_first : gizmoVisible true true false = false := rfl
+theorem gizmo_manual (p : Bool) : gizmoVisible false p false = true := by simp [gizmoVisible]
+def gizmoPress (down stable current : Bool) := down && stable && current
+theorem gizmo_stale_press (d c : Bool) : gizmoPress d false c = false := by simp [gizmoPress]
+theorem gizmo_press_exact (d s c : Bool) :
+    gizmoPress d s c = true ↔ d = true ∧ s = true ∧ c = true := by simp [gizmoPress,and_assoc]
+
 def gizmoSlot (slot : Nat) (move size turn : Bool) : Bool :=
   if slot = 0 then move else if slot < 5 then size else decide (slot = 5) && turn
 theorem gizmo_center (m s t : Bool) : gizmoSlot 0 m s t = m := by simp [gizmoSlot]

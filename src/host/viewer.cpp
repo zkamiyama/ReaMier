@@ -1773,7 +1773,8 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     // A static guide is presentation-only. Never admit Transform gestures
     // during playback or in a manual preview loop.
     const bool transformWire=request.find(" @transform ")!=std::string::npos;
-    if((transformWire && playing) || v.selection || v.preview)request.clear();
+    const bool automaticGuide=transformWire || request.rfind("auto:",0)==0;
+    if(!drag::gizmo_visible(automaticGuide,playing,v.selection || v.preview))request.clear();
     const bool interaction=w.buttons || w.leftPress || !w.keys.empty() || v.dragging ||
         (playing && !request.empty()) || !pick.empty() || !overlay.empty();
     if(playing || interaction || background.busy || hidden || w.close || !snap || !root) {
@@ -2070,8 +2071,9 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         return result;
     };
     // Hit-test the press, even if several pointer messages preceded this tick.
-    if(!picking && pressed) {
-        v.roiPress=*pressed;
+    if(!picking && pressed)v.roiPress=*pressed;
+    // The press and release may have queued against the previous effect.
+    if(!picking && drag::gizmo_press(bool(pressed),!guideChanged,!request.empty())) {
         v.dragIndex=projectHandles().hit(pressed->first,pressed->second);
         v.dragging=v.dragIndex>=0 && (!transform || (canDrag &&
             drag::gizmo_slot(v.dragIndex,move,size,turn)));
@@ -2114,7 +2116,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             if(drag::gizmo_apply(action==2 && values.has_value(),!playing,xy!=v.roiPress,bool(released)))
                 commit(drag::axes(*values,v.dragIndex));
         } else if(action==1)next.points[v.dragIndex]=xy;
-        else if(action==2) {
+        else if(action==2 && released && xy!=v.roiPress) {
             const auto canvasPoint=view.normalized(xy.first,xy.second);
             commit(map_handle(toLocal,canvasPoint.first,canvasPoint.second,view.iw,view.ih));
         }

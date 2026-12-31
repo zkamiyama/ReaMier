@@ -11,6 +11,12 @@
 // UI creates the mapping at press. Only a packed pointer or wheel value
 // changes between host ticks. No pointer message can prolong a preview.
 namespace rv::drag {
+constexpr bool gizmo_visible(bool automatic,bool playing,bool loop) {
+    return !loop && !(automatic && playing);
+}
+constexpr bool gizmo_press(bool down,bool stable,bool current) {
+    return down && stable && current;
+}
 constexpr bool gizmo_slot(std::size_t slot,bool move,bool size,bool turn) {
     return slot==0?move:slot<5?size:slot==5 && turn;
 }

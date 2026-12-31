@@ -429,6 +429,9 @@ def emitViewerCoverageCases : IO Unit := do
         IO.println s!"viewerCoverage {i} {b} {a} {viewerCoverage i b a}"
 
 def gizmoCases : IO Unit := do
+  for mask in [:8] do
+    let flag := fun i => mask.testBit i
+    IO.println s!"gizmoVisible {mask} {bit (gizmoVisible (flag 0) (flag 1) (flag 2))} {bit (gizmoPress (flag 0) (flag 1) (flag 2))}"
   for slot in [0,1,2,3,4,5,6,64] do
     for mask in [:8] do
       let flag := fun i => mask.testBit i

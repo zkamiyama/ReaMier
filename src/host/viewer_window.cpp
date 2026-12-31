@@ -106,7 +106,9 @@ void setGeometry(Window& window,int width,int height){
     dismiss(window);
     const int previousBar=window.bar();
     window.clientHeight=height;
-    if(previousBar!=window.bar())cancelPointer(window);
+    const bool resized=window.w!=width || window.h!=std::max(0,height-2*window.bar());
+    if(previousBar!=window.bar() || (resized && (window.pointerMask || window.leftPress ||
+        window.leftRelease || window.panPress || window.panRelease)))cancelPointer(window);
     window.w=width;window.h=std::max(0,height-2*window.bar());
     window.dirty=window.chromeDirty=true;
     window.hover=-1;

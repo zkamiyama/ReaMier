@@ -1874,9 +1874,10 @@ local function loop()
     end
     prepareNative(entry,param,curve,staged.keys,value)
   end
-  local function showGuide(entry,index,path)
+  local function showGuide(entry,index,path,automatic)
     if hidden or not entry or not entry.enabled or not (path or spatial(entry)) then clearGuide() return end
     local transform=entry.def==defaultTransform.def
+    if automatic==nil then automatic=not path and not index end
     local indices={}
     if path then
       if not entry.path then clearGuide() return end
@@ -1897,7 +1898,9 @@ local function loop()
     if not owner or owner=="" then clearGuide() return end
     guide={target=target,epoch=frame.epoch,project=frame.project,id=entry.id,def=entry.def,
       virtual=entry==defaultTransform,path=path,indices=indices,index=not path and indices[1],
-      original=original,pos=pos,token=r.genGuid(""),revision=select(2,editScope()),state=playState(frame.project)}
+      -- Selection follows the edit cursor. Explicit View can still arm the playback worker.
+      original=original,pos=pos,automatic=automatic,token=(automatic and "auto:" or "")..r.genGuid(""),
+      revision=select(2,editScope()),state=playState(frame.project)}
     local fields={guide.token,owner.."|"..entry.id}
     local binding={}
     if transform then
@@ -1942,7 +1945,7 @@ local function loop()
       -- Rebuild handles and permissions when a numeric edit, Undo, seek or
       -- transport transition invalidates the old release token.
       if msg~="" then r.SetExtState(section,"commit","",false) end
-      if not recording or guide.state&4==0 then showGuide(entry,guide.index,guide.path) end
+      if not recording or guide.state&4==0 then showGuide(entry,guide.index,guide.path,guide.automatic) end
       return
     end
     if msg=="" then return end
@@ -1990,7 +1993,7 @@ local function loop()
         end
       end)
     end
-    if ok then showGuide(entry,guide.index,guide.path) else clearGuide() end
+    if ok then showGuide(entry,guide.index,guide.path,guide.automatic) else clearGuide() end
   end
   refreshGuide()
   local function bakeAudio(i)
