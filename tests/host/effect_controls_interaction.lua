@@ -1466,9 +1466,36 @@ do
 end
 print("Viewer take path maps 64 vertices to local positions and preserves handles")
 
+-- Viewer releases write both coordinates. A native envelope on either
+-- axis leaves that pair to the numeric fields and Arrange.
+for _,axis in ipairs({"X","Y"}) do
+  local p=fixture(530)
+  reaper.GetPlayStateEx=function() return 1 end
+  p.raw(video.encode({video.new(defs["reamier.corner_pin"],"pin-1")}))
+  p.frame(0,0,false)
+  assert(p.boxes.View[2]==p.boxes["Bottom Left X"][2])
+  clickFixed(p,486,"Bottom Left "..axis)
+  local key="bottom_left_"..axis:lower()
+  assert(p.state(1).params[key].bridge==p.proxy().guid)
+  assert(p.boxes.View[2]~=p.boxes["Bottom Left X"][2],"View offered a native "..axis.." axis")
+  tap(p,p.boxes.View[1]+5,p.boxes["Bottom Right X"][2]+5)
+  local binding=reaper.GetExtState("ReaMier.Controls","guideBinding")
+  for _,corner in ipairs({"bottom_right","top_left","top_right"}) do
+    assert(binding:find(corner.."_x") and binding:find(corner.."_y"))
+  end
+  assert(not binding:find("bottom_left"))
+  local token=assert(binding:match("^(%S+) "))
+  reaper.SetExtState("ReaMier.Controls","commit",token.." 0.4 0.6 1",false)
+  p.frame(0,0,false)
+  local params=p.state(1).params
+  assert(params.bottom_right_x.base==.4 and params.bottom_right_y.base==.6)
+  assert(params[key].bridge==p.proxy().guid and #p.proxy().env.points==1)
+  p.check(2,2,2)
+end
+
 if arg and arg[1] then
   local policy=assert(realLoad("../tools/effect_controls.lua"))("test")
-  local numeric,guides=0,0
+  local numeric,guides,editable=0,0,0
   for line in io.lines(arg[1]) do
     local began,state,expected=line:match("^panelFresh (%d) (%d+) (%d)$")
     if began then
@@ -1480,9 +1507,14 @@ if arg and arg[1] then
       assert(policy.staleGuide(before=="1",after=="1",changed=="1",recording=="1")==(stale=="1"),line)
       guides=guides+1
     end
+    local x,y,available=line:match("^guideEditable (%d) (%d) (%d)$")
+    if x then
+      assert(policy.guideEditable(x=="1",y=="1")==(available=="1"),line)
+      editable=editable+1
+    end
   end
-  assert(numeric==16 and guides==16,"Missing Lean playback input cases")
-  print("32 Lean playback panel and guide cases passed")
+  assert(numeric==16 and guides==16 and editable==4,"Missing Lean playback input cases")
+  print("36 Lean playback panel and guide cases passed")
 end
 
 -- The edit cursor is stationary while the transport advances. Keep the

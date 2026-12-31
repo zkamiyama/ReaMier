@@ -674,6 +674,9 @@ def emitPlayInputCases : IO Unit := do
   for f in [:32] do
     let b := fun i => f.testBit i
     IO.println s!"playGuide {f} {bit (playGuide (b 0) (b 1) (b 2) (b 3) (b 4))}"
+  for a in [false,true] do
+    for b in [false,true] do
+      IO.println s!"guideEditable {bit a} {bit b} {bit (guideEditable a b)}"
   for p in [false,true] do
     for s in [:8] do
       IO.println s!"panelFresh {bit p} {s} {bit (panelFresh p s)}"

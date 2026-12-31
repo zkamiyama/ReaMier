@@ -74,6 +74,10 @@ end
 local function staleGuide(before,after,changed,recording)
   return before~=after or changed or recording
 end
+-- Viewer release writes both axes through SetParam, which cannot edit a native envelope.
+local function guideEditable(firstFree,secondFree)
+  return firstFree and secondFree
+end
 local function playState(project)
   return r.GetPlayStateEx and r.GetPlayStateEx(project) or 0
 end
@@ -730,7 +734,7 @@ if ...=="test" then
   end
   return {tintChannel=tintChannel,captionMask=captionMask,siblingStages=siblingStages,sampledRGB=sampledRGB,toHSV=toHSV,fromHSV=fromHSV,makeStops=makeStops,sampleStops=sampleStops,customGraph=live(customGraph),mapMenu=mapMenu,rgb=rgb,curvePoints=curvePoints,toneValue=toneValue,graph=live(graph),rampValue=rampValue,effectCatalog=effectCatalog,choiceMenu=choiceMenu,sameSelection=sameSelection,
     effectChoiceTextRight=effectChoiceTextRight,effectChoiceText=effectChoiceText,effectCatalogActivation=effectCatalogActivation,analyze=analyze,defaults=defaults,clamp=clamp,localTime=localTime,projectTime=projectTime,
-  panelFresh=panelFresh,staleGuide=staleGuide,
+  panelFresh=panelFresh,staleGuide=staleGuide,guideEditable=guideEditable,
   pointByPlugin=pointByPlugin,enumValue=enumValue,numericCommit=numericCommit,ladderPixels=ladderPixels,controlColumns=controlColumns,
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
@@ -3585,7 +3589,7 @@ local function loop()
           local choiceField=param and (param.kind=="track" or #(param.choices or {})>0)
           local editX=valueX-(choiceField and not compact and 44 or 0)
           local handleAvailable=curve and e.point.values[p+2] and e.point.viewer and e.point.viewer[param.key]==e.point.values[p+2].key and
-            i.params[e.point.values[p+2].key].bridge=="-"
+            guideEditable(curve.bridge=="-",i.params[e.point.values[p+2].key].bridge=="-")
           local handle=not compact and handleAvailable and w-x>330
           local dial=not compact and not handle and param and (param.kind=="angle" or param.key=="angle" or param.key=="rotation_degrees") and w-x>310
           local graphWidth=compact and 24 or 44
@@ -3610,7 +3614,7 @@ local function loop()
                 for j,d in ipairs(e.point.values) do
                   local other=e.point.values[j+1]
                   if j-1~=p and other and e.point.viewer[d.key]==other.key and
-                     i.params[d.key].bridge=="-" and i.params[other.key].bridge=="-" and #guide.indices<64 then
+                     guideEditable(i.params[d.key].bridge=="-",i.params[other.key].bridge=="-") and #guide.indices<64 then
                     table.insert(guide.indices,j-1)
                   end
                 end

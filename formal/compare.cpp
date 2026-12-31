@@ -157,7 +157,7 @@ int main() {
         } else if (op=="playGuide") {
             std::cin>>a>>v;
             ok=scrub_policy::allow_guide(a&1,a&2,a&4,a&8,a&16)==bool(v);
-        } else if (op=="panelFresh" || op=="staleGuide") {
+        } else if (op=="panelFresh" || op=="staleGuide" || op=="guideEditable") {
             // Checked on the real Effect Controls panel in the Lua suite.
             std::string line;
             std::getline(std::cin,line);

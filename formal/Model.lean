@@ -4173,6 +4173,18 @@ theorem play_guide_reject_unarmed (a l b : Bool) :
     playGuide a l true false b = false := by simp [playGuide]
 theorem play_guide_armed : playGuide true false true true false = true := rfl
 
+-- A native envelope on either axis makes the pair read-only in the
+-- Viewer. A release cannot partially change the other coordinate.
+def guideEditable (firstFree secondFree : Bool) := firstFree && secondFree
+theorem play_guide_editable (a b : Bool) :
+    guideEditable a b = true ↔ a ∧ b := by simp [guideEditable]
+theorem play_guide_bound_preserves (now next : Nat) (history : List Nat)
+    (a b p q c h i x : Bool) (bound : a = false ∨ b = false) :
+    playRelease now next history (guideEditable a b) p q c h i x = (now, history) := by
+  apply play_preserve_edit
+  left
+  rcases bound with k | k <;> simp [guideEditable, k]
+
 -- The numeric panel can complete an edit begun while stopped after Play.
 -- Edits started during playback expire on Stop, Pause or Record.
 def panelFresh (beganPlaying : Bool) (state : Nat) := !beganPlaying || decide (state = 1)
