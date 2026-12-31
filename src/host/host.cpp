@@ -1358,15 +1358,17 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
                 auto token=cfg.at("folder").get<std::string>();
                 int scale=cfg.at("scale").get<int>();
                 auto work=scene_data.profile(c.source_id);
-                if(token.empty() || token.find_first_not_of("0123456789")!=std::string::npos ||
-                   (scale!=1 && scale!=2 && scale!=4) || cfg.value("space",1)!=work.space || cfg.value("depth",1)!=work.depth ||
+                // Keep disabled proxy metadata in the RPP, but no callbacks in
+                // the scene. Even an unused reader blocks idle composition caching.
+                if(!bind_bake(cfg.at("enabled").get<bool>(),scale) || token.empty() ||
+                   token.find_first_not_of("0123456789")!=std::string::npos ||
+                   cfg.value("space",1)!=work.space || cfg.value("depth",1)!=work.depth ||
                    cfg.at("width")!=scene_data.width || cfg.at("height")!=scene_data.height) continue;
                 CompBake b;
                 b.folder=bake_directory()/token;
                 b.scale=scale; b.width=(scene_data.width+scale-1)/scale; b.height=(scene_data.height+scale-1)/scale;
                 b.fps=scene_data.frame_rate; b.start=c.composition_start; b.length=c.composition_length;
                 b.master=cfg.at("master").get<bool>(); b.depth=work.depth; b.space=work.space;
-                b.enabled=cfg.at("enabled").get<bool>();
                 bakes.emplace(c.source_id,b);
             } catch(const std::exception&) { /* Optional proxy, keep source available. */ }
         }
@@ -1955,6 +1957,8 @@ void timer() {
                 idle.end=snapshot->timeline_end;
                 GetSet_LoopTimeRange2(editor,false,false,&idle.left,&idle.right,false);
                 idle.busy=idle.busy || idle.scrub || underrun;
+                idle.underrun=underrun;
+                idle.other_playing=other_playing;
                 if(state==1 && playback_safe && !underrun && !viewer_pick) {
                     idle.speed=Master_GetPlayRate(editor);
                     if(GetSetRepeatEx(editor,-1)>0)
@@ -2164,6 +2168,7 @@ const char* get_render_diagnostics() {
                   {"hot_bytes",diagnostic.hot_bytes},{"preview_divisor",configured.preview_divisor},
                   {"preview_budget",configured.preview_quota ? configured.preview_quota->configured_history() : configured.preview_bytes},
                   {"shared_preview_ram",bool(configured.preview_quota)},
+                  {"idle_preview",rv::idle_preview_status()},
                   {"preview_ram_auto",configured.auto_preview_ram},
                   {"preview_ram_policy",why},
                   {"preview_ram_detected_total",host.total?Json(host.total):Json(nullptr)},
@@ -2720,6 +2725,8 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     auto* project = EnumProjects(-1, nullptr, 0);
     // Retain old keymaps, native toolbar presets and ReaScripts.
     auto cmd=action->command==Command::compositing ? Command::video : action->command;
+    // Snapshot before revoking the permit, or Status would report its own interruption.
+    const auto idle_status=cmd==Command::status_rendering?rv::idle_preview_status():std::string{};
     rv::interrupt_idle();
     clog::emit(LogLevel::info,"command","invoked",std::string_view(action->id).substr(8));
     if(cmd==Command::ram_preview) {
@@ -2772,7 +2779,9 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     // Status reports and a no-op selection never enter the project Undo/capture path.
     if(const auto view=studio_status_view(cmd)){
         if(!worker){ShowMessageBox("ReaMier is not initialized.",studio_status::title(*view),0);return true;}
-        const auto text=studio_status::message(*view,studio_status_readback(project));
+        auto report=studio_status_readback(project);
+        report.idle_preview=idle_status;
+        const auto text=studio_status::message(*view,report);
         ShowMessageBox(text.c_str(),studio_status::title(*view),0);
         return true;
     }
@@ -3668,6 +3677,11 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         register_apis(true);
         for (auto& action : actions) {
             action.numeric = reaper_host->Register("command_id", const_cast<char*>(action.id));
+            // A Main-section default. Keep shortcuts editable in REAPER's Actions list.
+            if(action.command==Command::composition_settings) {
+                action.accelerator.accel.fVirt=FVIRTKEY|FCONTROL;
+                action.accelerator.accel.key='K';
+            }
             action.accelerator.accel.cmd = static_cast<WORD>(action.numeric);
             action.accelerator.desc = action.label;
             reaper_host->Register("gaccel", &action.accelerator);

@@ -91,6 +91,7 @@ void idlePlayback() {
     auto until=Clock::now()+std::chrono::milliseconds(900);
     while(Clock::now()<until) {tick(5);std::this_thread::sleep_for(std::chrono::milliseconds(15));}
     require(!q->used(preview_ram::Tier::history),"Busy host admitted a background frame");
+    require(rv::idle_preview_status().find("busy")!=std::string::npos,"Missing host busy reason");
     idle.busy=false;
     previewPixels.clear();
     const auto selected=[&]{return bar().find("r\t200\t500\n")!=std::string::npos;};
@@ -98,6 +99,7 @@ void idlePlayback() {
          "Stopped Viewer did not autonomously fill the selection");
     require(previewPixels.empty() && rv::ram_preview_status().empty(),"Background work stole the canvas or started transport");
     require(q->used(preview_ram::Tier::history)==3*bytes,"Idle exceeded selected memory allowance");
+    require(rv::idle_preview_status().find("3 frames")!=std::string::npos,"Missing idle frame inventory");
     unsigned before=*renders;
     for(int lap=0;lap<2;++lap)for(int i=2;i<5;++i) {
         previewPixels.clear();

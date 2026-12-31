@@ -665,6 +665,16 @@ theorem ofx_sample_sound (a b c d : Bool) (ok : ofxSample a b c d = true) :
   simpa [ofxSample,and_assoc] using ok
 def useBake (preview enabled valid full allow : Bool) :=
   enabled && valid && (preview || (full && allow))
+-- Keeping a disabled proxy in the project must not install a reader on
+-- the prepared scene. A disabled reader can never supply a preview/export.
+def bindBake (enabled : Bool) (scale : Nat) :=
+  enabled && decide (scale = 1 ∨ scale = 2 ∨ scale = 4)
+theorem bake_disabled_inert (scale : Nat) (p v f a : Bool) :
+    bindBake false scale = false ∧ useBake p false v f a = false := by
+  simp [bindBake, useBake]
+theorem bake_reader_enabled (scale : Nat) (enabled : Bool) :
+    bindBake enabled scale = true ↔ enabled ∧ (scale = 1 ∨ scale = 2 ∨ scale = 4) := by
+  simp [bindBake]
 theorem bake_master (e v f a : Bool) (h : useBake false e v f a = true) :
     e = true ∧ v = true ∧ f = true ∧ a = true := by
   simpa [useBake,and_assoc] using h
@@ -4024,8 +4034,8 @@ theorem workspace_toolbar_stable (n s : Nat) (o : Bool) :
 def rowPitch (h : Nat) := (5*h+3)/4
 def rowButtons (w h : Nat) :=
   if h < 14 ∨ 96 < h ∨ 32768 < w then 0 else
-    min 11 (min (w - 8*h) (w/2) / rowPitch h)
-theorem row_buttons_bounded (w h : Nat) : rowButtons w h ≤ 11 := by
+    min 12 (min (w - 8*h) (w/2) / rowPitch h)
+theorem row_buttons_bounded (w h : Nat) : rowButtons w h ≤ 12 := by
   unfold rowButtons
   split
   · omega
@@ -4036,11 +4046,25 @@ theorem row_buttons_room (w h : Nat) (fits : 8*h ≤ w) :
   split
   · simp [fits]
   · have remaining := Nat.mul_le_mul_right (rowPitch h)
-      (Nat.min_le_right 11 (min (w - 8*h) (w/2) / rowPitch h))
+      (Nat.min_le_right 12 (min (w - 8*h) (w/2) / rowPitch h))
     have bound := Nat.div_mul_le_self (min (w - 8*h) (w/2)) (rowPitch h)
     omega
 theorem row_buttons_tight (w h : Nat) (narrow : w ≤ 8*h) : rowButtons w h = 0 := by
   simp [rowButtons, Nat.sub_eq_zero_of_le narrow]
+
+-- The menu keeps the last slot. On a compact row the two preview
+-- controls precede Settings. A full row puts Settings next to the menu.
+def rowSettings (buttons index : Nat) :=
+  decide (4 ≤ buttons ∧ index = if buttons = 12 then 10 else 2)
+theorem row_settings_before_menu (n i : Nat) (h : rowSettings n i) : i + 1 < n := by
+  simp [rowSettings] at h
+  split at h <;> omega
+theorem row_settings_available (n : Nat) (h : 4 ≤ n) : ∃ i, rowSettings n i = true := by
+  exact ⟨if n = 12 then 10 else 2, by simp [rowSettings, h]⟩
+theorem row_settings_unique (n i j : Nat) (a : rowSettings n i) (b : rowSettings n j) :
+    i = j := by
+  simp [rowSettings] at a b
+  exact a.2.trans b.2.symm
 
 -- Revalidate a deferred click and a native popup result, including the
 -- current RPP and tab generation. A dismissed or stale request is inert.

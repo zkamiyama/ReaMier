@@ -1230,6 +1230,14 @@ function UI:draw()
   elseif focused and cap&67==0 then
     if (key==27 or key==8) and self.query~="" then self:setQuery("")
     elseif key==6 then self:action("find",x,y)
+    elseif key==11 and cap&24==0 and not drag then
+      -- gfx receives Ctrl+K itself when the Project browser owns the keyboard.
+      if preview and not preview.folder and not preview.path then
+        self:show(command("settings",preview.id))
+      else
+        local id=r.NamedCommandLookup("_REAMIER_COMP_SETTINGS")
+        if id>0 then r.Main_OnCommand(id,0) end
+      end
     elseif key==19 then r.Main_OnCommand(40026,0)
     elseif key==8 and folder then self:go(folder.parent) end
   end

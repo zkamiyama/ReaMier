@@ -70,6 +70,7 @@ void toggle();
 bool toggle_ram_preview(double left,double right,void* project=nullptr,
                         std::shared_ptr<const reamier::host::PreparedProject> source={});
 std::string ram_preview_status();
+std::string idle_preview_status();
 void show(bool flip=false);
 void set_theme(const reamier::appearance::Palette&);
 inline void set_theme(reamier::appearance::Theme theme){set_theme(reamier::appearance::palette(theme));}
@@ -144,6 +145,7 @@ struct IdleInput {
     std::uint64_t sampled=0;
     std::shared_ptr<Scrub> scrub{};
     std::string guideBinding;
+    bool underrun=false,other_playing=false;
 };
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,

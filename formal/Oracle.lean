@@ -4,6 +4,9 @@ open ReaMier
 def bit (b : Bool) : Nat := if b then 1 else 0
 
 def emitCompositionSettings : IO Unit := do
+  for enabled in [false,true] do
+    for scale in [0,1,2,3,4,5,8] do
+      IO.println s!"bindBake {bit enabled} {scale} {bit (bindBake enabled scale)}"
   for key in ["WORKING.", "working.", "WORKING.{7A}", "working.{7A}", "Working.ID", "OCIO_CONFIG",
       "OCIO_DISPLAY", "OCIO_VIEW", "Width", "HEIGHT", "working", "WORKING_OTHER", "OCIO_VIEW_2", "unrelated"] do
     IO.println s!"settingsKey {key} {bit (settingsOwned key)}"
@@ -304,8 +307,12 @@ def emitWorkspaceCases : IO Unit := do
     IO.println s!"nativeTab {f} {nativeDestination 17 23 a b c d} {bit (keepTabLink a b c)} {bit (nativeHandoff a b c d)} {bit (mayLabelTab a b c d)}"
   for h in [0,13,14,16,17,20,24,28,32,48,64,96,97] do
     let u := rowPitch h
-    for w in [0,8*h-1,8*h,8*h+u-1,8*h+u,8*h+3*u,8*h+11*u,8*h+12*u-1,8*h+12*u,32768,32769] do
+    for w in [0,8*h-1,8*h,8*h+u-1,8*h+u,8*h+3*u,8*h+11*u,8*h+12*u-1,8*h+12*u,
+              24*u-1,24*u,32768,32769] do
       IO.println s!"rowTools {w} {h} {u} {rowButtons w h}"
+  for n in [:13] do
+    for i in [:n+1] do
+      IO.println s!"rowSettings {n} {i} {bit (rowSettings n i)}"
   for mask in [:32] do
     let ok := rowAllowed (mask.testBit 0) (mask.testBit 1) (mask.testBit 2) (mask.testBit 3) (mask.testBit 4)
     IO.println s!"rowAllowed {mask} {bit ok}"

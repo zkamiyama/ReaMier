@@ -48,7 +48,8 @@ int toggle(int id) {
 using Tool=rm_workspace::strip::Tool;
 constexpr Command commands[]={Command::audio,Command::video,
     Command::workspace_layout,Command::create_video,Command::viewer,Command::ram_preview,
-    Command::dock_viewer,Command::lock_viewer,Command::tabs,Command::apply_composition};
+    Command::dock_viewer,Command::lock_viewer,Command::tabs,Command::apply_composition,
+    Command::composition_settings};
 static_assert(std::size(commands)==int(Tool::more));
 
 // Read each existing toggle once. The composition row consumes the same

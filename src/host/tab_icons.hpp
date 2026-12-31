@@ -74,6 +74,13 @@
             move(-1,-5);line(-5,-1);line(-1,3);
             move(-5,-1);line(2,-1);line(4,0);line(5,2);line(5,5);
             break;
+        case Tool::settings:
+            for(int level:{-4,0,4}) {
+                const int knob=level==0 ? 3 : -3;
+                horizontal(-6,level,knob-1);horizontal(knob+1,level,6);
+                frame(knob-1,level-1,knob+1,level+1);
+            }
+            break;
         case Tool::lock:
         case Tool::more:
             break;

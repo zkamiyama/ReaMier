@@ -1139,6 +1139,8 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
     // Clocked playback can consume the handoff before the timer ever
     // observes the first ordinary result. No new idle job runs during play.
     session->idle_report.reset();
+    if(coverage().find("r\t0\t600\n")==std::string::npos)
+        throw std::runtime_error("Published RAM coverage was unavailable between ticks");
     step(1,true);
     if(coverage().find("r\t0\t600\n")==std::string::npos)
         throw std::runtime_error("The transferred manual range disappeared during playback");

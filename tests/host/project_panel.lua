@@ -135,6 +135,25 @@ do
   gfx.showmenu=function() scopeEpoch="4" return 9 end
   ui:action("more",1,1)
   assert(#targets==3 and write==0,"A stale menu must not open settings in another scope")
+  ui.selected="comp-id"
+  flags=1
+  draw(1,1,4,11)
+  flags=7
+  draw(1,1,12,11)
+  ui:action("find",1,1)
+  draw(1,1,4,11)
+  assert(#targets==3 and ui.draft,"Ctrl+K must respect focus, other modifiers and text input")
+  finish(nil)
+  draw(1,1,4,11)
+  assert(#targets==4 and targets[4]=="comp-id" and #opens==0,"Ctrl+K edits the selected definition")
+  ui.selected="f"
+  local lookup,run=reaper.NamedCommandLookup,reaper.Main_OnCommand
+  local launched=false
+  reaper.NamedCommandLookup=function(id) assert(id=="_REAMIER_COMP_SETTINGS") return 801 end
+  reaper.Main_OnCommand=function(n) assert(n==801) launched=true end
+  draw(1,1,4,11)
+  assert(launched and #targets==4,"Ctrl+K follows the current edit scope without a composition row")
+  reaper.NamedCommandLookup,reaper.Main_OnCommand=lookup,run
   ui,reaper.ReaMier_ProjectCommand,gfx.showmenu=original,host,showmenu
   scope,scopeEpoch,gfx.w="@root","1",280
 end

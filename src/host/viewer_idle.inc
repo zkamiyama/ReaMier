@@ -10,6 +10,7 @@ struct IdleRequest {
 struct IdleResult {
     ram::Report report,saved;
     DiskStats stats;
+    const char* reason=nullptr;
     std::uint64_t delay_ms=100,rendered=0,shared=0,raw=0;
 };
 struct IdleRenderer {
@@ -49,20 +50,30 @@ struct IdleRenderer {
         const auto working=ram::Bytes(scene.width)*scene.height*16*5;
         auto room=resources.probe(opt,0);
         if(!room.ram || !q || bytes>q->limit(ram::tier)) {
+            result.reason="Not enough preview RAM for one frame";
             bank.release();engine.reset();result.delay_ms=800;return result;
         }
         room=resources.probe(opt,0,working+bytes);
         if(!room.gpu || !room.ram || !idle::gpu_room(opt,bytes)) {
+            result.reason=room.ram?"Waiting for GPU buffer space":"Waiting for system RAM";
             engine.reset();result.delay_ms=600;return result;
         }
-        if(!idle_policy::admit(!w.stamp.playing,current(),!w.job,room.cpu,room.gpu,room.ram,request.end>0))return result;
+        if(!idle_policy::admit(!w.stamp.playing,current(),!w.job,room.cpu,room.gpu,room.ram,request.end>0)) {
+            if(!room.cpu)result.reason="Waiting for next CPU slot";
+            return result;
+        }
         const auto start=perf::ns();
         if(!resident::predictable(*w.snap,true)) {
+            result.reason=!w.snap->proxies.empty()?"Preview proxy active":
+                !scene.ocio_config.empty()?"External OCIO config active":
+                scene.placebo_finish?"Output finishing enabled":
+                w.snap->preview_bake || w.snap->preview_float?"Composition proxy active":
+                "Composition or effect cannot be cached";
             bank.release();engine.reset();result.delay_ms=1500;return result;
         }
         auto sources=resident::sources(*w.snap);
         if(!sources || !current()) {
-            if(!sources){bank.release();engine.reset();}
+            if(!sources){result.reason="Cannot verify source files";bank.release();engine.reset();}
             result.delay_ms=800;return result;
         }
         const disk::Current live=[&]{return current() && !q->pressured() && q->limit(ram::tier);};
@@ -106,7 +117,7 @@ struct IdleRenderer {
                 else if(candidate)persistent.scan=inheritedEnd;
             }
             if(!inherited) {
-                if(index<0){result.delay_ms=750;return result;}
+                if(index<0){result.reason="Complete";result.delay_ms=750;return result;}
                 // A static interval beginning before the caret needs just one
                 // physical entry even if the user stopped in the middle of it.
                 if(index && !result.report->frames) {
@@ -150,6 +161,7 @@ struct IdleRenderer {
                         }
                     }
                 }
+                if(diskOnly || !w.filling)result.reason=diskOnly?"RAM full, extending disk cache":"Preview RAM limit reached";
                 if(!w.filling) {result.delay_ms=600;return result;}
             }
         }
@@ -208,6 +220,7 @@ struct IdleRenderer {
         catch(...) {
             engine.reset();
             IdleResult failed;failed.delay_ms=permission.current(request.work.stamp)?1500:100;
+            failed.reason="Background render failed, retrying";
             return failed; // An optional error never replaces the foreground.
         }
     }
@@ -220,6 +233,9 @@ struct IdleController {
         return !value || std::string_view(value)!="0";
     }();
     bool active=false,outstanding=false,owns=false;
+    const char* paused="Waiting for Viewer";
+    const char* reason=nullptr;
+    requests::Stamp submitted{};
     ram::Report saved;
     DiskStats stats;
     void* project=nullptr;
@@ -236,6 +252,7 @@ struct IdleController {
     ram::Index end=0;
     void interrupt() {
         admission.invalidate();
+        reason=nullptr;
         next=perf::ns()+800'000'000ULL;
     }
     ~IdleController(){interrupt();}
@@ -247,10 +264,21 @@ struct IdleController {
         std::optional<IdleRequest> old;
         if(worker.try_submit(std::move(drop),old)){outstanding=true;owns=false;}
     }
+    // Between timer ticks a worker can already have replaced the inventory.
+    // Read only its published spans, without waiting for the bank or rendering.
+    ram::Report latest(const ram::Report& report,std::uint64_t expected) const {
+        if(!active)return {};
+        if(report && report->epoch==expected && report->current)return report;
+        std::unique_lock<std::mutex> hold(bank->lock,std::try_to_lock);
+        const auto fresh=hold?bank->frames.published():ram::Report{};
+        return ruler::recover(active,bool(hold),fresh && fresh->epoch==expected,
+                              fresh && fresh->current)?fresh:ram::Report{};
+    }
     void poll(const Work& w,IdleInput input,bool eligible,bool foreground,ram::Report& report) {
         const auto now=perf::ns();
         if(auto result=worker.try_take()) {
             outstanding=false;
+            if(admission.current(submitted))reason=result->reason;
             if(result->report && result->report->epoch==w.coverage_epoch) {
                 saved=result->saved;
                 stats.hits+=result->stats.hits;stats.writes+=result->stats.writes;
@@ -275,12 +303,7 @@ struct IdleController {
         if(epoch!=w.coverage_epoch || !active){report.reset();saved.reset();}
         // Clocked playback can inherit a manual loop without returning its
         // first per-frame result. Read only immutable metadata, never wait.
-        if(active && (!report || !report->current)) {
-            std::unique_lock<std::mutex> hold(bank->lock,std::try_to_lock);
-            const auto latest=hold?bank->frames.published():ram::Report{};
-            if(ruler::recover(active,bool(hold),latest && latest->epoch==w.coverage_epoch,
-                              latest && latest->current))report=latest;
-        }
+        if(active && (!report || !report->current))report=latest(report,w.coverage_epoch);
         if(foreground || input.busy || !active || epoch!=w.coverage_epoch || !(range==selection) || end!=length)
             interrupt();
         epoch=w.coverage_epoch;selection=range;end=length;
@@ -302,8 +325,10 @@ struct IdleController {
             task.cursor=std::clamp<ram::Index>((w.time*rate).floor(),0,end-1);
         }
         task.work.bank=bank;task.work.stamp={admission.epoch(),1,0,false};
+        const auto stamp=task.work.stamp;
         std::optional<IdleRequest> replaced;
         if(worker.try_submit(std::move(task),replaced)) {
+            submitted=stamp;
             outstanding=true;owns=active;project=w.project;root=w.root;
         }
     }

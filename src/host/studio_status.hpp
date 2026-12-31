@@ -31,7 +31,7 @@ struct Readback {
     Sources sources;
     std::vector<std::string> source_errors;
     bool more_source_errors=false;
-    std::string export_error,last_error,backend,last_backend,fallback;
+    std::string export_error,last_error,backend,last_backend,fallback,idle_preview;
     RenderWait render_wait=RenderWait::none;
     std::uint64_t cpu_frames=0,gpu_frames=0,direct_frames=0;
     std::uint64_t preview_bytes=0,disk_bytes=0,gpu_bytes=0;
@@ -123,6 +123,7 @@ inline std::string message(View view,const Readback& r) {
         line("Fallback: ",r.fallback);
         line("Export: ",r.export_error);
         if(r.last_error!=r.export_error)line("Latest error: ",r.last_error);
+        line("Idle RAM preview: ",r.idle_preview);
         if(r.has_snapshot){
             out+=r.ensure_native_background ? "\n\nSound video background: on" : "\n\nSound video background: off";
             out+=r.automatic_dissolves ? "\nAutomatic dissolves: on" : "\nAutomatic dissolves: off";

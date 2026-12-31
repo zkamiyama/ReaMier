@@ -803,6 +803,11 @@ int main() {
         } else if(op=="rowTools") {
             std::cin>>a>>b>>c>>v;
             ok=rm_workspace::strip::tool_pitch(b)==c && rm_workspace::strip::button_count(a,b)==v;
+        } else if(op=="rowSettings") {
+            std::cin>>a>>b>>v;
+            using namespace rm_workspace::strip;
+            const auto row=layout(std::max(128+a*20,a*40),16,{28});
+            ok=row.buttons==a && (row.hit(row.tools_left()+b*20,8).tool==Tool::settings)==bool(v);
         } else if(op=="rowAllowed") {
             std::cin>>a>>v;
             ok=rm_workspace::strip::allowed(a&1,a&2,a&4,a&8,a&16)==bool(v);
@@ -1022,6 +1027,8 @@ int main() {
             std::cin>>a>>b>>v; ok=covers_demand(1,5,a,b)==v;
         } else if (op=="bake") {
             std::cin>>a>>v; ok=use_bake(a&1,a&2,a&4,a&8,a&16)==v;
+        } else if(op=="bindBake") {
+            std::cin>>a>>b>>v; ok=bind_bake(a,b)==bool(v);
         } else if (op=="ofxsample") {
             std::cin>>a>>v; ok=ofx_sample(a&1,a&2,a&4,a&8)==v;
         } else if (op=="join") {
@@ -1167,5 +1174,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=32521;
+    return errors || cases!=32652;
 }

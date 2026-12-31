@@ -324,13 +324,13 @@ int main() {
     // Composition editing lives in Video. No third workspace button or
     // unused click target may separate Video and Layout in a full row.
     constexpr Tool full[]={Tool::audio,Tool::video,Tool::layout,Tool::create,Tool::viewer,
-                           Tool::ram,Tool::dock,Tool::lock,Tool::tabs,Tool::parent,Tool::more};
-    assert(single.buttons==11 && single.height==16 && single.tools_left()==680);
+                           Tool::ram,Tool::dock,Tool::lock,Tool::tabs,Tool::parent,Tool::settings,Tool::more};
+    assert(single.buttons==12 && single.height==16 && single.tools_left()==660);
     assert(single.buttons==int(std::size(full)) && single.buttons==tool_count);
     for(int i=0;i<single.buttons;++i)assert(single.tool_at(i)==full[i]);
     auto narrow=layout(400,16,{28});
     assert(narrow.buttons==10 && narrow.tool_at(0)==Tool::viewer &&
-           narrow.tool_at(8)==Tool::audio && narrow.tool_at(9)==Tool::more);
+           narrow.tool_at(2)==Tool::settings && narrow.tool_at(8)==Tool::audio && narrow.tool_at(9)==Tool::more);
     for(int h:{14,16,17,20,24,28,32,48,64,96}) {
         for(int w=8*h;w<=40*h;w+=3) {
             const auto row=layout(w,h,{1,30,200,400,400,60,200,70});
@@ -346,6 +346,7 @@ int main() {
                 seen[int(a.tool)]=true;
                 if(row.buttons==tool_count)assert(a.tool==full[i]);
             }
+            assert(seen[int(Tool::settings)]==(row.buttons>=4));
         }
     }
     static_assert(may_label(true,true,true,true));

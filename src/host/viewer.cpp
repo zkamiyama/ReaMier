@@ -1569,6 +1569,18 @@ void set_tab_label(const std::string& label) {
 std::string ram_preview_status() {
     return session?session->preview_status:std::string{};
 }
+std::string idle_preview_status() {
+    if(!session || session->closing || session->window.close)return "Viewer closed";
+    const auto& v=*session;
+    const auto& idle=v.idle;
+    if(idle.paused)return idle.paused;
+    if(!idle.active)return "Waiting for a preview range";
+    const auto report=idle.latest(v.idle_report,v.coverage_context.epoch);
+    const auto frames=report?report->frames:0;
+    std::string text=idle.reason?idle.reason:frames?"Caching":"Waiting for first frame";
+    if(frames)text+=" ("+std::to_string(frames)+(frames==1?" frame)":" frames)");
+    return text;
+}
 bool toggle_ram_preview(double left,double right,void* project,Snapshot source) {
     if(!session || session->closing || session->window.close)return false;
     auto& v=*session;
@@ -1647,6 +1659,7 @@ std::string hdr_color_chips(void* project,const std::array<double,6>& working) {
 }
 void interrupt_idle(){
     if(!session)return;
+    session->idle.paused="REAPER busy";
     if(session->transport || session->scrub)session->forget();
     else {session->idle.interrupt();session->pipelines.interrupt();}
 }
@@ -1676,6 +1689,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     };
     if(!session){event(perf::Event::viewer_closed);return;}
     auto& v=*session;auto& w=v.window;
+    v.idle.paused="Waiting for visible Viewer and project";
     v.collect();
     w.poll();
     const bool live=playing && background.liveInput && background.speed>0 && !locked;
@@ -2152,6 +2166,24 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     const bool foreground=playing || interaction || v.lastAccepted!=v.wanted.id || v.shown!=snap ||
         v.stamp!=time || v.presenting || v.awaiting_present || !v.error.empty();
     v.idle.poll(scope,background,automatic && scope.coverage_epoch,foreground,v.idle_report);
+    // Only record cheap timer observations. Resource probes and media
+    // checks stay on the idle worker, including when Status is opened.
+    v.idle.paused=!v.idle.enabled?"Disabled by REAMIER_VIEWER_IDLE_CACHE":
+        playing?"Playing":background.other_playing?"Another project is playing":
+        background.underrun?"Recent audio or media underrun (5 s)":
+        background.busy?"REAPER busy":locked?"Viewer locked":
+        v.preview || v.use_display?"Manual RAM preview":
+        picking?"Color picker active":effective.mode || v.freeze?"Comparison or freeze active":
+        effective.inspect?"Inspect active":!effective.path.empty()?"Viewer OCIO active":
+        !request.empty() || !v.guide.points.empty()?"Hide Viewer guides":
+        !overlay.empty() || effective.overlayMode?"Hide Viewer overlay":
+        snap->pending?"Preparing media":!snap->error.empty() || !v.error.empty()?"Viewer render error":
+        !cacheable?"View cannot be cached":
+        !options.preview_quota || (!options.preview_quota->automatic() &&
+            !options.preview_quota->configured_history())?"Preview RAM disabled":
+        options.preview_quota->pressured()?"System RAM pressure":
+        !automatic?"No timeline or time selection":
+        foreground?"Waiting for Viewer to settle":nullptr;
     // Shader preparation is independent of the user's frame cache budget.
     // The host combines all tabs, pending exports and recent audio underruns
     // into background.busy. Only the timer renews the short compiler permit.
@@ -2399,7 +2431,7 @@ std::string native_history_coverage(void* project,double left,double right,int p
     if(!std::isfinite(left) || !std::isfinite(right-left) || !(left<right) ||
        pixels<1 || pixels>coverage::max_width)return "unavailable";
     const auto live=v.coverage->read(key.epoch);
-    const auto& report=key.display_cache?v.report:v.idle_report;
+    const auto report=key.display_cache?v.report:v.idle.latest(v.idle_report,key.epoch);
     const bool display=key.display_cache || (v.idle.active && (!v.coverage_enabled || report));
     if(display) {
         const auto& quota=key.options.preview_quota;

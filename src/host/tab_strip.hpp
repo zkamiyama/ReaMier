@@ -29,9 +29,9 @@ struct Tab {
         return active==t.active && pinned==t.pinned && id==t.id && label==t.label;
     }
 };
-// Same order as the optional REAPER preset. All drawing and input share
+// Keep the optional REAPER preset order up to Parent. Drawing and input share
 // one row of buttons and the same device-pixel boundaries as the tabs.
-enum class Tool {audio,video,layout,create,viewer,ram,dock,lock,tabs,parent,more};
+enum class Tool {audio,video,layout,create,viewer,ram,dock,lock,tabs,parent,settings,more};
 constexpr int tool_count=int(Tool::more)+1;
 constexpr int tool_pitch(int height) {return (5*height+3)/4;}
 constexpr int button_count(int width,int height) {
@@ -118,8 +118,8 @@ struct Row {
         if(buttons==tool_count)return static_cast<Tool>(i);
         // This row is only visible in Video, so keep the switch back to
         // Audio before showing a button for the current workspace.
-        constexpr Tool compact[]={Tool::viewer,Tool::ram,Tool::lock,Tool::create,Tool::tabs,
-            Tool::parent,Tool::dock,Tool::layout,Tool::audio};
+        constexpr Tool compact[]={Tool::viewer,Tool::ram,Tool::settings,Tool::lock,Tool::create,
+            Tool::tabs,Tool::parent,Tool::dock,Tool::audio,Tool::layout};
         static_assert(std::size(compact)==tool_count-2);
         return compact[i];
     }
@@ -373,7 +373,7 @@ private:
             constexpr const wchar_t* names[]={L"Audio workspace",L"Video workspace",
                 L"Workspace layout",L"Create video track",L"Show or hide Viewer",L"RAM preview of time selection",
                 L"Dock or float Viewer",L"Lock or unlock Viewer",L"Compositions and Viewer target",
-                L"Return to parent",L"ReaMier menu"};
+                L"Return to parent",L"Composition Settings (Ctrl+K)",L"ReaMier menu"};
             static_assert(std::size(names)==strip::tool_count);
             hint=names[int(hover.tool)];
         } else if(hover.index>=0) {
