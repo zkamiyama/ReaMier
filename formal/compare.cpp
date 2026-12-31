@@ -23,6 +23,7 @@
 #include "viewer_viewport.hpp"
 #include "viewer_chrome.hpp"
 #include "workspace.hpp"
+#include "ui_theme.hpp"
 #include "toolbar_install.hpp"
 #include "tab_strip.hpp"
 #include "composition_tabs.hpp"
@@ -79,15 +80,16 @@ static Clip layer(int n, int parent=0) {
 }
 int main() {
     int sides[16]={0,1,2,3,4,4,4,4,4,4,4,4,4,4,4,4};
-    auto videoLayout=rm_workspace::plan(sides,false);
-    auto compLayout=rm_workspace::plan(sides,true);
+    auto videoLayout=rm_workspace::plan(sides);
+    int upper[16]={0,1,3,0,0,0,0,0,0,0,0,0,2,2,2,4};
+    auto three=rm_workspace::plan(upper);
     if(videoLayout.project!=1 || videoLayout.controls!=3 || videoLayout.viewer!=2 ||
-       videoLayout.log!=2 || compLayout.project!=3 || compLayout.controls!=1 ||
-       compLayout.viewer!=2 || compLayout.log!=2) return 3;
+       videoLayout.log!=0 || three.project!=12 || three.controls!=14 ||
+       three.viewer!=13 || three.log!=0) return 3;
     for(auto& side:sides) side=-1;
     sides[9]=0;
-    auto shared=rm_workspace::plan(sides,false);
-    if(shared.project!=9 || shared.controls!=9 || shared.log!=-1 || shared.viewer!=9) return 4;
+    auto shared=rm_workspace::plan(sides);
+    if(shared.project!=9 || shared.controls!=9 || shared.log!=9 || shared.viewer!=9) return 4;
     std::string op;
     int cases=0, errors=0;
     while (std::cin>>op) {
@@ -715,7 +717,7 @@ int main() {
         } else if(op=="tabColor") {
             int rgb;
             std::cin>>rgb>>v;
-            ok=rm_workspace::strip::tab_color(rgb,35)==unsigned(v);
+            ok=rm_workspace::strip::tab_color(rgb,35)==unsigned(v) && appearance::theme_rgb(rgb,35)==unsigned(v);
         } else if(op=="moveRow") {
             std::cin>>a>>b>>v;
             std::vector<std::string> ids{"","1","2","3"};
@@ -981,6 +983,25 @@ int main() {
             int expected;
             std::cin>>a>>expected;
             ok=video::local_time(a,2,3)==expected;
+        } else if(op=="videoTop") {
+            std::cin>>a>>b>>v;
+            ok=rm_workspace::video_top(a,b)==bool(v);
+        } else if(op=="videoLog") {
+            std::cin>>a>>v;
+            ok=rm_workspace::video_log(a&1,a&2,a&4,a&8)==bool(v);
+        } else if(op=="thumb") {
+            std::cin>>a>>b>>c>>d>>v;
+            ok=rm_workspace::thumbnail_visible(a,b,c,d)==bool(v);
+        } else if(op=="thumbPixel") {
+            std::cin>>a>>b>>c>>v;
+            ok=rm_workspace::thumbnail_pixel(a/1000.,b/100.,c)==v;
+        } else if(op=="thumbPrefix") {
+            std::cin>>a>>b>>c>>d>>v;
+            const double stop=rm_workspace::thumbnail_prefix(a,b);
+            ok=stop==d && rm_workspace::thumbnail_candidate(c,stop)==bool(v);
+        } else if(op=="thumbStart") {
+            std::cin>>a>>v;
+            ok=rm_workspace::thumbnail_start(a&1,a&2,a&4)==bool(v);
         } else if (op=="slotCost") {
             std::cin>>a>>b>>c>>v;
             ok=rm_workspace::slot_cost(a,b,c)==v;
@@ -1065,5 +1086,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=31711;
+    return errors || cases!=32020;
 }

@@ -44,7 +44,9 @@ int main(int argc,char** argv) {
     const std::string custom=user+"\n[Floating toolbar 6]\ntitle=ReaMier\nitem_0=40001 Edit\nitem_1=_REAMIER_COMPOSITING Comp\n";
     write(menu,custom);
     setup();
-    assert(read()==custom);
+    assert(read()==custom && rm_toolbar::installed_slot(read())==6);
+    // A legacy shortcut selects Video but is never rewritten in user profiles.
+    assert(rm_workspace::menu_workspace("Compositing")==2);
     const std::string ambiguous=custom+"\n[Floating toolbar 5]\ntitle=ReaMier\nitem_0=_REAMIER_VIDEO Video";
     write(menu,ambiguous);
     setup();

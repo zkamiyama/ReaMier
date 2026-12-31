@@ -28,6 +28,7 @@
 #define REAPERAPI_WANT_SetMediaItemSelected
 #define REAPERAPI_WANT_GetSet_LoopTimeRange2
 #define REAPERAPI_WANT_GetSet_ArrangeView2
+#define REAPERAPI_WANT_GetHZoomLevel
 #define REAPERAPI_WANT_SetEditCurPos2
 #define REAPERAPI_WANT_SetTrackSelected
 #define REAPERAPI_WANT_MoveMediaItemToTrack

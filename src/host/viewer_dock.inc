@@ -7,16 +7,14 @@ constexpr char panelSection[]="ReaMier.UI";
 // One native Viewer session. The epoch belongs to the attached window,
 // including while another workspace is waiting for its first UI tick.
 std::string attachedEpoch;
-std::string panelPrefix(const std::string& layout){
-    return layout=="ReaMier.Viewer.Comp"?"layout2.Compositing.":"layout2.Video.";
-}
+constexpr char videoPrefix[]="layout2.Video.";
 std::string preference(const char* section,const char* key){
     const char* raw=GetExtState(section,key);
     return raw?raw:"";
 }
-int panelId(const std::string& layout){
+int panelId(){
     for(const auto* field:{"viewer","default.viewer"}){
-        const auto saved=preference(panelSection,(panelPrefix(layout)+field).c_str());
+        const auto saved=preference(panelSection,(std::string(videoPrefix)+field).c_str());
         for(int i=0;i<16;++i) if(saved==std::to_string(i)){
             const int side=DockGetPosition(i);
             if(side>=0 && side<4) return i;
@@ -52,7 +50,7 @@ void Window::release(){
         auto panel=HWND(wrapper);
         bool floating=false;
         int slot=DockIsChildOfDock(panel,&floating);
-        const auto base=panelPrefix(layout);
+        const auto base=std::string(videoPrefix);
         const auto epoch=preference(panelSection,(base+"epoch").c_str());
         if(rm_workspace::keep_layout(epoch==attachedEpoch,false,slot>=0 && slot<16 && !floating))
             SetExtState(panelSection,(base+"viewer").c_str(),std::to_string(slot).c_str(),true);
@@ -62,9 +60,8 @@ void Window::release(){
     placement=-1;
 }
 bool Window::arrange(bool audio,bool enabled,bool flip){
-    const auto mode=preference("ReaMier.UI","mode");
-    const std::string next=mode=="Compositing"?"ReaMier.Viewer.Comp":"ReaMier.Viewer.Video";
-    const auto base=panelPrefix(next);
+    const std::string next="ReaMier.Viewer.Video";
+    const auto base=std::string(videoPrefix);
     const auto key=base+"floating";
     const auto epoch=preference(panelSection,(base+"epoch").c_str());
     const bool reset=epoch!=attachedEpoch;
@@ -91,7 +88,7 @@ bool Window::arrange(bool audio,bool enabled,bool flip){
 #endif
             if(wrapper){
                 auto panel=HWND(wrapper);
-                const int preferred=panelId(layout);
+                const int preferred=panelId();
                 failed=true;
                 for(int offset=0;offset<16;++offset){
                     const int slot=(preferred+offset)%16;

@@ -44,10 +44,6 @@
             for(int a:{-2,2}) {vertical(a,-5,-3);vertical(a,3,5);}
             play();
             break;
-        case Tool::compositing:
-            move(0,-5);line(6,-3);line(0,-1);line(-6,-3);line(0,-5);
-            for(int b:{0,3}) {move(-6,b);line(0,b+2);line(6,b);}
-            break;
         case Tool::layout:
             frame(-5,-5,5,5);horizontal(-5,1,5);vertical(-2,-5,1);
             break;

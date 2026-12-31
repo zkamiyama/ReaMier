@@ -266,6 +266,31 @@ def emitWorkspaceCases : IO Unit := do
     for v in [false,true] do
       for c in [false,true] do
         IO.println s!"updaterLaunch {bit o} {bit v} {bit c} {bit (updaterLaunchAllowed o v c)}"
+  for n in [0,1,2,3,4,16] do
+    for saved in [false,true] do
+      IO.println s!"videoTop {n} {bit saved} {bit (videoTop n saved)}"
+  for mask in [:16] do
+    let showLog := videoLog (mask.testBit 0) (mask.testBit 1) (mask.testBit 2) (mask.testBit 3)
+    IO.println s!"videoLog {mask} {bit showLog}"
+  for dpi in [100,125,150,175,200,300,400] do
+    let x := (120*dpi+99)/100
+    let y := (54*dpi+99)/100
+    for w in [0,x-1,x,x+1] do
+      for h in [y-1,y,y+1] do
+        for video in [false,true] do
+          IO.println s!"thumb {bit video} {w} {h} {dpi} {bit (thumbnailVisible video w h dpi)}"
+  for ms in [0,5000,5400,11000,52000] do
+    for zoom in [2204,2222,2241,11530] do
+      for width in [80,1136,1153] do
+        IO.println s!"thumbPixel {ms} {zoom} {width} {thumbnailPixel ms zoom width}"
+  for previous in [0,3,100] do
+    for last in [3,10,100] do
+      for left in [0,3,10,20,100] do
+        let stop := thumbnailPrefix previous last
+        IO.println s!"thumbPrefix {previous} {last} {left} {stop} {bit (decide (left < stop))}"
+  for mask in [:8] do
+    let start := thumbnailStart (mask.testBit 0) (mask.testBit 1) (mask.testBit 2)
+    IO.println s!"thumbStart {mask} {bit start}"
   for w in [0,1,2,3] do
     for side in [0,1,2,3,4,5] do
       for used in [false,true] do

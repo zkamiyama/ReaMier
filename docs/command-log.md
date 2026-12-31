@@ -1,33 +1,33 @@
 # Command Log
 
-In Video or Compositing, open **ReaMier → Panels → Show Command Log**. The
-built-in workspace opens it automatically in a bottom docker. If REAPER has
-no distinct bottom slot available, it may be a neighboring native docker tab
-or float when no bottom docker exists. Drag/resize it normally. Custom window
-sets and intentionally closed panels are respected. **Reset Workspace**
-restores the built-in placement for that workspace.
+Video で **ReaMier → Panels → Show Command Log** を選ぶと、素材の読み込みや Viewer の描画状況を確認できます。初期状態では非表示です。
 
-Rows show an ascending session sequence, milliseconds since the plug-in loaded,
-severity, subsystem and a short diagnostic. The panel follows new events until
-you scroll or pause. Filter by topic or severity. Copy writes only the current
-filtered retained text to the system clipboard. No background file is created.
+標準の配置では、一度開くと次に Video に切り替えたときも表示されます。自動で開かないようにするには、パネルを閉じます。独自の Window set を使う場合は自動では開きません。
 
-For a black MP4, open the log, insert a clip on a marked Video track, place the
-cursor inside it, and open the Viewer. Look for a **media** eligibility summary
-and preparation events, then a decoded frame / Viewer delivery or specific
-limiting state. A Sound track's items are not sent through this video model.
-A completed output frame can still be empty (for example, at a gap);
-the Viewer reports new decode work only for an accepted request on the
-currently viewed scope. A cached frame can display without reporting new
-decode, and an accepted request can involve multiple sources. Check existing **Status →
-Media Sources** and **Rendering** for operator details. Neither a successful
-package test nor this trace identifies the root cause on a different Windows
-machine.
+初回は画面下部の Docker に入ります。空きがない場合はほかのパネルとタブを共有するか、別のウィンドウで開きます。ドラッグして位置や大きさを調整できます。[Reset Workspace](workspace.md#パネルの配置を変更する) で配置と表示設定が初期状態に戻ります。
 
-This is ReaMier diagnostic instrumentation, not a recording of every REAPER
-action, input event or mouse coordinate. Hot paint and playback paths do not
-block on the log; the ring keeps at most 384 entries and can omit contended
-writes. Repeated frame states are coalesced. Project files, Undo history,
-source names and absolute paths aren't copied into this log. Raw FFmpeg/Python
-output and environment variable values are not collected. Existing Status
-may contain paths and must be reviewed separately before sharing.
+## ログを読む
+
+各行には重要度、処理の種類、診断メッセージが表示されます。パネルの幅を広げると、拡張を読み込んでからの経過時間（分・秒・ミリ秒）も確認できます。
+
+- 左上のメニューで重要度を選びます。警告とエラーを確認するには Warn+、エラーだけを確認するには Errors を選びます。
+- 過去の行を読むには上にスクロールします。最新の行に戻るには Follow をオンにします。
+- 更新を一時停止するには Pause、再開するには Resume を押します。
+- Copy を押すと、保持している行のうち、絞り込み条件に合うテキストがセッション内の通し番号とともにクリップボードに入ります。ログファイルは自動作成しません。
+
+## MP4 が黒く表示されるとき
+
+1. Command Log を開き、Video トラックに MP4 を置きます。Sound トラックのアイテムは ReaMier の映像処理の対象外です。
+2. アイテムの範囲内に編集カーソルを移動し、Viewer を開きます。
+3. `media` の行で、素材を読み込めるか、準備が進んでいるかを確認します。続いて、フレームのデコードや Viewer への受け渡しの記録、処理を止めている理由を探します。
+4. 素材の詳細は **ReaMier → Status → Media Sources...**、描画状況は同じメニューの **Rendering...** で確認します。
+
+アイテム間の空白などでは、描画が完了しても映像がないことがあります。新たなデコードの記録は、Viewer の現在の表示先で要求を受け付けたときに限られます。キャッシュから表示できた場合は新しい記録がなくても正常です。1 回の要求で複数の素材を読み込むこともあります。
+
+別の Windows 環境でのテスト結果やログだけでは、手元の環境で起きた問題の原因は特定できません。
+
+## 記録の範囲と共有時の注意
+
+ログには ReaMier の診断情報を最大 384 件保持します。同じフレーム状態の繰り返しはまとめます。再生や描画がログの書き込みを待たずに進められるよう、書き込みが重なると一部の記録を省くことがあります。
+
+REAPER の操作履歴、入力イベント、マウス座標、プロジェクトファイル、Undo 履歴、素材名、絶対パスは記録しません。FFmpeg や Python の生の出力、環境変数の値も収集しません。Status の診断結果にはパスが含まれる場合があります。共有する前に内容を確認してください。

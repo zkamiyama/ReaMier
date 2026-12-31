@@ -331,7 +331,11 @@ local function test()
         guard(root)
         assert(shown(41680)==expected and shown(41679)==0,"workspace toggled a toolbar")
       until r.time_precise()>=untilTime
-      assert(r.GetExtState("ReaMier.UI","mode"):upper()==mode)
+      assert(r.GetExtState("ReaMier.UI","mode"):upper()==(mode=="COMPOSITING" and "VIDEO" or mode))
+      local video=r.GetToggleCommandStateEx(0,r.NamedCommandLookup("_REAMIER_VIDEO"))
+      assert(video==(mode=="AUDIO" and 0 or 1))
+      assert(r.GetToggleCommandStateEx(0,r.NamedCommandLookup("_REAMIER_COMPOSITING"))==video)
+      assert(r.GetExtState("ReaMier.UI","running.log")=="","log should stay hidden")
     end
   end
   assert(r.Undo_CanUndo2(root)==undo and r.Undo_CanRedo2(root)==redo)

@@ -200,7 +200,22 @@ int main(){
     expect(rm_workspace::dock_rank(3)>rm_workspace::dock_rank(0));
     expect(rm_workspace::dock_rank(2)<rm_workspace::dock_rank(0));
     int sides[16]={1,3,2,2};
-    expect(rm_workspace::plan(sides,false).log==3);
+    // DockGetPosition uses 2 for the top and 0 for the bottom. A manually
+    // opened log must not displace the Viewer or claim another top window.
+    const auto two=rm_workspace::plan(sides);
+    expect(two.project==0 && two.viewer==2 && two.controls==1 && two.log==4);
+    sides[4]=2;
+    const auto three=rm_workspace::plan(sides);
+    expect(three.project==2 && three.viewer==3 && three.controls==4 && three.log==5);
+    const auto saved=rm_workspace::plan(sides,true);
+    expect(saved.project==0 && saved.viewer==2 && saved.controls==1 && saved.log==5);
+    int bottom[16]={1,3,0,-1};
+    const auto fallback=rm_workspace::plan(bottom);
+    expect(fallback.project==0 && fallback.controls==1 && fallback.viewer==2 && fallback.log==4);
+    std::fill(bottom+3,bottom+16,-1);
+    expect(rm_workspace::plan(bottom).log==2);
+    bottom[2]=2;
+    expect(rm_workspace::plan(bottom).log==-1);
     for(int i=1;i<=32;++i)
         expect(rm_workspace::toolbar_command(i)==(i<=8?41678:i<=16?41927:42696)+i);
     expect(!rm_workspace::toolbar_command(0) && !rm_workspace::toolbar_command(33));

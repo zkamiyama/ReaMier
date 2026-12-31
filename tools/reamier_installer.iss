@@ -45,6 +45,7 @@ SelectDirDesc=Choose the REAPER resource folder.
 SelectDirLabel3=Setup will install ReaMier into the folder below. Use Options > Show REAPER resource path in REAPER to find your standard or portable resource folder.
 
 [Tasks]
+Name: "videodocks"; Description: "Prepare three unused top docks for Video (backs up reaper.ini, skips existing layouts)"
 Name: "toolbar"; Description: "Add ReaMier to a free REAPER toolbar slot (first setup only)"
 Name: "warmfx"; Description: "Prepare the Vulkan cache for Slang effects (adds time to setup)"; Flags: unchecked
 
@@ -158,6 +159,170 @@ begin
     Log('Installed RAM unavailable. Will use startup memory detection.');
 end;
 
+function NativeScreenHeight(Index: Integer): Integer;
+  external 'GetSystemMetrics@user32.dll stdcall';
+function ReplaceProfile(Original, Staged, Backup: String; Flags, Exclude, Reserved: Integer): Integer;
+  external 'ReplaceFileW@kernel32.dll stdcall';
+
+function VideoDocksRequested: Boolean;
+var
+  I, Split: Integer;
+  Arg, Switch, Names: String;
+begin
+  Result := False;
+  if not WizardIsTaskSelected('videodocks') then Exit;
+  if not WizardSilent then begin
+    Result := True;
+    Exit;
+  end;
+  { Existing unattended deployments never acquire a new default task. }
+  for I := 1 to ParamCount do begin
+    Arg := Lowercase(ParamStr(I));
+    Split := Pos('=', Arg);
+    if Split > 0 then begin
+      Switch := Copy(Arg, 1, Split - 1);
+      Names := ',' + Copy(Arg, Split + 1, Length(Arg)) + ',';
+      if ((Switch = '/tasks') or (Switch = '/mergetasks')) and
+         (Pos(',videodocks,', Names) > 0) then Result := True;
+    end;
+  end;
+end;
+
+function HasSavedLayout(const Profile: String): Boolean;
+begin
+  Result := (GetIniString('ReaMier.UI', 'Video.slot', '0', Profile) <> '0') or
+            (GetIniString('ReaMier.UI', 'Compositing.slot', '0', Profile) <> '0') or
+            (GetIniString('ReaMier.UI', 'layout2.Video.project', '', Profile) <> '') or
+            (GetIniString('ReaMier.UI', 'layout2.Video.controls', '', Profile) <> '') or
+            (GetIniString('ReaMier.UI', 'layout2.Video.viewer', '', Profile) <> '') or
+            (GetIniString('ReaMier.UI', 'layout2.Video.floating', '', Profile) <> '');
+end;
+
+function VideoProfile(const Source: String; var InsertAt: Integer; var Rows: String): Boolean;
+var
+  Section, Line, Key, Value, EOL: String;
+  I, First, Eq, Slot, Side, Height: Integer;
+  HasHeight: Boolean;
+begin
+  Result := False;
+  if Pos(#0, Source) <> 0 then Exit;
+  Section := '';
+  HasHeight := False;
+  InsertAt := 0;
+  I := 1;
+  while I <= Length(Source) do begin
+    First := I;
+    while I <= Length(Source) do begin
+      if Source[I] = #10 then Break;
+      I := I + 1;
+    end;
+    Line := Lowercase(Trim(Copy(Source, First, I - First)));
+    if Pos(#13, Line) <> 0 then Exit;
+    if Copy(Line, 1, 1) = '[' then begin
+      if Copy(Line, Length(Line), 1) <> ']' then Exit;
+      Section := Trim(Copy(Line, 2, Length(Line) - 2));
+      if Section = 'reaper' then begin
+        if (InsertAt <> 0) or (I > Length(Source)) then Exit;
+        InsertAt := I + 1;
+        EOL := #10;
+        if Source[I - 1] = #13 then EOL := #13#10;
+      end;
+    end else begin
+      Eq := Pos('=', Line);
+      if Eq > 1 then begin
+        Key := Trim(Copy(Line, 1, Eq - 1));
+        Value := Trim(Copy(Line, Eq + 1, Length(Line)));
+        if Section = 'reaper' then begin
+          if Key = 'dockheight_t' then HasHeight := True;
+          { Never take a docker whose mode, width or tab order is saved. }
+          if Pos('docker', Key) = 1 then begin
+            Slot := StrToIntDef(Copy(Key, Length(Key) - 1, 2), -1);
+            if (Slot >= 12) and (Slot <= 14) then Exit;
+            if Pos('dockermode', Key) = 1 then begin
+              Side := StrToIntDef(Value, -1);
+              if (Side < 0) or ((Side and 3) = 2) then Exit;
+            end;
+          end;
+        end;
+        if Section = 'reaperdockpref' then begin
+          { A panel can retain its assignment even if its docker is hidden. }
+          First := Length(Value);
+          while First > 0 do begin
+            if Value[First] <= ' ' then Break;
+            First := First - 1;
+          end;
+          Slot := StrToIntDef(Copy(Value, First + 1, Length(Value)), -1);
+          if (Slot >= 12) and (Slot <= 14) then Exit;
+        end;
+      end;
+    end;
+    I := I + 1;
+  end;
+  if InsertAt = 0 then Exit;
+  Rows := 'dockermode12=2' + EOL + 'dockermode13=2' + EOL + 'dockermode14=2' + EOL +
+          'dockerwprio12=0.60000000' + EOL + 'dockerwprio13=1.65000000' + EOL +
+          'dockerwprio14=0.75000000' + EOL;
+  if not HasHeight then begin
+    Height := NativeScreenHeight(17) * 2 div 5; { SM_CYFULLSCREEN }
+    if Height <= 0 then Height := ScaleY(360);
+    Rows := Rows + 'dockheight_t=' + IntToStr(Height) + EOL;
+  end;
+  Result := True;
+end;
+
+procedure SetupVideoDocks;
+var
+  Profile, Backup, Prefs, Stage, FileName, Source, Rows, Digest: String;
+  Bytes, Added, Updated: AnsiString;
+  Size, I, InsertAt: Integer;
+begin
+  if not VideoDocksRequested then Exit;
+  Profile := ExpandConstant('{app}\reaper.ini');
+  Backup := Profile + '.reamier-video.bak';
+  Prefs := ExpandConstant('{app}\reaper-extstate.ini');
+  if FileExists(Backup) or HasSavedLayout(Prefs) then Exit;
+  if not FileSize(Profile, Size) or (Size <= 0) or (Size > 2097152) then Exit;
+  if not LoadStringFromFile(Profile, Bytes) then Exit;
+  Digest := GetSHA256OfString(Bytes);
+  { One character per byte for locating ASCII section and key names only.
+    Never transcode the profile. Even comments in an unknown code page
+    remain byte-identical when inserting the new ASCII keys. }
+  if Length(Bytes) <> Size then Exit;
+  SetLength(Source, Size);
+  for I := 1 to Size do begin
+    if Ord(Bytes[I]) < 128 then Source[I] := Chr(Ord(Bytes[I]))
+    else Source[I] := '?';
+  end;
+  if Size >= 3 then
+    if (Ord(Bytes[1]) = 239) and (Ord(Bytes[2]) = 187) and (Ord(Bytes[3]) = 191) then begin
+      Source[1] := ' ';
+      Source[2] := ' ';
+      Source[3] := ' ';
+    end;
+  if not VideoProfile(Source, InsertAt, Rows) then Exit;
+  Added := AnsiString(Rows);
+  Updated := Bytes;
+  SetLength(Updated, Size + Length(Added));
+  for I := Size downto InsertAt do Updated[I + Length(Added)] := Bytes[I];
+  for I := 1 to Length(Added) do Updated[InsertAt + I - 1] := Added[I];
+  Stage := Profile + '.reamier-video-stage';
+  if not CreateDir(Stage) then Exit;
+  FileName := AddBackslash(Stage) + 'video.ini';
+  try
+    if not SaveStringToFile(FileName, Updated, False) then Exit;
+    if GetSHA256OfFile(FileName) <> GetSHA256OfString(Updated) then Exit;
+    if (ReaperProcessState <> 0) or HasSavedLayout(Prefs) or FileExists(Backup) or
+       (GetSHA256OfFile(Profile) <> Digest) then Exit;
+    if ReplaceProfile(Profile, FileName, Backup, 0, 0, 0) <> 0 then
+      Log('Prepared three Video dockers. Previous profile: ' + Backup)
+    else
+      Log('Could not prepare the optional Video layout.');
+  finally
+    DeleteFile(FileName);
+    RemoveDir(Stage);
+  end;
+end;
+
 procedure SetupToolbar;
 var
   Choice, Folder, Value: String;
@@ -190,6 +355,11 @@ var
 begin
   if CurStep <> ssPostInstall then Exit;
   SaveViewerDefault;
+  try
+    SetupVideoDocks;
+  except
+    Log('Optional Video setup skipped: ' + GetExceptionMessage);
+  end;
   try
     SetupToolbar;
   except

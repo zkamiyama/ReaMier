@@ -13,7 +13,7 @@ reaper={
   end,
   SetExtState=function(section,k,v,persist)
     assert(section=="ReaMier.UI")
-    assert(k=="mode" or k=="tabs.request" or k=="layout.request" or k:match("%.slot$") or k:match("^layout2%."))
+    assert(k=="mixer.hidden" or k=="mode" or k=="tabs.request" or k=="layout.request" or k:match("%.slot$") or k:match("^layout2%."))
     local persistent=k:match("%.slot$") or k:match("^layout2%.")
     assert(persist==(persistent~=nil))
     vars[k]=v
@@ -47,22 +47,30 @@ local function run(expected)
   deferred=nil
 end
 
-run("40078,2,1,3,4")
+run("40078,2,1,3")
 assert(vars.mode=="Video" and menus==0 and not vars.running)
 vars.mode="Audio"
 mixer=0
 run("40078")
+assert(vars["mixer.hidden"]=="")
+-- The user had already hidden the mixer. Audio must not turn it back on.
+vars.mode="Video"
+run("2,1,3")
+vars.mode="Audio"
+run("")
 vars.mode="Compositing"
-vars["Compositing.slot"]="2"
+vars["Compositing.slot"]="1"
+vars["Video.slot"]="2"
 run("40455,2,1,3")
+assert(vars.mode=="Video" and vars["Compositing.slot"]=="1")
 vars.project,vars.controls,vars["running.log"]="1","1","1"
 run("40455,3")
 vars["running.log"]=""
 for _,slot in ipairs({"-1","4","1.5","broken"}) do
-  vars["Compositing.slot"]=slot
-  run("3,4") -- Invalid values must never execute an unrelated REAPER action.
+  vars["Video.slot"]=slot
+  run("3") -- Invalid values must never execute an unrelated REAPER action.
 end
-vars["Compositing.slot"]="2"
+vars["Video.slot"]="2"
 local function layout(n,expected)
   local before=menus
   choice=n
@@ -71,12 +79,12 @@ local function layout(n,expected)
   assert(menus==before+1)
 end
 layout(0,"")
-assert(vars["Compositing.slot"]=="2")
-layout(1,"3,4")
-assert(vars["Compositing.slot"]=="0")
+assert(vars["Video.slot"]=="2")
+layout(1,"3")
+assert(vars["Video.slot"]=="0")
 for n=1,3 do
   layout(n+1,tostring(40453+n)..",3")
-  assert(vars["Compositing.slot"]==tostring(n) and not vars["Video.slot"])
+  assert(vars["Video.slot"]==tostring(n) and vars["Compositing.slot"]=="1")
 end
 layout(5,"5")
 layout(6,"6")
@@ -158,25 +166,27 @@ for _,role in ipairs({"project","controls","log"}) do
   position=513
   vars.mode="Compositing"
   sync()
-  assert(position==769 and vars[a..role]=="513")
-  position=0
+  assert(position==513 and vars[a..role]=="513" and not vars[b..role])
   vars.mode="Video"
   sync()
-  assert(position==513 and vars[b..role]=="0")
+  assert(position==513)
   vars[a..role]=""
   vars[a.."epoch"]=role
   save()
   assert(vars[a..role]=="")
   sync()
-  assert(position==257 and vars[b..role]=="0")
-  vars.mode="Compositing"
-  sync()
-  assert(position==0)
-  vars.mode="Video"
-  sync()
   assert(position==257)
+  position=0
+  save()
+  assert(vars[a..role]=="0" and not vars[b..role])
   vars.mode="Audio"
   assert(not sync())
+end
+for mask=0,15 do
+  local video,builtin,running,opt=mask&1~=0,mask&2~=0,mask&4~=0,mask&8~=0
+  vars["running.log"]=running and "1" or ""
+  vars["layout2.Video.log.hidden"]=opt and "0" or ""
+  assert(layoutModule.showLogInWorkspace(video and "Video" or "Audio",builtin and 0 or 1)==(mask==11))
 end
 reaper,gfx=savedHost,savedGfx
 print("Workspace actions: no Timeline window, native Layout menu, Window Sets, log, dock and reset")

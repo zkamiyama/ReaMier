@@ -52,7 +52,7 @@ icons::Cache& iconMasks(){
 template<class Paint> void chromePaint(Window& window,const chrome::State& state,Paint& draw){
     const int w=window.w,h=window.h,bar=window.bar(),dpi=window.dpi;
     if(w<=0 || h<=0 || !bar)return;
-    const auto& style=reamier::appearance::palette(window.theme);
+    const auto& style=window.theme;
     auto px=[&](int n){return chrome::scaled(n,dpi);};
     draw.rect(0,0,w,bar,style.surface_panel);
     draw.rect(0,bar-1,w,1,style.line_divider);
@@ -431,7 +431,7 @@ void Window::open(){
     updateScale(*this);
     setFont(*this);
     clientHeight=h+2*bar();
-    handle=XCreateSimpleWindow(d,DefaultRootWindow(d),0,0,w,clientHeight,0,0,reamier::appearance::palette(theme).surface_panel);
+    handle=XCreateSimpleWindow(d,DefaultRootWindow(d),0,0,w,clientHeight,0,0,theme.surface_panel);
     canvas=XCreateSimpleWindow(d,handle,0,bar(),w,h,0,0,0x111318);
     XSelectInput(d,handle,ExposureMask|StructureNotifyMask|FocusChangeMask|KeyPressMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask|LeaveWindowMask);
     auto del=XInternAtom(d,"WM_DELETE_WINDOW",False);XSetWMProtocols(d,handle,&del,1);
