@@ -827,6 +827,28 @@ local function clearGuide()
     guide=nil
   end
 end
+-- The default slot lives only in this panel. A changed Viewer release is the
+-- first operation allowed to allocate a real effect and write the stack.
+local defaultTransform=video.new(definitions["reamier.transform"],"@transform")
+local function pointEnabled(entry,j,pos)
+  local def=entry.def
+  local a,b=def.values[j],def.values[j+1]
+  return entry.enabled and a and b and def.viewer and def.viewer[a.key]==b.key and
+    guideEditable(entry.params[a.key].bridge=="-",entry.params[b.key].bridge=="-") and
+    layouts.active(entry,a.key,pos,video.eval) and layouts.active(entry,b.key,pos,video.eval)
+end
+local function spatial(entry)
+  if not entry or not entry.enabled then return false end
+  if entry.def==defaultTransform.def then return true end
+  for _,axis in pairs(entry.def.viewer or {}) do
+    if type(axis)=="string" then return true end
+  end
+  return false
+end
+local function transformParts(entry)
+  local function free(j) return entry.params[entry.def.values[j].key].bridge=="-" end
+  return {free(1) and free(2),free(3) and free(4),free(5)}
+end
 local openPanel,scaling=assert(loadfile(directory.."workspace.lua"))("layout")
 local panelVisible,savePanel
 local running=easing and "running.easing" or "controls"
@@ -896,11 +918,12 @@ local function mergeMenu(item,w,row,edit,mayEdit)
   end)
 end
 local function loop()
-  if not panelVisible() then selection.reset(selectionState) addCatalog=nil cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil searchFocus=false hoverTip(nil) scrub("") return end
+  if not panelVisible() then selection.reset(selectionState) addCatalog=nil cancelColorPick() clearGuide() colorEditor=nil toneDrag=nil rampUI.drag=nil searchFocus=false hoverTip(nil) scrub("") return end
   local key,unicode=gfx.getchar()
   if key<0 then
     if easing then r.SetExtState("ReaMier.UI","layout2.Video.easing.hidden","1",true) end
     selection.reset(selectionState)
+    clearGuide()
     addCatalog=nil
     cancelColorPick()
     toneDrag=nil
@@ -909,7 +932,9 @@ local function loop()
     hoverTip(nil) return
   end
   local flags=gfx.getchar(65537)
-  if easing and flags>=0 and flags&1~=0 and flags&4==0 then
+  local hidden=flags>=0 and flags&1~=0 and flags&4==0
+  if hidden then clearGuide() end
+  if easing and hidden then
     -- Keep an inactive dock tab out of the project and envelope APIs.
     easing.cancelDrag()
     hoverTip(nil)
@@ -940,7 +965,7 @@ local function loop()
   form.input=nil
   if form.settings and form.settings.draw(gfx,key,unicode,click,uiPalette) then
     form.active,numeric,drag,colorEditor,toneDrag,rampUI.drag=nil,nil,nil,nil,nil,nil
-    cancelColorPick() scrub("") hoverTip(nil)
+    cancelColorPick() clearGuide() scrub("") hoverTip(nil)
     gfx.update() r.defer(loop) return
   end
   if form.active then
@@ -1085,6 +1110,7 @@ local function loop()
   end
   if w<220 then
     selection.reset(selectionState)
+    clearGuide()
     cancelColorPick()
     searchFocus=false
     addCatalog=nil
@@ -1848,83 +1874,128 @@ local function loop()
     end
     prepareNative(entry,param,curve,staged.keys,value)
   end
-  local function sendGuide(entry)
-    -- A successful edit can change the revision during this same panel tick.
-    guide.revision=select(2,editScope())
-    guide.state=playState(frame.project)
+  local function showGuide(entry,index,path,automatic)
+    if hidden or not entry or not entry.enabled or not (path or spatial(entry)) then clearGuide() return end
+    local transform=entry.def==defaultTransform.def
+    if automatic==nil then automatic=not path and not index end
+    local indices={}
+    if path then
+      if not entry.path then clearGuide() return end
+      for j=1,4 do
+        if entry.params[entry.def.values[j].key].bridge~="-" then clearGuide() return end
+      end
+      for j in ipairs(entry.path) do indices[j]=j end
+    elseif not transform then
+      -- Automatic selection uses definition order. Explicit View makes the
+      -- clicked pair slot one, preserving its existing drag binding.
+      if index and pointEnabled(entry,index+1,pos) then indices[1]=index end
+      for j in ipairs(entry.def.values) do
+        if j-1~=index and #indices<64 and pointEnabled(entry,j,pos) then indices[#indices+1]=j-1 end
+      end
+      if #indices==0 then clearGuide() return end
+    end
     local owner=take and select(2,ext(target,"GUID","",false)) or r.GetTrackGUID(track)
+    if not owner or owner=="" then clearGuide() return end
+    guide={target=target,epoch=frame.epoch,project=frame.project,id=entry.id,def=entry.def,
+      virtual=entry==defaultTransform,path=path,indices=indices,index=not path and indices[1],
+      -- Selection follows the edit cursor. Explicit View can still arm the playback worker.
+      original=original,pos=pos,automatic=automatic,token=(automatic and "auto:" or "")..r.genGuid(""),
+      revision=select(2,editScope()),state=playState(frame.project)}
     local fields={guide.token,owner.."|"..entry.id}
-    -- Preserve the original guide wire for older Viewers. Slot order may
-    -- start anywhere in the schema. Only a matching token can preview it.
-    local binding={guide.token}
-    for _,p in ipairs(guide.indices) do
-      for c=0,1 do
-        if guide.path then
-          local center,scale=fx("GetParam",entry,c),fx("GetParam",entry,c+2)*.5
-          fields[#fields+1]=center+entry.path[p][c+1]*scale
-          binding[#binding+1]=("vertex_%d -16 16 %.17g %.17g"):format((p-1)*6+c,center,scale)
-        else
-          local d=entry.def.values[p+c+1]
-          fields[#fields+1]=fx("GetParam",entry,p+c)
-          binding[#binding+1]=("%s %.17g %.17g 0 1"):format(d.key,d.low,d.high)
+    local binding={}
+    if transform then
+      fields[3]="@transform"
+      for _,editable in ipairs(transformParts(entry)) do fields[#fields+1]=editable and 1 or 0 end
+    else
+      binding[1]=guide.token
+      for _,p in ipairs(indices) do
+        for c=0,1 do
+          if path then
+            local center,scale=fx("GetParam",entry,c),fx("GetParam",entry,c+2)*.5
+            fields[#fields+1]=center+entry.path[p][c+1]*scale
+            binding[#binding+1]=("vertex_%d -16 16 %.17g %.17g"):format((p-1)*6+c,center,scale)
+          else
+            local d=entry.def.values[p+c+1]
+            fields[#fields+1]=fx("GetParam",entry,p+c)
+            binding[#binding+1]=("%s %.17g %.17g 0 1"):format(d.key,d.low,d.high)
+          end
         end
       end
     end
+    r.SetExtState(section,"commit","",false)
     r.SetExtState(section,"guideBinding",table.concat(binding," "),false)
     r.SetExtState(section,"guide",table.concat(fields," "),false)
   end
-  if guide then
-    if target~=guide.target or guide.epoch~=frame.epoch or original~=guide.original or pos~=guide.pos or
-       r.EnumProjects(-1,"")~=guide.project then
-      clearGuide()
-    else
-      local msg=r.GetExtState(section,"commit")
-      local state=playState(frame.project)
-      local recording=state&4~=0
-      local changed=guide.revision~=frame.revision or (guide.state&4)~=(state&4)
-      if staleGuide(guide.state==1,state==1,changed,recording) then
-        -- Preserve View across Play/Stop but discard any pending release
-        -- from the old snapshot. Avoid republishing every recording tick.
-        if msg~="" then r.SetExtState(section,"commit","",false) end
-        if not recording or guide.state&4==0 then
-          for _,entry in ipairs(stack) do
-            if entry.id==guide.id then
-              guide.token=r.genGuid("")
-              sendGuide(entry)
-              break
-            end
-          end
-        end
-      elseif msg~="" then
-        r.SetExtState(section,"commit","",false)
-        local token,a,b,slot=msg:match("^(%S+) (%S+) (%S+) ?(%d*)$")
-        local p=guide.indices[slot=="" and 1 or tonumber(slot)]
-        if p and token==guide.token and tonumber(a) and tonumber(b) then
-          for _,entry in ipairs(stack) do
-            if entry.id==guide.id then
-              change("Move control point",function()
-                for c,value in ipairs({tonumber(a),tonumber(b)}) do
-                  if guide.path then
-                    local center=fx("GetParam",entry,c-1)
-                    local size=fx("GetParam",entry,c+1)
-                    assert(size~=0,"Cannot move a vertex on a zero-size path")
-                    entry.path[p][c]=clamp(2*(value-center)/size,-16,16)
-                  else
-                    local d=entry.def.values[p+c]
-                    fx("SetParam",entry,p+c-1,clamp(value,d.low,d.high))
-                  end
-                end
-              end)
-              guide.original=original
-              guide.token=r.genGuid("")
-              sendGuide(entry)
-              break
-            end
-          end
-        end
-      end
+  local function refreshGuide()
+    if not guide then return end
+    if target~=guide.target or guide.epoch~=frame.epoch or r.EnumProjects(-1,"")~=guide.project then
+      clearGuide() return
     end
+    local entry=guide.virtual and defaultTransform
+    for _,i in ipairs(stack) do
+      if i.def==guide.def and (guide.virtual or i.id==guide.id) then entry=i break end
+    end
+    if not entry or not entry.enabled then clearGuide() return end
+    local msg=r.GetExtState(section,"commit")
+    local state=playState(frame.project)
+    local recording=state&4~=0
+    local transform=entry.def==defaultTransform.def
+    local changed=guide.revision~=frame.revision or (guide.state&4)~=(state&4) or transform and state~=guide.state
+    if original~=guide.original or pos~=guide.pos or staleGuide(guide.state==1,state==1,changed,recording) then
+      -- Rebuild handles and permissions when a numeric edit, Undo, seek or
+      -- transport transition invalidates the old release token.
+      if msg~="" then r.SetExtState(section,"commit","",false) end
+      if not recording or guide.state&4==0 then showGuide(entry,guide.index,guide.path,guide.automatic) end
+      return
+    end
+    if msg=="" then return end
+    r.SetExtState(section,"commit","",false)
+    -- A new panel press can change the active control later in this tick.
+    -- Never apply a queued release from the previous control in that gap.
+    if click or middleClick or rightClick then return end
+    local token,a,b,slot=msg:match("^(%S+) (%S+) (%S+) ?(%d*)$")
+    a,b=tonumber(a),tonumber(b)
+    if token~=guide.token or not a or not b or not (math.abs(a)<math.huge and math.abs(b)<math.huge) then return end
+    local ok
+    if transform then
+      slot=tonumber(slot)
+      if state&5~=0 or not slot or slot<1 or slot>6 then return end
+      if item and (rate<=0 or pos<0 or pos>=r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate) then return end
+      local part=slot==1 and 1 or slot==6 and 3 or 2
+      if not transformParts(entry)[part] then return end
+      local start=(part-1)*2
+      local values=part==3 and {a} or {a,b}
+      local different=false
+      for j,value in ipairs(values) do
+        local param=entry.def.values[start+j]
+        if value<param.low or value>param.high then return end
+        if value~=fx("GetParam",entry,start+j-1) then different=true end
+      end
+      if not different then return end
+      ok=change("Transform in Viewer",function()
+        if entry==defaultTransform then entry=addEffect(entry.def) end
+        for j,value in ipairs(values) do fx("SetParam",entry,start+j-1,value) end
+      end)
+    else
+      local p=guide.indices[slot=="" and 1 or tonumber(slot)]
+      if not p then return end
+      ok=change("Move control point",function()
+        for c,value in ipairs({a,b}) do
+          if guide.path then
+            local center=fx("GetParam",entry,c-1)
+            local size=fx("GetParam",entry,c+1)
+            assert(size~=0,"Cannot move a vertex on a zero-size path")
+            entry.path[p][c]=clamp(2*(value-center)/size,-16,16)
+          else
+            local d=entry.def.values[p+c]
+            fx("SetParam",entry,p+c-1,clamp(value,d.low,d.high))
+          end
+        end
+      end)
+    end
+    if ok then showGuide(entry,guide.index,guide.path,guide.automatic) else clearGuide() end
   end
+  refreshGuide()
   local function bakeAudio(i)
     local internal=type(i)=="table"
     local options,tracks={},{}
@@ -2082,8 +2153,13 @@ local function loop()
         and state.original==original and mayEdit()
       if same and pick.command then same=sameSelection(state.owners,selectedVideoOwners(project)) end
       if effectCatalogActivation(same,true,key~=27) then
-        if pick.command then action(pick.command)
-        else change("Add "..pick.name,function() addEffect(pick) end) end
+        if pick.command then
+          clearGuide()
+          action(pick.command)
+        else
+          local added
+          if change("Add "..pick.name,function() added=addEffect(pick) end) then showGuide(added) end
+        end
       end
     end
     hoverTip(tooltip)
@@ -2096,12 +2172,27 @@ local function loop()
   local compact,valueX,prevX,nextX,keyWidth=controlColumns(w)
   local matches=0
   local function labelMatches(label) return label:lower():find(filter,1,true)~=nil end
+  local function clickedRows(top,bottom)
+    return click and gfx.mouse_x>=0 and gfx.mouse_x<w and gfx.mouse_y>=math.max(76,top) and gfx.mouse_y<math.min(h,bottom)
+  end
+  local function guideTitle(entry)
+    local active=guide and guide.id==entry.id
+    return active,active and "Hide Viewer controls" or "Show Viewer controls"
+  end
   for _,kind in ipairs({"Transform","Opacity"}) do
     local labels=fields[kind]
     local present=filter==""
     for _,label in ipairs(labels) do if labelMatches(label) then present=true break end end
     if not found[kind] and present then
-      if y>=76 then row(0,y,w,kind.."   /   Default",false,"heading") divider(y+23) end
+      local entry=kind=="Transform" and defaultTransform
+      if y>=76 then
+        local active,tip
+        if entry then active,tip=guideTitle(entry) end
+        if row(0,y,w,kind.."   /   Default",active,"heading",24,nil,tip) then
+          if active then clearGuide() else showGuide(entry) end
+        end
+        divider(y+23)
+      end
       y=y+25
       for n,label in ipairs(labels) do
         if labelMatches(label) then
@@ -2111,6 +2202,7 @@ local function loop()
           local unified=scalarNative(definition,param)
           local valueY=y
           if y>=76 and y<h then
+            if clickedRows(y,y+paramHeight) then showGuide(entry) end
             local left=unified and valueX or w-108
             local width=unified and (prevX-valueX-6) or 108
             row(16,y,left-20,label,false,nil,paramHeight,nil,label)
@@ -2149,10 +2241,16 @@ local function loop()
       filter~="" and "Expanded while filtering" or (collapsed and "Expand effect" or "Collapse effect"),nil,uiPalette.raised)
     local bypass=row(arrow+24,y,26,"",enabled,nil,paramHeight,"fx",enabled and "Bypass effect" or "Enable effect",nil,uiPalette.raised)
     local titleX=arrow+(color and 66 or 51)
-    local name=row(titleX,y,w-titleX-34,e.title,false,nil,paramHeight,nil,e.title,nil,uiPalette.raised)
+    local controls=e.private and spatial(e.index)
+    local active,tip=false,e.title
+    if controls then active,tip=guideTitle(e.index) end
+    local name=row(titleX,y,w-titleX-34,e.title,active,nil,paramHeight,nil,tip,nil,uiPalette.raised)
     if color then gfx.set(color.r,color.g,color.b,1) gfx.rect(arrow+54,y+7,8,8) end
     local more=row(w-34,y,34,"",false,nil,paramHeight,"more","Effect options",nil,uiPalette.raised)
-    if filter=="" and (fold or name) then folded[e.key]=not folded[e.key] end
+    if name then
+      if controls and not active then showGuide(e.index) else clearGuide() end
+    end
+    if filter=="" and (fold or name and not controls) then folded[e.key]=not folded[e.key] end
     uiInk("line_divider") gfx.rect(0,y+paramHeight,w,1)
     return bypass,more,grip
   end
@@ -3067,7 +3165,10 @@ local function loop()
       local n=e.order
       if y>=76 then
         local bypass,more=header(e,enabled)
-        if bypass then edit("Toggle FX",function() i.enabled=not enabled end) end
+        if bypass then
+          clearGuide()
+          edit("Toggle FX",function() i.enabled=not enabled end)
+        end
         if more then
           gfx.x,gfx.y=gfx.mouse_x,gfx.mouse_y
           local audio=e.point and e.point.editor=="audio"
@@ -3326,9 +3427,7 @@ local function loop()
                   return true
                 end
               end
-              guide={target=target,epoch=frame.epoch,project=frame.project,id=i.id,path=true,indices={},token=r.genGuid(""),original=original,pos=pos}
-              for j in ipairs(i.path) do guide.indices[j]=j end
-              sendGuide(i)
+              showGuide(i,nil,true)
             end
           elseif pick==2 then edit("Restore polygon",function() i.path=nil end)
           elseif pick>2 then
@@ -3707,8 +3806,7 @@ local function loop()
           local x=16
           local choiceField=param and (param.kind=="track" or #(param.choices or {})>0)
           local editX=valueX-(choiceField and not compact and 44 or 0)
-          local handleAvailable=curve and e.point.values[p+2] and e.point.viewer and e.point.viewer[param.key]==e.point.values[p+2].key and
-            guideEditable(curve.bridge=="-",i.params[e.point.values[p+2].key].bridge=="-")
+          local handleAvailable=curve and pointEnabled(i,p+1,pos)
           local handle=not compact and handleAvailable and w-x>330
           local dial=not compact and not handle and param and (param.kind=="angle" or param.key=="angle" or param.key=="rotation_degrees") and w-x>310
           local graphWidth=compact and 24 or 44
@@ -3726,19 +3824,7 @@ local function loop()
           end
           local showing=handleAvailable and guide and guide.id==i.id and guide.index==p
           local function toggleGuide()
-              clearGuide()
-              if not showing then
-                guide={target=target,epoch=frame.epoch,project=frame.project,id=i.id,index=p,token=r.genGuid(""),original=original,pos=pos}
-                guide.indices={p}
-                for j,d in ipairs(e.point.values) do
-                  local other=e.point.values[j+1]
-                  if j-1~=p and other and e.point.viewer[d.key]==other.key and
-                     guideEditable(i.params[d.key].bridge=="-",i.params[other.key].bridge=="-") and #guide.indices<64 then
-                    table.insert(guide.indices,j-1)
-                  end
-                end
-                sendGuide(i)
-              end
+            if showing then clearGuide() else showGuide(i,p) end
           end
           if handle and y>=76 and row(guideX,y,56,showing and "Hide" or "View",showing,nil,paramHeight) then
             toggleGuide()
@@ -3884,7 +3970,18 @@ local function loop()
       end
     end
   end
-  for _,e in ipairs(entries) do if draw(e) then break end end
+  for _,e in ipairs(entries) do
+    local top,prior=y+paramHeight+1,guide
+    if draw(e) then break end
+    -- Include vector rows and custom controls without overriding a View,
+    -- Hide or path action already handled by the clicked control.
+    if prior==guide and clickedRows(top,y) and (not guide or guide.id~=e.key) then
+      showGuide(e.private and e.index)
+    end
+  end
+  -- Publish changed numeric coordinates before yielding to the host. This
+  -- also replaces the virtual identifier on the first local Transform edit.
+  if guide and guide.original~=original then refreshGuide() end
   if filter~="" and matches==0 then row(12,80,w-24,"No matching parameters",false,"context") end
   if not numericSeen then numeric=nil end
   if colorPick and not pickedSeen then cancelColorPick() end

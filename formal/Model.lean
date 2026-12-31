@@ -1635,6 +1635,38 @@ theorem handles_bounded (a b : Nat) (h : validHandles a b = true) :
 end ReaMier
 
 namespace ReaMier
+-- Transform slots are local to the chosen stage. Disabled envelopes can
+-- prevent editing just one group without changing the other bindings.
+def gizmoVisible (selection playing loop : Bool) : Bool :=
+  !loop && !(selection && playing)
+theorem gizmo_no_loop (s p : Bool) : gizmoVisible s p true = false := by simp [gizmoVisible]
+theorem gizmo_audio_first : gizmoVisible true true false = false := rfl
+theorem gizmo_manual (p : Bool) : gizmoVisible false p false = true := by simp [gizmoVisible]
+def gizmoPress (down stable current : Bool) := down && stable && current
+theorem gizmo_stale_press (d c : Bool) : gizmoPress d false c = false := by simp [gizmoPress]
+theorem gizmo_press_exact (d s c : Bool) :
+    gizmoPress d s c = true ↔ d = true ∧ s = true ∧ c = true := by simp [gizmoPress,and_assoc]
+
+def gizmoSlot (slot : Nat) (move size turn : Bool) : Bool :=
+  if slot = 0 then move else if slot < 5 then size else decide (slot = 5) && turn
+theorem gizmo_center (m s t : Bool) : gizmoSlot 0 m s t = m := by simp [gizmoSlot]
+theorem gizmo_corner (m s t : Bool) (n : Nat) (lo : 0 < n) (hi : n < 5) :
+    gizmoSlot n m s t = s := by simp [gizmoSlot, Nat.ne_of_gt lo, hi]
+theorem gizmo_rotation (m s t : Bool) : gizmoSlot 5 m s t = t := by simp [gizmoSlot]
+theorem gizmo_invalid (m s t : Bool) (n : Nat) (big : 5 < n) :
+    gizmoSlot n m s t = false := by
+  simp [gizmoSlot, show n ≠ 0 by omega, show ¬ n < 5 by omega, Nat.ne_of_gt big]
+def gizmoApply (valid stopped moved released : Bool) : Bool :=
+  valid && stopped && moved && released
+def gizmoTransaction (old next : Nat) (history : List Nat) (v s m r : Bool) :=
+  if gizmoApply v s m r then (next,old :: history) else (old,history)
+theorem gizmo_no_write (o n : Nat) (h : List Nat) (v s m r : Bool)
+    (bad : v = false ∨ s = false ∨ m = false ∨ r = false) :
+    gizmoTransaction o n h v s m r = (o,h) := by
+  rcases bad with e|e|e|e <;> simp [gizmoTransaction,gizmoApply,e]
+theorem gizmo_one_undo (o n : Nat) (h : List Nat) :
+    gizmoTransaction o n h true true true true = (n,o::h) := rfl
+
 def guideSlot (n i : Nat) := decide (i < n ∧ n ≤ 64)
 theorem guide_slot_bound (n i : Nat) (h : guideSlot n i = true) : i < 64 := by
   simp [guideSlot] at h

@@ -142,8 +142,21 @@ void smoke(){
         if(!matrix || map_handle(*matrix,.75,.5,16,16).first!=.5 ||
            guideMatrix(*project,reamier::Time(0),"absent"))
             throw std::runtime_error("Viewer transform chain");
+        const auto real=transformTarget(*project,reamier::Time(0),"move");
+        if(!real || real->insert || real->frame.values.x!=2 ||
+            real->frame.project(View{160,160,16,16,1,0,0,0}).points[0]!=std::make_pair(120,80) ||
+            transformTarget(*project,reamier::Time(0),"one|@transform") ||
+            transformTarget(*project,reamier::Time(0),"anchor"))
+            throw std::runtime_error("Wrong Transform owner or downstream matrix");
         clip.effects.clear();
         scene.tracks.front().effects.clear();
+        const auto pending=transformTarget(*project,reamier::Time(0),"one|@transform");
+        const auto lane=transformTarget(*project,reamier::Time(0),"video|@transform");
+        if(!pending || pending->type!="clip" || pending->id!=clip.id || !pending->insert ||
+           !lane || lane->type!="track" || !lane->insert ||
+           transformTarget(*project,reamier::Time(0),"other|@transform") ||
+           transformTarget(*project,reamier::Time(1),"one|@transform") || !clip.effects.empty())
+            throw std::runtime_error("Wrong virtual Transform lifetime");
     }
     Target target{window.platform,window.canvas,window.w,window.h};
     RendererOptions opts;opts.backend=RenderBackend::gpu;opts.allow_software_vulkan=opts.software_only=true;
@@ -404,6 +417,16 @@ void smoke(){
     if(!guide.gpu || guide.image || !guide.pixels.empty()) throw std::runtime_error("Guide forced readback");
     if(!waitCenter(0x00ffff) || !waitPixel(window.w/4,window.h/4,0x00ffff))
         throw std::runtime_error("Missing Vulkan guides");
+    {
+        const int x=window.w/2,y=window.h/2;
+        target.guide.shape=Guide::Shape::transform;
+        target.guide.points={{x,y},{x-60,y-30},{x+60,y-30},{x+60,y+30},{x-60,y+30},{x,y-54}};
+        auto frame=viewerDraw(reamier::Time(0));
+        if(!frame.gpu || frame.image || !frame.pixels.empty() ||
+           !waitPixel(x+26,y-30,0x00ffff) || !waitPixel(x,y-42,0x00ffff) ||
+           !waitPixel(x+8,y,0x00ffff) || !waitPixel(x+26,y-29,Guide::halo))
+            throw std::runtime_error("Missing Vulkan Transform gizmo or forced readback");
+    }
     target.guide={};
     scene.tracks[0].effects={Effect{"probe","reamier.invert",true,{}, {}}};
     s.overlayId="probe";s.overlayMode=1;

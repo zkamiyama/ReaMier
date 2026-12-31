@@ -310,21 +310,44 @@ struct Swap {
             blit.srcOffsets[1]={w,h,1};blit.dstOffsets[0]={x,y,0};blit.dstOffsets[1]={x+dw,y+dh,1};
             vkCmdBlitImage(cmd,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst,write,1,&blit,VK_FILTER_NEAREST);
         }
-        // Reuse the transient presentation image after the frame blit.
-        // The renderer buffer and working-space image remain untouched.
+        // Reuse only the transient presentation image. Batch same-colour
+        // spans so a rotated outline does not submit a barrier per dot.
         if(!guide.points.empty()) {
-            barrier(src,layout,write,access,VK_ACCESS_TRANSFER_WRITE_BIT);
-            VkClearColorValue cyan{{0.f,1.f,1.f,1.f}};
-            vkCmdClearColorImage(cmd,src,write,&cyan,1,&range);
-            barrier(src,write,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
-        }
-        guide.paint(t.w,t.h,[&](int left,int top,int right,int bottom){
-            barrier(dst,write,write,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+            std::array<VkImageBlit,128> marks;
+            uint32_t count=0;
+            unsigned ink=0;
+            int minX=0,minY=0,maxX=0,maxY=0;
+            const auto read=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            const auto flush=[&] {
+                if(!count)return;
+                barrier(dst,write,write,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+                vkCmdBlitImage(cmd,src,read,dst,write,count,marks.data(),VK_FILTER_NEAREST);
+                count=0;
+            };
             blit.srcOffsets[1]={1,1,1};
-            blit.dstOffsets[0]={left,top,0};
-            blit.dstOffsets[1]={right,bottom,1};
-            vkCmdBlitImage(cmd,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst,write,1,&blit,VK_FILTER_NEAREST);
-        });
+            guide.paintColor(t.w,t.h,[&](int left,int top,int right,int bottom,unsigned color){
+                if(color!=ink) {
+                    flush();
+                    barrier(src,ink?read:layout,write,ink?VK_ACCESS_TRANSFER_READ_BIT:access,VK_ACCESS_TRANSFER_WRITE_BIT);
+                    ink=color;
+                    VkClearColorValue tint{{float(ink>>16)/255,float((ink>>8)&255)/255,float(ink&255)/255,1.f}};
+                    vkCmdClearColorImage(cmd,src,write,&tint,1,&range);
+                    barrier(src,write,read,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+                }
+                // No two destinations within one blit may race. Segment
+                // dots advance monotonically, so an enclosing box suffices.
+                if(count && left<maxX && top<maxY && right>minX && bottom>minY)flush();
+                minX=count?std::min(minX,left):left;
+                minY=count?std::min(minY,top):top;
+                maxX=count?std::max(maxX,right):right;
+                maxY=count?std::max(maxY,bottom):bottom;
+                blit.dstOffsets[0]={left,top,0};
+                blit.dstOffsets[1]={right,bottom,1};
+                marks[count++]=blit;
+                if(count==marks.size())flush();
+            });
+            flush();
+        }
         barrier(dst,write,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_ACCESS_TRANSFER_WRITE_BIT,0);
         check(vkEndCommandBuffer(cmd));
         VkPipelineStageFlags stage=VK_PIPELINE_STAGE_TRANSFER_BIT;

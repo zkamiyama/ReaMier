@@ -59,22 +59,107 @@ inline std::pair<double,double> map_handle(const std::array<double,6>& m,double 
 constexpr bool guide_slot(std::size_t n,std::size_t i) { return i<n && n<=64; }
 struct Guide {
     std::vector<std::pair<int,int>> points;
+    enum class Shape { points, target, segment, quad, transform };
+    Shape shape=Shape::points;
+    std::array<unsigned,4> order{0,1,2,3}; // Quad outline only. Keep hit/commit slots stable.
+    static constexpr unsigned cyan=0x00ffff,halo=0x10222d;
+    bool reticle(std::size_t i) const {
+        return shape==Shape::target || (shape==Shape::transform && points.size()==6 && i==0);
+    }
     int hit(int x,int y) const {
-        int best=-1,dist=99;
+        int best=-1,dist=0;
         for(std::size_t i=0;guide_slot(points.size(),i);++i) {
             const auto [px,py]=points[i];
+            const int radius=reticle(i)?9:7;
             const int dx=x-px,dy=y-py;
-            if(std::abs(dx)>7 || std::abs(dy)>7) continue;
+            if(std::abs(dx)>radius || std::abs(dy)>radius) continue;
             const int d=dx*dx+dy*dy;
-            if(d<dist) { best=int(i); dist=d; }
+            if(best<0 || d<dist) { best=int(i); dist=d; }
         }
         return best;
     }
-    template<class F> void paint(int w,int h,F rect) const {
-        for(auto [x,y]:points) {
-            if(!inside(0,w,x) || !inside(0,h,y)) continue;
-            rect(std::max(0,x-5),std::max(0,y-5),std::min(w,x+6),std::min(h,y+6));
+    template<class F> void paintColor(int w,int h,F rect) const {
+        if(w<=0 || h<=0 || !guide_slot(points.size(),0))return;
+        const bool transform=shape==Shape::transform && points.size()==6;
+        const bool segment=shape==Shape::segment && points.size()==2;
+        const bool quad=shape==Shape::quad && points.size()==4;
+        if(!transform && !segment && !quad && shape!=Shape::target) {
+            for(auto [x,y]:points) {
+                if(!inside(0,w,x) || !inside(0,h,y))continue;
+                rect(std::max(0,x-5),std::max(0,y-5),std::min(w,x+6),std::min(h,y+6),cyan);
+            }
+            return;
         }
+        // Emit the halo and foreground in separate batches. They live only
+        // on the presentation image, including on the Vulkan path.
+        for(int pad:{1,0}) {
+            auto box=[&](int l,int t,int r,int b) {
+                l=std::max(0,l-pad);t=std::max(0,t-pad);
+                r=std::min(w,r+pad);b=std::min(h,b+pad);
+                if(l<r && t<b)rect(l,t,r,b,pad?halo:cyan);
+            };
+            auto line=[&](std::pair<int,int> a,std::pair<int,int> b) {
+                const auto [x,y]=a;
+                const auto [u,v]=b;
+                // The right/bottom edge of a fitted frame can be exactly
+                // one pixel beyond the last sampleable canvas coordinate.
+                if(x==u) {
+                    const int column=x==w?w-1:x;
+                    box(column,std::min(y,v),column+1,std::max(y,v)+1);
+                } else if(y==v) {
+                    const int row=y==h?h-1:y;
+                    box(std::min(x,u),row,std::max(x,u)+1,row+1);
+                } else {
+                    // Clip before stepping. A zoomed or parent-transformed
+                    // line can span billions of offscreen pixels.
+                    const double dx=double(u)-x,dy=double(v)-y;
+                    double begin=0,end=1;
+                    auto clip=[&](double p,double delta,int limit) {
+                        const double lo=-p/delta,hi=(limit-1-p)/delta;
+                        begin=std::max(begin,std::min(lo,hi));
+                        end=std::min(end,std::max(lo,hi));
+                    };
+                    clip(x,dx,w);clip(y,dy,h);
+                    if(begin>end)return;
+                    const double length=(end-begin)*std::hypot(dx,dy);
+                    const int steps=std::clamp(int(std::ceil(length/7)),1,191);
+                    for(int i=0;i<=steps;++i) {
+                        const double t=begin+(end-begin)*i/steps;
+                        const int px=int(std::round(x+t*dx)),py=int(std::round(y+t*dy));
+                        box(px,py,px+2,py+2);
+                    }
+                }
+            };
+            if(segment)line(points[0],points[1]);
+            if(quad) {
+                unsigned mask=0;
+                for(auto i:order)if(i<4)mask|=1u<<i;
+                if(mask==15)for(int i=0;i<4;++i)line(points[order[i]],points[order[(i+1)%4]]);
+            }
+            if(transform) {
+                const auto* corner=points.data()+1;
+                for(int i=0;i<4;++i)line(corner[i],corner[(i+1)%4]);
+                line({(corner[0].first+corner[1].first)/2,
+                      (corner[0].second+corner[1].second)/2},points[5]);
+            }
+            for(std::size_t i=0;i<points.size();++i) {
+                const auto [x,y]=points[i];
+                if(reticle(i)) {
+                    box(x-9,y,x+10,y+1);
+                    box(x,y-9,x+1,y+10);
+                    box(x-1,y-1,x+2,y+2);
+                } else if(transform && i==5) {
+                    box(x-2,y-5,x+3,y+6);
+                    box(x-4,y-4,x+5,y+5);
+                    box(x-5,y-2,x+6,y+3);
+                } else box(x-4,y-4,x+5,y+5);
+            }
+        }
+    }
+    template<class F> void paint(int w,int h,F rect) const {
+        paintColor(w,h,[&](int l,int t,int r,int b,unsigned ink){
+            if(ink==cyan)rect(l,t,r,b);
+        });
     }
 };
 constexpr int preview_scale(int requested,int source,int drawn) noexcept {

@@ -1,12 +1,71 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer_drag.hpp"
+#include "viewer_transform.hpp"
 #include "viewer_requests.hpp"
 #include "viewer_refresh.hpp"
 #include <cassert>
 #include <iostream>
+#include <limits>
 using namespace rv;
 using namespace reamier;
+
+static void transformHandles() {
+    const View fit{960,540,1920,1080,1,0,0,0};
+    const gizmo::Frame frame{{},identity_affine};
+    const auto g=frame.project(fit);
+    assert(g.shape==Guide::Shape::transform && g.points.size()==6);
+    assert(g.points[0]==std::make_pair(480,270));
+    assert(g.points[5].first==480 && g.points[5].second<100);
+    for(size_t i=0;i<g.points.size();++i) {
+        const auto [x,y]=g.points[i];
+        assert(inside(0,fit.w,x) && inside(0,fit.h,y) && g.hit(x,y)==int(i));
+    }
+    // Retain the offset between pointer and marker even when a corner was
+    // moved inward to keep it clickable at Fit.
+    auto move=frame.edit(fit,0,{484,269},{509,259});
+    assert(move && move->x==50 && move->y==-20 && move->sx==1 && move->degrees==0);
+    for(int i=1;i<=4;++i) {
+        auto corner=g.points[i];
+        const auto resized=frame.edit(fit,i,corner,
+            {corner.first+(i==1 || i==4?96:-96),corner.second+(i<=2?27:-27)});
+        assert(resized && std::abs(resized->sx-.8)<1e-9 && std::abs(resized->sy-.9)<1e-9);
+        assert(resized->x==0 && resized->y==0 && resized->degrees==0);
+    }
+    auto rotate=frame.edit(fit,5,g.points[5],{690,270});
+    assert(rotate && std::abs(rotate->degrees-90)<1e-9);
+    // Crossing atan2's branch cut must only add the short signed arc.
+    rotate=frame.edit(fit,5,{280,271},{280,269});
+    assert(rotate && rotate->degrees>0 && rotate->degrees<1);
+    assert(!frame.edit(fit,5,g.points[5],g.points[0]));
+    assert(!frame.edit(fit,6,{480,270},{491,279}));
+    assert(!frame.edit(fit,0,{480,270},{-1,279}));
+    const gizmo::Frame enormous{{16380,-16380,15.99,.02,0},identity_affine};
+    move=enormous.edit(fit,0,{480,270},{550,240});
+    assert(move && move->x==16384 && move->y==-16384);
+    auto limit=enormous.edit(fit,3,{480,270},{550,240});
+    assert(limit && limit->sx==16 && limit->sy==.01);
+
+    // Non-square composition, a quarter-turn, non-uniform parent scale,
+    // overscan and pan. Use local deltas, never window-axis percentages.
+    const View view{1000,800,1000,500,1.5,40,-30,.25};
+    const gizmo::Frame nested{{20,10,.2,.4,90},{0,-2,120,.5,0,60}};
+    const auto p=nested.project(view);
+    assert(p.points.size()==6 && p.points[0]==std::make_pair(640,440));
+    assert(std::abs(p.points[3].first-440)<=1 && std::abs(p.points[3].second-390)<=1);
+    move=nested.edit(view,0,{640,440},{660,430});
+    assert(move && move->x==0 && move->y==0);
+    auto scaled=nested.edit(view,3,{440,390},{480,380});
+    assert(scaled && std::abs(scaled->sx-.16)<1e-9 && std::abs(scaled->sy-.48)<1e-9);
+    rotate=nested.edit(view,5,{640,490},{440,440});
+    assert(rotate && std::abs(rotate->degrees-180)<1e-9);
+    const gizmo::Frame singular{{},{1,2,0,2,4,0}};
+    assert(singular.project(fit).points.empty() && !singular.edit(fit,0,{480,270},{490,280}));
+    auto invalid=frame;
+    invalid.values.degrees=std::numeric_limits<double>::quiet_NaN();
+    assert(invalid.project(fit).points.empty() && !invalid.edit(fit,5,{480,35},{580,35}));
+}
 int main() {
+    transformHandles();
     using namespace scrub_policy;
     // A 60 Hz gesture uses one display beat per audio frame even
     // when a 59.94 Hz monitor reports a slightly longer period.

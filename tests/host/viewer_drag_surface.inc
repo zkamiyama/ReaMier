@@ -90,11 +90,70 @@ void dragSurface(Window&,const Snapshot& source,RendererOptions opt) {
     step();if(!response.empty())throw std::runtime_error("Duplicate handle commit");
     pointer(48,32,1);step();w.keys+=char(27);step();pointer(73,41,0);step();
     if(!response.empty())throw std::runtime_error("Escape committed guide");
+    pointer(48,32,1);pointer(48,32,0);step();
+    if(!response.empty())throw std::runtime_error("Stationary click moved a subpixel point");
     // A release from an older press must not target the next handle.
     pointer(48,32,1);pointer(55,36,0);pointer(48,32,1);step();
     if(!response.empty() || !session->dragging)
         throw std::runtime_error("Release and re-press crossed gestures");
     w.keys+=char(27);step();pointer(48,32,0);step();
+    // A virtual Transform must affect only the selected clip in the
+    // worker-private scene. Release outside the canvas cancels insertion.
+    auto actual=project;
+    project=std::make_shared<host::PreparedProject>(*source);
+    input.guideBinding.clear();
+    guide="virtual original|@transform @transform 1 1 1";
+    wait(settled);
+    if(session->guide.points.size()!=6)throw std::runtime_error("Missing virtual frame");
+    pointer(48,32,1);pointer(67,41,1);
+    wait([&]{return showing() && session->scalar==19 && session->second==9;});
+    if(!project->scene.tracks.front().clips.front().effects.empty() ||
+       !project->scene.tracks.front().effects.empty())
+        throw std::runtime_error("Virtual transform changed persistent scene");
+    pointer(97,1,0);step();
+    if(!response.empty())throw std::runtime_error("Out of bounds virtual release");
+    project=actual;
+    // The transform wire uses composition pixels and exact press deltas,
+    // not the normalised XY values used by spatial effects.
+    input.guideBinding.clear();
+    guide="move drag @transform 1 1 1";
+    wait(settled);
+    if(session->guide.points.size()!=6 || session->guide.points[0]!=std::make_pair(48,32))
+        throw std::runtime_error("Missing Transform controls");
+    pointer(48,32,1);pointer(62,41,1);
+    wait([&]{return showing() && session->scalar==14 && session->second==9;});
+    if(effects.back().parameters.at("translate_x") || !response.empty())
+        throw std::runtime_error("Transform preview leaked into project");
+    pointer(59,38,0);step();
+    if(response!="move 11 6 1")throw std::runtime_error("Wrong transform delta "+response);
+    wait(settled);
+    pointer(48,32,1);pointer(48,32,0);step();
+    if(!response.empty())throw std::runtime_error("Click created a Transform");
+    // Envelope ownership for one field must not disable the others.
+    guide="locked drag @transform 0 1 1";
+    wait(settled);
+    pointer(48,32,1);pointer(68,32,0);step();
+    if(!response.empty())throw std::runtime_error("Edited bound position");
+    auto corner=session->guide.points.at(3);
+    pointer(corner.first,corner.second,1);pointer(corner.first-12,corner.second-8,0);step();
+    if(response!="locked 0.75 0.75 4")throw std::runtime_error("Wrong corner scale "+response);
+    auto knob=session->guide.points.at(5);
+    pointer(knob.first,knob.second,1);pointer(62,32,0);step();
+    if(response!="locked 90 0 6")throw std::runtime_error("Wrong knob rotation "+response);
+    pointer(knob.first,knob.second,1);step();
+    guide="other drag @transform 1 1 1";
+    pointer(62,32,0);step();
+    if(!response.empty())throw std::runtime_error("Old selection received a transform");
+    wait(settled);
+    pointer(48,32,1);pointer(60,30,0);
+    guide="new drag @transform 1 1 1";step();
+    if(!response.empty())throw std::runtime_error("A queued press crossed a selection change");
+    wait(settled);
+    pointer(48,32,1);step();
+    w.resize(106,64+2*w.bar());pointer(70,30,0);step();
+    if(!response.empty())throw std::runtime_error("Transform survived resize");
+    w.resize(96,64+2*w.bar());
+    input.guideBinding="handle translate_x -96 96 .5 .010416666666666666 translate_y -64 64 .5 .015625";
     guide.clear();wait(settled);
     pointer(20,20,2);pointer(30,24,2);wait(showing);
     auto pan=session->scrub;

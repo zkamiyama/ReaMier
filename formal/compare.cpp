@@ -970,6 +970,16 @@ int main() {
         } else if (op=="pathCount") {
             std::cin>>a>>v;
             ok=detail::path_count(a)==bool(v);
+        } else if (op=="gizmoVisible") {
+            std::cin>>a>>b>>v;
+            ok=rv::drag::gizmo_visible(a&1,a&2,a&4)==bool(b) &&
+               rv::drag::gizmo_press(a&1,a&2,a&4)==bool(v);
+        } else if (op=="gizmoSlot") {
+            std::cin>>a>>b>>v;
+            ok=rv::drag::gizmo_slot(a,b&1,b&2,b&4)==bool(v);
+        } else if (op=="gizmoApply") {
+            std::cin>>a>>v;
+            ok=rv::drag::gizmo_apply(a&1,a&2,a&4,a&8)==bool(v);
         } else if (op=="guideSlot") {
             std::cin>>a>>b>>v;
             ok=rv::guide_slot(a,b)==bool(v);
@@ -1225,5 +1235,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=33753;
+    return errors || cases!=33841;
 }
