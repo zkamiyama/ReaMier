@@ -4245,6 +4245,30 @@ theorem play_stage_exclusive (p b f r c s z w : Bool)
     p ∧ b ∧ f ∧ ¬ r ∧ ¬ c := by
   exact (play_display_exact p b f r c).mp ((play_stage_exact _ _ _ _).mp hit).1
 
+-- Absolute adjacent and phase errors are in microseconds. This gate
+-- applies only after the independent transport age and loop checks.
+def clockSample (adjacentOk realtime forward : Bool) (deltaUs phaseUs : Nat) :=
+  adjacentOk || (realtime && forward && decide (deltaUs ≤ 60000) && decide (phaseUs ≤ 40000))
+theorem play_clock_adjacent (r f : Bool) (d p : Nat) : clockSample true r f d p = true := rfl
+theorem play_clock_recovery (r f : Bool) (d p : Nat) :
+    clockSample false r f d p = true ↔ r ∧ f ∧ d ≤ 60000 ∧ p ≤ 40000 := by
+  simp [clockSample, and_assoc]
+theorem play_clock_reject (r f : Bool) (d p : Nat)
+    (bad : r = false ∨ f = false ∨ 60000 < d ∨ 40000 < p) :
+    clockSample false r f d p = false := by
+  apply Bool.eq_false_iff.mpr
+  intro ok
+  obtain ⟨hr, hf, hd, hp⟩ := (play_clock_recovery r f d p).mp ok
+  rcases bad with h | h | h | h
+  · simp [h] at hr
+  · simp [h] at hf
+  · exact Nat.not_le.mpr h hd
+  · exact Nat.not_le.mpr h hp
+theorem play_clock_jitter :
+    clockSample false true true 29000 9000 = true ∧
+    clockSample false true true 40000 17000 = true ∧
+    clockSample false true true (-33000 : Int).natAbs 3000 = true := by decide
+
 -- One live input sample per refresh is appropriate only around a
 -- one-to-one ratio. The display can change phase, never the audio cursor.
 def playOneToOne (live : Bool) (period refresh : Nat) :=

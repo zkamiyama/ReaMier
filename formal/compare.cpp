@@ -171,6 +171,11 @@ int main() {
         } else if (op=="stagePixels") {
             std::cin>>a>>v;
             ok=scrub_policy::stage_pixels(a&1,a&2,a&4,a&8)==bool(v);
+        } else if (op=="clockSample") {
+            std::uint64_t delta,phase;
+            std::cin>>a>>delta>>phase>>v;
+            ok=scrub_policy::clock_sample(a&1,a&2,a&4,delta,phase)==bool(v);
+            if(!ok && errors<5)std::cerr<<"sample "<<a<<" delta "<<delta<<" phase "<<phase<<" expected "<<v<<"\n";
         } else if (op=="directDisplay") {
             std::cin>>a>>v;
             ok=scrub_policy::direct_display(a&1,a&2,a&4,a&8,a&16)==bool(v);
@@ -1051,8 +1056,8 @@ int main() {
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
-        if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
+        if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=31312;
+    return errors || cases!=31536;
 }

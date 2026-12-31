@@ -17,11 +17,11 @@ struct Transport {
     // Timer-only observations. Even a responsive timer doesn't authorize
     // extrapolation indefinitely when the audio device is stalled.
     Ns moved;
-    double last;
+    double last,phase;
     bool starting=true;
     Transport(const IdleInput& input,Time rate,Sample origin)
         :fps(rate.to_double()),speed(input.speed),left(input.loop_start),right(input.loop_end),
-         loop(ram::selection(left,right,rate)),latest(origin),moved(origin.at),last(origin.position){}
+         loop(ram::selection(left,right,rate)),latest(origin),moved(origin.at),last(origin.position),phase(origin.position){}
     double difference(double a,double b) const {
         return loop.count?std::remainder(a-b,right-left):a-b;
     }
@@ -34,8 +34,19 @@ struct Transport {
         // Still reject a jump beyond the elapsed audio time.
         const auto distance=difference(next.position,last);
         const bool startup=starting && distance>=0 && distance<=speed*elapsed+.5/fps;
-        if(!startup && std::abs(difference(next.position,last+speed*elapsed))>std::max(.025,1.1/fps))
-            return false;
+        // Adjacent observations of a block-quantized device include two
+        // rounding errors. At normal speed near 60 fps, confirm a forward
+        // outlier against the smoothed phase before discarding the decoder.
+        // The filter never supplies the position or extends its deadline.
+        const auto delta=difference(next.position,last+speed*elapsed);
+        const auto error=difference(next.position,phase+speed*elapsed);
+        const bool realtime=!starting && input.liveInput && speed==1 && fps>=50 && fps<=60;
+        const auto micros=[](double s) {
+            return std::uint64_t(std::ceil(std::min(1.,std::abs(s))*1e6));
+        };
+        if(!scrub_policy::clock_sample(startup || std::abs(delta)<=std::max(.025,1.1/fps),
+                                      realtime,distance>0,micros(delta),micros(error)))return false;
+        phase=starting?next.position:next.position-error*.875;
         moved=next.at;last=next.position;starting=false;
         std::unique_lock<std::mutex> guard(mutex,std::try_to_lock);
         if(guard)latest=next;

@@ -662,6 +662,17 @@ def emitPipelineCases : IO Unit := do
         IO.println s!"pipelinePublish {bit a} {bit b} {bit c} {bit (pipelinePublish a b c)} {result}"
 
 def emitPlayInputCases : IO Unit := do
+  for flags in [:8] do
+    let b := fun i => flags.testBit i
+    let emit := fun (d p : Nat) => do
+      let ok := clockSample (b 0) (b 1) (b 2) d p
+      IO.println s!"clockSample {flags} {d} {p} {bit ok}"
+    emit 29000 9000
+    emit 40000 17000
+    emit (-33000 : Int).natAbs 3000
+    for d in [0,59999,60000,60001,18446744073709551615] do
+      for p in [0,39999,40000,40001,18446744073709551615] do
+        emit d p
   for flags in [:16] do
     let b := fun i => flags.testBit i
     IO.println s!"stagePixels {flags} {bit (stagePixels (b 0) (b 1) (b 2) (b 3))}"

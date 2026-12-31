@@ -18,6 +18,12 @@ constexpr bool stage_pixels(bool direct,bool sdr,bool same_size,bool recording) 
 constexpr bool direct_display(bool playback,bool packed,bool full,bool retained,bool capture) noexcept {
     return playback && packed && full && !retained && !capture;
 }
+// Both errors are absolute magnitudes in microseconds. The transport
+// checks the deadline independently before allowing this recovery.
+constexpr bool clock_sample(bool adjacentOk,bool realtime,bool forward,
+                            std::uint64_t deltaUs,std::uint64_t phaseUs) noexcept {
+    return adjacentOk || (realtime && forward && deltaUs<=60'000 && phaseUs<=40'000);
+}
 constexpr bool one_to_one(bool live,std::uint64_t period,std::uint64_t refresh) noexcept {
     return live && period>=8'000'000 && period<=25'000'000 &&
            (period>refresh?period-refresh:refresh-period)<=period/400;

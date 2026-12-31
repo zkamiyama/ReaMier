@@ -1,8 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// A WaveOut observation can advance by two or three whole 1024-sample
+// blocks after a short UI interval. Replay the observed 44.1 kHz pattern.
+void playbackClockJitter() {
+    IdleInput live;
+    live.liveInput=true;live.speed=1;
+    const auto block=1024./44100.;
+    Transport clock(live,60,{0,0,{}});
+    auto feed=[&](unsigned ms,int blocks){
+        return clock.update(live,{ms*1'000'000ULL,blocks*block,{}});
+    };
+    if(!feed(23,1) || !feed(67,2) || !feed(85,4) || !feed(130,5) ||
+       !feed(162,7) || !feed(208,8) || !feed(238,11))
+        throw std::runtime_error("Quantized playback restarted the Viewer");
+    // The filter only determines whether to keep this transport. Publish
+    // the unmodified position and never renew a stalled observation.
+    if(!feed(270,11) || clock.sample().position!=11*block ||
+       clock.sample().at!=238'000'000 || feed(323,11) || feed(270,16) || feed(270,9))
+        throw std::runtime_error("Stall or seek survived the playback guard");
+    live.speed=2;
+    if(feed(270,12))throw std::runtime_error("Rate change retained the playback clock");
+}
 // Real pointer path, separate window and actual Vulkan queue. The input
 // travels beyond the hit radius before the first host tick.
 void dragSurface(Window&,const Snapshot& source,RendererOptions opt) {
     struct Close {~Close(){rv::shutdown();}} close;
+    playbackClockJitter();
     auto project=std::make_shared<host::PreparedProject>(*source);
     auto& effects=project->scene.tracks.front().clips.front().effects;
     effects.push_back(Effect{"drag","reamier.transform",true,{{"translate_x",0},{"translate_y",0}},{}});
