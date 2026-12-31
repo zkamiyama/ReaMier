@@ -707,7 +707,7 @@ if ...=="test" then
   unitSuffix=unitSuffix,flipEnvelopeVisibility=flipEnvelopeVisibility,toggleFxEnvelopeVisibility=toggleFxEnvelopeVisibility,
   numericCurveRoute=numericCurveRoute,nativeDuplicateAllowed=nativeDuplicateAllowed,searchRowVisible=searchRowVisible,searchTextKey=searchTextKey,scalarNative=scalarNative,nativeCurveBinding=nativeCurveBinding,
   ownedScalarCurves=ownedScalarCurves,parameterOffset=parameterOffset} end
-local easing=assert(loadfile(directory.."easing_panel.lua"))()
+local easing=...=="easing" and assert(loadfile(directory.."easing_panel.lua"))()
 local rampUI={states={}}
 local selectionState=selection.new()
 local clipboard,drag,numeric,colorPick,colorEditor,toneDrag
@@ -779,14 +779,27 @@ local function clearGuide()
   end
 end
 local openPanel,scaling=assert(loadfile(directory.."workspace.lua"))("layout")
-local panelVisible,savePanel=openPanel("controls","ReaMier Effect Controls",490,520)
+local panelVisible,savePanel
+local running=easing and "running.easing" or "controls"
+if easing then
+  panelVisible,savePanel=openPanel("easing","ReaMier Easing",388,464)
+  r.SetExtState("ReaMier.UI","layout2.Video.easing.hidden","0",true)
+else
+  panelVisible,savePanel=openPanel("controls","ReaMier Effect Controls",490,520)
+end
 local refreshScale
 scaling=scaling or assert(loadfile(directory.."effect_panel_scale.lua"))()
 gfx,refreshScale=scaling.new(nativeGfx,r,true)
 refreshScale()
 gfx.setfont(1,"Arial",14)
-r.SetExtState("ReaMier.UI","controls","1",false)
-  r.atexit(function() cancelColorPick() hoverTip(nil) scrub("") clearOverlay() clearGuide() r.SetExtState("ReaMier.UI","controls","",false) savePanel() gfx.quit() end)
+r.SetExtState("ReaMier.UI",running,"1",false)
+r.atexit(function()
+  if not easing then cancelColorPick() scrub("") clearOverlay() clearGuide() end
+  hoverTip(nil)
+  r.SetExtState("ReaMier.UI",running,"",false)
+  savePanel()
+  gfx.quit()
+end)
 local function action(name)
   local cmd=r.NamedCommandLookup("_REAMIER_"..name)
   if cmd>0 then r.Main_OnCommand(cmd,0) end
@@ -804,6 +817,7 @@ local function loop()
   if not panelVisible() then selection.reset(selectionState) addCatalog=nil cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil searchFocus=false hoverTip(nil) scrub("") return end
   local key,unicode=gfx.getchar()
   if key<0 then
+    if easing then r.SetExtState("ReaMier.UI","layout2.Video.easing.hidden","1",true) end
     selection.reset(selectionState)
     addCatalog=nil
     cancelColorPick()
@@ -812,10 +826,18 @@ local function loop()
     numeric=nil scrub("")
     hoverTip(nil) return
   end
+  local flags=gfx.getchar(65537)
+  if easing and flags>=0 and flags&1~=0 and flags&4==0 then
+    -- Keep an inactive dock tab out of the project and envelope APIs.
+    easing.cancelDrag()
+    hoverTip(nil)
+    wasDown=gfx.mouse_cap&1~=0
+    gfx.update() r.defer(loop) return
+  end
   uiPalette=appearance.read(r)
   if key==27 then cancelColorPick() colorEditor=nil toneDrag=nil rampUI.drag=nil end
   if refreshScale() then
-    easing.cancel()
+    if easing then easing.cancel() end
     -- Do not commit a gesture that began in a different physical viewport.
     if numeric and numeric.phase~="text" then numeric=nil end
     drag,toneDrag,rampUI.drag=nil,nil,nil
@@ -964,7 +986,6 @@ local function loop()
     if y>=0 and y<h then uiInk("line_divider") gfx.rect(0,y,w,1) end
   end
   uiInk("surface_panel") gfx.rect(0,0,w,h)
-  local flags=gfx.getchar(65537)
   if flags>=0 and flags&7==7 then
     uiInk("state_focus") gfx.rect(0,0,w,2)
   end
@@ -975,7 +996,7 @@ local function loop()
     addCatalog=nil
     numeric,drag=nil,nil
     scrub("")
-    row(0,0,w,"Widen Effect Controls",false,"context")
+    row(0,0,w,easing and "Widen Easing" or "Widen Effect Controls",false,"context")
     hoverTip(nil)
     gfx.update() r.defer(loop) return
   end
@@ -983,7 +1004,7 @@ local function loop()
   -- snapshot, not a click-order event stream.
   local frame=selection.poll(r,selectionState)
   if last~=frame.ownerEpoch then
-    easing.cancel()
+    if easing then easing.cancel() end
     scroll,colorExpanded,last=0,{},frame.ownerEpoch
     folded,toneSelection={},{}
     numeric,drag,toneDrag,rampUI.drag=nil,nil,nil,nil
@@ -1011,45 +1032,47 @@ local function loop()
       gfx.update() r.defer(loop) return
     end
   end
-  local clearX=w-64
-  if searchFocus then
-    local flags=gfx.getchar(65537)
-    if flags>0 and flags&1~=0 and flags&6~=6 then searchFocus=false end
-  end
-  if click then
-    searchFocus=not addCatalog and gfx.mouse_x>=4 and gfx.mouse_x<clearX and gfx.mouse_y>=0 and gfx.mouse_y<24
-    searchSelected=false
-    if searchFocus then numeric=nil end
-  end
-  if searchFocus then
-    if key==27 then query,scroll,searchFocus="",0,false
-    elseif key==13 or key==9 then searchFocus=false
-    else
-      local nextText,selected=searchTextKey(query,searchSelected,key,unicode,cap)
-      if nextText~=query then query,scroll=nextText,0 end
-      searchSelected=selected
+  if not easing then
+    local clearX=w-64
+    if searchFocus then
+      local flags=gfx.getchar(65537)
+      if flags>0 and flags&1~=0 and flags&6~=6 then searchFocus=false end
     end
-    key=0 -- Search owns its keystrokes; numeric entry must not edit.
-  end
-  local right=query~="" and clearX or w-38
-  if click and query=="" and gfx.mouse_x>=clearX and gfx.mouse_x<right and gfx.mouse_y>=0 and gfx.mouse_y<24 then
-    searchFocus,searchSelected,numeric=true,false,nil
-  end
-  local searchLabel=query=="" and "Find parameter..." or query
-  if searchFocus and not searchSelected then searchLabel=query.."|" end
-  if searchFocus and gfx.measurestr then
-    while #searchLabel>1 and gfx.measurestr(searchLabel)>right-14 do
-      local nextChar=utf8.offset(searchLabel,2)
-      if not nextChar then break end
-      searchLabel=searchLabel:sub(nextChar)
+    if click then
+      searchFocus=not addCatalog and gfx.mouse_x>=4 and gfx.mouse_x<clearX and gfx.mouse_y>=0 and gfx.mouse_y<24
+      searchSelected=false
+      if searchFocus then numeric=nil end
     end
-  end
-  row(4,0,right-4,searchLabel,searchFocus and searchSelected,"search",24,nil,"Type to filter parameters")
-  if searchFocus then
-    uiInk("state_focus") gfx.rect(5,2,right-6,20,0)
-  end
-  if query~="" and row(clearX,0,w-38-clearX,"",false,nil,24,"clear","Clear parameter filter") then
-    query,scroll,searchFocus,searchSelected="",0,true,false
+    if searchFocus then
+      if key==27 then query,scroll,searchFocus="",0,false
+      elseif key==13 or key==9 then searchFocus=false
+      else
+        local nextText,selected=searchTextKey(query,searchSelected,key,unicode,cap)
+        if nextText~=query then query,scroll=nextText,0 end
+        searchSelected=selected
+      end
+      key=0 -- Search owns its keystrokes; numeric entry must not edit.
+    end
+    local right=query~="" and clearX or w-38
+    if click and query=="" and gfx.mouse_x>=clearX and gfx.mouse_x<right and gfx.mouse_y>=0 and gfx.mouse_y<24 then
+      searchFocus,searchSelected,numeric=true,false,nil
+    end
+    local searchLabel=query=="" and "Find parameter..." or query
+    if searchFocus and not searchSelected then searchLabel=query.."|" end
+    if searchFocus and gfx.measurestr then
+      while #searchLabel>1 and gfx.measurestr(searchLabel)>right-14 do
+        local nextChar=utf8.offset(searchLabel,2)
+        if not nextChar then break end
+        searchLabel=searchLabel:sub(nextChar)
+      end
+    end
+    row(4,0,right-4,searchLabel,searchFocus and searchSelected,"search",24,nil,"Type to filter parameters")
+    if searchFocus then
+      uiInk("state_focus") gfx.rect(5,2,right-6,20,0)
+    end
+    if query~="" and row(clearX,0,w-38-clearX,"",false,nil,24,"clear","Clear parameter filter") then
+      query,scroll,searchFocus,searchSelected="",0,true,false
+    end
   end
   local filter=query:lower()
   local item,track,take,target=frame.item,frame.track,frame.take,frame.target
@@ -1071,7 +1094,9 @@ local function loop()
   local marker=solo=="1" and "[VIDEO SOLO] " or ""
   local metadata=take and select(2,r.GetSetMediaItemTakeInfo_String(take,"P_EXT:ReaMier.layer","",false))
   local red,green,blue=solidRGB(metadata)
-  if red then
+  if easing then
+    row(0,0,w-34,(take and "Take   " or "Track   ")..name,false,"context")
+  elseif red then
     row(0,25,w,"",false,"context")
     uiInk("line_control") gfx.rect(8,31,16,12)
     gfx.set(red,green,blue,1) gfx.rect(9,32,14,10)
@@ -1286,7 +1311,15 @@ local function loop()
       numericSeen=true
     end
   end
-  local stack=ownedScalarCurves(video.decode(original,definitions,pos))
+  -- The graph has no background edits. Its decoded stack is immutable until
+  -- a transaction, when the cache must be evicted even if saving fails.
+  local stack
+  if easing and easing.raw==original and easing.pos==pos then
+    stack=easing.stack
+  else
+    stack=ownedScalarCurves(video.decode(original,definitions,pos))
+    if easing then easing.raw,easing.pos,easing.stack=original,pos,stack end
+  end
   if overlay then
     local exists=false
     for _,entry in ipairs(stack) do
@@ -1379,6 +1412,53 @@ local function loop()
     if not env or index<0 then return end
     local ok,t,v,shape,tension,selected=r.GetEnvelopePoint(env,index)
     if ok then return t,v,shape,tension,selected end
+  end
+  if easing then
+    local project,revision=editScope()
+    local transport=playState(project)
+    local function current()
+      local now,rev=editScope()
+      return project==now and revision==rev and playState(project)==transport and (transport&4)==0
+        and localTime(r.GetCursorPosition(),start,rate)==pos and mayEdit()
+    end
+    local function native(c)
+      local j=link(c)
+      local env=bridgeEnvelope(j,false)
+      if activeBridge(j,env) and r.CountAutomationItems(env)==0 then
+        return env,r.CountEnvelopePoints(env)
+      end
+    end
+    easing.draw{
+      gfx=gfx,host=r,ink=uiInk,row=row,stack=stack,raw=original,target=target,epoch=frame.epoch,
+      pos=pos,duration=item and r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate or math.huge,
+      transport=transport,playhead=(transport&1)~=0 and localTime(r.GetPlayPositionEx(project),start,rate) or nil,
+      click=click,down=down,escape=key==27,cancel=middle or rightDown or (flags>0 and flags&1~=0 and flags&6~=6),
+      revision=revision,recording=(transport&4)~=0,native=native,
+      commit=function(f)
+        if not current() then return false end
+        easing.stack,easing.raw=nil,nil
+        return change("Edit keyframe easing",f)
+      end,
+      setNative=function(s,index,shape,tension)
+        if not current() then return end
+        bridgeIndex=nil
+        local env,count=native(s.curve)
+        if env~=s.env or count~=s.count then return end
+        edit("Edit REAPER keyframe easing",function()
+          local t,v,prior,amount,selected=getNativePoint(env,index)
+          assert(t and r.SetEnvelopePoint(env,index,nil,nil,shape,tension,nil,false),"Envelope edit failed")
+          local tt,vv,after,actual,sel=getNativePoint(env,index)
+          if t~=tt or v~=vv or shape~=after or math.abs(actual-tension)>1e-6 or sel~=selected then
+            assert(r.SetEnvelopePoint(env,index,t,v,prior,amount,selected,false),"Cannot restore keyframe")
+            error("Envelope edit could not be verified")
+          end
+          if item then r.UpdateItemInProject(item) end
+          r.MarkProjectDirty(project)
+        end)
+      end
+    }
+    hoverTip(tooltip)
+    gfx.update() r.defer(loop) return
   end
   local function nativeAt(env)
     if not env then return -1,false end
@@ -1833,24 +1913,12 @@ local function loop()
     entries[#entries+1]={private=true,order=n,index=e,key=e.id,title=(e.caption and "Text" or e.def.name),point=e.def,params=#e.def.values}
   end
   if addCatalog and (addCatalog.target~=target or addCatalog.project~=frame.project or addCatalog.epoch~=frame.epoch) then addCatalog=nil end
-  local easingOpen=r.GetExtState("ReaMier.UI","easing")=="1"
-  if row(w-80,50,76,"Easing",easingOpen,"tone-tab",24,nil,"Edit interpolation between keyframes") then
-    easingOpen=not easingOpen
-    r.SetExtState("ReaMier.UI","easing",easingOpen and "1" or "",false)
-    addCatalog,numeric,drag,toneDrag,rampUI.drag=nil,nil,nil,nil,nil
-    searchFocus=false
-    easing.cancel()
-    cancelColorPick() clearGuide() clearOverlay() scrub("")
-  end
-  if row(4,50,w-86,addCatalog and "Close effect search" or "+ Add effect...",not easingOpen,nil,nil,nil,
+  if row(w-80,50,76,"Easing",r.GetExtState("ReaMier.UI","running.easing")=="1","tone-tab",24,nil,
+      "Open the Easing panel") then action("SHOW_EASING") end
+  if row(4,50,w-86,addCatalog and "Close effect search" or "+ Add effect...",true,nil,nil,nil,
       addCatalog and "Close effect search (Esc)" or "Search and add an effect") then
     if addCatalog then addCatalog=nil
     else
-      if easingOpen then
-        r.SetExtState("ReaMier.UI","easing","",false)
-        easingOpen=false
-        easing.cancel()
-      end
       local project,revision=editScope()
       addCatalog={target=target,project=project,revision=revision,epoch=frame.epoch,original=original,owners=selectedVideoOwners(project),
         query="",offset=0,active=1}
@@ -1861,49 +1929,6 @@ local function loop()
     end
   end
   divider(74)
-  if easingOpen and not addCatalog then
-    local project,revision=editScope()
-    local function current()
-      local now,rev=editScope()
-      return project==now and revision==rev and (playState(project)&4)==0 and mayEdit()
-    end
-    local function native(c)
-      local j=link(c)
-      local env=bridgeEnvelope(j,false)
-      if activeBridge(j,env) and r.CountAutomationItems(env)==0 then
-        return env,r.CountEnvelopePoints(env)
-      end
-    end
-    easing.draw{
-      gfx=gfx,host=r,ink=uiInk,row=row,stack=stack,raw=original,target=target,epoch=frame.epoch,
-      pos=pos,duration=item and r.GetMediaItemInfo_Value(item,"D_LENGTH")*rate or math.huge,
-      playhead=(playState(project)&1)~=0 and localTime(r.GetPlayPositionEx(project),start,rate) or nil,
-      click=click,down=down,escape=key==27,cancel=middle or rightDown or (flags>0 and flags&1~=0 and flags&6~=6),
-      revision=revision,recording=(playState(project)&4)~=0,native=native,
-      commit=function(f)
-        if current() then change("Edit keyframe easing",f) end
-      end,
-      setNative=function(s,index,shape,tension)
-        if not current() then return end
-        bridgeIndex=nil
-        local env,count=native(s.curve)
-        if env~=s.env or count~=s.count then return end
-        edit("Edit REAPER keyframe easing",function()
-          local t,v,prior,amount,selected=getNativePoint(env,index)
-          assert(t and r.SetEnvelopePoint(env,index,nil,nil,shape,tension,nil,false),"Envelope edit failed")
-          local tt,vv,after,actual,sel=getNativePoint(env,index)
-          if t~=tt or v~=vv or shape~=after or math.abs(actual-tension)>1e-6 or sel~=selected then
-            assert(r.SetEnvelopePoint(env,index,t,v,prior,amount,selected,false),"Cannot restore keyframe")
-            error("Envelope edit could not be verified")
-          end
-          if item then r.UpdateItemInProject(item) end
-          r.MarkProjectDirty(project)
-        end)
-      end
-    }
-    hoverTip(tooltip)
-    gfx.update() r.defer(loop) return
-  end
   if addCatalog then
     local state=addCatalog
     local firstY,pitch=122,23

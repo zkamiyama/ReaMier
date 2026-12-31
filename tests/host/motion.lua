@@ -4,13 +4,15 @@ local def={plugin="reamier.opacity",values={{key="value",initial=1}}}
 local defs={[def.plugin]=def}
 local raw="RM1 E a reamier.opacity 1 P value 0 - 3 1 0 3 1 5 0"
 local eased=raw.." Z value 1 0.25 0 0.75 0"
+local bounce=raw.." Z value 1 0.25 -0.5 0.75 1.5"
+assert(v.encode(v.decode(bounce,defs))==bounce)
 local stack=v.decode(eased,defs)
 local c=stack[1].params.value
 assert(math.abs(v.eval(c,2)-.125)<1e-7 and v.eval(c,2,true)==0)
 assert(v.eval(c,1)==0 and v.eval(c,3)==1 and v.eval(c,4)==.5)
 assert(v.encode(stack)==eased and v.encode(v.decode(raw,defs))==raw)
 for _,bad in ipairs({" Z value 2 0 0 1 1"," Z value 5 0 0 1 1"," Z value 1 -1 0 1 1",
-  " Z value 1 0 0 0 2"," Z unknown 1 0 0 1 1"," Z value 1 0 0 1 1 Z value 1 0 0 1 1"}) do
+  " Z value 1 0 0 0 17"," Z unknown 1 0 0 1 1"," Z value 1 0 0 1 1 Z value 1 0 0 1 1"}) do
   assert(not pcall(v.decode,raw..bad,defs))
 end
 assert(not pcall(v.decode,eased:gsub(" %- "," GUID "),defs))

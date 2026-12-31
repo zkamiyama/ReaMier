@@ -572,6 +572,14 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
         if(!entry.maskHex.empty()) {
             if(format!=Payload::caption) throw std::runtime_error("Text on non-Readout effect");
             auto mask=std::make_shared<TextMask>();
+            auto utf8=[](const std::string& hex) {
+                std::string s;
+                for(std::size_t i=0;i+1<hex.size();i+=2)
+                    s.push_back(char(video::nibble(hex[i])*16+video::nibble(hex[i+1])));
+                return s;
+            };
+            mask->text=utf8(entry.textHex);
+            mask->font=utf8(entry.fontHex);
             mask->width=entry.textWidth;
             mask->height=entry.textHeight;
             mask->alpha.reserve(entry.maskHex.size()/2);
@@ -696,6 +704,8 @@ std::vector<Effect> capture_effects(MediaTrack* track, MediaItem_Take* take, Pre
             for(auto frame=window.first;frame<=window.second;++frame) {
                 double t=video::local_time(frame_time(frame,prepared.scene.frame_rate).to_double(),start,take_rate);
                 double value=c.eval(t,def->hold);
+                // Overshoot is valid, but not outside the parameter domain.
+                if(!c.easing.empty())value=std::clamp(value,def->minimum,def->maximum);
                 if(route==2) {
                     double v=0;
                     Envelope_Evaluate(env,t,48000,1,&v,nullptr,nullptr,nullptr);
@@ -2316,7 +2326,7 @@ void bake_selected(ReaProject* project,bool toggle) {
 
 }
 
-enum class Command { ram_preview, trace_start, trace_save, command_log, ui_follow, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, workspace_layout, toolbar, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_text, create_rectangle, create_ellipse, create_shape, create_stroke, cloner, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
+enum class Command { ram_preview, trace_start, trace_save, command_log, ui_follow, ui_dark, ui_light, scale_ui, ruler_cache, backend_auto, backend_cpu, backend_gpu, status_overview, status_sources, status_rendering, status_environment, reset_workspace, check_updates, show_viewer, dock_viewer, viewer, audio, video, compositing, lock_viewer, tabs, workspace_layout, toolbar, feedback, bake, toggle_bake, root_profile, comp_profile, boundary_mode, ocio_settings, placebo_finish, openfx, time_remap, pick_solid, dissolve_mode, native_chain, set_raw, clear_raw, bypass_adjustment, project_panel, make_unique, open_composition, apply_composition, set_parent_keep_world, clear_parent_keep_world, bake_parent, reset_parent_offset, create_adjustment, create_solid, create_text, create_rectangle, create_ellipse, create_shape, create_stroke, cloner, create_null, parent_null, precompose, toggle_adjustment, set_solid_color, add_mask_transform, clear_parent, set_parent, select_children, select_members, reverse_comp, uncompose, create_video, mark_video, mark_sound, refresh, prepare_render, opacity, transform, brightness, effects, easing, solo, clear_solo, background, associate_video, detach, status, cancel_render, video_size, performance, render_backend };
 struct Action { const char* id; const char* label; Command command; int numeric = 0; gaccel_register_t accelerator{}; };
 Action actions[] = {
     {"REAMIER_CHECK_UPDATES","ReaMier: Check for updates",Command::check_updates},
@@ -2394,6 +2404,7 @@ Action actions[] = {
     {"REAMIER_ADD_TRANSFORM", "ReaMier: Add Transform to selected items or tracks", Command::transform},
     {"REAMIER_ADD_BRIGHTNESS", "ReaMier: Add Brightness to selected items or tracks", Command::brightness},
     {"REAMIER_OPENFX", "ReaMier: Choose or remove OpenFX filter on selected Video takes", Command::openfx},
+    {"REAMIER_SHOW_EASING", "ReaMier: Show Easing", Command::easing},
     {"REAMIER_SHOW_EFFECTS", "ReaMier: Show Effect Controls", Command::effects},
     {"REAMIER_TOGGLE_VIDEO_SOLO", "ReaMier: Toggle independent Video solo on selected tracks", Command::solo},
     {"REAMIER_CLEAR_VIDEO_SOLO", "ReaMier: Clear all Video solos", Command::clear_solo},
@@ -2532,6 +2543,7 @@ void build_menu(const char* name,void* native,int phase,bool row_context) {
             return value && *value=='1';
         };
         check(Command::effects,visible("controls"));
+        check(Command::easing,visible("running.easing"));
         check(Command::project_panel,visible("project"));
         check(Command::command_log,visible("log"));
         check(Command::viewer,native_toolbar::state(Command::viewer)==1);
@@ -2571,6 +2583,7 @@ void build_menu(const char* name,void* native,int phase,bool row_context) {
         add(sub,Command::viewer,"Show / Hide Viewer");
         add(sub,Command::ram_preview,"RAM Preview of Time Selection");
         add(sub,Command::effects,"Show Effect Controls");
+        add(sub,Command::easing,"Show Easing");
         add(sub,Command::project_panel,"Show Project panel");
         add(sub,Command::command_log,"Show Command Log");
         add(sub,Command::dock_viewer,"Dock / Float Viewer");
@@ -2650,7 +2663,7 @@ void prepare_workspace(const std::string& mode,bool reset) {
     put(prefix+"default.viewer",std::to_string(slots.viewer));
     put(prefix+"default.log",std::to_string(slots.log));
     if(reset) {
-        for(const char* role:{"project","controls","viewer","floating","log","log.hidden"})
+        for(const char* role:{"project","controls","viewer","floating","log","log.hidden","easing","easing.hidden"})
             put(prefix+role,"",true);
         put(mode+".slot","0",true);
         // Invalidate outstanding saves before the next deferred UI callback.
@@ -2832,14 +2845,15 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
             SetExtState("ReaMier.UI","mode",mode,false);
         } catch(const std::exception& e) { ShowMessageBox(e.what(),"ReaMier",0); return true; }
     }
-    if (cmd==Command::project_panel || cmd==Command::effects || cmd==Command::tabs || cmd==Command::workspace_layout ||
+    if (cmd==Command::project_panel || cmd==Command::effects || cmd==Command::easing || cmd==Command::tabs || cmd==Command::workspace_layout ||
         cmd==Command::audio || cmd==Command::video) {
-        static int panels[3]{};
+        static int panels[4]{};
+        const bool easePanel=cmd==Command::easing;
         const bool controls=action->command==Command::effects;
-        const bool workspace=!controls && cmd!=Command::project_panel;
-        int& panel=panels[workspace ? 2 : controls ? 1 : 0];
+        const bool workspace=!controls && !easePanel && cmd!=Command::project_panel;
+        int& panel=panels[easePanel ? 3 : workspace ? 2 : controls ? 1 : 0];
         if (!panel) {
-            const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/(workspace ? "workspace.lua" : controls ? "effect_controls.lua" : "project_panel.lua");
+            const auto path=std::filesystem::u8path(GetResourcePath())/"UserPlugins"/"ReaMier"/(easePanel ? "easing.lua" : workspace ? "workspace.lua" : controls ? "effect_controls.lua" : "project_panel.lua");
             panel=AddRemoveReaScript(true,0,path.u8string().c_str(),true);
         }
         if (panel) {

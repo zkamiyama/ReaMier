@@ -13,6 +13,7 @@
 #include "mlt_scene.hpp"
 #include "jobs.hpp"
 #include "raw_graph.hpp"
+#include "vector_art.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -470,6 +471,33 @@ public:
                         effects(scene,decode,time,work,target,scratch,inherited(scene,c,time));
                     }
                 };
+                if(c.kind==LayerKind::graphics) {
+                    const auto check=[&]{check_current(scene);};
+                    const auto plan=art::prepare(fx,width,fullHeight,check);
+                    if(plan.used) {
+                        // One full-precision upload for this strip. Never fit or
+                        // filter the rasterized artwork a second time.
+                        static_assert(sizeof(art::RGBA)==4*sizeof(float));
+                        const auto count=std::size_t(width)*height;
+                        auto bytes=count*sizeof(art::RGBA);
+                        if(!can_reserve(vk.used(),2*bytes,RendererLimits::max_working_buffer_bytes))
+                            throw GpuCapacity("Vector strip exceeds working memory");
+                        std::unique_ptr<art::RGBA[]> pixels(new art::RGBA[count]);
+                        art::paint(plan,width,row,height,pixels.get(),check);
+                        check();
+                        unsigned slot=victim,source=slot?203:6;
+                        victim=1-slot;
+                        uploaded[slot].reset();
+                        vk.allocate(source,bytes,4);
+                        std::memcpy(vk.data(source),pixels.get(),bytes);
+                        pixels.reset();
+                        vk.uploaded();
+                        pass(1,source,0,target);
+                        fx.erase(fx.begin(),fx.begin()+plan.used);
+                        tail();
+                        return;
+                    }
+                }
                 if(stage && vk.raw_ready(stage.key,fullHeight*stride,depth) && restore_plane(stage,target)) {
                     ++stats->raw_stage_hits;
                     fx.erase(fx.begin(),fx.begin()+stage.cut);

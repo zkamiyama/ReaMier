@@ -158,8 +158,8 @@ local function unhex(s,limit)
   return raw
 end
 local function validEase(e)
-  return #e==4 and e[1]>=0 and e[1]<=1 and e[2]>=0 and e[2]<=1 and
-    e[3]>=0 and e[3]<=1 and e[4]>=0 and e[4]<=1
+  return #e==4 and e[1]>=0 and e[1]<=1 and e[2]>=-16 and e[2]<=16 and
+    e[3]>=0 and e[3]<=1 and e[4]>=-16 and e[4]<=16
 end
 function M.hasEase(c)
   for i=1,#c.keys-1 do if c.keys[i].ease then return true end end

@@ -1086,18 +1086,38 @@ theorem clone_grid_tail (base column count : Nat)
     base + column < count ∧ base + column < 2147483647 := by
   omega
 
--- Four normalized coordinates. Only private, continuous two-key
+-- Rasterize only supported generated artwork, after composing the transform.
+-- If an outline is absent or the plan is incomplete, use the original stack.
+def vectorReady (graphics complete outlines cancelled : Bool) :=
+  graphics && complete && outlines && !cancelled
+theorem vector_only_graphics (g c o k : Bool) :
+    vectorReady g c o k = true ↔ g ∧ c ∧ o ∧ k = false := by
+  simp [vectorReady, and_assoc]
+theorem vector_missing_keeps_source (g c k : Bool) :
+    vectorReady g c false k = false := by simp [vectorReady]
+theorem vector_cancelled (g c o : Bool) :
+    vectorReady g c o true = false := by simp [vectorReady]
+def vectorRow (first height y : Nat) := decide (first ≤ y ∧ y < first + height)
+theorem vector_row_safe (first height y : Nat) (h : vectorRow first height y = true) :
+    y - first < height := by simp [vectorRow] at h; omega
+-- Edit the chosen side only, preserving the handle of the adjacent segment.
+def easeHandle (active : Bool) (old newValue : Int) := if active then newValue else old
+theorem ease_opposite_preserved (old p : Int) : easeHandle false old p = old := rfl
+theorem ease_applied (old p : Int) : easeHandle true old p = p := rfl
+
+-- Time is normalized. Value handles allow overshoot. Only private, continuous two-key
 -- segments have custom handles. Native automation owns its own curves.
 def easePoint (a : Int) : Bool := decide (0 ≤ a ∧ a ≤ 1000)
+def easeValue (a : Int) : Bool := decide (-16000 ≤ a ∧ a ≤ 16000)
 def easeSegment (key next bound : Bool) (a b c d : Int) : Bool :=
-  key && next && !bound && easePoint a && easePoint b && easePoint c && easePoint d
+  key && next && !bound && easePoint a && easeValue b && easePoint c && easeValue d
 theorem ease_no_native (k n : Bool) (a b c d : Int) :
     easeSegment k n true a b c d = false := by simp [easeSegment]
 theorem ease_no_last (k b : Bool) (u v x y : Int) :
     easeSegment k false b u v x y = false := by simp [easeSegment]
 theorem ease_valid (a b c d : Int) (ok : easeSegment true true false a b c d = true) :
-    0 ≤ a ∧ a ≤ 1000 ∧ 0 ≤ b ∧ b ≤ 1000 ∧ 0 ≤ c ∧ c ≤ 1000 ∧ 0 ≤ d ∧ d ≤ 1000 := by
-  simp [easeSegment, easePoint] at ok
+    0 ≤ a ∧ a ≤ 1000 ∧ -16000 ≤ b ∧ b ≤ 16000 ∧ 0 ≤ c ∧ c ≤ 1000 ∧ -16000 ≤ d ∧ d ≤ 16000 := by
+  simp [easeSegment, easePoint, easeValue] at ok
   omega
 -- At t = 1/2, symmetric time handles always reach x = 1/2.
 -- The Bernstein weights are (1,3,3,1)/8.

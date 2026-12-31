@@ -41,7 +41,7 @@ local function docked(role,mode)
   return 1
 end
 local function panel(role,title,width,height)
-  local mode,epoch,last
+  local mode,epoch,last,priorSlot
   local function save()
     if not mode or not gfx.dock or get(prefix(mode).."epoch")~=epoch then return end
     local state=gfx.dock(-1)
@@ -53,6 +53,16 @@ local function panel(role,title,width,height)
   local function sync()
     local nextMode=activeMode()
     if nextMode=="Audio" then return false end
+    if role=="easing" then
+      -- A new custom Window Set owns its windows. Let an explicit invocation
+      -- in that set open Easing, without changing the built-in hidden flag.
+      local slot=math.tointeger(get(nextMode..".slot")) or 0
+      if priorSlot and slot~=priorSlot and slot>=1 and slot<=3 then
+        mode=nil -- exit must not save a dock position from the incoming set
+        return false
+      end
+      priorSlot=slot
+    end
     local nextEpoch=get(prefix(nextMode).."epoch")
     if nextMode~=mode or nextEpoch~=epoch then
       save()
@@ -151,6 +161,9 @@ end
 if mode~="Audio" then
   if get("project")=="" then action("PROJECT_PANEL") end
   if get("controls")=="" then action("SHOW_EFFECTS") end
+  if mode=="Video" and slot==0 and get("running.easing")=="" and get(prefix(mode).."easing.hidden")~="1" then
+    action("SHOW_EASING")
+  end
   action("SHOW_VIEWER")
   -- Do not inject a log into a custom Window Set or reopen a hidden log.
   if showLogInWorkspace(mode,slot) then action("SHOW_COMMAND_LOG") end

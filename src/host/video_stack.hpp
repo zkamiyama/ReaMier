@@ -64,7 +64,8 @@ inline bool motion_insert(const std::string& kind,bool current,bool ready,bool r
 using Ease=std::array<double,4>;
 inline bool can_ease(bool key,bool next,bool bound,const Ease& e) {
     return key && next && !bound &&
-        std::all_of(e.begin(),e.end(),[](double x){return 0<=x && x<=1;});
+        0<=e[0] && e[0]<=1 && 0<=e[2] && e[2]<=1 &&
+        -16<=e[1] && e[1]<=16 && -16<=e[3] && e[3]<=16;
 }
 // Invert the time component before evaluating the value component. Bisection
 // stays stable even with vertical tangents. Only sampled on project capture.
