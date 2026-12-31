@@ -4,6 +4,26 @@
 #include <algorithm>
 #include <cmath>
 namespace rm_workspace {
+struct MainChord {char key;bool shift;};
+constexpr MainChord default_chord(bool settings,bool precompose) {
+    if(settings==precompose)return {0,false};
+    return {precompose?'P':'K',precompose};
+}
+// Child items keep their native project times. The wrapper alone starts
+// local time at zero, preserving existing audio, envelopes and item IDs.
+struct PrecompSpan {
+    double first=0,last=0;
+    bool include(double position,double length) {
+        const auto end=position+length;
+        if(!std::isfinite(position) || !std::isfinite(end) || !(position<end))return false;
+        if(first>=last){first=position;last=end;}
+        else {first=std::min(first,position);last=std::max(last,end);}
+        return true;
+    }
+    double entry(double offset)const {
+        return offset>=0 && first+offset<last?first+offset:first;
+    }
+};
 struct TrackTint {int color;bool owned;};
 constexpr TrackTint video_tint(bool video,bool tagged,int color,int red) {
     if(video && !color)return {red,true};
@@ -72,6 +92,9 @@ constexpr double thumbnail_prefix(double previous,double last) {return std::max(
 constexpr bool thumbnail_candidate(double left,double prefix) {return left<prefix;}
 constexpr bool thumbnail_visible(bool video,int width,int height,int dpi) {
     return video && 100LL*width>=120LL*dpi && 100LL*height>=54LL*dpi;
+}
+constexpr bool composition_click(bool plain,bool video,bool safe,bool hit,bool scoped,bool fresh) {
+    return plain && video && safe && hit && scoped && fresh;
 }
 constexpr bool thumbnail_start(bool busy,bool editing,bool live) {return !busy && !editing && live;}
 constexpr bool thumbnail_reuse(bool busy,bool playback,bool editing,bool live) {

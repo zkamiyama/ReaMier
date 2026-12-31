@@ -247,6 +247,24 @@ theorem keep_world {α : Type} (offset old new inv : α → α)
   simp [Function.comp_def,cancel]
 
 def wrapTime (origin t : Int) := origin + (t-origin)
+-- Empty seed, then the tight hull of all selected half-open intervals.
+def precompSpan (a b pos len : Int) : Int × Int :=
+  if len ≤ 0 then (a,b)
+  else if b ≤ a then (pos,pos+len)
+  else (min a pos,max b (pos+len))
+def precompEntry (a b offset : Int) : Int :=
+  if 0 ≤ offset ∧ a + offset < b then a + offset else a
+theorem precomp_span_exact (a b p n : Int) (valid : a < b) (positive : 0 < n) :
+    precompSpan a b p n = (min a p,max b (p+n)) := by
+  simp [precompSpan, Int.not_le.mpr valid, Int.not_le.mpr positive]
+theorem precomp_span_first (p n : Int) (positive : 0 < n) :
+    precompSpan 0 0 p n = (p,p+n) := by simp [precompSpan, Int.not_le.mpr positive]
+theorem precomp_span_invalid (a b p n : Int) (bad : n ≤ 0) :
+    precompSpan a b p n = (a,b) := by simp [precompSpan, bad]
+theorem precomp_entry_inside (a b offset : Int) (ok : a < b) :
+    a ≤ precompEntry a b offset ∧ precompEntry a b offset < b := by
+  unfold precompEntry
+  split <;> omega
 theorem precompose_samples (origin t : Int) (sample : Int → α) :
     sample (wrapTime origin t) = sample t := by
   unfold wrapTime
@@ -4292,6 +4310,16 @@ theorem lock_clearance (h : Nat) (ok : 14 ≤ h ∧ h ≤ 96) :
   unfold lockRadius
   omega
 
+-- Only unmodified Arrange double clicks on a live composition instance
+-- are consumed. Recheck project identity and scope before deferred opening.
+def compositionClick (plain video safe hit sameScope fresh : Bool) : Bool :=
+  plain && video && safe && hit && sameScope && fresh
+theorem composition_click_exact (a b c d e f : Bool) :
+    compositionClick a b c d e f = true ↔ a ∧ b ∧ c ∧ d ∧ e ∧ f := by
+  simp [compositionClick, and_assoc]
+theorem composition_click_stale (a b c d e : Bool) :
+    compositionClick a b c d e false = false := by simp [compositionClick]
+
 -- Only original video or stills on an eligible, visible item. Pixel bounds are
 -- device-scaled once; playback, input and host work preempt new decodes.
 def thumbnailVisible (video : Bool) (w h dpi : Nat) : Bool :=
@@ -4333,6 +4361,18 @@ theorem thumbnail_short (w h dpi : Nat) (small : 100 * h < 54 * dpi) :
 theorem thumbnail_no_play (e l : Bool) : thumbnailStart true e l = false := by simp [thumbnailStart]
 theorem thumbnail_no_edit (b l : Bool) : thumbnailStart b true l = false := by simp [thumbnailStart]
 theorem thumbnail_no_stale (b e : Bool) : thumbnailStart b e false = false := by simp [thumbnailStart]
+
+-- Default Main-section bindings. Preserve native Ctrl+Shift+C and leave
+-- unrelated actions unbound, including ambiguous command classifications.
+def defaultChord (settings precompose : Bool) : Nat × Bool :=
+  if settings && !precompose then (75, false)
+  else if precompose && !settings then (80, true) else (0, false)
+
+theorem chord_precompose : defaultChord false true = (80,true) := rfl
+theorem chord_settings : defaultChord true false = (75,false) := rfl
+theorem chord_exclusive (x : Bool) : defaultChord x x = (0,false) := by cases x <;> rfl
+theorem chord_reserve_native (a b : Bool) : defaultChord a b ≠ (67,true) := by
+  cases a <;> cases b <;> decide
 
 -- Explicit track commands only. Native color zero is unset. The ownership
 -- marker may be stale if the user has since recolored the track.
@@ -4845,6 +4885,15 @@ theorem inline_token_fresh (last : Nat) :
     inlineToken last = 0 ∨ inlineToken last > last := by
   unfold inlineToken
   split <;> omega
+
+-- A copy must never delete text. A cut may remove the selection only
+-- after the clipboard owner has accepted its entire contents.
+def inlineCut (cut selected written : Bool) := cut && selected && written
+theorem inline_cut_exact (cut selected written : Bool) :
+    inlineCut cut selected written = true ↔ cut = true ∧ selected = true ∧ written = true := by
+  simp [inlineCut, and_assoc]
+theorem inline_cut_failed (cut selected : Bool) : inlineCut cut selected false = false := by
+  simp [inlineCut]
 
 def inlineAccept (token project unchanged valid busy : Bool) : Bool :=
   token && project && unchanged && valid && !busy

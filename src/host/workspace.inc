@@ -4,7 +4,7 @@ void remember_view(ReaProject* p,Workspace& ws) {
     auto& page=ws.pages.at(ws.active);
     // During playback the native transport belongs to the outgoing view.
     // A second switch must not copy that cursor and selection into this page.
-    if(rm_tabs::remember_transport(ws.borrowed,page.seen)) {
+    if(rm_tabs::remember_transport(ws.borrowed,page.seen || page.last>page.first)) {
         page.cursor=GetCursorPositionEx(p);
         GetSet_LoopTimeRange2(p,false,false,&page.left,&page.right,false);
         if(p==EnumProjects(-1,nullptr,0))GetSet_ArrangeView2(p,false,0,0,&page.first,&page.last);
@@ -75,7 +75,7 @@ void show_scope(ReaProject* p,Workspace& ws,bool selection) {
         }
         const int state=GetPlayStateEx(p);
         if(selection)ws.borrowed=!rm_tabs::restore_transport(state&1,state&4);
-        if(selection && page.seen && !ws.borrowed) {
+        if(selection && (page.seen || page.last>page.first) && !ws.borrowed) {
             SetEditCurPos2(p,page.cursor,false,false);
             GetSet_LoopTimeRange2(p,true,false,&page.left,&page.right,false);
             if(page.last>page.first)GetSet_ArrangeView2(p,true,0,0,&page.first,&page.last);
@@ -189,6 +189,27 @@ void activate_scope(ReaProject* p,Workspace& ws,const std::string& dest) {
     }
     publish_viewer();
 }
+// Resolve a moved or trimmed instance on the shared project clock. The
+// source page always displays its own full span, even for a short instance.
+double entry_offset(ReaProject* p,const std::string& owner,const std::string& id,const std::string& instance) {
+    if(instance.empty())return 0;
+    const auto snapshot=worker->snapshot(p);
+    if(!snapshot || !snapshot->error.empty())return 0;
+    for(const auto& track:snapshot->scene.tracks)for(const auto& c:track.clips) {
+        if(c.id!=instance || c.owner!=owner || c.kind!=LayerKind::composition || c.source_id!=id)continue;
+        const auto cursor=Time::from_seconds(GetCursorPositionEx(p));
+        const auto at=c.range.contains(cursor)?cursor:c.range.start;
+        Scene sampling;
+        sampling.animation=[&](const auto& fx,const auto& param,Time time)->std::optional<double> {
+            for(const auto& curve:snapshot->automation)
+                if(curve.effect_id==fx && curve.parameter_id==param)
+                    return curve.sample(time.to_double()*snapshot->scene.frame_rate.to_double());
+            return {};
+        };
+        return video_source_time(sampling,c,at).to_double();
+    }
+    return 0;
+}
 void open_source(ReaProject* p,const std::string& id,const std::string& instance={}) {
     check_navigation(p,!audio_workspace && !id.empty() && id!="@root");
     Catalog catalog;
@@ -196,15 +217,24 @@ void open_source(ReaProject* p,const std::string& id,const std::string& instance
     if(!catalog.definitions.count(id))throw std::runtime_error("Unknown composition");
     auto& ws=workspaces[p];
     auto [it,fresh]=ws.pages.try_emplace(id);
+    const auto& source=catalog.definitions.at(id);
     if(fresh)ws.order.push_back(id);
     ws.used=true;
     auto& page=it->second;
+    if(fresh) {
+        rm_workspace::PrecompSpan span;
+        if(span.include(source.start,source.duration)) {
+            page.left=page.first=span.first;
+            page.right=page.last=span.last;
+            page.cursor=span.entry(entry_offset(p,ws.active,id,instance));
+        }
+    }
     if(!instance.empty() && ws.active!=id) {
         page.parent=ws.active;
         page.instance=instance;
         ws.epoch=++next_epoch;
     }
-    page.display=catalog.definitions.at(id).name;
+    page.display=source.name;
     activate_scope(p,ws,id);
 }
 void return_to_parent(ReaProject* p) {

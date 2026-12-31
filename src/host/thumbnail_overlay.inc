@@ -97,10 +97,72 @@ struct Overlay {
 #endif
         if(!output)ReleaseDC(window,dc);
     }
+    // Reuse the native Arrange hook even for compositions without footage.
+    // Hit-test the actual item, never the selection. Only IDs cross the timer
+    // boundary, and no tab, selection or other project state changes in proc.
+    struct Open {
+        ReaProject* project;
+        std::uint64_t generation,epoch;
+        int changes;
+        std::string scope,source,instance;
+    };
+    std::optional<Open> pending;
+    static std::uint64_t epoch(ReaProject* p) {
+        auto it=workspaces.find(p);
+        return it==workspaces.end()?0:it->second.epoch;
+    }
+    static bool safe(ReaProject* p) {
+        return p && !in_update && !viewer_pick && !pending_render && !in_native_render_command &&
+            !GetCurrentProjectInLoadSave() && !GetCapture() && p==EnumProjects(-1,nullptr,0) &&
+            !(GetPlayStateEx(p)&5);
+    }
+    bool queue_click(HWND hwnd,WPARAM wp,LPARAM lp) noexcept {
+        try {
+#ifdef _WIN32
+            if(wp&(MK_CONTROL|MK_SHIFT|MK_RBUTTON|MK_MBUTTON))return false;
+#else
+            (void)wp;
+#endif
+            const bool plain=!((GetAsyncKeyState(VK_SHIFT)|GetAsyncKeyState(VK_CONTROL)|
+                                GetAsyncKeyState(VK_MENU))&0x8000);
+            if(!plain || audio_workspace || !safe(owner))return false;
+            POINT pt{short(LOWORD(lp)),short(HIWORD(lp))};
+            ClientToScreen(hwnd,&pt);
+            MediaItem_Take* hit=nullptr;
+            auto* item=GetItemFromPoint(pt.x,pt.y,false,&hit);
+            if(!item || !video_track(GetMediaItemTrack(item)))return false;
+            auto* take=GetActiveTake(item);
+            if(!take || (hit && hit!=take))return false;
+            const auto layer=read_json(take_text(take,layer_key));
+            const auto source=layer.value("source",std::string{});
+            const auto scope=active_scope(owner);
+            const auto instance=item_text(item,"GUID");
+            const bool comp=layer.value("kind",std::string{})=="composition" &&
+                !instance.empty() && !source.empty() && source!="@root" && source!=scope;
+            if(!rm_workspace::composition_click(plain,!audio_workspace,true,comp,
+                                               item_text(item,owner_key)==scope,true))return false;
+            pending=Open{owner,native_tabs::load_generation,epoch(owner),GetProjectStateChangeCount(owner),
+                         scope,source,instance};
+            return true;
+        } catch(...) {return false;} // Malformed layer metadata belongs to REAPER.
+    }
+    void dispatch_click() {
+        if(!pending)return;
+        const auto click=std::move(*pending);
+        pending.reset();
+        auto* p=click.project;
+        if(!safe(p))return;
+        const bool fresh=click.generation==native_tabs::load_generation && click.epoch==epoch(p) &&
+                         click.changes==GetProjectStateChangeCount(p);
+        if(rm_workspace::composition_click(true,!audio_workspace,true,true,click.scope==active_scope(p),fresh))
+            open_source(p,click.source,click.instance);
+    }
 #ifdef _WIN32
     static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
         auto& self=*reinterpret_cast<Overlay*>(data);
+        if(msg==WM_LBUTTONDBLCLK && self.queue_click(hwnd,wp,lp))return 0;
         if(msg==WM_NCDESTROY) {
+            self.pending.reset();
             RemoveWindowSubclass(hwnd,proc,id);
             self.window=nullptr;
             self.discard();
@@ -118,11 +180,34 @@ struct Overlay {
         }
         return result;
     }
+#elif defined(__linux__)
+    static constexpr const char* previous_key="ReaMier.Arrange.Previous";
+    static inline Overlay* attached=nullptr;
+    static LRESULT proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
+        auto previous=reinterpret_cast<WNDPROC>(GetProp(hwnd,previous_key));
+        if(attached && attached->window==hwnd) {
+            if(msg==WM_LBUTTONDBLCLK && attached->queue_click(hwnd,wp,lp))return 0;
+            if(msg==WM_DESTROY) {
+                attached->window=nullptr;
+                attached->pending.reset();
+                attached=nullptr;
+            }
+        }
+        return previous?previous(hwnd,msg,wp,lp):DefWindowProc(hwnd,msg,wp,lp);
+    }
 #endif
     void detach() {
+        pending.reset();
         discard();
 #ifdef _WIN32
         if(window && IsWindow(window))RemoveWindowSubclass(window,proc,reinterpret_cast<UINT_PTR>(this));
+#elif defined(__linux__)
+        attached=nullptr;
+        // A later subclass may have chained ours. Never overwrite its proc.
+        if(window && IsWindow(window) && GetWindowLong(window,GWL_WNDPROC)==reinterpret_cast<LONG_PTR>(proc)) {
+            auto previous=RemoveProp(window,previous_key);
+            if(previous)SetWindowLong(window,GWL_WNDPROC,reinterpret_cast<LONG_PTR>(previous));
+        }
 #endif
         window=nullptr;
         revision=0;
@@ -136,6 +221,13 @@ struct Overlay {
         if(!GetClassNameA(hwnd,name,sizeof(name)) || std::strcmp(name,"REAPERTrackListWindow"))return false;
         if(!SetWindowSubclass(hwnd,proc,reinterpret_cast<UINT_PTR>(this),
                               reinterpret_cast<DWORD_PTR>(this)))return false;
+#elif defined(__linux__)
+        if(!GetProp(hwnd,previous_key)) {
+            const auto previous=GetWindowLong(hwnd,GWL_WNDPROC);
+            if(!previous || !SetProp(hwnd,previous_key,reinterpret_cast<HANDLE>(previous)))return false;
+            SetWindowLong(hwnd,GWL_WNDPROC,reinterpret_cast<LONG_PTR>(proc));
+        }
+        attached=this;
 #endif
         window=hwnd;
         return true;
@@ -169,9 +261,12 @@ struct Overlay {
         next=now+std::chrono::milliseconds(125);
         const auto snapshot=worker->snapshot(project);
         const auto hwnd=GetDlgItem(reaper_host->hwnd_main,1000);
-        if(!snapshot || snapshot->thumbs.empty() || !snapshot->error.empty() ||
-           !hwnd || !IsWindowVisible(hwnd)) {if(window)detach();return;}
+        if(!hwnd || !IsWindowVisible(hwnd)) {if(window)detach();return;}
         if(!attach(hwnd))return;
+        if(!snapshot || snapshot->thumbs.empty() || !snapshot->error.empty()) {
+            if(!tiles.empty())discard();
+            return;
+        }
         RECT client{};
         GetClientRect(hwnd,&client);
         if(client.right<=0 || client.bottom<=0){discard();return;}

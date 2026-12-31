@@ -7,8 +7,10 @@ local g={mouse_x=0,mouse_y=0,w=284,h=152,mouse_cap=0,mouse_wheel=0,
 local function frame(s,key,unicode,click)
   return M.draw(s,g,key or 0,unicode,click,palette)
 end
+local function text(s) return M.open("Text",{{label="Text",value=s}},20,30) end
 local count=0
 if arg[1] then
+  local cuts=0
   for line in io.lines(arg[1]) do
     local mask,ok=line:match("^inlineAccept (%d+) (%d)$")
     if mask then
@@ -16,10 +18,63 @@ if arg[1] then
       count=count+1
       assert(M.canApply(mask&1>0,mask&2>0,mask&4>0,mask&8>0,mask&16>0)==(ok=="1"))
     end
+    local bits,remove=line:match("^inlineCut (%d+) (%d)$")
+    if bits then
+      bits=tonumber(bits)
+      local editor=text("選択")
+      local writes=0
+      if bits&2==0 then editor.anchor=editor.cursor end
+      reaper={ReaMier_WriteInlineText=function(value)
+        assert(value=="選択")
+        writes=writes+1
+        return bits&4~=0
+      end}
+      frame(editor,bits&1~=0 and 24 or 3)
+      assert(editor.fields[1].value==(remove=="1" and "" or "選択"))
+      assert(writes==(bits&2~=0 and 1 or 0))
+      cuts=cuts+1
+    end
   end
-  assert(count==32)
+  assert(count==32 and cuts==8)
 end
-local function text(s) return M.open("Text",{{label="Text",value=s}},20,30) end
+do
+  -- The mock is the only clipboard in this test, even on a REAPER machine.
+  local copied,reads="",0
+  reaper={ReaMier_WriteInlineText=function(t) copied=t return true end,
+    ReaMier_ReadInlineText=function() reads=reads+1 return copied end,
+    CF_SetClipboard=function() error("Native clipboard has priority") end,
+    CF_GetClipboard=function() error("Native clipboard has priority") end}
+  local draft=text("a日本🎥b")
+  draft.cursor,draft.anchor=1,#"a日本🎥"
+  frame(draft)
+  assert(reads==0 and copied=="")
+  g.mouse_cap=4
+  frame(draft,99)
+  assert(copied=="日本🎥" and reads==0 and draft.fields[1].value=="a日本🎥b")
+  frame(draft,88)
+  assert(draft.fields[1].value=="ab")
+  frame(draft,118)
+  assert(reads==1 and draft.fields[1].value=="a日本🎥b")
+  g.mouse_cap=0
+  frame(draft,1)
+  copied=""
+  frame(draft,22)
+  assert(draft.fields[1].value=="a日本🎥b" and draft.error)
+  reaper.ReaMier_WriteInlineText=function() return false end
+  frame(draft,24)
+  assert(draft.fields[1].value=="a日本🎥b" and draft.anchor~=draft.cursor and draft.error)
+  reaper={CF_SetClipboard=function(t) copied=t end,CF_GetClipboard=function() return copied end}
+  frame(draft,24)
+  assert(copied=="a日本🎥b" and draft.fields[1].value=="")
+  copied="A\r\nB"
+  frame(draft,22)
+  assert(draft.fields[1].value=="A B")
+  frame(draft,1)
+  reaper.CF_SetClipboard=function() return nil end
+  frame(draft,24)
+  assert(draft.fields[1].value=="A B" and draft.error)
+  reaper=nil
+end
 local s=text("before")
 frame(s,65,0x65e5) frame(s,66,0x672c) frame(s,8) frame(s,44) frame(s,97)
 local done,v=frame(s,13)

@@ -39,14 +39,29 @@ local function keypress(s,f,key,unicode,cap)
   if key==1 or (ctrl and (key==65 or key==97)) then s.anchor,s.cursor=0,#text
   elseif key==22 or (ctrl and (key==86 or key==118)) then
     local host=reaper or {}
-    local paste=host.CF_GetClipboard and host.CF_GetClipboard("")
-    if type(paste)=="string" then replace(s,f,paste:gsub("[%c]"," "))
-    else s.error="Paste needs SWS" end
-  elseif key==3 or key==24 then
-    local copy=(reaper or {}).CF_SetClipboard
-    if copy and s.anchor~=s.cursor then
-      copy(text:sub(math.min(s.anchor,s.cursor)+1,math.max(s.anchor,s.cursor)))
-      if key==24 then replace(s,f,"") end
+    local ok,paste
+    if host.ReaMier_ReadInlineText then ok,paste=pcall(host.ReaMier_ReadInlineText)
+    elseif host.CF_GetClipboard then ok,paste=pcall(host.CF_GetClipboard,"") end
+    if ok and type(paste)=="string" and paste~="" and utf8.len(paste) then
+      replace(s,f,paste:gsub("\r\n","\n"):gsub("[%c]"," "))
+    else s.error="No clipboard text available" end
+  elseif key==3 or key==24 or (ctrl and (key==67 or key==99 or key==88 or key==120)) then
+    if s.anchor~=s.cursor then
+      local host=reaper or {}
+      local cut=key==24 or key==88 or key==120
+      local selected=text:sub(math.min(s.anchor,s.cursor)+1,math.max(s.anchor,s.cursor))
+      local copy=host.ReaMier_WriteInlineText or host.CF_SetClipboard
+      local ok,written=pcall(copy,selected)
+      if ok and written==nil and not host.ReaMier_WriteInlineText then
+        -- SWS setters with no return value need confirmation before a cut.
+        if cut then
+          local read,actual=pcall(host.CF_GetClipboard,"")
+          written=read and actual==selected
+        else written=true end
+      end
+      if not ok or not written then s.error="Could not copy selection"
+      elseif cut then replace(s,f,"")
+      else s.error=nil end
     end
   elseif key==1818584692 then move(prev)
   elseif key==1919379572 then move(nextIndex)

@@ -2,6 +2,7 @@
 #if defined(__linux__) && defined(SWELL_LOAD_SWELL_DYLIB)
 #include "swell.h"
 #endif
+#include "workspace.hpp"
 #include "tab_strip.hpp"
 #ifdef NDEBUG
 #undef NDEBUG
@@ -315,6 +316,8 @@ static void test_native_ruler() {
 #endif
 
 int main() {
+    for(int m=0;m<64;++m)
+        assert(rm_workspace::composition_click(m&1,m&2,m&4,m&8,m&16,m&32)==(m==63));
 #if defined(_WIN32) || (defined(__linux__) && defined(SWELL_LOAD_SWELL_DYLIB))
     test_native_ruler();
 #endif

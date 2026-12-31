@@ -169,8 +169,8 @@ int main() {
         } else if (op=="playGuide") {
             std::cin>>a>>v;
             ok=scrub_policy::allow_guide(a&1,a&2,a&4,a&8,a&16)==bool(v);
-        } else if (op=="panelFresh" || op=="staleGuide" || op=="guideEditable") {
-            // Checked on the real Effect Controls panel in the Lua suite.
+        } else if (op=="panelFresh" || op=="staleGuide" || op=="guideEditable" || op=="inlineCut") {
+            // Exercised by the production Lua handlers in the panel and inline editor tests.
             std::string line;
             std::getline(std::cin,line);
             continue;
@@ -373,6 +373,9 @@ int main() {
         } else if (op=="transportPresented") {
             std::cin>>a>>b>>v;
             ok=transport_policy::presented(a,b)==bool(v);
+        } else if (op=="compClick") {
+            std::cin>>a>>v;
+            ok=rm_workspace::composition_click(a&1,a&2,a&4,a&8,a&16,a&32)==bool(v);
         } else if (op=="thumbReuse") {
             std::cin>>a>>v;
             ok=rm_workspace::thumbnail_reuse(a&1,a&2,a&4,a&8)==bool(v);
@@ -781,6 +784,15 @@ int main() {
         } else if(op=="lockRadius") {
             std::cin>>a>>v;
             ok=rm_workspace::strip::lock_radius(a)==v;
+        } else if(op=="precompSpan") {
+            int offset,first,last,cursor;
+            std::cin>>a>>b>>c>>d>>offset>>first>>last>>cursor;
+            rm_workspace::PrecompSpan span{double(a),double(b)};
+            ok=span.include(c,d)==(d>0) && span.first==first && span.last==last && span.entry(offset)==cursor;
+        } else if(op=="defaultChord") {
+            std::cin>>a>>b>>c>>d;
+            const auto chord=rm_workspace::default_chord(a,b);
+            ok=chord.key==c && chord.shift==bool(d);
         } else if(op=="videoTint") {
             std::cin>>a>>b>>c>>d>>v;
             const auto result=rm_workspace::video_tint(a,b,c,0x14848c8);
@@ -1213,5 +1225,5 @@ int main() {
         if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=33655;
+    return errors || cases!=33741;
 }

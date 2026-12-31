@@ -855,22 +855,22 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
         }
     }
     double start = 0, end = 0;
-    GetSet_LoopTimeRange2(project,false,false,&start,&end,false);
+    if(!composition)GetSet_LoopTimeRange2(project,false,false,&start,&end,false);
     MediaTrack* track = nullptr;
     std::string owner=active_scope(project);
     if (!items.empty()) {
         owner = item_text(items.front(),owner_key);
-        double left = GetMediaItemInfo_Value(items.front(),"D_POSITION"), right = left;
+        rm_workspace::PrecompSpan selected;
         for (auto* item : items) {
             if (item_text(item,owner_key) != owner) throw std::runtime_error("Select items in one composition");
             const auto pos = GetMediaItemInfo_Value(item,"D_POSITION");
-            left = std::min(left,pos);
-            right = std::max(right,pos + GetMediaItemInfo_Value(item,"D_LENGTH"));
+            if(!selected.include(pos,GetMediaItemInfo_Value(item,"D_LENGTH")) && composition)
+                throw std::runtime_error("Select Video items with a valid duration");
             auto* candidate = GetMediaItemTrack(item);
             if (!track || GetMediaTrackInfo_Value(candidate,"IP_TRACKNUMBER") < GetMediaTrackInfo_Value(track,"IP_TRACKNUMBER"))
                 track = candidate;
         }
-        if (composition || parent_selected || end <= start) { start = left; end = right; }
+        if (composition || parent_selected || end <= start) { start = selected.first; end = selected.last; }
     }
     if (end <= start) { start = GetCursorPositionEx(project); end = start + 5; }
     if (!track && CountSelectedTracks(project) == 1 && video_track(GetSelectedTrack(project,0)) && track_scope(GetSelectedTrack(project,0))==owner)
@@ -902,6 +902,17 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
     if (kind=="solid") data["rgb"]=rgb;
     const auto id = composition ? new_id() : item_text(item,"GUID");
     if (composition) {
+        // A MIDI take is a container only. Anchor it to seconds after
+        // disabling beat attachment and verify before moving any children.
+        SetMediaItemInfo_Value(item,"D_POSITION",start);
+        SetMediaItemInfo_Value(item,"D_LENGTH",end-start);
+        SetMediaItemTakeInfo_Value(take,"D_STARTOFFS",0);
+        if(std::abs(GetMediaItemInfo_Value(item,"D_POSITION")-start)>1.e-9 ||
+           std::abs(GetMediaItemInfo_Value(item,"D_LENGTH")-(end-start))>1.e-9 ||
+           GetMediaItemTakeInfo_Value(take,"D_STARTOFFS")!=0) {
+            DeleteTrackMediaItem(track,item);
+            throw std::runtime_error("Cannot match the composition to the selected interval");
+        }
         data["source"] = id;
         data["start"] = start;
         data["duration"] = end - start;
@@ -911,6 +922,10 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
         kind == "solid" ? "Solid" : "Adjustment");
     set_take_text(take,layer_key,data.dump());
     set_item_text(item,owner_key,owner);
+    if(composition && (take_text(take,layer_key)!=data.dump() || item_text(item,owner_key)!=owner)) {
+        DeleteTrackMediaItem(track,item);
+        throw std::runtime_error("Cannot save composition bounds");
+    }
     if(motion) {
         set_take_text(take,stack_key,graphics);
         if(take_text(take,stack_key)!=graphics || take_text(take,layer_key)!=data.dump() ||
@@ -926,7 +941,11 @@ void create_layer(ReaProject* project, const std::string& kind, bool parent_sele
     }
     if(composition) {
         for(auto* child:items)SetMediaItemSelected(child,false);
-        try { separate_members(project,items); }
+        try {
+            for(auto* child:items)if(item_text(child,owner_key)!=id)
+                throw std::runtime_error("Cannot save composition membership");
+            separate_members(project,items);
+        }
         catch(...) {
             for(auto* child:items){set_item_text(child,owner_key,owner);SetMediaItemSelected(child,true);}
             DeleteTrackMediaItem(track,item);
@@ -1884,7 +1903,7 @@ void timer() {
     if (in_update || !worker || !preparation) return;
     // A popup may pump messages. Resolve requests before taking any project
     // snapshots, so a nested timer can still service playback and the Viewer.
-    try { native_tabs::dispatch(); }
+    try { native_tabs::dispatch(); item_pictures::overlay.dispatch_click(); }
     catch(const std::exception& e) {worker->error(EnumProjects(-1,nullptr,0),e.what());}
     in_update = true;
 #ifdef _WIN32
@@ -3528,6 +3547,60 @@ bool copy_command_log(const char* ascii) {
 void* copy_command_log_vararg(void** args,int count) {
     return reinterpret_cast<void*>(intptr_t(count==1 && copy_command_log(static_cast<const char*>(args[0]))));
 }
+#ifdef _WIN32
+// Only the editor's explicit Copy, Cut and Paste commands call these APIs.
+// Never poll the clipboard from the timer, render workers or audio callback.
+constexpr int inline_text_limit=16384;
+bool write_inline_text(const char* text) {
+    if(!reaper_host || !text || !*text)return false;
+    int n=0;
+    while(n<=inline_text_limit && text[n])++n;
+    if(n>inline_text_limit)return false;
+    auto mainWindow=reinterpret_cast<HWND(*)()>(reaper_host->GetFunc("GetMainHwnd"));
+    HWND owner=mainWindow?mainWindow():nullptr;
+    if(!owner)return false;
+    const int units=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text,n+1,nullptr,0);
+    if(!units)return false;
+    auto block=GlobalAlloc(GMEM_MOVEABLE,SIZE_T(units)*sizeof(wchar_t));
+    if(!block)return false;
+    auto dest=static_cast<wchar_t*>(GlobalLock(block));
+    const bool ready=dest && MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text,n+1,dest,units)==units;
+    if(dest)GlobalUnlock(block);
+    bool written=false;
+    if(ready && OpenClipboard(owner)) {
+        written=EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,block)!=nullptr;
+        CloseClipboard();
+    }
+    if(!written)GlobalFree(block); // Success transfers ownership to Windows.
+    return written;
+}
+const char* read_inline_text() {
+    static thread_local char result[inline_text_limit+1];
+    if(!IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(nullptr))return "";
+    auto block=GetClipboardData(CF_UNICODETEXT);
+    auto src=block?static_cast<const wchar_t*>(GlobalLock(block)):nullptr;
+    bool valid=false;
+    if(src) {
+        // The clipboard belongs to another application. Bound the search
+        // for its terminator by both the allocation and the field limit.
+        const auto units=std::min<SIZE_T>(GlobalSize(block)/sizeof(wchar_t),inline_text_limit+1);
+        SIZE_T n=0;
+        while(n<units && src[n])++n;
+        if(n && n<units)
+            valid=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,src,int(n+1),result,
+                                      inline_text_limit+1,nullptr,nullptr)>0;
+        GlobalUnlock(block);
+    }
+    CloseClipboard();
+    return valid?result:"";
+}
+void* write_inline_text_vararg(void** args,int count) {
+    return reinterpret_cast<void*>(intptr_t(count==1 && write_inline_text(static_cast<const char*>(args[0]))));
+}
+void* read_inline_text_vararg(void**,int count) {
+    return count==0 ? const_cast<char*>(read_inline_text()) : nullptr;
+}
+#endif
 bool record_panel_event(int code) {
     static constexpr const char* names[]={"","effect transaction completed","effect transaction rejected",
         "project footage placed","A-V group or sync changed","footage label applied","preview proxy changed",
@@ -3541,6 +3614,12 @@ void* record_panel_event_vararg(void** args,int count) {
 }
 struct ApiRegistration { const char* name; void* pointer; void* wrapper; const char* definition; };
 ApiRegistration apis[] = {
+#ifdef _WIN32
+    {"ReaMier_ReadInlineText",reinterpret_cast<void*>(read_inline_text),reinterpret_cast<void*>(read_inline_text_vararg),
+        "const char*\0\0\0Read Unicode clipboard text for an explicit inline paste. Main thread only."},
+    {"ReaMier_WriteInlineText",reinterpret_cast<void*>(write_inline_text),reinterpret_cast<void*>(write_inline_text_vararg),
+        "bool\0const char*\0text\0Copy a UTF-8 inline selection to the Unicode clipboard. Main thread only."},
+#endif
     {"ReaMier_FontFamilies",reinterpret_cast<void*>(reamier::fonts::families),reinterpret_cast<void*>(reamier::fonts::vararg),
         "const char*\0int\0refresh\0Installed font families for the text picker. Main thread only."},
     {"ReaMier_InlineSettings",reinterpret_cast<void*>(settings_ui::api),reinterpret_cast<void*>(settings_ui::vararg),
@@ -3699,9 +3778,11 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         for (auto& action : actions) {
             action.numeric = reaper_host->Register("command_id", const_cast<char*>(action.id));
             // A Main-section default. Keep shortcuts editable in REAPER's Actions list.
-            if(action.command==Command::composition_settings) {
-                action.accelerator.accel.fVirt=FVIRTKEY|FCONTROL;
-                action.accelerator.accel.key='K';
+            const auto chord=rm_workspace::default_chord(action.command==Command::composition_settings,
+                                                         action.command==Command::precompose);
+            if(chord.key) {
+                action.accelerator.accel.fVirt=FVIRTKEY|FCONTROL|(chord.shift?FSHIFT:0);
+                action.accelerator.accel.key=chord.key;
             }
             action.accelerator.accel.cmd = static_cast<WORD>(action.numeric);
             action.accelerator.desc = action.label;

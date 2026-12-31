@@ -7,10 +7,14 @@ import sys
 model = pathlib.Path("Model.lean").read_text()
 names = re.findall(r"^theorem (\w+)", model, re.M)
 required = set("""scope_keeps_rpp_history scope_preserves_other_view scope_roundtrip scope_reject
+composition_click_exact composition_click_stale
 thumbnail_reuse_exact thumbnail_reuse_no_decode
+chord_precompose chord_settings chord_exclusive chord_reserve_native
 video_tint_custom video_tint_unowned video_tint_default video_tint_restore
+precomp_span_exact precomp_span_first precomp_span_invalid precomp_entry_inside
 root_never_closed close_releases_only_target close_missing_parent scope_cache_pair scope_row_bounds scope_row_native lock_clearance thumbnail_client thumbnail_scrollbar thumbnail_overlap thumbnail_skip thumbnail_sound thumbnail_narrow thumbnail_short thumbnail_no_play thumbnail_no_edit thumbnail_no_stale tab_color_host tab_color_missing
 inline_ready inline_preserve inline_token_fresh
+inline_cut_exact inline_cut_failed
 settings_snapshot_guard settings_valid settings_invalid settings_no_change settings_no_target settings_key_case
 panel_canvas_native panel_canvas_missing panel_canvas_fixed
 font_pending font_cached font_refresh font_failed font_ready

@@ -31,6 +31,9 @@ def emitCompositionSettings : IO Unit := do
     IO.println s!"settingsPolicy {i} {bit write} {bit restore}"
 
 def emitMotionCases : IO Unit := do
+  for i in [:8] do
+    let remove := inlineCut (i.testBit 0) (i.testBit 1) (i.testBit 2)
+    IO.println s!"inlineCut {i} {bit remove}"
   for last in [0, 1, 2, 4294967295, 18446744073709551614, 18446744073709551615] do
     IO.println s!"inlineToken {last} {inlineToken last}"
   for i in [:32] do
@@ -275,11 +278,20 @@ def emitCoreCases : IO Unit := do
       IO.println s!"bits {d} {s} {proxyBits d s}"
 
 def emitWorkspaceCases : IO Unit := do
+  for (a,b,p,n) in ([(0,0,17,4),(17,21,8,3),(8,21,19,7),(8,21,9,2),
+                      (8,21,3,0),(8,21,32,-1)] : List (Int × Int × Int × Int)) do
+    let (x,y) := precompSpan a b p n
+    for offset in [-1,2,y-x] do
+      IO.println s!"precompSpan {a} {b} {p} {n} {offset} {x} {y} {precompEntry x y offset}"
   for i in [0,50,74,75,99,100,125,150,175,200,250,300,400,401,800] do
     for h in [0,13,14,16,17,24,32,96,97,4096] do
       IO.println s!"scopeRow {i} {h} {scopeRow i h}"
   for h in [14:97] do
     IO.println s!"lockRadius {h} {lockRadius h}"
+  for settings in [false,true] do
+    for precompose in [false,true] do
+      let (key,shift) := defaultChord settings precompose
+      IO.println s!"defaultChord {bit settings} {bit precompose} {key} {bit shift}"
   for video in [false,true] do
     for tagged in [false,true] do
       for color in [0,0x14848c8,0x1c84848] do
@@ -728,6 +740,10 @@ def emitViewportCases : IO Unit := do
     IO.println s!"idleBackoff {n} {idleBackoff n}"
 
 def emitThumbnails : IO Unit := do
+  for mask in [:64] do
+    let openItem := compositionClick (mask.testBit 0) (mask.testBit 1) (mask.testBit 2)
+      (mask.testBit 3) (mask.testBit 4) (mask.testBit 5)
+    IO.println s!"compClick {mask} {bit openItem}"
   for mask in [:16] do
     let reuse := thumbnailReuse (mask.testBit 0) (mask.testBit 1) (mask.testBit 2) (mask.testBit 3)
     IO.println s!"thumbReuse {mask} {bit reuse}"

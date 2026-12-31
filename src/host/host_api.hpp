@@ -63,6 +63,7 @@
 #define REAPERAPI_WANT_GetMediaItemTakeInfo_Value
 #define REAPERAPI_WANT_SetMediaItemTakeInfo_Value
 #define REAPERAPI_WANT_GetActiveTake
+#define REAPERAPI_WANT_GetItemFromPoint
 #define REAPERAPI_WANT_CountTakes
 #define REAPERAPI_WANT_GetTake
 #define REAPERAPI_WANT_GetMediaItemTake_Source
