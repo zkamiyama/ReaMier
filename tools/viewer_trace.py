@@ -74,6 +74,9 @@ def presentation_timing(handoffs):
                 late_transfers=late if planned else None, timed_transfers=len(planned) or None,
                 queue_interval_ms=intervals(entries), slot_interval_ms=intervals(targets),
                 queue_phase_error_ms=millis(error), refresh_ms=millis(refresh),
+                queue_absolute_error_ms=millis([abs(v) for v in error]),
+                queue_over_1ms=sum(abs(v) > 1_000_000 for v in error) if error else None,
+                queue_early=sum(v < 0 for v in error) if error else None,
                 queue_to_return_ms=millis(returned))
 
 

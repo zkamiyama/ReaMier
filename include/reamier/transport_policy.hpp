@@ -14,6 +14,21 @@ constexpr bool can_issue(bool moving,std::uint64_t sequence) noexcept {
     return sequence>=1 && (sequence==1 || moving);
 }
 
+// The heartbeat grants a maximum lifetime. An image superseded by its
+// successor expires earlier, even when a transfer is already in flight.
+constexpr std::uint64_t frame_deadline(std::uint64_t sampleDeadline,std::uint64_t nextDue) noexcept {
+    if(!nextDue)return 0;
+    return sampleDeadline<nextDue ? sampleDeadline : nextDue-1;
+}
+
+// Rounding a sample just inside either loop boundary can select a frame
+// outside the loop. All playback paths share the same half-open range.
+constexpr std::int64_t playback_frame(bool loopActive,std::int64_t rounded,
+                                      std::int64_t first,std::int64_t after) noexcept {
+    if(!loopActive || first<0 || after<=first)return rounded;
+    return rounded<first ? first : rounded>=after ? after-1 : rounded;
+}
+
 // Queue half a refresh before the audio due time for aligned presentation.
 // Preserve the later midpoint otherwise. Zero requests ordinary pacing (ns).
 constexpr std::uint64_t handoff_target(bool align,std::uint64_t due,std::uint64_t refresh) noexcept {
@@ -44,6 +59,25 @@ constexpr std::uint64_t choose_slot(std::uint64_t desired,std::uint64_t earlier,
 // Use ordinary pacing if the next refresh would outlive the audio sample.
 constexpr std::uint64_t eligible_slot(std::uint64_t slot,std::uint64_t deadline) noexcept {
     return slot<=deadline?slot:0;
+}
+
+// Bounded feedback for a worker waiting on a display-grid midpoint.
+// The slot used for diagnostics stays unchanged. A direct audio deadline
+// (refresh == 0) or an uninitialised estimate has no early allowance.
+constexpr std::uint64_t wake_estimate(std::uint64_t prior,std::uint64_t delay) noexcept {
+    constexpr std::uint64_t cap=500'000;
+    return (7*(prior<cap?prior:cap)+(delay<cap?delay:cap))/8;
+}
+constexpr std::uint64_t wake_target(std::uint64_t slot,std::uint64_t refresh,
+                                     std::uint64_t estimate) noexcept {
+    const auto bound=estimate<500'000?estimate:500'000;
+    const auto margin=refresh/16<bound?refresh/16:bound;
+    return slot>margin ? slot-margin : slot;
+}
+
+// A cancellation check need not move an already armed timer.
+constexpr std::uint64_t arm_slot(std::uint64_t armed,std::uint64_t target,std::uint64_t now) noexcept {
+    return now<target && armed!=target ? target-now : 0;
 }
 
 // A wait does not extend the lease granted by the last audio observation.

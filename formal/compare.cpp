@@ -10,6 +10,8 @@
 #include "inline_settings.hpp"
 #include "composition_settings.hpp"
 #include "reamier/transport_policy.hpp"
+#include "reamier/bridge_preview.hpp"
+#include "preview_playback.hpp"
 #include "reamier/scrub_policy.hpp"
 #include "reamier/preview_sync.hpp"
 #include "../src/render/playback_policy.hpp"
@@ -347,6 +349,44 @@ int main() {
             std::uint64_t now,due,period,expected;
             std::cin>>now>>due>>period>>expected;
             ok=scrub_policy::advance(now,due,period)==expected;
+        } else if (op=="frameDeadline") {
+            std::uint64_t sample,next,expected;
+            std::cin>>sample>>next>>expected;
+            ok=transport_policy::frame_deadline(sample,next)==expected;
+        } else if (op=="playbackFrame") {
+            std::int64_t f,first,after,expected;
+            std::cin>>a>>f>>first>>after>>expected;
+            ok=transport_policy::playback_frame(a,f,first,after)==expected;
+        } else if (op=="armSlot") {
+            std::uint64_t armed,target,now,expected; std::cin>>armed>>target>>now>>expected;
+            ok=transport_policy::arm_slot(armed,target,now)==expected;
+        } else if (op=="evictBefore") {
+            std::uint64_t left,right; std::cin>>a>>b>>left>>right>>v;
+            ok=bridge_preview::evict_before(a,b,left,right)==bool(v);
+        } else if (op=="bridgeSlots") {
+            std::uint64_t pixels,limit; unsigned expected;
+            std::cin>>a>>pixels>>limit>>expected;
+            ok=bridge_preview::slots(a,pixels,limit)==expected;
+        } else if (op=="hostHeapOrder") {
+            std::cin>>a>>b>>c>>v;
+            ok=host_heap_order(a,b,c)==v;
+        } else if (op=="wakeTarget") {
+            std::uint64_t slot,refresh,prior,delay,expected,updated;
+            std::cin>>slot>>refresh>>prior>>delay>>expected>>updated;
+            ok=transport_policy::wake_target(slot,refresh,prior)==expected &&
+               transport_policy::wake_estimate(prior,delay)==updated;
+        } else if (op=="bridgeHorizon") {
+            unsigned elapsed,expected; std::cin>>elapsed>>expected;
+            ok=bridge_preview::horizon(elapsed)==expected;
+        } else if (op=="bridgePlan") {
+            unsigned code;
+            std::cin>>a>>code>>v;
+            ok=bridge_preview::plan(a&1,a&2,a&4,a&8,a&16)==code &&
+                bridge_preview::deliver(a&1,a&4,a&16)==bool(v);
+        } else if (op=="bridgeStable") {
+            std::uint64_t before,after;
+            std::cin>>before>>after>>v;
+            ok=host::PreviewPlayback::stable(before,after)==bool(v);
         } else if (op=="handoffTarget") {
             std::uint64_t due,refresh,expected;
             std::cin>>a>>due>>refresh>>expected;
@@ -1309,5 +1349,5 @@ int main() {
             std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=42968;
+    return errors || cases!=43103;
 }

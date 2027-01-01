@@ -2,6 +2,7 @@
 #include "comp_bake.hpp"
 #include <chrono>
 #include "preview_archive.hpp"
+#include "preview_playback.hpp"
 #include "runtime.hpp"
 #include "static_spans.hpp"
 #include "viewer_idle_reuse.hpp"
@@ -190,8 +191,131 @@ static void idle_edit_ranges() {
     edit=p;edit.scene.media[0].original_rotation=1;
     check(!rv::idle::compare(p,edit).keep(10,11),"Media definition changed without invalidation");
 }
+static void bridge_playback() {
+    double fps=30000./1001;
+    const auto at=[&](int n){return (n+30)/fps-.001;};
+    const auto empty=[](double){return false;};
+    using bridge_preview::slots;
+    check(slots(true,0,1024)==1 && slots(true,64,0)==1 && slots(true,64,511)==1 &&
+          slots(true,64,512)==2 && slots(true,64,1023)==2 && slots(false,64,1024)==2 &&
+          slots(true,64,1024)==4,"Bridge forecast exceeded its hot-cache share");
+    bridge_preview::Window w;
+    check(w.observe(at(0),fps,2,2,empty) && !w.count,"Bridge predicted on startup");
+    check(!w.observe(at(0),fps,2,2,empty) && !w.count,"A poll started playback");
+    for(int i=1;i<=3000;++i) {
+        check(!w.observe(at(i),fps,2,2,empty) && w.count==2 &&
+              w.contains(w.key(at(i+1))) && w.contains(w.key(at(i+2))) &&
+              !w.contains(w.key(at(i+3))),"Bridge forecast drift or unbounded prediction");
+    }
+    check(w.observe(at(0),fps,2,2,empty) && !w.count,"Loop retained a future frame");
+    check(!w.observe(at(1),fps,2,1,empty) && w.count==1,"Delivery-only Bridge forecast overflow");
+    check(w.observe(at(2),fps,4,2,empty) && !w.count,"Changed clock retained forecast");
+    check(w.observe(at(3),24,4,2,empty) && !w.count,"Changed rate retained forecast");
+    for(unsigned capacity:{1u,2u,4u}){
+        // Rendering the next picture costs two requests: predicting only
+        // one step ahead forever would miss every single frame.
+        bridge_preview::Window slow;
+        slow.observe(at(0),fps,2,capacity,empty);
+        slow.observe(at(1),fps,2,capacity,empty);
+        auto start=slow.steps;
+        slow.observe(at(2),fps,2,capacity,empty);
+        slow.observe(at(3),fps,2,capacity,empty);
+        slow.completed(start);
+        slow.retarget(slow.count,empty);
+        auto rendering=[&](double t){return t==slow.key(at(6));};
+        check(slow.lead==3 && rendering(slow.next[0]),"Repeatedly predicted a late frame");
+        for(int n:{4,5}) {
+            slow.observe(at(n),fps,2,capacity,rendering);
+            check(slow.count==capacity && rendering(slow.next[0]),
+                  "Discarded a reachable frame or exceeded the number of slots");
+        }
+        check(slow.observe(at(0),fps,2,capacity,rendering) && !slow.count && slow.lead==1,
+              "Seek kept old forecasts or a stale render duration");
+    }
+
+    bridge_preview::Window fast;
+    fast.observe(at(0),fps,2,4,empty);
+    fast.observe(at(1),fps,2,4,empty);
+    fast.completed(0);
+    fast.retarget(4,empty);
+    check(fast.count==4 && fast.lead==2 && !fast.contains(fast.key(at(2))),
+          "Fast forecast ignored its lead");
+    for(unsigned i=0;i<4;++i)
+        check(fast.next[i]==fast.key(at(3+i)),"Missing or duplicate fast forecast");
+    fast.lead=8;
+    fast.retarget(4,empty);
+    check(fast.count==1 && fast.next[0]==fast.key(at(9)),"Exceeded eight-frame limit");
+
+    auto project=std::make_shared<PreparedProject>();
+    project->scene.width=8;project->scene.height=8;
+    project->scene.frame_rate={30000,1001};
+    auto playback=std::make_shared<PreviewPlayback>();
+    project->playback=playback;
+    playback->publish({1,1});
+    RendererOptions cfg;
+    cfg.preview_bytes=4096;
+    auto quota=cfg.preview_quota=std::make_shared<preview_ram::Quota>();
+    quota->configure(cfg.preview_bytes,false);
+    quota->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
+    RenderWorker worker(cfg);
+    int owner;
+    worker.publish(&owner,project);
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(8);
+    const auto pause=[&](){
+        check(std::chrono::steady_clock::now()<until,"Bridge forecast timed out");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    const auto request=[&](int n,std::uint64_t token) {
+        // A live callback can skip a contended lock. Only retry a skipped
+        // observation; a cache miss must remain a miss in this test.
+        const auto before=worker.diagnostics();
+        for(;;){
+            auto result=worker.preview_now(&owner,project,at(n),fps,token);
+            const auto after=worker.diagnostics();
+            if(after.preview_fallbacks!=before.preview_fallbacks ||
+               after.preview_hits!=before.preview_hits)return result;
+            pause();
+        }
+    };
+    std::shared_ptr<const PreparedProject> snapshot;
+    while(!worker.try_snapshot(&owner,snapshot))pause();
+    check(snapshot==project,"Wrong nonblocking snapshot");
+    check(!request(0,2),"Cold bridge returned a picture");
+    while(!worker.take_refresh())pause();
+    auto held=request(0,2);
+    check(held && !request(1,2),"Live playback substituted an older picture");
+    while(worker.preview_size()!=3*256)pause();
+    check(!worker.take_refresh(),"Speculation requested a host refresh");
+    // Shrink the hot cache to two frames. Touching 2 makes frame 3
+    // older by LRU, yet it must survive the insertion of frame 4.
+    quota->configure(4*256,false);
+    check(bool(request(2,2)),"Missing first prediction after cache resize");
+    while(worker.preview_size()!=2*256)pause();
+    quota->configure(cfg.preview_bytes,false);
+    check(request(3,2) && request(4,2),"Evicted a needed prediction before a burst");
+    check(!request(0,2),"Seek reused a frame from a previous epoch");
+    while(!worker.take_refresh())pause();
+    playback->publish({-1,1});
+    check(!worker.preview_now(&owner,project,at(0),fps,2) && !request(0,4),
+          "Stale clock accepted the previous frame");
+    fps=60;
+    check(!request(0,4),"Frame survived a change in request rate");
+    while(!worker.take_refresh())pause();
+    check(!request(1,4),"No forecast was expected before the second observation");
+    // One callback should fill the whole window, with only one pending job.
+    while(worker.preview_size()!=5*256)pause();
+    check(!worker.take_refresh(),"Forecast triggered a host refresh");
+    for(int n=2;n<=5;++n)check(bool(request(n,4)),"Missing high-rate burst frame");
+    worker.forget(&owner);
+    while(!worker.try_snapshot(&owner,snapshot))pause();
+    check(!snapshot && held->rgba.size()==256,"Closing project invalidated an owned image");
+    while(quota->used(preview_ram::Tier::history)!=256)pause();
+    held.reset();
+    check(!quota->used(preview_ram::Tier::history),"Bridge quota survived its final lease");
+}
 int main() {
     try {
+        bridge_playback();
         idle_edit_ranges();
         nested_boundaries();
         branch_edits();

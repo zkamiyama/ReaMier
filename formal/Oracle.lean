@@ -702,6 +702,40 @@ def emitTransportCases : IO Unit := do
             IO.println s!"scrubEligible {flags} {bit (scrubEligible a b c d e)}"
             IO.println s!"rawExactSource {flags} {bit (rawExactSource a b c d e)}"
             IO.println s!"rawDirectInput {flags} {bit (rawDirectInput a b c d e)}"
+  for (a,t,n) in [(0,13333333,1),(13333333,13333333,12345),(1,2,2),(2,1,2),
+      (0,0,0),(0,last,last-1),(last,1,0),(0,15000000,1000000)] do
+    IO.println s!"armSlot {a} {t} {n} {armSlot a t n}"
+  for l in [false,true] do
+    for r in [false,true] do
+      for (a,b) in [(0,last),(last,0),(1,1)] do
+        IO.println s!"evictBefore {bit l} {bit r} {a} {b} {bit (evictBefore l r a b)}"
+  for f in [false,true] do
+    for (p,l) in [(0,0),(0,last),(1,0),(1,7),(1,8),(2,31),(2,32),(last,last),
+        (last/16,last),(last/16+1,last),(last/8,last),(last/8+1,last)] do
+      IO.println s!"bridgeSlots {bit f} {p} {l} {bridgeSlots f p l}"
+  for r in [false,true] do
+    for l in [false,true] do
+      for c in [false,true] do
+        IO.println s!"hostHeapOrder {bit r} {bit l} {bit c} {hostHeapOrder r l c}"
+  for (s,r,p,e) in [(0,0,0,0),(last,last,last,last),(1,3000000,last,0),
+      (30000000,16666667,250000,300000),(30000000,0,500000,500000),
+      (500000,16666667,500000,1234),(500001,16666667,500000,0),
+      (123456,1500,0,last),(last,3000000,300000,750000),(last,16,500000,0)] do
+    IO.println s!"wakeTarget {s} {r} {p} {e} {wakeTarget s r p} {wakeEstimate p e}"
+  for elapsed in [0,1,2,3,6,7,8,9,4294967295] do
+    IO.println s!"bridgeHorizon {elapsed} {bridgeHorizon elapsed}"
+  for flags in [:32] do
+    let b := fun i => flags.testBit i
+    let plan := bridgePlan (b 0) (b 1) (b 2) (b 3) (b 4)
+    IO.println s!"bridgePlan {flags} {plan} {bit (bridgeDeliver (b 0) (b 2) (b 4))}"
+  for (s,n) in [(85,33),(84,85),(85,86),(0,0),(last,0),(0,last),(last,last),(1,1)] do
+    IO.println s!"frameDeadline {s} {n} {frameDeadline s n}"
+  for (b,a) in [(0,0),(1,1),(2,2),(2,3),(2,4),(last,last),(last-1,last-1),(last,0)] do
+    IO.println s!"bridgeStable {b} {a} {bit (bridgeStable b a)}"
+  for active in [false,true] do
+    for (r,l,h) in ([(300,270,300),(270,270,300),(269,270,300),(299,270,300),
+      (-1,0,1),(2,1,1),(7,-1,3),(9,5,4)] : List (Int × Int × Int)) do
+      IO.println s!"playbackFrame {bit active} {r} {l} {h} {playbackFrame active r l h}"
   -- Sample immediately around the grid and at the limits of a 64-bit clock.
   for (n,d,p) in [(0,0,0),(0,1,0),(0,0,1),(1,1,1),(0,1,1),
                   (99,100,17),(100,100,17),(116,100,17),(117,100,17),(118,100,17),

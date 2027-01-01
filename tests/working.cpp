@@ -29,6 +29,10 @@ int main(){
     static_assert(!bind_bake(true,-1) && !bind_bake(true,3));
     assert(lut_supported(0,1,33) && !lut_supported(1,1,33));
     assert(allow_local(6,8,1) && !allow_local(7,8,1));
+    static_assert(host_heap_order(true,false,true)<host_heap_order(true,false,false));
+    static_assert(host_heap_order(true,false,false)<host_heap_order(true,true,true));
+    static_assert(host_heap_order(true,true,true)<host_heap_order(true,true,false));
+    static_assert(host_heap_order(false,false,false)==host_heap_order(false,false,true));
     assert(!reuse_node(true,true,false,true) && !reuse_node(false,true,true,true));
     assert(canvas_fits(8192,4608,true) && !canvas_fits(8192,4608,false));
     assert(retry_rows(5,true)==2 && !retry_rows(1,true));

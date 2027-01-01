@@ -1,10 +1,18 @@
 # Viewer performance capture
 
-Phase 1 measures existing behavior. No scheduler, decoder policy, render setting or cache policy changes.
+Starting a trace during playback keeps the current transport running. An earlier version reset the playback clock at capture start. Measure device startup separately.
 
 Open the Viewer and position the cursor before the clip. In **ReaMier → Status** choose **Start Viewer performance capture (8 s)** and then Play. Choose **Save Viewer performance capture** to stop and save. A new folder is created only on Save under the active REAPER resource directory at `ReaMier/ViewerTraces/`. The CSV contains relative host times, anonymous IDs and numeric flags, not project/media paths, names, messages or pixels. Treat frame timing as potentially private if sharing the CSV.
 
 The UI records at most 768 rows or eight seconds. It never waits for an extra renderer or GPU event. The existing future owns its numeric request sample until the existing workers join; the recording path has no file I/O, heap allocations or locks, and does not run on the audio callback. Profiling scopes do not read the clock while off. A capture may end with submitted work still pending.
+
+## Measuring submission error
+
+For a successful hardware presentation during playback, compare `queue_begin_ns` with the planned `slot_ns`. Report the nearest-rank p99 of the absolute differences in milliseconds. Include late frames. Count unscheduled rows (`slot_ns == 0`), skips and missing frames separately. A positive slot with `refresh_ns == 0` uses the audio deadline at a 1:1 refresh rate. A positive refresh interval identifies a display-grid slot. These are host timestamps at admission to the present queue. Copy submission, presentation, content time and the audio cursor are distinct.
+
+During ordinary 1x playback on Windows the worker estimates how late its timer wakes. It can start a grid handoff up to 0.5 ms or one sixteenth of a refresh early, whichever is smaller. The trace retains the original midpoint. The trace summary reports both early and late submissions in `queue_absolute_error_ms`, with `queue_early` and `queue_over_1ms` counts. This adjustment never advances a 1:1 audio deadline, a loop or an interactive preview.
+
+REAPER can request Bridge video ahead of the audio cursor. The Bridge normally keeps up to two predictions from adjacent requests. With enough history RAM and a request rate of at least 50 fps, it can keep four. Without history RAM it uses one delivery slot. When rendering takes more than a frame, it can target up to eight requests ahead without increasing the number of reserved frames. Measure the age of the image returned for each request and count misses, including refusals under load. There is no equivalent presentation slot in the Bridge callback. Sending compute work ahead of a request leaves time for rendering and readback. An early compute submission is not a late presentation.
 
 ## Interpret correlations and boundaries
 

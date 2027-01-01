@@ -973,12 +973,14 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
 struct TransportWait {
 #ifdef _WIN32
     HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,0x2,TIMER_MODIFY_STATE|SYNCHRONIZE);
+    perf::Nanoseconds armed=0,overshoot=0;
     ~TransportWait(){if(timer)CloseHandle(timer);}
 #endif
     void pause(perf::Nanoseconds remaining) {
         const auto ns=std::min<perf::Nanoseconds>(remaining,4'000'000);
 #ifdef _WIN32
         LARGE_INTEGER interval;
+        armed=0;
         interval.QuadPart=-LONGLONG((ns+99)/100);
         if(timer && SetWaitableTimer(timer,&interval,0,nullptr,nullptr,FALSE)) {
             WaitForSingleObject(timer,8);return;
@@ -986,10 +988,54 @@ struct TransportWait {
 #endif
         std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
     }
+    bool hold(requests::Admission& gate,requests::Stamp stamp,PhaseGuard phase,
+              perf::Nanoseconds slot,perf::Nanoseconds refresh,perf::Nanoseconds ready) {
+        auto target=slot;
+#ifdef _WIN32
+        // Learn only from waits on the private high-resolution timer.
+        // A late decode, late transfer or expired gate is not timer jitter.
+        if(timer)target=transport_policy::wake_target(slot,refresh,overshoot);
+#else
+        (void)refresh;
+        (void)ready;
+#endif
+        if(!await_slot(gate,stamp,target,perf::ns,
+                       [&](auto ns){wait_for_slot(target,ns);},phase))return false;
+#ifdef _WIN32
+        if(timer && refresh && ready<target)
+            overshoot=transport_policy::wake_estimate(overshoot,perf::ns()-target);
+#endif
+        return true;
+    }
+    void wait_for_slot(perf::Nanoseconds slot,perf::Nanoseconds remaining) {
+#ifdef _WIN32
+        // Arm the final wake once. Rechecking cancellation every four
+        // milliseconds must not defer that wake if a slice runs late.
+        if(timer) {
+            const auto now=perf::ns();
+            if(now>=slot)return;
+            const auto delay=transport_policy::arm_slot(armed,slot,now);
+            if(delay){
+                LARGE_INTEGER interval;
+                interval.QuadPart=-LONGLONG(delay/100+(delay%100!=0));
+                armed=SetWaitableTimer(timer,&interval,0,nullptr,nullptr,FALSE)?slot:0;
+            }
+            if(armed){
+                const auto result=WaitForSingleObject(timer,4);
+                if(result==WAIT_TIMEOUT)return;
+                armed=0;
+                if(result==WAIT_OBJECT_0)return;
+            }
+        }
+#else
+        (void)slot;
+#endif
+        pause(remaining);
+    }
 };
 
 Done present_work(Done done,requests::Admission& admission,TransportWait* wait=nullptr,
-                  PhaseGuard phase={}) noexcept {
+                  PhaseGuard phase={},bool aligned=false) noexcept {
     auto& r=done.result;
     const auto stamp=done.stamp;
     const auto input=done.fallback->scrub;
@@ -1014,8 +1060,8 @@ Done present_work(Done done,requests::Admission& admission,TransportWait* wait=n
                         // and epoch after waiting, immediately before queuing.
                         if(sample || (wait && done.trace.slot))done.trace.transfer_ready=perf::ns();
                         if(wait && done.trace.slot &&
-                           !await_slot(admission,stamp,done.trace.slot,perf::ns,
-                                       [&](auto ns){wait->pause(ns);},phase))return false;
+                           !wait->hold(admission,stamp,phase,done.trace.slot,
+                                       aligned?done.trace.refresh:0,done.trace.transfer_ready))return false;
                         // A stopped native lease may have waited for a UI tick.
                         const bool same=!r.display_sources || r.display_sources->empty() ||
                             resident::sources(*done.snap)==*r.display_sources;
@@ -1896,7 +1942,12 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.use_display=false;v.preview_cpu=false;v.dirty=true;
     }
     const auto rate=snap->scene.frame_rate;
-    const auto frame=std::llround(seconds*rate.to_double());
+    const auto loop=ram::selection(background.loop_start,background.loop_end,rate);
+    // Pinned composition times have already been mapped out of the
+    // editor's coordinate system and cannot use its loop indices.
+    const bool insideLoop=playing && !locked && seconds>=background.loop_start && seconds<background.loop_end;
+    const auto frame=transport_policy::playback_frame(insideLoop,std::llround(seconds*rate.to_double()),
+                                                      loop.first,loop.first+ram::Index(loop.count));
     const auto time=frame_time(frame,rate);
     const auto now=perf::ns();
     if(v.wanted.id && !playing && v.desiredTime!=time) v.forget();
@@ -1953,7 +2004,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     bool moved=w.mx!=v.oldX || w.my!=v.oldY;
     if(moved) v.sampleStatus.clear();
     const bool current=!playing && !v.dirty && v.lastAccepted==v.wanted.id && v.error.empty() &&
-        v.shown==snap && v.image && v.stamp==frame_time(std::llround(seconds*snap->scene.frame_rate.to_double()),snap->scene.frame_rate);
+        v.shown==snap && v.image && v.stamp==time;
     if(picking) {
         const auto& s=v.settings;
         if(w.keys.find(char(27))!=std::string::npos) {
@@ -2058,9 +2109,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     Affine toLocal=identity_affine,toCanvas=identity_affine;
     if(!coords.empty()) {
         try {
-            const auto rate=snap->scene.frame_rate;
-            const auto at=frame_time(std::llround(seconds*rate.to_double()),rate);
-            auto matrix=guideMatrix(*snap,at,stageId);
+            auto matrix=guideMatrix(*snap,time,stageId);
             if(!matrix) coords.clear();
             else { toLocal=*matrix; toCanvas=inverse(toLocal); }
         } catch(const std::invalid_argument&) { coords.clear(); }
@@ -2230,7 +2279,6 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     // Host time is sampled on the UI thread. Once a working Vulkan
     // surface is established, send clock updates instead of frame jobs.
     const Transport::Sample beat{background.sampled?background.sampled:now,seconds,ticket};
-    const auto loop=ram::selection(background.loop_start,background.loop_end,rate);
     const bool inRange=background.loop_end<=background.loop_start ||
         (loop.count && seconds>=background.loop_start && seconds<background.loop_end &&
          (background.loop_end-background.loop_start)*rate.to_double()>double(loop.count)-.75);

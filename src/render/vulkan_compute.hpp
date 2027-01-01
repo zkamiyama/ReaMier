@@ -709,7 +709,10 @@ public:
         // Prefer device memory for intermediates. Retry compatible host memory on OOM.
         // On discrete devices prefer a separate system heap under pressure.
         // On UMA there may be only one compatible heap, so retry it last.
-        for(int tier=0;tier<3;++tier)
+        // Slot 201 is the 8-bit output read by the video bridge. Retain
+        // coherent uncached memory as a fallback on devices without both.
+        const bool readback=host && id==201;
+        for(int tier=0;tier<(readback?4:3);++tier)
         for(uint32_t i=0;i<mem.memoryTypeCount;i++){
             const auto& type=mem.memoryTypes[i];
             const auto heap=type.heapIndex;
@@ -719,7 +722,8 @@ public:
             const bool preferred=local && (type.propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
                 (!getHeaps || allow_local(budget.heapUsage[heap],budget.heapBudget[heap],req.size));
             if(host && !coherent) continue;
-            const int order=host?int(local):preferred?0:(!local && coherent)?1:2;
+            const bool cached=(type.propertyFlags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT)!=0;
+            const int order=host?host_heap_order(readback,local,cached):preferred?0:(!local && coherent)?1:2;
             if(tier!=order) continue;
             VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             ma.allocationSize=req.size; ma.memoryTypeIndex=i;

@@ -43,7 +43,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cctype>
-#include <condition_variable>
+#include <thread>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -85,10 +85,16 @@ bool in_native_split_command = false;
 struct PendingRender { ReaProject* project; int command; int flag; };
 std::optional<PendingRender> pending_render;
 std::string startup_error;
-std::mutex bridge_lifetime_mutex;
-std::condition_variable bridge_idle;
-std::size_t bridge_calls = 0;
-bool bridge_closing = false;
+// Register before checking the closing flag. The total order of these
+// atomics ensures that an admitted call is visible to the unload thread.
+// Only unload waits. Never ask a video callback to lock a lifetime mutex.
+std::atomic<std::size_t> bridge_calls{0};
+std::atomic<bool> bridge_closing{true};
+static_assert(std::atomic<std::size_t>::is_always_lock_free &&
+              std::atomic<bool>::is_always_lock_free);
+void drain_bridge() {
+    while(bridge_calls.load())std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
 struct CachedCurve { std::string signature; std::weak_ptr<const std::vector<double>> values; };
 std::map<std::string, CachedCurve> curve_cache;
 constexpr std::size_t maximum_automation_samples = 8000000;
@@ -101,15 +107,13 @@ bool active_envelope(TrackEnvelope* envelope) {
 
 class BridgeCall {
 public:
-    BridgeCall() {
-        std::lock_guard<std::mutex> lock(bridge_lifetime_mutex);
-        if (!bridge_closing && worker) { instance_ = worker.get(); ++bridge_calls; }
+    BridgeCall() noexcept {
+        ++bridge_calls;
+        if(!bridge_closing.load())instance_=worker.get();
     }
-    ~BridgeCall() {
-        if (!instance_) return;
-        std::lock_guard<std::mutex> lock(bridge_lifetime_mutex);
-        if (--bridge_calls == 0) bridge_idle.notify_all();
-    }
+    BridgeCall(const BridgeCall&)=delete;
+    BridgeCall& operator=(const BridgeCall&)=delete;
+    ~BridgeCall() { --bridge_calls; }
     RenderWorker* get() const noexcept { return instance_; }
 private:
     RenderWorker* instance_ = nullptr;
@@ -1933,7 +1937,6 @@ int stored_sync_ms() {
     return value ? preview_sync::parse_ms(value) : 0;
 }
 PreviewTiming preview_timing(ReaProject* project,int ms) {
-    if(!ms)return {};
     PreviewTiming timing{ms,Master_GetPlayRate(project)};
     if(GetSetRepeatEx(project,-1)>0)
         GetSet_LoopTimeRange2(project,false,true,&timing.left,&timing.right,false);
@@ -1959,8 +1962,13 @@ void timer() {
     rv::IdleInput idle{};
     idle.busy=pending_render.has_value() || in_native_render_command || GetCurrentProjectInLoadSave();
     bool playback_safe=!idle.busy;
+    unsigned audio=0,media=0,now=0;
+    if(playback_safe)GetUnderrunTime(&audio,&media,&now);
+    const bool underrun=(audio && now-audio<5000u) || (media && now-media<5000u);
+    if(underrun)suspend_thumbnails();
     if(idle.busy || GetCapture())suspend_thumbnails();
     auto* const foreground=EnumProjects(-1,nullptr,0);
+    PreviewTiming foregroundTiming;
     bool playing=false,other_playing=false;
     const bool loading=GetCurrentProjectInLoadSave()!=nullptr;
     static std::set<ReaProject*> deferred;
@@ -1978,7 +1986,7 @@ void timer() {
         // Coalesce all project and preparation changes into one later capture.
         if(!rm_tabs::capture_allowed(loading,state&4)) {
             if(auto seen=observed_changes.find(project);seen!=observed_changes.end())
-                seen->second.playback->publish({});
+                seen->second.playback->publish({0,0,0,0,true});
             deferred.insert(project);continue;
         }
         const int changed = GetProjectStateChangeCount(project);
@@ -1987,9 +1995,15 @@ void timer() {
         }
         // Bridge playback is independent of whether a Viewer is visible.
         // No change to offline/export timestamps or the project cursor.
+        // Share a single rate/loop/offset observation. Zero offset is still
+        // live playback. Bridge timestamps come from REAPER, often well
+        // ahead of the audible cursor. Never replace them with that cursor.
+        auto timing=state==1 && !pending_render && !in_native_render_command
+            ? preview_timing(project,syncMs) : PreviewTiming{};
+        timing.suspended=state==1 && underrun;
+        if(project==foreground)foregroundTiming=timing;
         if(auto seen=observed_changes.find(project);seen!=observed_changes.end())
-            seen->second.playback->publish(state==1 && !pending_render && !in_native_render_command
-                ? preview_timing(project,syncMs) : PreviewTiming{});
+            seen->second.playback->publish(timing);
     }
     for(auto it=deferred.begin();it!=deferred.end();)
         if(!live.count(*it))it=deferred.erase(it);else ++it;
@@ -2014,11 +2028,6 @@ void timer() {
     // No subsequent Viewer tick runs while a tab is recording, loading or
     // rendering. Revoke live workers now instead of waiting for the timeout.
     if(!playback_safe) {viewer_input.clear();rv::interrupt_idle();}
-    unsigned audio=0,media=0,now=0;
-    if(!audio_workspace && playback_safe && (rv::active() || item_pictures::overlay.window))
-        GetUnderrunTime(&audio,&media,&now);
-    const bool underrun=(audio && now-audio<5000u) || (media && now-media<5000u);
-    if(underrun)suspend_thumbnails();
     if(rv::active() && !loading && playback_safe) {
         auto* editor=EnumProjects(-1,nullptr,0);
         try {
@@ -2027,7 +2036,7 @@ void timer() {
             const auto state=GetPlayStateEx(editor);
             const double raw=(state&1)?GetPlayPositionEx(editor):GetCursorPositionEx(editor);
             idle.sampled=reamier::perf::ns();
-            const auto timing=state==1 ? preview_timing(editor,syncMs) : PreviewTiming{};
+            const auto timing=state==1 && editor==foreground ? foregroundTiming : PreviewTiming{};
             idle.syncMs=timing.ms;
             // Shift on the editor timeline before mapping a pinned composition.
             const double t=timing.position(raw);
@@ -2051,10 +2060,9 @@ void timer() {
                 idle.underrun=underrun;
                 idle.other_playing=other_playing;
                 if(state==1 && playback_safe && !underrun && !viewer_pick) {
-                    idle.speed=timing.ms?timing.speed:Master_GetPlayRate(editor);
-                    if(timing.ms){idle.loop_start=timing.left;idle.loop_end=timing.right;}
-                    else if(GetSetRepeatEx(editor,-1)>0)
-                        GetSet_LoopTimeRange2(editor,false,true,&idle.loop_start,&idle.loop_end,false);
+                    idle.speed=timing.speed;
+                    idle.loop_start=timing.left;
+                    idle.loop_end=timing.right;
                 }
             }
             const auto* rawGuide=GetExtState("ReaMier.Controls","guide");
@@ -2125,7 +2133,15 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
         if (!frame_worker || !request || !response || request->struct_size < sizeof(*request) || response->struct_size < sizeof(*response))
             return REAMIER_FRAME_ERROR;
         auto* context=request->project_context;
-        auto snapshot=frame_worker->snapshot(context);
+        const bool offline=(request->flags & REAMIER_REQUEST_OFFLINE)!=0;
+        response->flags=0;
+        const auto skip=[&]() {
+            response->flags|=REAMIER_FRAME_SKIP;
+            return REAMIER_FRAME_EMPTY;
+        };
+        std::shared_ptr<const PreparedProject> snapshot;
+        if(offline)snapshot=frame_worker->snapshot(context);
+        else if(!frame_worker->try_snapshot(context,snapshot))return skip();
         // The bridge is always Root. Viewer navigation is UI-local.
         if (!snapshot) return REAMIER_FRAME_NOT_READY;
         response->flags = snapshot->native_background ? REAMIER_FRAME_NATIVE_BACKGROUND : 0;
@@ -2135,14 +2151,18 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
         if (!snapshot->error.empty()) throw std::runtime_error(snapshot->error);
         if (snapshot->scene.tracks.empty() && snapshot->native_background) return REAMIER_FRAME_EMPTY;
         std::string warning;
-        const bool offline = (request->flags & REAMIER_REQUEST_OFFLINE) != 0;
         std::shared_ptr<const Frame> frame;
         if(playback_route(offline,false,false)==0)
             frame=std::make_shared<const Frame>(frame_worker->render(snapshot,request->project_time,request->frame_rate,true,&warning));
         else {
-            const double preview_time=snapshot->playback ?
-                snapshot->playback->position(request->project_time,offline) : request->project_time;
-            frame=frame_worker->preview_now(context,snapshot,preview_time);
+            PreviewTiming timing;
+            std::uint64_t token=0;
+            const auto& clock=snapshot->playback;
+            if(clock && (!clock->read(timing,token) || timing.suspended))return skip();
+            const auto generation=timing.speed>0 ? token : 0;
+            const double preview_time=timing.position(request->project_time);
+            frame=frame_worker->preview_now(context,snapshot,preview_time,request->frame_rate,generation);
+            if((generation && !frame) || (clock && !clock->current(token)))return skip();
         }
         if(!frame) return REAMIER_FRAME_EMPTY;
         response->width = static_cast<uint32_t>(frame->width);
@@ -2169,8 +2189,7 @@ void report_error(void*, void* project, uint32_t code, const char* message) noex
 ReaMierBridgeApiV1 bridge_api{sizeof(ReaMierBridgeApiV1), REAMIER_BRIDGE_ABI_VERSION, nullptr,
                              acquire_frame, release_frame, report_error};
 const ReaMierBridgeApiV1* get_bridge_api(uint32_t version) noexcept {
-    std::lock_guard<std::mutex> lock(bridge_lifetime_mutex);
-    return !bridge_closing && version == REAMIER_BRIDGE_ABI_VERSION ? &bridge_api : nullptr;
+    return !bridge_closing.load() && version == REAMIER_BRIDGE_ABI_VERSION ? &bridge_api : nullptr;
 }
 
 const char* get_version() { return REAMIER_VERSION; }
@@ -2827,7 +2846,9 @@ bool on_action(KbdSectionInfo*, int command, int, int, int, HWND) {
     auto cmd=action->command==Command::compositing ? Command::video : action->command;
     // Snapshot before revoking the permit, or Status would report its own interruption.
     const auto idle_status=cmd==Command::status_rendering?rv::idle_preview_status():std::string{};
-    rv::interrupt_idle();
+    // Starting a trace observes the current transport. Restarting it here
+    // injects a false device-start delay into the very sample being taken.
+    if(cmd!=Command::trace_start)rv::interrupt_idle();
     clog::emit(LogLevel::info,"command","invoked",std::string_view(action->id).substr(8));
     if(cmd==Command::ram_preview) {
         try {
@@ -3743,11 +3764,8 @@ bool rv::edit(Settings& settings,char field){
 
 extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_HINSTANCE module, reaper_plugin_info_t* info) {
     if (!info) {
-        {
-            std::lock_guard<std::mutex> lock(bridge_lifetime_mutex);
-            bridge_closing = true;
-            settings_ui::pending.reset();
-        }
+        bridge_closing=true;
+        settings_ui::pending.reset();
         if (reaper_host) {
             reaper_host->Register("-timer", reinterpret_cast<void*>(timer));
             viewer_input.clear();
@@ -3768,10 +3786,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
             for (auto& action : actions) reaper_host->Register("-gaccel", &action.accelerator);
             unregister_video_source(reaper_host);
         }
-        {
-            std::unique_lock<std::mutex> lock(bridge_lifetime_mutex);
-            bridge_idle.wait(lock, [] { return bridge_calls == 0; });
-        }
+        drain_bridge();
         rv::shutdown();
         item_pictures::overlay.shutdown();
         preparation.reset(); worker.reset(); native_media_probe.reset(); original::set_resolver({});
@@ -3833,6 +3848,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
             return result;
         },original::file_identity);
         if (!register_video_source(reaper_host)) throw std::runtime_error("Cannot register Video media source");
+        bridge_closing=false;
         reaper_host->Register("API_ReaMier_GetBridgeApi", reinterpret_cast<void*>(get_bridge_api));
         register_apis(true);
         for (auto& action : actions) {
@@ -3866,6 +3882,8 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_H
         clog::emit(LogLevel::info,"setup","extension ready");
         return 1;
     } catch (const std::exception& error) {
+        bridge_closing=true;
+        drain_bridge();
         startup_error = error.what();
         ShowConsoleMsg(("ReaMier load failed: " + startup_error + "\n").c_str());
         rv::shutdown();

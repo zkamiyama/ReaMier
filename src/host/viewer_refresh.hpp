@@ -9,6 +9,7 @@ namespace rv {
 // number. The latter remains derived from the REAPER audio timeline.
 struct RefreshGrid {
     using Ns=std::uint64_t;
+    struct Plan {Ns slot=0,refresh=0;};
     Ns last=0;
     Ns select(Ns desired,Ns period,Ns vblank,Ns refresh,bool interactive=false) const noexcept {
         const bool one=reamier::scrub_policy::one_to_one(interactive,period,refresh);
@@ -35,6 +36,16 @@ struct RefreshGrid {
             if(nearNext(later))predicted=later;
         }
         return reamier::transport_policy::choose_slot(desired,earlier,refresh,predicted);
+    }
+    Plan plan(bool align,bool interactive,Ns due,Ns period,Ns vblank,Ns refresh) const noexcept {
+        // At 1:1 there is no spare refresh. Keep the audio due time, but
+        // start decode and transfer early enough to hand off at that time.
+        // A zero refresh in the trace distinguishes this from a DWM slot.
+        if(vblank && reamier::scrub_policy::one_to_one(align,period,refresh) &&
+           refresh>=3'000'000 && refresh<=25'000'000 &&
+           (due>vblank?due-vblank:vblank-due)<=period+3*refresh)return {due,0};
+        const auto desired=reamier::transport_policy::handoff_target(align,due,refresh);
+        return {select(desired,period,vblank,refresh,interactive),refresh};
     }
 };
 

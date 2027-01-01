@@ -3,6 +3,7 @@
 #include "viewer_refresh.hpp"
 #include "viewer_chrome.hpp"
 #include <cassert>
+#include <cmath>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -112,6 +113,27 @@ int main(){
     assert(!grid.select(origin,2*refresh,0,refresh));
     assert(!grid.select(origin,2*refresh,origin,13'888'889)); // 72 Hz
     assert(!grid.select(origin,2*refresh,origin+100*refresh,refresh));
+    // A 60 fps preview on a 60 Hz display has no spare refresh for
+    // midpoint scheduling. Plan the transfer against the audio clock.
+    {
+        const auto due=origin+2*refresh;
+        const auto exact=grid.plan(true,false,due,refresh,origin,refresh);
+        assert(exact.slot==due && !exact.refresh);
+        const auto ntsc=grid.plan(true,false,due,16'683'333,origin,refresh);
+        assert(ntsc.slot==due && !ntsc.refresh);
+        const auto paced=grid.plan(true,false,due,2*refresh,origin,refresh);
+        assert(paced.slot==due-(refresh-refresh/2) && paced.refresh==refresh);
+        assert(!grid.plan(false,false,due,refresh,origin,refresh).slot);
+        assert(!grid.plan(true,false,due,refresh,0,refresh).slot);
+        assert(!grid.plan(true,false,due,refresh,origin,13'888'889).slot);
+    }
+    using reamier::transport_policy::playback_frame;
+    const auto rounded=std::llround(9.999*30);
+    assert(playback_frame(true,rounded,270,300)==299);
+    assert(playback_frame(false,rounded,270,300)==300);
+    assert(playback_frame(true,270,271,300)==271);
+    assert(playback_frame(true,270,271,271)==270);
+    assert(playback_frame(true,-3,-2,300)==-3);
     // 240 Hz: a fresh sample at the previous presentation is eight
     // refreshes from the next 30 fps image, not an obsolete observation.
     constexpr Nanoseconds fast=4'166'667;
@@ -120,6 +142,38 @@ int main(){
     rv::requests::Stamp ticket{admission.epoch(),1,200,true};
     Nanoseconds now=100;
     auto timer=[&]{return now;};
+    {
+        using reamier::transport_policy::wake_estimate;
+        using reamier::transport_policy::wake_target;
+        static_assert(wake_estimate(0,UINT64_MAX)==62'500);
+        static_assert(wake_estimate(UINT64_MAX,UINT64_MAX)==500'000);
+        static_assert(wake_target(origin,0,500'000)==origin);
+        static_assert(wake_target(origin,3'000'000,500'000)==origin-187'500);
+        static_assert(wake_target(origin,refresh,UINT64_MAX)==origin-500'000);
+        static_assert(wake_target(0,refresh,UINT64_MAX)==0);
+        static_assert(wake_target(500'000,refresh,500'000)==500'000);
+        Nanoseconds lag=0;
+        for(int i=0;i<64;++i)lag=wake_estimate(lag,300'000);
+        assert(lag>299'900 && lag<=300'000);
+        assert(wake_target(origin,refresh,lag)+300'000-origin<100);
+        using reamier::transport_policy::arm_slot;
+        static_assert(arm_slot(0,15'000'000,1'000'000)==14'000'000);
+        static_assert(arm_slot(15'000'000,15'000'000,5'200'000)==0);
+        static_assert(arm_slot(15'000'000,20'000'000,5'200'000)==14'800'000);
+        static_assert(arm_slot(0,1,2)==0 && arm_slot(1,2,2)==0);
+        using reamier::transport_policy::frame_deadline;
+        static_assert(frame_deadline(85,33)==32);
+        static_assert(frame_deadline(32,50)==32);
+        static_assert(frame_deadline(UINT64_MAX,0)==0);
+        static_assert(frame_deadline(UINT64_MAX,UINT64_MAX)==UINT64_MAX-1);
+        // A transfer may finish after its frame was superseded even
+        // though the generation and the 85 ms audio sample are valid.
+        rv::requests::Stamp frame{admission.epoch(),1,frame_deadline(85,33),true};
+        assert(admission.commit(frame,32));
+        assert(!admission.commit(frame,33));
+        assert(!rv::await_slot(admission,frame,1,[]{return 34ULL;},[](auto){assert(false);}));
+        assert(admission.current(frame));
+    }
     assert(rv::await_slot(admission,ticket,150,timer,[&](auto n){now+=n;}));
     assert(now==150);
     // Correction during the fence/slot wait revokes this handoff without

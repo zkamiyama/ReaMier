@@ -5238,4 +5238,138 @@ theorem sync_loop_bounds (t ms s l r : Int) (p o : Bool) (lo : l ≤ t) (hi : t 
     have := Int.emod_lt_of_pos (t - ms * s - l) (show 0 < r - l by omega)
     omega
   · exact ⟨lo, hi⟩
+
+-- Audio-clock preview admission. The next due time is exclusive. The
+-- captured audio heartbeat remains an independent absolute upper bound.
+def frameDeadline (sample next : Nat) := min sample (next - 1)
+theorem frame_deadline_both (s n t : Nat) (pos : 0 < n) :
+    t ≤ frameDeadline s n ↔ t ≤ s ∧ t < n := by unfold frameDeadline; omega
+theorem frame_deadline_invalid (s : Nat) : frameDeadline s 0 = 0 := by
+  unfold frameDeadline; omega
+
+def playbackFrame (active : Bool) (rounded first after : Int) : Int :=
+  if active && decide (0 ≤ first) && decide (first < after)
+  then min (max rounded first) (after - 1) else rounded
+theorem playback_frame_inside (r l h : Int) (lo : 0 ≤ l) (valid : l < h) :
+    l ≤ playbackFrame true r l h ∧ playbackFrame true r l h < h := by
+  simp [playbackFrame, lo, valid]; omega
+theorem playback_frame_unmapped (r l h : Int) : playbackFrame false r l h = r := rfl
+
+-- One outstanding prediction. 0 = no new work, 1 = request, 2 = next.
+def bridgePlan (playing continuous hit allowed ready : Bool) : Nat :=
+  if playing && continuous && allowed then (if ready then 0 else 2)
+  else if hit then 0 else 1
+def bridgeDeliver (playing hit recent : Bool) := hit || (!playing && recent)
+theorem bridge_exact_only (h r : Bool) : bridgeDeliver true h r = h := by
+  simp [bridgeDeliver]
+theorem bridge_prior_stopped (h r : Bool) : bridgeDeliver false h r = (h || r) := by
+  simp [bridgeDeliver]
+theorem bridge_prediction_requires_motion (p c h a r : Bool) :
+    bridgePlan p c h a r = 2 ↔ p ∧ c ∧ a ∧ ¬r := by
+  cases p <;> cases c <;> cases h <;> cases a <;> cases r <;> decide
+theorem bridge_discontinuity (p h a r : Bool) :
+    bridgePlan p false h a r = (if h then 0 else 1) := by simp [bridgePlan]
+theorem bridge_ready_no_duplicate (h : Bool) : bridgePlan true true h true true = 0 := rfl
+
+-- A changing shared clock is a miss, never permission to publish a
+-- frame from an unconfirmed generation. The writer reserves odd values.
+def bridgeStable (before after : Nat) : Bool :=
+  decide (before = after) && decide (before % 2 = 0)
+theorem bridge_generation_change (b a : Nat) (diff : b ≠ a) :
+    bridgeStable b a = false := by simp [bridgeStable,diff]
+theorem bridge_busy_rejected (b a : Nat) :
+    bridgeStable (2*b+1) a = false := by
+  have h : (2*b+1)%2 ≠ 0 := by omega
+  simp [bridgeStable,h]
+
+def bridgeHorizon (elapsed : Nat) := min 8 (elapsed + 1)
+theorem bridge_horizon_bound (elapsed : Nat) :
+    1 ≤ bridgeHorizon elapsed ∧ bridgeHorizon elapsed ≤ 8 := by
+  unfold bridgeHorizon
+  omega
+theorem bridge_horizon_in_time (elapsed : Nat) (short : elapsed < 8) :
+    elapsed < bridgeHorizon elapsed := by
+  unfold bridgeHorizon
+  omega
+
+-- Reuse one private timer while the same slot is still in the future.
+-- On wake, admission rechecks the actual clock and epoch independently.
+def armSlot (armed target now : Nat) := if now < target ∧ armed ≠ target then target - now else 0
+theorem arm_slot_once (target now : Nat) : armSlot target target now = 0 := by simp [armSlot]
+theorem arm_slot_expired (a t n : Nat) (past : t ≤ n) : armSlot a t n = 0 := by
+  simp [armSlot, Nat.not_lt_of_ge past]
+theorem arm_slot_full (a t n : Nat) (diff : a ≠ t) (future : n < t) :
+    n + armSlot a t n = t := by
+  simp [armSlot, diff, future]
+  omega
+
+def evictBefore (l r : Bool) (a b : Nat) : Bool := if l == r then decide (a < b) else !l
+theorem evict_future_last (a b : Nat) :
+    evictBefore false true a b = true ∧ evictBefore true false a b = false := by simp [evictBefore]
+theorem evict_equal_lru (f : Bool) (a b : Nat) :
+    evictBefore f f a b = decide (a < b) := by simp [evictBefore]
+
+-- Only grow the prediction set within the existing Bridge share.
+def bridgeSlots (fast : Bool) (pixels limit : Nat) :=
+  if pixels = 0 ∨ limit / 8 < pixels then 1
+  else if fast ∧ pixels ≤ limit / 16 then 4 else 2
+theorem bridge_slots_bounded (f : Bool) (p l : Nat) :
+    1 ≤ bridgeSlots f p l ∧ bridgeSlots f p l ≤ 4 := by
+  unfold bridgeSlots
+  split
+  · omega
+  · split <;> omega
+theorem bridge_slots_history (f : Bool) (p l : Nat) (many : bridgeSlots f p l > 1) :
+    0 < p ∧ bridgeSlots f p l * p * 4 ≤ l := by
+  unfold bridgeSlots at *
+  by_cases small : p = 0 ∨ l / 8 < p
+  · simp [small] at many
+  simp only [if_neg small] at *
+  split <;> omega
+theorem bridge_slots_zero (f : Bool) (p : Nat) : bridgeSlots f p 0 = 1 := by
+  unfold bridgeSlots
+  split
+  · omega
+  · split <;> omega
+
+-- Rank only already-compatible host-visible, coherent heap types.
+def hostHeapOrder (readback localHeap cached : Bool) : Nat :=
+  if readback then (if localHeap then 2 else 0) + (if cached then 0 else 1)
+  else if localHeap then 1 else 0
+theorem host_read_cached_first (l : Bool) :
+    hostHeapOrder true l true < hostHeapOrder true l false := by cases l <;> decide
+theorem host_heap_preference (r a b : Bool) :
+    hostHeapOrder r false a < hostHeapOrder r true b := by
+  cases r <;> cases a <;> cases b <;> decide
+theorem host_heap_reachable (r l c : Bool) : hostHeapOrder r l c < 4 := by
+  cases r <;> cases l <;> cases c <;> decide
+theorem host_write_order (l c : Bool) : hostHeapOrder false l c = (if l then 1 else 0) := by rfl
+
+-- The measurement reference is the original midpoint. Only the worker
+-- wake may advance. It stays in the same refresh, never before audio
+-- on the direct (refresh = 0) path.
+def wakeEstimate (prior overshoot : Nat) :=
+  (7 * min prior 500000 + min overshoot 500000) / 8
+def wakeTarget (slot refresh estimate : Nat) :=
+  let margin := min (refresh / 16) (min estimate 500000)
+  if margin < slot then slot - margin else slot
+theorem wake_estimate_bound (p e : Nat) : wakeEstimate p e ≤ 500000 := by
+  unfold wakeEstimate
+  omega
+theorem wake_preserves_audio_due (s p : Nat) : wakeTarget s 0 p = s := by
+  unfold wakeTarget
+  dsimp
+  split <;> omega
+theorem wake_stays_in_grid (s r p : Nat) :
+    wakeTarget s r p ≤ s ∧ s ≤ wakeTarget s r p + 500000 ∧
+    16 * (s - wakeTarget s r p) ≤ r ∧ (s > 0 → wakeTarget s r p > 0) := by
+  unfold wakeTarget
+  dsimp
+  split <;> omega
+theorem wake_rechecks_deadline (s r p n d : Nat) (c a : Bool)
+    (accepted : transportCanPresent c a n (wakeTarget s r p) d) :
+    c ∧ a ∧ s ≤ n + 500000 ∧ n ≤ d := by
+  have ok := (slot_present_exact c a n (wakeTarget s r p) d).mp accepted
+  have bound := wake_stays_in_grid s r p
+  exact ⟨ok.1, ok.2.1, by omega, ok.2.2.2.2⟩
 end ReaMier
