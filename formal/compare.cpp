@@ -370,6 +370,11 @@ int main() {
         } else if (op=="hostHeapOrder") {
             std::cin>>a>>b>>c>>v;
             ok=host_heap_order(a,b,c)==v;
+        } else if (op=="wakeTarget") {
+            std::uint64_t slot,refresh,prior,delay,expected,updated;
+            std::cin>>slot>>refresh>>prior>>delay>>expected>>updated;
+            ok=transport_policy::wake_target(slot,refresh,prior)==expected &&
+               transport_policy::wake_estimate(prior,delay)==updated;
         } else if (op=="bridgeHorizon") {
             unsigned elapsed,expected; std::cin>>elapsed>>expected;
             ok=bridge_preview::horizon(elapsed)==expected;
@@ -1344,5 +1349,5 @@ int main() {
             std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=43093;
+    return errors || cases!=43103;
 }

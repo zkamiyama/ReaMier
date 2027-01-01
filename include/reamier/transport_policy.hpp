@@ -61,6 +61,20 @@ constexpr std::uint64_t eligible_slot(std::uint64_t slot,std::uint64_t deadline)
     return slot<=deadline?slot:0;
 }
 
+// Bounded feedback for a worker waiting on a display-grid midpoint.
+// The slot used for diagnostics stays unchanged. A direct audio deadline
+// (refresh == 0) or an uninitialised estimate has no early allowance.
+constexpr std::uint64_t wake_estimate(std::uint64_t prior,std::uint64_t delay) noexcept {
+    constexpr std::uint64_t cap=500'000;
+    return (7*(prior<cap?prior:cap)+(delay<cap?delay:cap))/8;
+}
+constexpr std::uint64_t wake_target(std::uint64_t slot,std::uint64_t refresh,
+                                     std::uint64_t estimate) noexcept {
+    const auto bound=estimate<500'000?estimate:500'000;
+    const auto margin=refresh/16<bound?refresh/16:bound;
+    return slot>margin ? slot-margin : slot;
+}
+
 // A cancellation check need not move an already armed timer.
 constexpr std::uint64_t arm_slot(std::uint64_t armed,std::uint64_t target,std::uint64_t now) noexcept {
     return now<target && armed!=target ? target-now : 0;

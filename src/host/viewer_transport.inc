@@ -90,7 +90,9 @@ requests::ClockEnd run_transport(Engine& engine,Work& work,requests::Admission& 
         };
         TransportWait wait;
         // Worker-private. No history crosses transport or display changes.
-        std::array<perf::Nanoseconds,32> costs{};
+        // Keep preparation spikes across a two-second cycle at 30 fps.
+        // Only the cost history changes, never the number of held images.
+        std::array<perf::Nanoseconds,64> costs{};
         auto ceiling=perf::Nanoseconds(std::min(21'000'000.,period*(interactive?.86:.65)));
         auto lead=ceiling;
         unsigned count=0,cursor=0;
@@ -176,7 +178,7 @@ requests::ClockEnd run_transport(Engine& engine,Work& work,requests::Admission& 
             auto done=render_work(engine,work,gate);
             const PhaseGuard phase{&clock->published,sample.revision};
             if(done.result.completed) {
-                done=present_work(std::move(done),gate,&wait,phase);
+                done=present_work(std::move(done),gate,&wait,phase,align);
                 // The lease is now released. Recompute this frame's due
                 // time or skip it, without reporting a renderer failure.
                 if(done.cancelled && !phase.current() && gate.current(work.stamp) &&

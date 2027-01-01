@@ -973,7 +973,7 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
 struct TransportWait {
 #ifdef _WIN32
     HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,0x2,TIMER_MODIFY_STATE|SYNCHRONIZE);
-    perf::Nanoseconds armed=0;
+    perf::Nanoseconds armed=0,overshoot=0;
     ~TransportWait(){if(timer)CloseHandle(timer);}
 #endif
     void pause(perf::Nanoseconds remaining) {
@@ -987,6 +987,25 @@ struct TransportWait {
         }
 #endif
         std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+    }
+    bool hold(requests::Admission& gate,requests::Stamp stamp,PhaseGuard phase,
+              perf::Nanoseconds slot,perf::Nanoseconds refresh,perf::Nanoseconds ready) {
+        auto target=slot;
+#ifdef _WIN32
+        // Learn only from waits on the private high-resolution timer.
+        // A late decode, late transfer or expired gate is not timer jitter.
+        if(timer)target=transport_policy::wake_target(slot,refresh,overshoot);
+#else
+        (void)refresh;
+        (void)ready;
+#endif
+        if(!await_slot(gate,stamp,target,perf::ns,
+                       [&](auto ns){wait_for_slot(target,ns);},phase))return false;
+#ifdef _WIN32
+        if(timer && refresh && ready<target)
+            overshoot=transport_policy::wake_estimate(overshoot,perf::ns()-target);
+#endif
+        return true;
     }
     void wait_for_slot(perf::Nanoseconds slot,perf::Nanoseconds remaining) {
 #ifdef _WIN32
@@ -1016,7 +1035,7 @@ struct TransportWait {
 };
 
 Done present_work(Done done,requests::Admission& admission,TransportWait* wait=nullptr,
-                  PhaseGuard phase={}) noexcept {
+                  PhaseGuard phase={},bool aligned=false) noexcept {
     auto& r=done.result;
     const auto stamp=done.stamp;
     const auto input=done.fallback->scrub;
@@ -1041,8 +1060,8 @@ Done present_work(Done done,requests::Admission& admission,TransportWait* wait=n
                         // and epoch after waiting, immediately before queuing.
                         if(sample || (wait && done.trace.slot))done.trace.transfer_ready=perf::ns();
                         if(wait && done.trace.slot &&
-                           !await_slot(admission,stamp,done.trace.slot,perf::ns,
-                                       [&](auto ns){wait->wait_for_slot(done.trace.slot,ns);},phase))return false;
+                           !wait->hold(admission,stamp,phase,done.trace.slot,
+                                       aligned?done.trace.refresh:0,done.trace.transfer_ready))return false;
                         // A stopped native lease may have waited for a UI tick.
                         const bool same=!r.display_sources || r.display_sources->empty() ||
                             resident::sources(*done.snap)==*r.display_sources;

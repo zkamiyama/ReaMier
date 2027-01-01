@@ -5344,4 +5344,32 @@ theorem host_heap_preference (r a b : Bool) :
 theorem host_heap_reachable (r l c : Bool) : hostHeapOrder r l c < 4 := by
   cases r <;> cases l <;> cases c <;> decide
 theorem host_write_order (l c : Bool) : hostHeapOrder false l c = (if l then 1 else 0) := by rfl
+
+-- The measurement reference is the original midpoint. Only the worker
+-- wake may advance. It stays in the same refresh, never before audio
+-- on the direct (refresh = 0) path.
+def wakeEstimate (prior overshoot : Nat) :=
+  (7 * min prior 500000 + min overshoot 500000) / 8
+def wakeTarget (slot refresh estimate : Nat) :=
+  let margin := min (refresh / 16) (min estimate 500000)
+  if margin < slot then slot - margin else slot
+theorem wake_estimate_bound (p e : Nat) : wakeEstimate p e ≤ 500000 := by
+  unfold wakeEstimate
+  omega
+theorem wake_preserves_audio_due (s p : Nat) : wakeTarget s 0 p = s := by
+  unfold wakeTarget
+  dsimp
+  split <;> omega
+theorem wake_stays_in_grid (s r p : Nat) :
+    wakeTarget s r p ≤ s ∧ s ≤ wakeTarget s r p + 500000 ∧
+    16 * (s - wakeTarget s r p) ≤ r ∧ (s > 0 → wakeTarget s r p > 0) := by
+  unfold wakeTarget
+  dsimp
+  split <;> omega
+theorem wake_rechecks_deadline (s r p n d : Nat) (c a : Bool)
+    (accepted : transportCanPresent c a n (wakeTarget s r p) d) :
+    c ∧ a ∧ s ≤ n + 500000 ∧ n ≤ d := by
+  have ok := (slot_present_exact c a n (wakeTarget s r p) d).mp accepted
+  have bound := wake_stays_in_grid s r p
+  exact ⟨ok.1, ok.2.1, by omega, ok.2.2.2.2⟩
 end ReaMier

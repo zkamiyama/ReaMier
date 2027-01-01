@@ -79,6 +79,17 @@ delayed = summarize(StringIO("""capture_id,event,generation,playing,direct_api_o
 """))
 assert delayed["queue_phase_error_ms"]["p99"] == 17
 assert delayed["timed_transfers"] is None
+early = summarize(StringIO("""capture_id,event,generation,playing,direct_api_ok,frame_to_paint,queue_begin_ns,slot_ns
+1,accepted,1,1,1,0,19500000,20000000
+1,accepted,1,1,1,0,30100000,30000000
+1,accepted,1,1,1,0,41000000,40000000
+1,accepted,1,1,1,0,51000001,50000000
+"""))
+assert early["queue_phase_error_ms"]["p50"] == .1
+assert early["queue_absolute_error_ms"] == dict(n=4, p50=.5, p95=1.000001, p99=1.000001)
+assert early["queue_over_1ms"] == 1 and early["queue_early"] == 1
+assert partial["queue_absolute_error_ms"] is None and partial["queue_over_1ms"] is None
+
 for older in (legacy, report, empty):
     assert older["late_transfers"] is None and older["timed_transfers"] is None
     assert older["queue_interval_ms"] is None and older["planned_wait_ms"] is None

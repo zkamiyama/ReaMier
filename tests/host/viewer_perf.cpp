@@ -143,6 +143,19 @@ int main(){
     Nanoseconds now=100;
     auto timer=[&]{return now;};
     {
+        using reamier::transport_policy::wake_estimate;
+        using reamier::transport_policy::wake_target;
+        static_assert(wake_estimate(0,UINT64_MAX)==62'500);
+        static_assert(wake_estimate(UINT64_MAX,UINT64_MAX)==500'000);
+        static_assert(wake_target(origin,0,500'000)==origin);
+        static_assert(wake_target(origin,3'000'000,500'000)==origin-187'500);
+        static_assert(wake_target(origin,refresh,UINT64_MAX)==origin-500'000);
+        static_assert(wake_target(0,refresh,UINT64_MAX)==0);
+        static_assert(wake_target(500'000,refresh,500'000)==500'000);
+        Nanoseconds lag=0;
+        for(int i=0;i<64;++i)lag=wake_estimate(lag,300'000);
+        assert(lag>299'900 && lag<=300'000);
+        assert(wake_target(origin,refresh,lag)+300'000-origin<100);
         using reamier::transport_policy::arm_slot;
         static_assert(arm_slot(0,15'000'000,1'000'000)==14'000'000);
         static_assert(arm_slot(15'000'000,15'000'000,5'200'000)==0);

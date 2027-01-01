@@ -717,6 +717,11 @@ def emitTransportCases : IO Unit := do
     for l in [false,true] do
       for c in [false,true] do
         IO.println s!"hostHeapOrder {bit r} {bit l} {bit c} {hostHeapOrder r l c}"
+  for (s,r,p,e) in [(0,0,0,0),(last,last,last,last),(1,3000000,last,0),
+      (30000000,16666667,250000,300000),(30000000,0,500000,500000),
+      (500000,16666667,500000,1234),(500001,16666667,500000,0),
+      (123456,1500,0,last),(last,3000000,300000,750000),(last,16,500000,0)] do
+    IO.println s!"wakeTarget {s} {r} {p} {e} {wakeTarget s r p} {wakeEstimate p e}"
   for elapsed in [0,1,2,3,6,7,8,9,4294967295] do
     IO.println s!"bridgeHorizon {elapsed} {bridgeHorizon elapsed}"
   for flags in [:32] do
