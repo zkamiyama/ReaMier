@@ -357,6 +357,15 @@ int main() {
             std::int64_t f,first,after,expected;
             std::cin>>a>>f>>first>>after>>expected;
             ok=transport_policy::playback_frame(a,f,first,after)==expected;
+        } else if (op=="armSlot") {
+            std::uint64_t armed,target,now,expected; std::cin>>armed>>target>>now>>expected;
+            ok=transport_policy::arm_slot(armed,target,now)==expected;
+        } else if (op=="evictBefore") {
+            std::uint64_t left,right; std::cin>>a>>b>>left>>right>>v;
+            ok=bridge_preview::evict_before(a,b,left,right)==bool(v);
+        } else if (op=="bridgeHorizon") {
+            unsigned elapsed,expected; std::cin>>elapsed>>expected;
+            ok=bridge_preview::horizon(elapsed)==expected;
         } else if (op=="bridgePlan") {
             unsigned code;
             std::cin>>a>>code>>v;
@@ -1328,5 +1337,5 @@ int main() {
             std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=43032;
+    return errors || cases!=43061;
 }

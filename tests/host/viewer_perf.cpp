@@ -143,6 +143,11 @@ int main(){
     Nanoseconds now=100;
     auto timer=[&]{return now;};
     {
+        using reamier::transport_policy::arm_slot;
+        static_assert(arm_slot(0,15'000'000,1'000'000)==14'000'000);
+        static_assert(arm_slot(15'000'000,15'000'000,5'200'000)==0);
+        static_assert(arm_slot(15'000'000,20'000'000,5'200'000)==14'800'000);
+        static_assert(arm_slot(0,1,2)==0 && arm_slot(1,2,2)==0);
         using reamier::transport_policy::frame_deadline;
         static_assert(frame_deadline(85,33)==32);
         static_assert(frame_deadline(32,50)==32);

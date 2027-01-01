@@ -702,6 +702,15 @@ def emitTransportCases : IO Unit := do
             IO.println s!"scrubEligible {flags} {bit (scrubEligible a b c d e)}"
             IO.println s!"rawExactSource {flags} {bit (rawExactSource a b c d e)}"
             IO.println s!"rawDirectInput {flags} {bit (rawDirectInput a b c d e)}"
+  for (a,t,n) in [(0,13333333,1),(13333333,13333333,12345),(1,2,2),(2,1,2),
+      (0,0,0),(0,last,last-1),(last,1,0),(0,15000000,1000000)] do
+    IO.println s!"armSlot {a} {t} {n} {armSlot a t n}"
+  for l in [false,true] do
+    for r in [false,true] do
+      for (a,b) in [(0,last),(last,0),(1,1)] do
+        IO.println s!"evictBefore {bit l} {bit r} {a} {b} {bit (evictBefore l r a b)}"
+  for elapsed in [0,1,2,3,6,7,8,9,4294967295] do
+    IO.println s!"bridgeHorizon {elapsed} {bridgeHorizon elapsed}"
   for flags in [:32] do
     let b := fun i => flags.testBit i
     let plan := bridgePlan (b 0) (b 1) (b 2) (b 3) (b 4)

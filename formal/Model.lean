@@ -5281,4 +5281,31 @@ theorem bridge_busy_rejected (b a : Nat) :
     bridgeStable (2*b+1) a = false := by
   have h : (2*b+1)%2 ≠ 0 := by omega
   simp [bridgeStable,h]
+
+def bridgeHorizon (elapsed : Nat) := min 8 (elapsed + 1)
+theorem bridge_horizon_bound (elapsed : Nat) :
+    1 ≤ bridgeHorizon elapsed ∧ bridgeHorizon elapsed ≤ 8 := by
+  unfold bridgeHorizon
+  omega
+theorem bridge_horizon_in_time (elapsed : Nat) (short : elapsed < 8) :
+    elapsed < bridgeHorizon elapsed := by
+  unfold bridgeHorizon
+  omega
+
+-- Reuse one private timer while the same slot is still in the future.
+-- On wake, admission rechecks the actual clock and epoch independently.
+def armSlot (armed target now : Nat) := if now < target ∧ armed ≠ target then target - now else 0
+theorem arm_slot_once (target now : Nat) : armSlot target target now = 0 := by simp [armSlot]
+theorem arm_slot_expired (a t n : Nat) (past : t ≤ n) : armSlot a t n = 0 := by
+  simp [armSlot, Nat.not_lt_of_ge past]
+theorem arm_slot_full (a t n : Nat) (diff : a ≠ t) (future : n < t) :
+    n + armSlot a t n = t := by
+  simp [armSlot, diff, future]
+  omega
+
+def evictBefore (l r : Bool) (a b : Nat) : Bool := if l == r then decide (a < b) else !l
+theorem evict_future_last (a b : Nat) :
+    evictBefore false true a b = true ∧ evictBefore true false a b = false := by simp [evictBefore]
+theorem evict_equal_lru (f : Bool) (a b : Nat) :
+    evictBefore f f a b = decide (a < b) := by simp [evictBefore]
 end ReaMier

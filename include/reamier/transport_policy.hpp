@@ -61,6 +61,11 @@ constexpr std::uint64_t eligible_slot(std::uint64_t slot,std::uint64_t deadline)
     return slot<=deadline?slot:0;
 }
 
+// A cancellation check need not move an already armed timer.
+constexpr std::uint64_t arm_slot(std::uint64_t armed,std::uint64_t target,std::uint64_t now) noexcept {
+    return now<target && armed!=target ? target-now : 0;
+}
+
 // A wait does not extend the lease granted by the last audio observation.
 constexpr bool can_present(bool current,bool playing,std::uint64_t now,
                            std::uint64_t target,std::uint64_t deadline) noexcept {

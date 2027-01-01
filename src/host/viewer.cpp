@@ -973,18 +973,45 @@ Done render_work(Engine& engine,Work req,requests::Admission& admission) noexcep
 struct TransportWait {
 #ifdef _WIN32
     HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,0x2,TIMER_MODIFY_STATE|SYNCHRONIZE);
+    perf::Nanoseconds armed=0;
     ~TransportWait(){if(timer)CloseHandle(timer);}
 #endif
     void pause(perf::Nanoseconds remaining) {
         const auto ns=std::min<perf::Nanoseconds>(remaining,4'000'000);
 #ifdef _WIN32
         LARGE_INTEGER interval;
+        armed=0;
         interval.QuadPart=-LONGLONG((ns+99)/100);
         if(timer && SetWaitableTimer(timer,&interval,0,nullptr,nullptr,FALSE)) {
             WaitForSingleObject(timer,8);return;
         }
 #endif
         std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+    }
+    void wait_for_slot(perf::Nanoseconds slot,perf::Nanoseconds remaining) {
+#ifdef _WIN32
+        // Arm the final wake once. Rechecking cancellation every four
+        // milliseconds must not defer that wake if a slice runs late.
+        if(timer) {
+            const auto now=perf::ns();
+            if(now>=slot)return;
+            const auto delay=transport_policy::arm_slot(armed,slot,now);
+            if(delay){
+                LARGE_INTEGER interval;
+                interval.QuadPart=-LONGLONG(delay/100+(delay%100!=0));
+                armed=SetWaitableTimer(timer,&interval,0,nullptr,nullptr,FALSE)?slot:0;
+            }
+            if(armed){
+                const auto result=WaitForSingleObject(timer,4);
+                if(result==WAIT_TIMEOUT)return;
+                armed=0;
+                if(result==WAIT_OBJECT_0)return;
+            }
+        }
+#else
+        (void)slot;
+#endif
+        pause(remaining);
     }
 };
 
@@ -1015,7 +1042,7 @@ Done present_work(Done done,requests::Admission& admission,TransportWait* wait=n
                         if(sample || (wait && done.trace.slot))done.trace.transfer_ready=perf::ns();
                         if(wait && done.trace.slot &&
                            !await_slot(admission,stamp,done.trace.slot,perf::ns,
-                                       [&](auto ns){wait->pause(ns);},phase))return false;
+                                       [&](auto ns){wait->wait_for_slot(done.trace.slot,ns);},phase))return false;
                         // A stopped native lease may have waited for a UI tick.
                         const bool same=!r.display_sources || r.display_sources->empty() ||
                             resident::sources(*done.snap)==*r.display_sources;

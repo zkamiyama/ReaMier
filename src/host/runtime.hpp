@@ -104,6 +104,7 @@ private:
         void* id=nullptr;
         std::uint64_t epoch=0;
         bool forecast=false;
+        unsigned forecast_start=0;
         bool offline=false, speculative=false;
         RendererOptions options;
         std::uint64_t configuration_generation = 0;

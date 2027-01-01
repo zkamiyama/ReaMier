@@ -189,13 +189,15 @@ std::shared_ptr<const Frame> RenderWorker::preview_now(void* id,
     // frames in a burst. With no history, use only the next delivery slot.
     const bool two=scene.width>0 && scene.height>0 &&
         std::uint64_t(scene.width)*scene.height<=limit/8;
-    const bool reset=window.observe(time,fps,generation,two);
+    const auto running=[&](double t){return running_==epoch_ && running_time_==t;};
+    const auto ready=[&](double t){return running(t) || hot_.count(t);};
+    const bool reset=window.observe(time,fps,generation,two,ready);
     if(active_!=snapshot.get() || reset){
         if(pending_)++preview_drops_;
         invalidate_preview();
         active_=snapshot.get();
         window={};
-        window.observe(time,fps,generation,two);
+        window.observe(time,fps,generation,two,ready);
     }
     window_=window;
     requested_=playing?window_.key(time):time;
@@ -213,11 +215,10 @@ std::shared_ptr<const Frame> RenderWorker::preview_now(void* id,
         ++preview_hits_;
         exact->second.touch=++tick_;
     } else ++preview_fallbacks_;
-    const auto running=[&](double t){return running_==epoch_ && running_time_==t;};
     std::optional<double> missing;
     for(unsigned i=0;i<window_.count;++i){
         const auto next=window_.next[i];
-        if(!hot_.count(next) && !running(next)){
+        if(!ready(next)){
             missing=next;
             break;
         }
@@ -249,6 +250,7 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
     running_=0;
     if(stopping_ || job.epoch!=epoch_ || job.configuration_generation!=configuration_generation_ ||
        !clock_current(*job.project))return;
+    if(job.forecast)window_.completed(job.forecast_start);
     const bool current=publish_preview(active_==job.project.get(),
         job.configuration_generation==configuration_generation_,requested_==job.time);
     if(current && !warning.empty()) errors_[job.id]=warning.substr(0,4096);
@@ -278,8 +280,11 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
         candidate=preview_ram::pin(std::move(candidate),std::move(incoming.prepaid));
     }
     while(!hot_.empty() && !preview_admission(bytes_,cost,limit)){
-        auto victim=std::min_element(hot_.begin(),hot_.end(),[](const auto& a,const auto& b){
-            return a.second.touch<b.second.touch;
+        // A just-delivered image can be newer by LRU than the next
+        // prediction. Preserve that prediction when space is tight.
+        auto victim=std::min_element(hot_.begin(),hot_.end(),[&](const auto& a,const auto& b){
+            return bridge_preview::evict_before(window_.contains(a.first),window_.contains(b.first),
+                                               a.second.touch,b.second.touch);
         });
         bytes_-=victim->second.frame->rgba.size();
         evicted_.emplace_back(victim->first,std::move(victim->second.frame));
@@ -314,9 +319,16 @@ void RenderWorker::publish(void* project, std::shared_ptr<const PreparedProject>
     projects_[project] = std::move(state);
 }
 void RenderWorker::forget(void* project) {
+    // Project close runs on the host UI. Drop our delivery reference
+    // before returning, outside the lock. A client retaining the frame
+    // still owns its charge. Live seeks use the worker retirement path.
+    decltype(hot_) closing;
     std::lock_guard<std::mutex> lock(mutex_);
     auto old=projects_.find(project);
-    if(old!=projects_.end() && old->second.get()==active_) invalidate_preview();
+    if(old!=projects_.end() && old->second.get()==active_){
+        closing.swap(hot_);
+        invalidate_preview();
+    }
     projects_.erase(project);
     errors_.erase(project);
 }
@@ -489,6 +501,15 @@ void RenderWorker::run() {
                 auto request=std::move(*pending_);
                 pending_.reset();
                 if(!clock_current(*request.project))continue;
+                if(request.forecast){
+                    // A pending request may have been chosen while a slower
+                    // render was in progress. Rebase it on the latest cost.
+                    window_.retarget(window_.count,[&](double t){return hot_.count(t);});
+                    unsigned i=0;
+                    while(i<window_.count && hot_.count(window_.next[i]))++i;
+                    if(i==window_.count)continue;
+                    request.time=window_.next[i];
+                }
                 try {
                     job=std::make_unique<Job>();
                     job->id=request.id;
@@ -497,6 +518,7 @@ void RenderWorker::run() {
                     job->epoch=epoch_;
                     job->preview=true;
                     job->forecast=request.forecast;
+                    job->forecast_start=window_.steps;
                     job->options=options_;
                     job->configuration_generation=configuration_generation_;
                 } catch(const std::bad_alloc&) {

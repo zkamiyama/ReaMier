@@ -194,18 +194,40 @@ static void idle_edit_ranges() {
 static void bridge_playback() {
     const double fps=30000./1001;
     const auto at=[&](int n){return (n+30)/fps-.001;};
+    const auto empty=[](double){return false;};
     bridge_preview::Window w;
-    check(w.observe(at(0),fps,2,true) && !w.count,"Bridge predicted on startup");
-    check(!w.observe(at(0),fps,2,true) && !w.count,"A poll started playback");
+    check(w.observe(at(0),fps,2,true,empty) && !w.count,"Bridge predicted on startup");
+    check(!w.observe(at(0),fps,2,true,empty) && !w.count,"A poll started playback");
     for(int i=1;i<=3000;++i) {
-        check(!w.observe(at(i),fps,2,true) && w.count==2 &&
+        check(!w.observe(at(i),fps,2,true,empty) && w.count==2 &&
               w.contains(w.key(at(i+1))) && w.contains(w.key(at(i+2))) &&
               !w.contains(w.key(at(i+3))),"Bridge forecast drift or unbounded prediction");
     }
-    check(w.observe(at(0),fps,2,true) && !w.count,"Loop retained a future frame");
-    check(!w.observe(at(1),fps,2,false) && w.count==1,"Delivery-only Bridge forecast overflow");
-    check(w.observe(at(2),fps,4,true) && !w.count,"Changed clock retained forecast");
-    check(w.observe(at(3),24,4,true) && !w.count,"Changed rate retained forecast");
+    check(w.observe(at(0),fps,2,true,empty) && !w.count,"Loop retained a future frame");
+    check(!w.observe(at(1),fps,2,false,empty) && w.count==1,"Delivery-only Bridge forecast overflow");
+    check(w.observe(at(2),fps,4,true,empty) && !w.count,"Changed clock retained forecast");
+    check(w.observe(at(3),24,4,true,empty) && !w.count,"Changed rate retained forecast");
+    for(bool two:{false,true}){
+        // Rendering the next picture costs two requests: predicting only
+        // one step ahead forever would miss every single frame.
+        bridge_preview::Window slow;
+        slow.observe(at(0),fps,2,two,empty);
+        slow.observe(at(1),fps,2,two,empty);
+        auto start=slow.steps;
+        slow.observe(at(2),fps,2,two,empty);
+        slow.observe(at(3),fps,2,two,empty);
+        slow.completed(start);
+        slow.retarget(slow.count,empty);
+        auto rendering=[&](double t){return t==slow.key(at(6));};
+        check(slow.lead==3 && rendering(slow.next[0]),"Repeatedly predicted a late frame");
+        for(int n:{4,5}) {
+            slow.observe(at(n),fps,2,two,rendering);
+            check(slow.count==(two?2u:1u) && rendering(slow.next[0]),
+                  "Discarded a reachable frame or exceeded the number of slots");
+        }
+        check(slow.observe(at(0),fps,2,two,rendering) && !slow.count && slow.lead==1,
+              "Seek kept old forecasts or a stale render duration");
+    }
 
     auto project=std::make_shared<PreparedProject>();
     project->scene.width=8;project->scene.height=8;
@@ -247,7 +269,13 @@ static void bridge_playback() {
     check(held && !request(1,2),"Live playback substituted an older picture");
     while(worker.preview_size()!=3*256)pause();
     check(!worker.take_refresh(),"Speculation requested a host refresh");
-    check(request(2,2) && request(3,2),"Missing adjacent frames in a burst");
+    // Shrink the hot cache to two frames. Touching 2 makes frame 3
+    // older by LRU, yet it must survive the insertion of frame 4.
+    quota->configure(4*256,false);
+    check(bool(request(2,2)),"Missing first prediction after cache resize");
+    while(worker.preview_size()!=2*256)pause();
+    quota->configure(cfg.preview_bytes,false);
+    check(request(3,2) && request(4,2),"Evicted a needed prediction before a burst");
     check(!request(0,2),"Seek reused a frame from a previous epoch");
     while(!worker.take_refresh())pause();
     playback->publish({-1,1});
