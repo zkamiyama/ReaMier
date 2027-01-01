@@ -11,8 +11,10 @@
 #include "composition_settings.hpp"
 #include "reamier/transport_policy.hpp"
 #include "reamier/scrub_policy.hpp"
+#include "reamier/preview_sync.hpp"
 #include "../src/render/playback_policy.hpp"
 #include "viewer_display_cache.hpp"
+#include "viewer_requests.hpp"
 #include "reamier/static_preview.hpp"
 #include "reamier/raw_policy.hpp"
 #include "../src/render/original_policy.hpp"
@@ -115,7 +117,16 @@ int main() {
         };
         int a=0,b=0,c=0,d=0,v=0,w=0;
         bool ok=false;
-        if (op=="fontCatalog") {
+        if (op=="syncPosition") {
+            std::cin>>a>>b>>c>>d>>v;
+            const auto t=preview_sync::position(a/1.e6,b,d&1,d&2,c/1000.,1.,1.1);
+            ok=std::abs(t*1.e6-v)<1.e-5;
+        } else if (op=="syncSetting") {
+            std::cin>>a>>b>>c>>d>>v;
+            const auto text=std::to_string(a)+(b?"":"x");
+            int old=41;
+            ok=preview_sync::read_ms(text,old)==bool(c) && old==d && preview_sync::parse_ms(text)==v;
+        } else if (op=="fontCatalog") {
             std::cin>>a>>b>>c>>d>>v;
             ok=reamier::fonts::start_scan(a,b,c)==bool(d) && reamier::fonts::replace(a,c)==bool(v);
         } else if (op=="pipelineCacheId") {
@@ -183,11 +194,45 @@ int main() {
         } else if (op=="stagePixels") {
             std::cin>>a>>v;
             ok=scrub_policy::stage_pixels(a&1,a&2,a&4,a&8)==bool(v);
+        } else if (op=="renderLead") {
+            std::uint64_t cap,peak,expected;
+            std::cin>>cap>>peak>>a>>expected;
+            ok=scrub_policy::render_lead(cap,peak,a)==expected;
+        } else if (op=="retireClockEnd") {
+            std::uint64_t oldEpoch,newEpoch,current,now,deadline;
+            std::cin>>a>>oldEpoch>>newEpoch>>current>>now>>deadline>>v;
+            const rv::requests::ClockEnd old{{oldEpoch,1,0,bool(a&2)},bool(a&1)};
+            const rv::requests::Stamp next{newEpoch,2,deadline,bool(a&8)};
+            ok=rv::requests::retire_clock_end(old,next,a&4,current,now)==bool(v);
         } else if (op=="clockSample") {
             std::uint64_t delta,phase;
             std::cin>>a>>delta>>phase>>v;
             ok=scrub_policy::clock_sample(a&1,a&2,a&4,delta,phase)==bool(v);
             if(!ok && errors<5)std::cerr<<"sample "<<a<<" delta "<<delta<<" phase "<<phase<<" expected "<<v<<"\n";
+        } else if (op=="recoverClock") {
+            std::uint64_t delta,phase;
+            std::cin>>a>>b>>delta>>phase>>v;
+            ok=scrub_policy::recover_clock(a&1,a&2,a&4,a&8,b/1000.,a&16,delta,phase,a&32)==bool(v);
+            if(!ok && errors<5)std::cerr<<"recoverClock "<<a<<" "<<b<<" delta "<<delta
+                                        <<" phase "<<phase<<" expected "<<v<<"\n";
+        } else if (op=="settledPair") {
+            std::uint64_t delta,phase,combined,block,half;
+            std::cin>>a>>delta>>phase>>combined>>block>>half>>v;
+            ok=scrub_policy::settled_pair(a&1,a&2,delta,phase,combined,block,half)==bool(v);
+            if(!ok && errors<5)std::cerr<<op<<" "<<a<<" "<<delta<<" "<<phase<<" "<<combined
+                                        <<" "<<block<<" "<<half<<" expected "<<v<<"\n";
+        } else if (op=="phaseThreshold") {
+            std::uint64_t half,block,expected;
+            std::cin>>half>>block>>expected;
+            ok=scrub_policy::phase_threshold(half,block)==expected;
+        } else if (op=="allowPresent") {
+            std::uint64_t observed,planned;
+            std::cin>>observed>>planned>>v;
+            ok=scrub_policy::allow_present(observed,planned)==bool(v);
+        } else if (op=="confirmPhase") {
+            std::uint64_t count,error,half;
+            std::cin>>a>>count>>error>>half>>v;
+            ok=scrub_policy::confirm_phase(a&1,a&2,count,error,half)==bool(v);
         } else if (op=="directDisplay") {
             std::cin>>a>>v;
             ok=scrub_policy::direct_display(a&1,a&2,a&4,a&8,a&16)==bool(v);
@@ -302,6 +347,12 @@ int main() {
             std::uint64_t now,due,period,expected;
             std::cin>>now>>due>>period>>expected;
             ok=scrub_policy::advance(now,due,period)==expected;
+        } else if (op=="handoffTarget") {
+            std::uint64_t due,refresh,expected;
+            std::cin>>a>>due>>refresh>>expected;
+            const auto got=transport_policy::handoff_target(a,due,refresh);
+            ok=got==expected;
+            if(!ok && errors<5)std::cerr<<op<<" "<<a<<" "<<due<<" "<<refresh<<" expected "<<expected<<" got "<<got<<"\n";
         } else if (op=="eligibleSlot") {
             std::uint64_t slot,deadline,expected;
             std::cin>>slot>>deadline>>expected;
@@ -327,9 +378,26 @@ int main() {
             quota->configure(used,false);
             const auto held=preview_ram::Lease::take(quota,preview_ram::Tier::history,used);
             quota->configure(0,true);
-            quota->observe({total,avail});
+            quota->observe([&]{return preview_ram::HostRam{total,avail};});
             ok=quota->configured_history()==nominal && quota->limit(preview_ram::Tier::history)==limit &&
                quota->used(preview_ram::Tier::history)==used;
+        } else if (op=="previewRamSample") {
+            using namespace preview_ram;
+            std::uint64_t total,opening,retired,added,avail,request,cap;
+            bool fits;
+            std::cin>>total>>opening>>retired>>added>>avail>>request>>cap>>fits;
+            auto quota=std::make_shared<Quota>();
+            quota->configure(opening+added,true);
+            auto held=Lease::take(quota,Tier::history,opening);
+            Lease late;
+            bool retired_ok=true;
+            quota->observe([&]{
+                if(retired)retired_ok=held.resize(opening-retired);
+                late=Lease::take(quota,Tier::history,added);
+                return HostRam{total,avail};
+            });
+            ok=retired_ok && quota->used(Tier::history)==opening-retired+added &&
+                quota->limit(Tier::history)==cap && bool(Lease::take(quota,Tier::history,request))==fits;
         } else if (op=="settingsKey") {
             std::string key;
             int owned;
@@ -1121,6 +1189,10 @@ int main() {
         } else if (op=="cpuStripe") {
             std::cin>>a>>b>>c>>v;
             ok=int(reamier::detail::stripe_end(a,b,c))==v;
+        } else if (op=="contestedEnd") {
+            unsigned height,first,expected;
+            std::cin>>height>>first>>expected;
+            ok=reamier::detail::contested_end(height,first)==expected;
         } else if (op=="videoSource") {
             std::cin>>a>>b>>c>>v;
             ok=video::source(a,b,c)==v;
@@ -1232,8 +1304,10 @@ int main() {
         } else return 2;
         if (!std::cin) return 2;
         ++cases;
-        if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" && op!="clockSample") std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
+        if (!ok && ++errors<=5 && op!="scrubPhase" && op!="dragWheelDelay" && op!="playGrid" &&
+            op!="clockSample" && op!="recoverClock" && op!="settledPair" && op!="handoffTarget")
+            std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=33841;
+    return errors || cases!=42968;
 }

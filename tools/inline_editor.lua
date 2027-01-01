@@ -229,7 +229,7 @@ function M.draw(s,g,key,unicode,click,p)
   end
   local bottom=y+h-26
   local apply=x+w-60
-  label(s.error or (s.fields[s.index].step and "Drag • Ctrl fine" or embedded and s.fields[s.index].choices and "Space to choose • Tab to move" or "Enter / Esc"),x+8,bottom+5,apply-62,
+  label(s.error or s.fields[s.index].hint or (s.fields[s.index].step and "Drag • Ctrl fine" or embedded and s.fields[s.index].choices and "Space to choose • Tab to move" or "Enter / Esc"),x+8,bottom+5,apply-62,
     s.error and "status_error" or "text_secondary")
   label("Cancel",apply-56,bottom+5,apply-3,"text_secondary")
   ink("state_selected") g.rect(apply,bottom+1,54,21)

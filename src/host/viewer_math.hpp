@@ -25,7 +25,9 @@ inline Pixel channel(Pixel p,int c){
     return p;
 }
 inline float grade(float x,float gamma){
-    return std::isfinite(x)?std::pow(std::clamp(x,0.f,1.f),1.f/gamma):0.f;
+    if(!std::isfinite(x))return 0.f;
+    const float unit=std::clamp(x,0.f,1.f);
+    return gamma==1.f?unit:std::pow(unit,1.f/gamma);
 }
 constexpr bool allow_sample(bool inspect,bool current,bool single,bool covered) {
     return inspect && current && single && covered;

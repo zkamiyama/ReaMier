@@ -24,6 +24,8 @@ python3 audit.py "$tmp"
 lean -DwarningAsError=true --run Oracle.lean > "$tmp/cases" || { tail -n 30 "$tmp/cases" >&2; exit 1; }
 "${CXX:-c++}" -std=c++17 -I../include -I../src/host compare.cpp ../src/core/model.cpp ../src/host/edit_state.cpp -o "$tmp/compare"
 "$tmp/compare" < "$tmp/cases"
+"${CXX:-c++}" -std=c++17 -I../include ../tests/host/preview_sync.cpp -o "$tmp/preview-sync"
+"$tmp/preview-sync"
 "${CXX:-c++}" -std=c++17 -I../src/host ../tests/host/inline_settings.cpp -o "$tmp/inline-settings"
 "$tmp/inline-settings"
 (cd .. && "${REAMIER_LUA:-lua5.4}" tests/host/inline_editor.lua "$tmp/cases" &&
@@ -114,6 +116,11 @@ lean -DwarningAsError=true --run ViewerPerfOracle.lean > "$tmp/viewer-perf"
 "${CXX:-c++}" -std=c++17 -pthread -I../include -I../src/host ../tests/host/viewer_perf.cpp -o "$tmp/viewer-perf-test"
 "$tmp/viewer-perf-test" < "$tmp/viewer-perf"
 python3 ../tests/test_viewer_trace.py
+
+"${CXX:-c++}" -std=c++17 -pthread -I../include -I../src/host ../tests/host/viewer_clock.cpp ../src/core/model.cpp -o "$tmp/viewer-clock"
+"$tmp/viewer-clock"
+"${CXX:-c++}" -std=c++17 -pthread -I../include -I../src/host ../tests/host/preview_playback.cpp -o "$tmp/preview-playback"
+"$tmp/preview-playback"
 
 lean -DwarningAsError=true --run ViewerRequestOracle.lean > "$tmp/viewer-request"
 "${CXX:-c++}" -std=c++17 -pthread -I../src/host ../tests/host/viewer_requests.cpp -o "$tmp/viewer-request-test"

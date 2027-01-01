@@ -2,12 +2,15 @@
 #pragma once
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <memory>
 #include <optional>
 #include <thread>
+#include <type_traits>
 #include <utility>
+#include <variant>
 
 namespace rv::requests {
 using Count=std::uint64_t;
@@ -15,6 +18,16 @@ struct Stamp {
     Count epoch=0,id=0,deadline=0;
     bool playing=false;
 };
+// Only transport termination carries no frame, renderer or UI resources.
+// Individual handoffs have already been published to the presentation log.
+struct ClockEnd {
+    Stamp stamp;
+    bool failed=false;
+};
+constexpr bool retire_clock_end(ClockEnd old,Stamp next,bool transport,Count current,Count now) noexcept {
+    return !old.failed && old.stamp.playing && transport && next.playing &&
+           old.stamp.epoch<next.epoch && next.epoch==current && now<=next.deadline;
+}
 constexpr bool fast_present(Stamp request,bool complete) noexcept {
     return request.playing && complete;
 }
@@ -57,17 +70,30 @@ template<class Input,class Output> class Worker {
     std::atomic<bool> exited_{false};
     std::thread thread_;
 public:
-    template<class Fn> explicit Worker(Fn function):thread_([this,fn=std::move(function)]() mutable {
+    template<class Fn,class Retire=std::nullptr_t>
+    explicit Worker(Fn function,Retire retire=nullptr):thread_([this,fn=std::move(function),retire]() mutable {
         // fn, and thereby its renderer/device, are destroyed on this worker.
-        auto run=[fn=std::move(fn),this]() mutable {
+        auto run=[fn=std::move(fn),this,retire]() mutable {
             std::unique_lock<std::mutex> lock(mutex_);
             for(;;) {
-                changed_.wait(lock,[this]{return stop_ || (queued_ && !finished_);});
+                changed_.wait(lock,[&]{
+                    if(stop_ || !queued_)return stop_;
+                    if(!finished_)return true;
+                    // A retired transport can finish between UI polling and
+                    // submission. Do not make its successor wait a UI tick.
+                    if constexpr(!std::is_same_v<Retire,std::nullptr_t>) {
+                        const auto* end=std::get_if<ClockEnd>(&*finished_);
+                        return end && retire(*end,*queued_);
+                    }
+                    return false;
+                });
                 if(stop_){
                     auto queued=std::exchange(queued_,std::nullopt);
                     auto finished=std::exchange(finished_,std::nullopt);
                     lock.unlock();return; // drain resource-bearing messages on the worker
                 }
+                // Only the inert ClockEnd alternative can reach here occupied.
+                if(finished_)finished_.reset();
                 auto next=std::move(*queued_); queued_.reset();running_=true;
                 lock.unlock();
                 {

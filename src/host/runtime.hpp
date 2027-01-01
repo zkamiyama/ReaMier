@@ -25,6 +25,7 @@ struct SampledParameter {
     std::optional<double> sample(double frame) const;
 };
 
+class PreviewPlayback;
 struct PreparedProject {
     Scene scene;
     // Indices into this immutable snapshot. Never store a host handle.
@@ -62,6 +63,8 @@ struct PreparedProject {
         }
         return master;
     }
+    // Live Bridge input only. Never serialized or consulted by offline rendering.
+    std::shared_ptr<const PreviewPlayback> playback;
     double timeline_end=0;
     bool ready() const { return error.empty() && export_error.empty() && !pending; }
 };

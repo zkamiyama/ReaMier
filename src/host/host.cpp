@@ -6,6 +6,8 @@
 #include "system_memory.hpp"
 #include "reamier/point_registry.hpp"
 #include "runtime.hpp"
+#include "reamier/preview_sync.hpp"
+#include "preview_playback.hpp"
 #include "video_stack.hpp"
 #include "workspace.hpp"
 #include "toolbar_profile.hpp"
@@ -70,7 +72,11 @@ std::unique_ptr<WindowsRuntime> windows_runtime;
 std::unique_ptr<NativeMediaProbe> native_media_probe;
 FfmpegTools ffmpeg_tools;
 std::atomic<std::uint64_t> revision{0};
-std::map<ReaProject*, int> observed_changes;
+struct ObservedProject {
+    int changes=-1;
+    std::shared_ptr<PreviewPlayback> playback=std::make_shared<PreviewPlayback>();
+};
+std::map<ReaProject*,ObservedProject> observed_changes;
 std::uint64_t preparation_generation = 0;
 bool watches_dirty = false; // Main thread, including captures initiated by Actions.
 bool in_update = false;
@@ -1432,9 +1438,11 @@ void capture_project(ReaProject* project, bool allow_conversion = true, bool ref
         worker->error(project, prepared->error);
     }
     log_media_layout(project,*prepared,mp4_candidates,sound_items);
+    auto& observed=observed_changes[project];
+    prepared->playback=observed.playback;
     worker->publish(project, prepared);
     watches_dirty = true;
-    observed_changes[project] = GetProjectStateChangeCount(project);
+    observed.changes = GetProjectStateChangeCount(project);
 }
 
 bool ready_for_render(const std::shared_ptr<const PreparedProject>& snapshot) {
@@ -1899,6 +1907,38 @@ void cancel_scope_gestures(){
 #include "thumbnail_overlay.inc"
 void suspend_thumbnails() noexcept {item_pictures::overlay.suspend();}
 void update_ruler() noexcept;
+// Query optional device metadata only on the REAPER timer. Refresh the
+// cached duration after a device change without changing audio settings.
+std::uint64_t viewer_device_block(std::uint64_t now) {
+    using Info=bool(*)(const char*,char*,int);
+    static const auto info=reinterpret_cast<Info>(reaper_host->GetFunc("GetAudioDeviceInfo"));
+    static std::uint64_t sampled=0,block=0;
+    if(!info)return 0;
+    if(sampled && now>=sampled && now-sampled<1'000'000'000)return block;
+    sampled=now;
+    const auto read=[&](const char* key) -> std::uint64_t {
+        char value[48]{};
+        if(!info(key,value,sizeof(value)))return 0;
+        value[sizeof(value)-1]=0;
+        char* end=nullptr;
+        const long n=std::strtol(value,&end,10);
+        return !*end && n>0 && n<=1'000'000 ? std::uint64_t(n) : 0;
+    };
+    const auto size=read("BSIZE"),rate=read("SRATE");
+    block=size && rate ? (size*1'000'000+rate-1)/rate : 0;
+    return block;
+}
+int stored_sync_ms() {
+    const char* value=GetExtState("ReaMier","video_sync_offset_ms");
+    return value ? preview_sync::parse_ms(value) : 0;
+}
+PreviewTiming preview_timing(ReaProject* project,int ms) {
+    if(!ms)return {};
+    PreviewTiming timing{ms,Master_GetPlayRate(project)};
+    if(GetSetRepeatEx(project,-1)>0)
+        GetSet_LoopTimeRange2(project,false,true,&timing.left,&timing.right,false);
+    return timing;
+}
 void timer() {
     if (in_update || !worker || !preparation) return;
     // A popup may pump messages. Resolve requests before taking any project
@@ -1913,6 +1953,7 @@ void timer() {
 #endif
     if(!rv::active()) {viewer_input.clear();rv::scoped_view(nullptr,"");}
     const auto generation = preparation->generation();
+    const int syncMs=stored_sync_ms();
     // All REAPER observations stay on this timer. Background tabs can
     // continue playing or recording when the active editor is stopped.
     rv::IdleInput idle{};
@@ -1935,11 +1976,20 @@ void timer() {
         if((state&5) && project!=foreground)other_playing=true;
         // The timer must not convert media or repair routing while recording.
         // Coalesce all project and preparation changes into one later capture.
-        if(!rm_tabs::capture_allowed(loading,state&4)) {deferred.insert(project);continue;}
+        if(!rm_tabs::capture_allowed(loading,state&4)) {
+            if(auto seen=observed_changes.find(project);seen!=observed_changes.end())
+                seen->second.playback->publish({});
+            deferred.insert(project);continue;
+        }
         const int changed = GetProjectStateChangeCount(project);
-        if (deferred.erase(project) || observed_changes.find(project) == observed_changes.end() || observed_changes[project] != changed || generation != preparation_generation) {
+        if (deferred.erase(project) || observed_changes.find(project) == observed_changes.end() || observed_changes[project].changes != changed || generation != preparation_generation) {
             capture_project(project);
         }
+        // Bridge playback is independent of whether a Viewer is visible.
+        // No change to offline/export timestamps or the project cursor.
+        if(auto seen=observed_changes.find(project);seen!=observed_changes.end())
+            seen->second.playback->publish(state==1 && !pending_render && !in_native_render_command
+                ? preview_timing(project,syncMs) : PreviewTiming{});
     }
     for(auto it=deferred.begin();it!=deferred.end();)
         if(!live.count(*it))it=deferred.erase(it);else ++it;
@@ -1975,8 +2025,12 @@ void timer() {
             auto* root=project_root(editor);
             auto route=std::atomic_load(&preview_route);
             const auto state=GetPlayStateEx(editor);
-            double t=(state&1)?GetPlayPositionEx(editor):GetCursorPositionEx(editor);
+            const double raw=(state&1)?GetPlayPositionEx(editor):GetCursorPositionEx(editor);
             idle.sampled=reamier::perf::ns();
+            const auto timing=state==1 ? preview_timing(editor,syncMs) : PreviewTiming{};
+            idle.syncMs=timing.ms;
+            // Shift on the editor timeline before mapping a pinned composition.
+            const double t=timing.position(raw);
             bool pinned=route && route->editor==editor;
             void* id=pinned?route->viewer:editor;
             std::string response;
@@ -1987,6 +2041,7 @@ void timer() {
             const bool eligible=visible && root && !viewer_pick && !underrun;
             idle.liveInput=reamier::scrub_policy::allow_playback_input(state==1,playback_safe,
                 editor==foreground && !other_playing,eligible);
+            if(idle.liveInput)idle.deviceBlockUs=viewer_device_block(idle.sampled);
             const bool safe=idle.liveInput || (eligible && !idle.busy && !(state&5));
             idle.scrub=panel_scrub(editor,snapshot,safe,idle.liveInput);
             if(visible) {
@@ -1996,8 +2051,9 @@ void timer() {
                 idle.underrun=underrun;
                 idle.other_playing=other_playing;
                 if(state==1 && playback_safe && !underrun && !viewer_pick) {
-                    idle.speed=Master_GetPlayRate(editor);
-                    if(GetSetRepeatEx(editor,-1)>0)
+                    idle.speed=timing.ms?timing.speed:Master_GetPlayRate(editor);
+                    if(timing.ms){idle.loop_start=timing.left;idle.loop_end=timing.right;}
+                    else if(GetSetRepeatEx(editor,-1)>0)
                         GetSet_LoopTimeRange2(editor,false,true,&idle.loop_start,&idle.loop_end,false);
                 }
             }
@@ -2069,7 +2125,6 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
         if (!frame_worker || !request || !response || request->struct_size < sizeof(*request) || response->struct_size < sizeof(*response))
             return REAMIER_FRAME_ERROR;
         auto* context=request->project_context;
-        double preview_time=request->project_time;
         auto snapshot=frame_worker->snapshot(context);
         // The bridge is always Root. Viewer navigation is UI-local.
         if (!snapshot) return REAMIER_FRAME_NOT_READY;
@@ -2084,7 +2139,11 @@ int32_t acquire_frame(void*, const ReaMierFrameRequestV1* request, ReaMierFrameV
         std::shared_ptr<const Frame> frame;
         if(playback_route(offline,false,false)==0)
             frame=std::make_shared<const Frame>(frame_worker->render(snapshot,request->project_time,request->frame_rate,true,&warning));
-        else frame=frame_worker->preview_now(context,snapshot,preview_time);
+        else {
+            const double preview_time=snapshot->playback ?
+                snapshot->playback->position(request->project_time,offline) : request->project_time;
+            frame=frame_worker->preview_now(context,snapshot,preview_time);
+        }
         if(!frame) return REAMIER_FRAME_EMPTY;
         response->width = static_cast<uint32_t>(frame->width);
         response->height = static_cast<uint32_t>(frame->height);
@@ -2154,7 +2213,9 @@ RendererOptions initial_renderer_options() {
     RendererOptions options;
     const auto root=std::filesystem::u8path(GetResourcePath())/"ReaMier";
     options.checkpoint_directory=(root/"Feedback").u8string();
-    const auto memory=host::system_memory();
+    options.preview_quota=std::make_shared<preview_ram::Quota>();
+    options.preview_quota->observe(host::system_memory);
+    const auto memory=options.preview_quota->last_observation();
     options.preview_bytes=preview_ram::estimate(memory);
     options.viewer_auto_bytes=host::viewer_auto_bytes(root,memory.total);
     options.backend = parse_backend(configured).value_or(RenderBackend::automatic);
@@ -2169,7 +2230,6 @@ RendererOptions initial_renderer_options() {
     if(const auto* folder=GetExtState("ReaMier","viewer_cache_parent");folder && *folder)
         options.viewer_cache_parent=host::valid_cache_parent(folder)?folder:"Invalid path";
     configure_preview_quota(options);
-    options.preview_quota->observe(memory);
     options.allow_software_vulkan = software && std::strcmp(software, "1") == 0;
     return options;
 }
@@ -3404,7 +3464,7 @@ std::string timeline_coverage(ReaProject* project,double left,double right,int p
         if(route && route->editor==project && (route->different || route->scale!=1 || route->offset!=0))
             return "locked";
         const auto seen=observed_changes.find(project);
-        if(seen==observed_changes.end() || seen->second!=GetProjectStateChangeCount(project) ||
+        if(seen==observed_changes.end() || seen->second.changes!=GetProjectStateChangeCount(project) ||
            !preparation || preparation->generation()!=preparation_generation)return "waiting";
         return rv::native_history_coverage(project,left,right,pixels,known,ranges);
     } catch(...) {return "unavailable";}

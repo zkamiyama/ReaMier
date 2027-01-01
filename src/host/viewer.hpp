@@ -154,6 +154,8 @@ struct IdleInput {
     std::shared_ptr<Scrub> scrub{};
     std::string guideBinding;
     bool underrun=false,other_playing=false;
+    std::uint64_t deviceBlockUs=0;
+    int syncMs=0;
 };
 void tick(void* root,void* project,std::shared_ptr<const reamier::host::PreparedProject>,double,
           reamier::RendererOptions,bool locked,bool hidden,

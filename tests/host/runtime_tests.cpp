@@ -316,7 +316,7 @@ int main() {
             cfg.preview_bytes=768;cfg.compress_preview=false;
             auto q=cfg.preview_quota=std::make_shared<preview_ram::Quota>();
             q->configure(cfg.preview_bytes,false);
-            q->claim_sample(UINT64_MAX);
+            q->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
             RenderWorker live(cfg);
             live.publish(&project_identity,first);
             std::weak_ptr<const Frame> previous;

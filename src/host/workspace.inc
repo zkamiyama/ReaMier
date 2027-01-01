@@ -30,7 +30,7 @@ struct ScopePaint {
 void show_scope(ReaProject* p,Workspace& ws,bool selection) {
     auto& page=ws.pages.at(ws.active);
     const auto observed=observed_changes.find(p);
-    const bool current=observed!=observed_changes.end() && observed->second==GetProjectStateChangeCount(p);
+    const bool current=observed!=observed_changes.end() && observed->second.changes==GetProjectStateChangeCount(p);
     bool needsLayout=false;
     {
         ScopePaint guard;
@@ -83,7 +83,7 @@ void show_scope(ReaProject* p,Workspace& ws,bool selection) {
     }
     if(needsLayout)TrackList_AdjustWindows(false);
     if(needsLayout || selection)UpdateArrange();
-    if(current)observed->second=GetProjectStateChangeCount(p);
+    if(current)observed->second.changes=GetProjectStateChangeCount(p);
     ws.restore=false;
 }
 

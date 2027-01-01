@@ -47,7 +47,9 @@ class Quota {
     std::array<std::atomic<std::uint64_t>,4> usage_{};
     std::atomic<std::uint64_t> manual_{0},auto_{0},auto_room_{unknown},last_sample_{0},
         sampled_total_{0},sampled_available_{unknown};
+    std::atomic<std::uint64_t> retiring_history_{0},retired_history_{0};
     std::atomic<bool> automatic_{false},pressure_{false};
+    std::atomic_flag sampling_=ATOMIC_FLAG_INIT;
     std::atomic<unsigned> delivery_slots_{0};
     bool charge(Tier tier,std::uint64_t bytes,std::uint64_t remaining=0) noexcept {
         auto& used=usage_[unsigned(tier)];
@@ -59,14 +61,24 @@ class Quota {
                 // A concurrent manual edit/pressure step cannot grant a
                 // reservation that already exceeds the newly published cap.
                 if(can_duplicate(before,bytes,limit(tier),remaining))return true;
-                used.fetch_sub(bytes,std::memory_order_release);
+                release(tier,bytes);
                 return false;
             }
         }
         return false;
     }
     void release(Tier tier,std::uint64_t bytes) noexcept {
-        usage_[unsigned(tier)].fetch_sub(bytes,std::memory_order_release);
+        auto& used=usage_[unsigned(tier)];
+        if(tier==Tier::history){
+            // Keep these operations in the same total order as the sampler's
+            // reads. Its interval covers every decrement, including one
+            // already in progress when sampling starts.
+            retiring_history_.fetch_add(bytes);
+            used.fetch_sub(bytes);
+            retired_history_.fetch_add(bytes);
+        } else {
+            used.fetch_sub(bytes,std::memory_order_release);
+        }
     }
     bool take_delivery_slot() noexcept {
         auto slots=delivery_slots_.load(std::memory_order_relaxed);
@@ -84,6 +96,22 @@ class Quota {
     void return_lease(Tier tier,std::uint64_t bytes) noexcept {
         release(tier,bytes);
         if(tier==Tier::delivery)return_delivery_slot();
+    }
+    bool sample_due(std::uint64_t now) const noexcept {
+        const auto last=last_sample_.load(std::memory_order_relaxed);
+        return now>last && (!last || now-last>=250'000'000ULL);
+    }
+    void publish_observation(HostRam host,std::uint64_t credit) noexcept {
+        const bool low=host.available==unknown?pressured():
+            host.available<(pressured()?3*GiB:reserve);
+        if(low)pressure_.store(true,std::memory_order_release);
+        const auto growth=host.available>reserve?host.available-reserve:0;
+        auto_room_.store(host.available==unknown?unknown:credit+std::min(unknown-credit,growth),
+                         std::memory_order_release);
+        auto_.store(estimate(host),std::memory_order_release);
+        sampled_total_.store(host.total,std::memory_order_release);
+        sampled_available_.store(host.available,std::memory_order_release);
+        if(!low)pressure_.store(false,std::memory_order_release);
     }
 public:
     void configure(std::uint64_t bytes,bool auto_enabled) noexcept {
@@ -105,26 +133,31 @@ public:
         if(!automatic())return manual_.load(std::memory_order_acquire);
         return std::min(auto_.load(std::memory_order_acquire),auto_room_.load(std::memory_order_acquire));
     }
-    bool claim_sample(std::uint64_t now) noexcept {
-        auto before=last_sample_.load(std::memory_order_relaxed);
-        return now>before && (!before || now-before>=250'000'000ULL) &&
-          last_sample_.compare_exchange_strong(before,now,std::memory_order_acq_rel);
-    }
     HostRam last_observation() const noexcept {
         return {sampled_total_.load(std::memory_order_acquire),sampled_available_.load(std::memory_order_acquire)};
     }
-    void observe(HostRam host) noexcept {
-        sampled_total_.store(host.total,std::memory_order_release);
-        sampled_available_.store(host.available,std::memory_order_release);
-        // Snapshot the growth allowance once per sample. Adding each new
-        // charge to the same free-memory reading would spend it repeatedly.
-        const auto charged=used(Tier::history);
-        const auto growth=host.available>reserve?host.available-reserve:0;
-        auto_room_.store(host.available==unknown?unknown:charged+std::min(unknown-charged,growth),
-                         std::memory_order_release);
-        auto_.store(estimate(host),std::memory_order_release);
-        if(host.available!=unknown)
-            pressure_.store(host.available<(pressured()?3*GiB:reserve),std::memory_order_release);
+    // The caller supplies the OS read so the history baseline always
+    // precedes it. Competing samplers skip rather than wait.
+    template<class Read>
+    bool observe(Read&& read,std::uint64_t now=0) {
+        if((now && !sample_due(now)) || sampling_.test_and_set(std::memory_order_acquire))return false;
+        struct Clear {
+            std::atomic_flag& flag;
+            ~Clear(){flag.clear(std::memory_order_release);}
+        } clear{sampling_};
+        if(now){
+            if(!sample_due(now))return false;
+            last_sample_.store(now,std::memory_order_relaxed);
+        }
+        const auto retired=retired_history_.load();
+        const auto opening=usage_[unsigned(Tier::history)].load();
+        const HostRam host=std::forward<Read>(read)();
+        // Unsigned subtraction also covers a counter wrap, provided fewer
+        // than 2^64 bytes retire in a single observation interval.
+        const auto retiring=retiring_history_.load()-retired;
+        const auto credit=opening-std::min(opening,retiring);
+        publish_observation(host,credit);
+        return true;
     }
 };
 class Lease {

@@ -578,7 +578,7 @@ void viewerHistory(bool ram=false,bool shared=false){
         quota->configure(display_bytes,false);
         // Fix the integration fixture's simulated memory measurement without
         // depending on what the hosted runner happens to have free.
-        quota->claim_sample(UINT64_MAX);
+        quota->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
         opts.preview_quota=quota;
         auto cpu=opts;cpu.backend=RenderBackend::cpu;cpu.disk_bytes=0;
         bridge=std::make_unique<host::RenderWorker>(cpu);
@@ -814,7 +814,7 @@ void viewerHeapQuota() {
     auto owned=std::make_shared<gpu_memory::Pool>();
     auto ram=std::make_shared<pr::Quota>();
     ram->configure(8*pr::MiB,false);
-    ram->claim_sample(UINT64_MAX); // deterministic synthetic OS budget
+    ram->observe([]{return preview_ram::HostRam{};},UINT64_MAX); // deterministic synthetic OS budget
     RendererOptions opts;opts.backend=RenderBackend::gpu;opts.software_only=opts.allow_software_vulkan=true;
     opts.heap_quota=owned;opts.preview_quota=ram;
     const auto project=std::make_shared<host::PreparedProject>();
@@ -1035,7 +1035,7 @@ void staticReplacement(bool fading) {
     Work w{};w.snap=p;w.target={nullptr,1,96,64};w.root=w.project=&owner;
     w.options.backend=RenderBackend::cpu;
     auto q=w.options.preview_quota=std::make_shared<preview_ram::Quota>();
-    q->configure(4*preview_ram::MiB,false);q->claim_sample(UINT64_MAX);
+    q->configure(4*preview_ram::MiB,false);q->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
     w.stamp={gate.epoch(),1,0,false};w.time=reamier::Time(1,30);
     auto old=engine.draw(w,gate);
     constexpr auto center=32*96+48;
@@ -1083,7 +1083,7 @@ void diskRestart(bool gpu) {
         opt.software_only=opt.allow_software_vulkan=gpu;
         opt.preview_quota=std::make_shared<preview_ram::Quota>();
         opt.preview_quota->configure(32*preview_ram::MiB,false);
-        opt.preview_quota->claim_sample(UINT64_MAX);
+        opt.preview_quota->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
         request.end=30;request.cursor=0;request.selection={0,30};
         admission.invalidate();
         if(worker.run(request,admission).report || bank->epoch)
@@ -1146,7 +1146,7 @@ void staticLaps(bool gpu,bool moving,bool folder=false) {
     RendererOptions opt;opt.backend=gpu?RenderBackend::gpu:RenderBackend::cpu;
     opt.software_only=opt.allow_software_vulkan=gpu;
     opt.preview_quota=std::make_shared<preview_ram::Quota>();
-    opt.preview_quota->configure(32*preview_ram::MiB,false);opt.preview_quota->claim_sample(UINT64_MAX);
+    opt.preview_quota->configure(32*preview_ram::MiB,false);opt.preview_quota->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
     opt.heap_quota=std::make_shared<gpu_memory::Pool>();
     auto job=std::make_shared<PreviewJob>();job->range={0,ram::Bytes(count)};
     requests::Admission admission;requests::Count seq=0;
@@ -1198,7 +1198,7 @@ void idlePlayback(const Snapshot& snap,RendererOptions opt,
     // No budget, device, decoder or pixel storage shared with the references.
     opt.preview_quota=std::make_shared<preview_ram::Quota>();
     opt.preview_quota->configure(32*preview_ram::MiB,false);
-    opt.preview_quota->claim_sample(UINT64_MAX);
+    opt.preview_quota->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
     opt.heap_quota=std::make_shared<gpu_memory::Pool>();
     show();
     auto& window=session->window;
@@ -1534,7 +1534,7 @@ void previewLaps(Window& window,const std::string& path,bool gpu,int count) {
     RendererOptions opt;opt.backend=gpu?RenderBackend::gpu:RenderBackend::cpu;
     opt.software_only=opt.allow_software_vulkan=gpu;
     opt.preview_quota=std::make_shared<preview_ram::Quota>();
-    opt.preview_quota->configure(32*preview_ram::MiB,false);opt.preview_quota->claim_sample(UINT64_MAX);
+    opt.preview_quota->configure(32*preview_ram::MiB,false);opt.preview_quota->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
     opt.heap_quota=std::make_shared<gpu_memory::Pool>();
     auto job=std::make_shared<PreviewJob>();job->range={0,ram::Bytes(count)};
     requests::Admission admission;requests::Count seq=0;

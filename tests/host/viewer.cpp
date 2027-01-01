@@ -92,7 +92,7 @@ static void idleResources(){
     Resources resources;
     expect(!resources.probe(options,1).ram);
     auto q=options.preview_quota=std::make_shared<Quota>();
-    q->claim_sample(UINT64_MAX); // controlled memory observations
+    q->observe([]{return HostRam{};},UINT64_MAX); // controlled memory observations
     q->configure(MiB,false);
     auto held=Lease::take(q,Tier::history,MiB);
     expect(resources.probe(options,0).ram && !resources.probe(options,1).ram);
@@ -102,16 +102,16 @@ static void idleResources(){
     q->configure(0,false);
     expect(!resources.probe(options,0).ram);
     q->configure(MiB,false);
-    q->observe({8*GiB,reserve-1});
+    q->observe([]{return HostRam{8*GiB,reserve-1};});
     expect(!resources.probe(options,0).ram);
-    q->observe({8*GiB,4*GiB});
+    q->observe([]{return HostRam{8*GiB,4*GiB};});
     expect(resources.probe(options,MiB).ram && !resources.probe(options,UINT64_MAX).ram);
-    q->observe({8*GiB,reserve+11*MiB});
+    q->observe([]{return HostRam{8*GiB,reserve+11*MiB};});
     expect(resources.probe(options,MiB,10*MiB).ram);
     expect(!resources.probe(options,MiB,10*MiB+1).ram);
     expect(!resources.probe(options,MiB,UINT64_MAX).ram);
     expect(resources.probe(options,0).ram);
-    q->observe({8*GiB,4*GiB});
+    q->observe([]{return HostRam{8*GiB,4*GiB};});
     expect(q->used(Tier::history)==0); // probing itself cannot retain storage
 
     options.backend=RenderBackend::gpu;

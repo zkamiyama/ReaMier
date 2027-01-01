@@ -96,7 +96,7 @@ inline void sample_preview_ram(const std::shared_ptr<preview_ram::Quota>& quota)
     if(!quota)return;
     const auto now=std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
-    if(now>0 && quota->claim_sample(std::uint64_t(now))) quota->observe(system_memory());
+    if(now>0)quota->observe(system_memory,std::uint64_t(now));
 }
 
 }

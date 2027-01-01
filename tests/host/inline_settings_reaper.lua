@@ -89,6 +89,42 @@ local function test()
   action("SHOW_EFFECTS")
   tick()
   assert(r.GetExtState("ReaMier.UI","controls")=="1","Effect Controls did not open")
+  do
+    local key="video_sync_offset_ms"
+    local previous=r.GetExtState("ReaMier",key)
+    local saved=r.GetExtState("ReaMier","performance")
+    local cache=r.GetExtState("ReaMier","viewer_cache_parent")
+    local revision=r.GetProjectStateChangeCount(project)
+    local function preview(expected)
+      local draft,description=open("PERFORMANCE")
+      local values={}
+      for value in description:gmatch("\n[^\t\n]+\t([^\t]*)\t") do values[#values+1]=value end
+      assert(#values==7 and values[7]==expected,"Missing global video offset")
+      assert(description:find("Video sync (ms)\t"..expected.."\tint\t1\t-500\t500",1,true))
+      return draft,table.concat(values,"\n",1,6).."\n"
+    end
+    r.DeleteExtState("ReaMier",key,true)
+    local draft,wire=preview("0")
+    for _,bad in ipairs({"501","-501","1.1","1ms",""}) do
+      assert(api("apply",draft,wire..bad)~="" and r.GetExtState("ReaMier",key)=="")
+    end
+    api("cancel",draft,"")
+    draft,wire=preview("0")
+    r.SetExtState("ReaMier",key,"-1",true)
+    assert(api("apply",draft,wire.."25")~="" and r.GetExtState("ReaMier",key)=="-1")
+    api("cancel",draft,"")
+    for _,nextValue in ipairs({"-500","+1","500","0"}) do
+      draft,wire=preview(r.GetExtState("ReaMier",key))
+      apply(draft,wire..nextValue)
+      assert(r.GetExtState("ReaMier",key)==tostring(tonumber(nextValue)))
+    end
+    assert(r.GetExtState("ReaMier","performance")==saved and r.GetExtState("ReaMier","viewer_cache_parent")==cache)
+    assert(r.Undo_CanUndo2(project)==undo and r.GetProjectStateChangeCount(project)==revision)
+    assert(r.GetProjExtState(project,"ReaMier",key)==0)
+    if previous=="" then r.DeleteExtState("ReaMier",key,true)
+    else r.SetExtState("ReaMier",key,previous,true) end
+    pass("global video offset, rollback, stale form, no cache settings, project or Undo changes")
+  end
   local previous=open("PERFORMANCE")
   id=open("VIDEO_SIZE")
   assert(previous~=id,"Different settings reused one draft token")

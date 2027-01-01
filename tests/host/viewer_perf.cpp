@@ -77,6 +77,26 @@ int main(){
     // Alternating +/- 1 ms audio errors straddle the nearest-slot
     // midpoint. A 30 fps image should stay on every other 60 Hz refresh.
     rv::RefreshGrid grid;
+    // The chosen slot is a queue midpoint. The first following vblank
+    // should be on the audio deadline when both clocks are aligned.
+    {
+        constexpr Nanoseconds interval=16'666'800;
+        const auto due=origin+2*interval;
+        const auto desired=reamier::transport_policy::handoff_target(true,due,interval);
+        const auto slot=grid.select(desired,2*interval,origin,interval);
+        assert(slot && slot+interval/2==due);
+        assert(reamier::transport_policy::handoff_target(false,due,interval)==due+interval/2);
+        constexpr Nanoseconds odd=16'666'667;
+        const auto oddDue=origin+2*odd;
+        const auto oddTarget=reamier::transport_policy::handoff_target(true,oddDue,odd);
+        assert(oddTarget==origin+odd+odd/2);
+        assert(grid.select(oddTarget,2*odd,origin,odd)+(odd-odd/2)==oddDue);
+        for(Nanoseconds shift=0;shift<interval;shift+=37'111) {
+            const auto target=reamier::transport_policy::handoff_target(true,due+shift,interval);
+            const auto next=grid.select(target,2*interval,origin,interval)+interval/2;
+            assert(next<=due+shift+interval/2 && due+shift<=next+interval/2);
+        }
+    }
     Nanoseconds previous=0;
     for(unsigned i=0;i<1800;++i) {
         const auto desired=origin+(2*i+1)*refresh+(i%2 ? 1'000'000 : -1'000'000);
@@ -102,6 +122,15 @@ int main(){
     auto timer=[&]{return now;};
     assert(rv::await_slot(admission,ticket,150,timer,[&](auto n){now+=n;}));
     assert(now==150);
+    // Correction during the fence/slot wait revokes this handoff without
+    // invalidating the live playback epoch or the next frame.
+    std::atomic<std::uint64_t> published{4};
+    rv::PhaseGuard planned{&published,4};
+    assert(!rv::await_slot(admission,ticket,160,timer,[&](auto n){
+        now+=n;published.store(5);
+    },planned));
+    assert(!planned.current() && admission.current(ticket));
+    assert(rv::await_slot(admission,ticket,170,timer,[&](auto n){now+=n;},{&published,5}));
     assert(!rv::await_slot(admission,ticket,190,timer,[&](auto n){now+=n;admission.invalidate();}));
     ticket.epoch=admission.epoch();
     assert(!rv::await_slot(admission,ticket,200,timer,[&](auto){now=201;}));

@@ -95,6 +95,7 @@ local function open(wire)
       f.step,f.min,f.max=tonumber(args[4]),tonumber(args[5]),tonumber(args[6])
       f.integer=kind~="number"
       if kind=="auto" then f.allowText,f.dragBase=true,tonumber(args[7]) end
+      if kind=="int" then f.hint=args[7] end
     elseif kind=="choice" or kind=="index" then
       f.choiceText=kind=="choice"
       f.choices={}
@@ -162,13 +163,16 @@ end
 if standalone and api("poll",owner,"")~="" then
   local theme=assert(loadfile(directory.."ui_theme_tokens.lua"))()
   local scale=assert(loadfile(directory.."effect_panel_scale.lua"))()
-  local big
+  local height
   local function resize(id)
-    local popup=api("open",id,""):match("^Composition settings\t")~=nil
-    if popup==big then return end
-    if big~=nil then gfx.quit() end
-    big=popup
-    local w,h=scale.prepare(gfx,r,big and 492 or 448,big and 348 or 220)
+    local wire=api("open",id,"")
+    local big=wire:match("^Composition settings\t")~=nil
+    local _,rows=wire:gsub("\n","")
+    local target=big and 348 or rows>=7 and 246 or 220
+    if height==target then return end
+    if height~=nil then gfx.quit() end
+    height=target
+    local w,h=scale.prepare(gfx,r,big and 492 or 448,height)
     gfx.init(big and "ReaMier Project & Composition Settings" or "ReaMier Settings",w,h,0)
   end
   resize(api("poll",owner,""))

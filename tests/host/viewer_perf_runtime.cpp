@@ -73,7 +73,7 @@ void idlePlayback() {
     s.cancelled=[renders]{++*renders;return false;};
     RendererOptions opt;opt.backend=RenderBackend::cpu;
     auto q=opt.preview_quota=std::make_shared<preview_ram::Quota>();
-    q->configure(3*bytes,false);q->claim_sample(UINT64_MAX);
+    q->configure(3*bytes,false);q->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
     int owner=0;
     rv::IdleInput idle{.6,.2,.5,true};
     const auto tick=[&](int frame,bool playing=false) {
@@ -150,10 +150,10 @@ void idlePlayback() {
              "Idle history still charged after switching to a playing tab");
     idle.busy=false;
     waitIdle(selected,[&]{tick(5);},"Failed to refill after tab switch");
-    q->observe({8*preview_ram::GiB,preview_ram::GiB});
+    q->observe([]{return preview_ram::HostRam{8*preview_ram::GiB,preview_ram::GiB};});
     require(bar()=="unavailable","Pressured history stayed visible");
     waitIdle([&]{return !q->used(preview_ram::Tier::history);},[&]{tick(5);},"Pressure did not retire idle history");
-    q->observe({8*preview_ram::GiB,5*preview_ram::GiB});
+    q->observe([]{return preview_ram::HostRam{8*preview_ram::GiB,5*preview_ram::GiB};});
     waitIdle(selected,[&]{tick(5);},"Failed to resume after pressure");
     before=*renders;
     q->configure(0,false);
@@ -187,7 +187,7 @@ void idlePreemption() {
     };
     RendererOptions opt;opt.backend=RenderBackend::cpu;
     auto q=opt.preview_quota=std::make_shared<preview_ram::Quota>();
-    q->configure(3*96*64*4,false);q->claim_sample(UINT64_MAX);
+    q->configure(3*96*64*4,false);q->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
     int first=0,second=0;
     rv::IdleInput idle{.3,.1,.2,true};
     auto tick=[&](bool other,int frame,bool playing) {
@@ -232,7 +232,7 @@ void staticBudget() {
     VideoTrack track;track.id="title";track.clips={c};s.tracks={track};
     RendererOptions opts;opts.backend=RenderBackend::cpu;opts.preview_bytes=bytes;
     auto q=opts.preview_quota=std::make_shared<preview_ram::Quota>();
-    q->configure(bytes,false);q->claim_sample(UINT64_MAX);
+    q->configure(bytes,false);q->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
     int owner=0;
     rv::show();
     const auto tick=[&] {rv::tick(&owner,&owner,p,0,opts,false,false);};
@@ -307,7 +307,7 @@ void cpuPreview(int capacity,const std::filesystem::path& base) {
     opt.backend=RenderBackend::cpu;opt.preview_bytes=bytes*capacity;
     opt.preview_quota=std::make_shared<Quota>();
     opt.preview_quota->configure(opt.preview_bytes,false);
-    opt.preview_quota->claim_sample(UINT64_MAX);
+    opt.preview_quota->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
     rv::show();
     if(!capacity) {
         previewPixels.clear();*replace=true;
@@ -398,8 +398,8 @@ void cpuPreview(int capacity,const std::filesystem::path& base) {
     auto edited=std::make_shared<host::PreparedProject>(*snap);
     ++edited->revision;edited->scene.tracks.front().clips.front().rgb=0x00ffff;
     snap=std::move(edited);ordinary(0x00ffff);
-    loop();opt.preview_quota->observe({4*GiB,MiB});ordinary(0x00ffff);
-    opt.preview_quota->observe({8*GiB,6*GiB});opt.preview_quota->configure(0,false);
+    loop();opt.preview_quota->observe([]{return preview_ram::HostRam{4*GiB,MiB};});ordinary(0x00ffff);
+    opt.preview_quota->observe([]{return preview_ram::HostRam{8*GiB,6*GiB};});opt.preview_quota->configure(0,false);
     begin();ordinary(0x00ffff);
     require(previewIssue,"Zero quota did not explain the failed preview in the Viewer footer");
 }
@@ -506,7 +506,7 @@ int main(){
         // The timer must still admit another tab without waiting for it.
         entered=false;release=false;paints=0;
         RendererOptions opt;opt.preview_quota=std::make_shared<preview_ram::Quota>();
-        opt.preview_quota->configure(preview_ram::MiB,false);opt.preview_quota->claim_sample(UINT64_MAX);
+        opt.preview_quota->configure(preview_ram::MiB,false);opt.preview_quota->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
         rv::show();require(rv::toggle_ram_preview(0,.1,&owner_a),"Could not queue blocked preview");
         ticks_until([]{return entered.load();},[&]{rv::tick(&owner_a,&owner_a,a,0,opt,false,false);},
                     "RAM preparation never reached compositor");

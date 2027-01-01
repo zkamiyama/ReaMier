@@ -24,6 +24,40 @@ constexpr bool clock_sample(bool adjacentOk,bool realtime,bool forward,
                             std::uint64_t deltaUs,std::uint64_t phaseUs) noexcept {
     return adjacentOk || (realtime && forward && deltaUs<=60'000 && phaseUs<=40'000);
 }
+// Preserve the established high-rate tolerances for isolated advances.
+constexpr bool recover_clock(bool live,bool starting,bool looping,bool recovered,
+                             double speed,bool forward,
+                             std::uint64_t deltaUs,std::uint64_t phaseUs,bool highRate=false) noexcept {
+    return live && !starting && !looping && !recovered && speed==1 && forward &&
+           deltaUs<=(highRate?60'000u:50'000u) && phaseUs<=(highRate?40'000u:30'000u);
+}
+// The caller consumes a pending opposite-sign recovery at most once.
+// Bound the residual across both observations without adding to blockUs.
+constexpr bool settled_pair(bool eligible,bool forward,std::uint64_t deltaUs,
+                            std::uint64_t phaseUs,std::uint64_t combinedUs,
+                            std::uint64_t blockUs,std::uint64_t halfUs) noexcept {
+    return eligible && forward && blockUs && blockUs<=50'000 &&
+           deltaUs<=60'000 && phaseUs<=40'000 &&
+           (phaseUs<=blockUs || phaseUs-blockUs<=halfUs) &&
+           combinedUs<=25'000 && combinedUs<=blockUs;
+}
+constexpr std::uint64_t phase_threshold(std::uint64_t halfUs,std::uint64_t blockUs) noexcept {
+    return blockUs<=50'000 && blockUs>halfUs ? blockUs : halfUs;
+}
+constexpr bool allow_present(std::uint64_t observedRevision,std::uint64_t plannedRevision) noexcept {
+    return observedRevision==plannedRevision;
+}
+// Two earlier out-of-band advances must corroborate this observation.
+constexpr bool confirm_phase(bool forward,bool sameDirection,std::uint64_t consecutive,
+                             std::uint64_t errorUs,std::uint64_t halfFrameUs) noexcept {
+    return forward && sameDirection && consecutive>=2 && errorUs>halfFrameUs;
+}
+// Leave at least 4 ms above the slowest recent render, subject to the
+// original look-ahead ceiling. Never subtract the guard from a small cap.
+constexpr std::uint64_t render_lead(std::uint64_t ceilingNs,std::uint64_t recentPeakNs,bool warm) noexcept {
+    if(!warm || ceilingNs<=16'000'000 || recentPeakNs>=ceilingNs-4'000'000)return ceilingNs;
+    return recentPeakNs<=12'000'000 ? 16'000'000 : recentPeakNs+4'000'000;
+}
 constexpr bool one_to_one(bool live,std::uint64_t period,std::uint64_t refresh) noexcept {
     return live && period>=8'000'000 && period<=25'000'000 &&
            (period>refresh?period-refresh:refresh-period)<=period/400;

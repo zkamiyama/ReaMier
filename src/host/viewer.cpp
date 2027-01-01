@@ -348,9 +348,10 @@ struct Done {
     Result result;
     std::exception_ptr error;
     bool cancelled=false,busy=false,readback_retry=false;
-    bool clock_end=false,clock_failed=false,scrub_end=false,scrub_failed=false;
+    bool scrub_end=false,scrub_failed=false;
     std::optional<Work> fallback;
 };
+using WorkerReply=std::variant<requests::ClockEnd,Done>;
 // Ignore offline paths; these already do not drive Viewer presentation.
 bool same_options(const RendererOptions& a,const RendererOptions& b) {
     return a.backend==b.backend && a.allow_software_vulkan==b.allow_software_vulkan &&
@@ -505,6 +506,7 @@ struct Engine {
     Snapshot previous;
     Time previousTime{};
     std::shared_ptr<const ColorDisplay> display;
+    std::vector<int> display_indices;
     Settings last;
     RendererOptions rendererOptions;
     static bool wsi_cacheable(const Work& w) {
@@ -880,11 +882,13 @@ struct Engine {
         View view{target.w,target.h,snap->scene.width,snap->scene.height,s.zoom,s.panX,s.panY,s.overscan};
         result.pixels.resize(size_t(view.w)*view.h,0x121417);
         int cut=int(s.wipe*view.w);
+        // The transform is separable. Rebuild both axes once per draw using
+        // the same half-open ROI and pixel-center rounding as the GPU path.
+        display_indices.resize(size_t(view.w)+view.h);
+        viewport::indices(display_indices.data(),view,s.roi,s.x0,s.y0,s.x1,s.y1,s.step,s.renderStep);
         for(int y=0;y<view.h;y++)for(int x=0;x<view.w;x++){
-            auto [u,v]=view.source(x,y);
-            if(!viewport::visible(u,v,view.iw,view.ih,s.roi,s.x0,s.y0,s.x1,s.y1))continue;
-            u=preview_sample(u,view.iw,s.step,s.renderStep);
-            v=preview_sample(v,view.ih,s.step,s.renderStep);
+            const int u=display_indices[x],v=display_indices[view.w+y];
+            if(u<0 || v<0)continue;
             auto& out=result.pixels[size_t(y)*view.w+x];
             int k=side(s.mode,x,cut);
             auto pixel=select(k,a.at(u,v),k?b->at(u,v):Pixel{});
@@ -984,11 +988,12 @@ struct TransportWait {
     }
 };
 
-Done present_work(Done done,requests::Admission& admission,TransportWait* wait=nullptr) noexcept {
+Done present_work(Done done,requests::Admission& admission,TransportWait* wait=nullptr,
+                  PhaseGuard phase={}) noexcept {
     auto& r=done.result;
     const auto stamp=done.stamp;
     const auto input=done.fallback->scrub;
-    const auto expired=[&]{return !admission.current(stamp) || (input && !input->fresh()) ||
+    const auto expired=[&]{return !admission.current(stamp) || !phase.current() || (input && !input->fresh()) ||
         (stamp.playing && perf::ns()>stamp.deadline);};
     std::optional<perf::Sample> sample;
     if(done.trace.ticket.id) sample.emplace();
@@ -1007,10 +1012,10 @@ Done present_work(Done done,requests::Admission& admission,TransportWait* wait=n
                         // This callback runs after the Vulkan transfer fence.
                         // Wait only on the renderer worker. Recheck sources
                         // and epoch after waiting, immediately before queuing.
-                        if(sample)done.trace.transfer_ready=perf::ns();
+                        if(sample || (wait && done.trace.slot))done.trace.transfer_ready=perf::ns();
                         if(wait && done.trace.slot &&
                            !await_slot(admission,stamp,done.trace.slot,perf::ns,
-                                       [&](auto ns){wait->pause(ns);}))return false;
+                                       [&](auto ns){wait->pause(ns);},phase))return false;
                         // A stopped native lease may have waited for a UI tick.
                         const bool same=!r.display_sources || r.display_sources->empty() ||
                             resident::sources(*done.snap)==*r.display_sources;
@@ -1019,7 +1024,7 @@ Done present_work(Done done,requests::Admission& admission,TransportWait* wait=n
                                                       same,view.buffer!=nullptr))return false;
                         } else if(!same)return false;
                         const auto queued=perf::ns();
-                        if(!admission.commit(stamp,queued))return false;
+                        if(!admission.commit(stamp,queued) || !phase.current())return false;
                         if(sample)done.trace.queue_begin=queued;
                         return true;
                     });
@@ -1466,8 +1471,8 @@ struct Session {
     }
     // Declared after admission and window so the renderer is stopped before
     // either disappears, including plugin unload. Engine lives on this worker.
-    requests::Worker<Work,Done> worker{[engine=Engine{history_enabled(),ram_history_enabled(),coverage},
-                                        &gate=admission,&log=presentations,&progress=pipelines](Work w) mutable {
+    requests::Worker<Work,WorkerReply> worker{[engine=Engine{history_enabled(),ram_history_enabled(),coverage},
+                                        &gate=admission,&log=presentations,&progress=pipelines](Work w) mutable -> WorkerReply {
         progress.rendering.store(w.stamp.id,std::memory_order_release);
         w.options.pipeline_activity=progress.activity;
         if(w.continuous)return run_scrub(engine,w,gate,&log);
@@ -1480,6 +1485,8 @@ struct Session {
         if(requests::fast_present(done.stamp,bool(done.result.completed)))
             return present_work(std::move(done),gate);
         return done;
+    },[&gate=admission](requests::ClockEnd old,const Work& next) noexcept {
+        return requests::retire_clock_end(old,next.stamp,next.transport && !next.continuous,gate.epoch(),perf::ns());
     }};
     requests::Worker<Done,Done> presenter{[&gate=admission](Done w) {
         return present_work(std::move(w),gate);
@@ -1495,6 +1502,7 @@ struct Session {
     std::optional<RendererOptions> desiredOptions;
     std::optional<double> playhead;
     perf::Nanoseconds playTick=0;
+    int syncMs=0;
     bool closing=false,reopen=false,reopenFlip=false;
     void forget() {
         pipelines.interrupt();
@@ -1781,6 +1789,13 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.idle.interrupt();
         v.pipelines.interrupt();
     }
+    if(v.syncMs!=background.syncMs) {
+        // A 1 ms edit is intentional even when it rounds to the same frame.
+        // Revoke queued GPU work before issuing the newly timed request.
+        v.forget();
+        v.stalled.reset();
+        v.syncMs=background.syncMs;
+    }
     if(!playing)v.clock_failed=false;
     if(!playing || v.stalled!=seconds)v.stalled.reset();
     if(v.transport && (!playing || (interaction && !live) || background.speed<=0))v.forget();
@@ -1842,9 +1857,11 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         event(perf::Event::closing);
         v.trace_scope(1);
         if(!v.closing){v.forget();v.closing=true;}
-        if(auto discarded=v.worker.try_take();discarded && discarded->trace.ticket.id) {
-            discarded->trace.event=perf::Event::discarded_on_close;
-            discarded->trace.at=perf::ns();trace.append(discarded->trace);
+        if(auto reply=v.worker.try_take()) {
+            if(auto* discarded=std::get_if<Done>(&*reply);discarded && discarded->trace.ticket.id) {
+                discarded->trace.event=perf::Event::discarded_on_close;
+                discarded->trace.at=perf::ns();trace.append(discarded->trace);
+            }
         }
         v.idle.worker.try_close();
         v.presenter.try_close();
@@ -2392,19 +2409,19 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     if(w.chromeDirty)v.paint(); // Chrome is independent of canvas pixels.
     auto observed=v.presenter.try_take();
     if(observed)v.presenting=false;
-    else observed=v.worker.try_take();
+    else if(auto reply=v.worker.try_take()) {
+        if(auto* end=std::get_if<requests::ClockEnd>(&*reply)) {
+            v.collect();
+            if(v.admission.current(end->stamp)) {
+                v.clock_failed=end->failed;
+                if(v.transport && v.transport->last==seconds && !v.scrub)v.stalled=seconds;
+                v.forget();return;
+            }
+        } else observed.emplace(std::move(std::get<Done>(*reply)));
+    }
     if(observed && observed->scrub_end) {
         if(v.admission.current(observed->stamp)) {
             if(observed->scrub_failed)v.scrub_fallback=v.scrub;
-            v.forget();return;
-        }
-        observed.reset();
-    }
-    if(observed && observed->clock_end) {
-        v.collect();
-        if(v.admission.current(observed->stamp)) {
-            v.clock_failed=observed->clock_failed;
-            if(v.transport && v.transport->last==seconds && !v.scrub)v.stalled=seconds;
             v.forget();return;
         }
         observed.reset();
@@ -2545,6 +2562,10 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
             ordinary.projection=std::move(projection);
         }
         ordinary.stamp=v.wanted;ordinary.trace=row;
+        // The UI is the only writer of latest. Bound queue retirement by
+        // the published heartbeat, never by the longer request window alone.
+        if(ordinary.transport)ordinary.stamp.deadline=std::min(ordinary.stamp.deadline,
+            ordinary.transport->latest.at+Transport::horizon-1);
         ordinary.job=v.preview;
         ordinary.display_cache=ordinary.display_cache && v.coverage_context.epoch;
         ordinary.coverage_epoch=v.coverage_context.epoch;
