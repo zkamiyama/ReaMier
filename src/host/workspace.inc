@@ -83,7 +83,7 @@ void show_scope(ReaProject* p,Workspace& ws,bool selection) {
     }
     if(needsLayout)TrackList_AdjustWindows(false);
     if(needsLayout || selection)UpdateArrange();
-    if(current)observed->second=GetProjectStateChangeCount(p);
+    if(current)observed->second.changes=GetProjectStateChangeCount(p);
     ws.restore=false;
 }
 
