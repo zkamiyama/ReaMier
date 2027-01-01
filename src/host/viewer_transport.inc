@@ -2,61 +2,7 @@
 // Included inside viewer.cpp. Only the timer samples REAPER. During
 // ordinary playback the existing renderer worker owns both cadence and
 // presentation. It neither waits for acknowledgement nor queues pixels.
-struct Transport {
-    using Ns=perf::Nanoseconds;
-    static constexpr Ns horizon=85'000'000;
-    struct Sample {
-        Ns at;
-        double position;
-        perf::Ticket ticket;
-    };
-    const double fps,speed,left,right;
-    const ram::Range loop;
-    std::mutex mutex;
-    Sample latest;
-    // Timer-only observations. Even a responsive timer doesn't authorize
-    // extrapolation indefinitely when the audio device is stalled.
-    Ns moved;
-    double last,phase;
-    bool starting=true;
-    Transport(const IdleInput& input,Time rate,Sample origin)
-        :fps(rate.to_double()),speed(input.speed),left(input.loop_start),right(input.loop_end),
-         loop(ram::selection(left,right,rate)),latest(origin),moved(origin.at),last(origin.position),phase(origin.position){}
-    double difference(double a,double b) const {
-        return loop.count?std::remainder(a-b,right-left):a-b;
-    }
-    bool update(const IdleInput& input,Sample next) {
-        if(input.speed!=speed || left!=input.loop_start || right!=input.loop_end ||
-           next.at<moved || next.at-moved>=horizon)return false;
-        if(next.position==last)return true;
-        const double elapsed=double(next.at-moved)/1e9;
-        // Startup latency can occupy much of the first sample interval.
-        // Still reject a jump beyond the elapsed audio time.
-        const auto distance=difference(next.position,last);
-        const bool startup=starting && distance>=0 && distance<=speed*elapsed+.5/fps;
-        // Adjacent observations of a block-quantized device include two
-        // rounding errors. At normal speed near 60 fps, confirm a forward
-        // outlier against the smoothed phase before discarding the decoder.
-        // The filter never supplies the position or extends its deadline.
-        const auto delta=difference(next.position,last+speed*elapsed);
-        const auto error=difference(next.position,phase+speed*elapsed);
-        const bool realtime=!starting && input.liveInput && speed==1 && fps>=50 && fps<=60;
-        const auto micros=[](double s) {
-            return std::uint64_t(std::ceil(std::min(1.,std::abs(s))*1e6));
-        };
-        if(!scrub_policy::clock_sample(startup || std::abs(delta)<=std::max(.025,1.1/fps),
-                                      realtime,distance>0,micros(delta),micros(error)))return false;
-        phase=starting?next.position:next.position-error*.875;
-        moved=next.at;last=next.position;starting=false;
-        std::unique_lock<std::mutex> guard(mutex,std::try_to_lock);
-        if(guard)latest=next;
-        return true;
-    }
-    Sample sample() {
-        std::lock_guard<std::mutex> guard(mutex);
-        return latest;
-    }
-};
+#include "viewer_transport_clock.inc"
 struct TransportLog {
     struct Record {
         perf::Row row;
@@ -113,9 +59,8 @@ struct DisplayPulse {
     }
 };
 
-Done run_transport(Engine& engine,Work& work,requests::Admission& gate,TransportLog& log) noexcept {
-    Done result;
-    result.stamp=work.stamp;result.cancelled=true;result.clock_end=true;
+requests::ClockEnd run_transport(Engine& engine,Work& work,requests::Admission& gate,TransportLog& log) noexcept {
+    requests::ClockEnd result{work.stamp};
     try {
         auto clock=std::move(work.transport);
         const bool interactive=work.scrub || work.projection;
@@ -142,6 +87,11 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
             ++sequence;
         };
         TransportWait wait;
+        // Worker-private. No history crosses transport or display changes.
+        std::array<perf::Nanoseconds,32> costs{};
+        auto ceiling=perf::Nanoseconds(std::min(21'000'000.,period*(interactive?.86:.65)));
+        auto lead=ceiling;
+        unsigned count=0,cursor=0;
         bool moving=false;
         RefreshGrid grid;
         DisplayPulse pulse;
@@ -164,7 +114,19 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
                     moving=true;
                 } else {
                     if(std::abs(error)>std::max(.050,1.6/clock->fps))return result;
-                    due-=std::clamp(error*1e9/clock->speed*.18,-period*.04,period*.04);
+                    if(sample.revision!=anchor.revision) {
+                        // Confirmed displacement. Discard the old display
+                        // prediction, but keep the live decoder and epoch.
+                        due-=error*1e9/clock->speed;
+                        grid={};
+                        lead=ceiling;count=cursor=0;
+                        sampled_sequence=0;
+                    } else {
+                        const double elapsed=double(sample.at-anchor.at)/1e9;
+                        const double gain=-std::expm1(-elapsed/.161);
+                        const double limit=period*std::min(.04,elapsed*1.25);
+                        due-=std::clamp(error*1e9/clock->speed*gain,-limit,limit);
+                    }
                 }
                 anchor=sample;
             }
@@ -178,16 +140,20 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
                 sampled_sequence=sequence;
                 now=perf::ns();
             }
+            // A slot is halfway BETWEEN refreshes. Target the midpoint
+            // before the desired vblank on the normal 1x playback path.
+            // Actual scanout still depends on the compositor and driver.
+            const bool align=!interactive && !looping && clock->speed==1;
             const auto candidate=sampled_sequence==sequence && pulse.interval && due>0 ?
-                grid.select(perf::Nanoseconds(due)+pulse.interval/2,perf::Nanoseconds(period+.5),
+                grid.select(transport_policy::handoff_target(align,perf::Nanoseconds(due),pulse.interval),
+                            perf::Nanoseconds(period+.5),
                             pulse.vblank,pulse.interval,interactive) : 0;
             // A late UI heartbeat may expire between the audio due time
             // and the selected refresh. Keep observing audio until due in
             // that case, without reserving a GPU image we cannot submit.
             const auto deadline=sample.at+Transport::horizon-1;
             const auto slot=transport_policy::eligible_slot(candidate,deadline);
-            const double lead=interactive?.86:.65;
-            const auto begin=slot ? double(slot)-std::min(21'000'000.,period*lead) : due;
+            const auto begin=slot ? double(slot)-double(lead) : due;
             if(double(now)<begin) {
                 wait.pause(std::max<perf::Nanoseconds>(1,perf::Nanoseconds(begin-double(now))));
                 continue;
@@ -204,17 +170,35 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
             row.slot=slot;row.refresh=pulse.interval;
             work.trace=row;
             auto done=render_work(engine,work,gate);
-            if(done.result.completed)done=present_work(std::move(done),gate,&wait);
+            const PhaseGuard phase{&clock->published,sample.revision};
+            if(done.result.completed) {
+                done=present_work(std::move(done),gate,&wait,phase);
+                // The lease is now released. Recompute this frame's due
+                // time or skip it, without reporting a renderer failure.
+                if(done.cancelled && !phase.current() && gate.current(work.stamp) &&
+                   (!work.scrub || work.scrub->fresh()))continue;
+            }
             auto& r=done.result;
             if(!r.gpu) {
                 // A cache miss can take longer than a clock heartbeat.
                 // Use the ordinary retry/deadline path for the rest of this play.
-                result.clock_failed=gate.current(work.stamp) && !done.cancelled &&
+                result.failed=gate.current(work.stamp) && !done.cancelled &&
                     (!work.scrub || work.scrub->fresh());
                 return result;
             }
             if(work.scrub)++work.scrub->shown;
             grid.last=slot;
+            if(!interactive && ceiling>16'000'000) {
+                if(slot && done.trace.transfer_ready>=now) {
+                    costs[cursor]=done.trace.transfer_ready-now;
+                    cursor=(cursor+1)%costs.size();
+                    if(count<costs.size())++count;
+                    lead=scrub_policy::render_lead(ceiling,*std::max_element(costs.begin(),costs.end()),
+                                                    count==costs.size());
+                } else {
+                    lead=ceiling;count=cursor=0;
+                }
+            }
             const auto& d=r.diagnostic;
             done.trace.route=d.active_backend=="vulkan-software"?perf::Route::vulkan_software:perf::Route::vulkan_hardware;
             done.trace.direct_api_ok=true;done.trace.surface_attempt=true;
@@ -225,7 +209,7 @@ Done run_transport(Engine& engine,Work& work,requests::Admission& gate,Transport
             advance();
         }
     } catch(...) {
-        result.clock_failed=true;
+        result.failed=true;
         return result; // Resume the ordinary per-tick renderer.
     }
 }

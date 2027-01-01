@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "viewer_viewport.hpp"
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 using namespace rv;
@@ -28,6 +29,18 @@ static void check_transparency() {
 }
 int main() {
     check_transparency();
+    // Compare the neutral shortcut with the original display path. Keep
+    // nonfinite input black even when +infinity would clamp to white.
+    for(float gamma:{.5f,1.f,1.01f,2.2f}) {
+        for(int i=-1;i<=65536;++i) {
+            const float x=i/65535.f;
+            if(grade(x,gamma)!=std::pow(std::clamp(x,0.f,1.f),1.f/gamma))
+                throw std::runtime_error("Display grade changed");
+        }
+        if(grade(std::numeric_limits<float>::infinity(),gamma)!=0.f ||
+           grade(std::numeric_limits<float>::quiet_NaN(),gamma)!=0.f)
+            throw std::runtime_error("Nonfinite display grade");
+    }
     for(int step=1;step<=4;++step) {
         const View view{17,13,17,13,1,0,0,0};
         int indices[30];
@@ -43,18 +56,21 @@ int main() {
     for(double zoom:{.02,.75,1.,1.25,3.75,64.})
     for(double pan:{-4096.,-11.,0.,6.,4096.})
     for(double overscan:{0.,.15})
+    for(int step:{1,2,3,4})for(int renderStep:{1,step})
     for(int crop=0;crop<5;++crop) {
         View view{131,79,93,47,zoom,pan,-pan/2,overscan};
         const int x0=crop==1?15:46, y0=crop==1?3:23;
         const int x1=crop==1?93:crop==2?47:crop==3?46:44, y1=crop==1?41:24;
         std::vector<int> map(view.w+view.h);
-        viewport::indices(map.data(),view,crop!=0,x0,y0,x1,y1);
+        viewport::indices(map.data(),view,crop!=0,x0,y0,x1,y1,step,renderStep);
         for(int y=0;y<view.h;++y)for(int x=0;x<view.w;++x) {
             auto [u,v]=view.source(x,y);
             const bool shown=u>=0 && u<view.iw && v>=0 && v<view.ih &&
                 (!crop || (u>=x0 && u<x1 && v>=y0 && v<y1));
             int sx=map[x],sy=map[view.w+y];
-            if((sx>=0 && sy>=0)!=shown || (shown && (sx!=u || sy!=v)) ||
+            if((sx>=0 && sy>=0)!=shown ||
+               (shown && (sx!=preview_sample(u,view.iw,step,renderStep) ||
+                          sy!=preview_sample(v,view.ih,step,renderStep))) ||
                viewport::visible(u,v,view.iw,view.ih,crop!=0,x0,y0,x1,y1)!=shown)
                 throw std::runtime_error("Viewport mapping differs from source pixel");
         }

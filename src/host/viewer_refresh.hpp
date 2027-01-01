@@ -38,13 +38,23 @@ struct RefreshGrid {
     }
 };
 
+// Borrowed only for this synchronous handoff. The worker owns the
+// transport until the Vulkan transfer and presentation have returned.
+struct PhaseGuard {
+    const std::atomic<std::uint64_t>* published=nullptr;
+    std::uint64_t planned=0;
+    bool current() const noexcept {
+        return !published || reamier::scrub_policy::allow_present(
+            published->load(std::memory_order_acquire),planned);
+    }
+};
 template<class Now,class Pause>
 bool await_slot(requests::Admission& gate,requests::Stamp stamp,std::uint64_t target,
-                Now now,Pause pause) {
+                Now now,Pause pause,PhaseGuard phase={}) {
     if(!target || !stamp.playing || target>stamp.deadline)return false;
     for(;;) {
         const auto time=now();
-        if(!gate.current(stamp))return false;
+        if(!gate.current(stamp) || !phase.current())return false;
         if(time>=target)
             return reamier::transport_policy::can_present(gate.current(stamp),stamp.playing,time,target,stamp.deadline);
         pause(target-time);

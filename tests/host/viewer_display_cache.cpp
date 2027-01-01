@@ -103,9 +103,9 @@ int main() try {
     check(!cache.lookup(1) && !usage() && !add(1),"Manual zero");
     q->configure(4096,false);
     check(add(0),"Recovery");
-    q->observe({4096,1});cache.scope(3,q);
+    q->observe([]{return pr::HostRam{4096,1};});cache.scope(3,q);
     check(!usage() && !cache.lookup(0),"Pressure");
-    q->observe({8*pr::GiB,4*pr::GiB});
+    q->observe([]{return pr::HostRam{8*pr::GiB,4*pr::GiB};});
     q->configure(1024,false);
     check(add(0),"Pressure recovery");
     held=cache.lookup(0);
@@ -121,12 +121,12 @@ int main() try {
     auto pending=cache.reserve(16,16);
     check(bool(pending),"Could not reserve replacement");
     pending->canvas.assign(256,0x102030);
-    q->observe({8*pr::GiB,pr::GiB});
+    q->observe([]{return pr::HostRam{8*pr::GiB,pr::GiB};});
     check(!cache.commit(1,pending,true,true) && !cache.inventory()->frames && !cache.lookup(0),
           "Pressure during transfer exposed stale coverage");
     pending.reset();
     check(!usage(),"Pressure left a stale reservation");
-    q->observe({8*pr::GiB,4*pr::GiB});
+    q->observe([]{return pr::HostRam{8*pr::GiB,4*pr::GiB};});
     pending=cache.reserve(16,16);
     check(bool(pending),"Could not reserve after pressure");
     pending->gpu.rgba.resize(1024);

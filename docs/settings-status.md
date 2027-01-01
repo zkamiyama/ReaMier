@@ -5,7 +5,7 @@
 ## Settings
 
 - **Appearance**：Studio Dark / Studio Light。
-- **Preview and Memory**：現在のメモリ上限・ディスクキャッシュ・LZ4・プレビュー縮小率・GPU バッファ上限が入力欄に入っています。変更する場合だけ確定します。**Viewer disk** で永続キャッシュの上限を GiB 単位で、**Cache parent** で保存先の親フォルダーを指定できます。[設定例](preview.md#再起動後もプレビューを再利用する)を参照してください。
+- **Preview and Memory** ではメモリ上限、ディスクキャッシュ、LZ4、プレビュー縮小率、GPU バッファ上限を変更できます。**Video sync (ms)** で全プロジェクトの[プレビュー映像と音声のずれ](preview.md#映像と音声のずれを調整する)を調整します。**Disk GiB / Auto** で永続キャッシュの上限を GiB 単位で、**Cache parent** で保存先の親フォルダーを指定できます。[設定例](preview.md#再起動後もプレビューを再利用する)を参照してください。
 - **Rendering Backend**：現在の設定にチェックが付きます。Automatic、CPU (Experimental)、GPU (Vulkan) から選びます。同じものを選んでもレンダラーを再初期化しません。設定値はリクエストであり、実際に使用されたバックエンドとは別です。
 
 ## Status

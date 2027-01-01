@@ -16,6 +16,12 @@ inline unsigned stripe_end(unsigned h,unsigned y,unsigned step) {
     return y>=h ? h : y+std::min(step,h-y);
 }
 
+// At most 16 claims per job, with useful work between attempts. Round up
+// without overflowing for large heights.
+inline unsigned contested_end(unsigned h,unsigned first) noexcept {
+    return stripe_end(h,first,h/16+unsigned(h%16!=0));
+}
+
 inline unsigned cpu_lanes() {
     const unsigned cores=std::thread::hardware_concurrency();
     unsigned limit=std::min(8u,cores>1 ? cores-1 : 1u);
@@ -27,7 +33,7 @@ inline unsigned cpu_lanes() {
     return idle_policy::worker_threads(limit);
 }
 
-// One shared team. Contending render jobs stay on their calling thread.
+// One shared team. Contenders work on their calling thread until a claim succeeds.
 // Callbacks are nonthrowing, synchronous and own disjoint output rows.
 class RowTeam {
     std::mutex owner,gate;
@@ -75,12 +81,22 @@ public:
         for(auto& w:workers) w.join();
     }
     template<class F> void run(unsigned h,F& f) {
-        std::unique_lock<std::mutex> claim(owner,std::try_to_lock);
-        if(!claim || workers.empty()) { f(0,h); return; }
+        if(!h)return;
+        if(workers.empty()) { f(0,h); return; }
+        unsigned first=0;
+        std::unique_lock<std::mutex> claim(owner,std::defer_lock);
+        while(!claim.try_lock()) {
+            // No access to the active owner's dispatch state. Finish a
+            // disjoint prefix locally and offer only the suffix to the team.
+            const auto end=contested_end(h,first);
+            f(first,end);
+            if(end==h)return;
+            first=end;
+        }
         std::unique_lock<std::mutex> lock(gate);
         height=h;
-        step=std::max(1u,h/(4*(unsigned(workers.size())+1)));
-        next=0;
+        step=std::max(1u,(h-first)/(4*(unsigned(workers.size())+1)));
+        next=first;
         context=&f;
         invoke=[](void* p,unsigned a,unsigned b){ (*static_cast<F*>(p))(a,b); };
         pending=unsigned(workers.size());

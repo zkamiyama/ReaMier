@@ -104,3 +104,24 @@ frame(string.byte("z"))
 frame(9)
 assert(frame()["z"],"Changing focus must not silently restore a previous color")
 print("Inline solid RGB and OpenFX filtering passed")
+
+-- The preview offset is the last field in the global preview dialog.
+-- Narrow panels must scroll to it and explain the sign before Apply.
+local hint="Global preview • + delay, - advance"
+local preview="Preview and memory\nRAM\tAuto\tauto\t32\t0\t999999\t512\nDisk\t0\tauto\t1\t0\t\t1"..
+  "\nLZ4\t0\tindex\tOff\tOn\nDivisor\t1\tchoice\t1\t2\t3\t4\t8\nGPU\t1024\tint\t1\t16\t1024"..
+  "\nCache parent\tDefault\ttext\nVideo sync (ms)\t0\tint\t1\t-500\t500\t"..hint
+for _,value in ipairs({"-500","-1","0","+1","500","-501","501","0.5"}) do
+  g,frame=panel(preview)
+  g.h=220
+  frame()
+  frame(30064)
+  local visible=frame()
+  assert(visible["Video sync (ms)"] and visible[hint],"Signed preview timing help missing")
+  for c in value:gmatch(".") do frame(c:byte()) end
+  local _,wire=frame(13)
+  local n=tonumber(value)
+  if math.abs(n)>500 or n%1~=0 then assert(not wire,"Accepted invalid milliseconds")
+  else assert(wire=="Auto\n0\n0\n1\n1024\nDefault\n"..tostring(n),"Incorrect preview timing wire") end
+end
+print("Global video sync, signed milliseconds and bounds passed")

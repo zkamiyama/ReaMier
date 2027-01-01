@@ -705,6 +705,29 @@ theorem preview_ram_pressure (t u a : Nat) (low : a < 2147483648) :
     previewRamLimit t u a = 0 := by
   simp [previewRamLimit, low]
 
+-- The measured interval accounts for every retirement between the opening
+-- history read and the OS reading. It may include additional retirements.
+def previewRamSampleLimit (total opening retired available : Nat) :=
+  previewRamLimit total (opening - retired) available
+
+theorem preview_ram_sample_credit (opening retired retiredAtRead atRead : Nat)
+    (covered : retiredAtRead ≤ retired) (balance : opening ≤ atRead + retiredAtRead) :
+    opening - retired ≤ atRead := by omega
+
+theorem preview_ram_sample_admission (total opening retired retiredAtRead atRead available used request : Nat)
+    (covered : retiredAtRead ≤ retired) (balance : opening ≤ atRead + retiredAtRead)
+    (positive : 0 < request)
+    (accepted : used + request ≤ previewRamSampleLimit total opening retired available) :
+    used + request ≤ previewRamAuto total ∧ used + request ≤ atRead + (available - 2147483648) := by
+  have credit := preview_ram_sample_credit opening retired retiredAtRead atRead covered balance
+  unfold previewRamSampleLimit previewRamLimit at accepted
+  split at accepted <;> omega
+
+theorem preview_ram_sample_late_growth_exhausts (total opening growth : Nat) :
+    previewRamSampleLimit total opening 0 (2147483648 + growth) ≤ opening + growth := by
+  unfold previewRamSampleLimit previewRamLimit
+  split <;> omega
+
 -- High bits identify the merge at the end of an ordinary or fused pass.
 def mergeDispatch (op mode : Nat) := op + mode * 2097152
 theorem merge_dispatch_exact (op mode : Nat) (bound : op < 2097152) :
@@ -1398,6 +1421,32 @@ theorem stripe_cover (h row step : Nat) (inside : row < h) (positive : 0 < step)
   rw [Nat.mul_comm step] at e
   unfold stripeEnd
   omega
+
+-- On a failed row-team claim the caller finishes a bounded prefix itself.
+-- Only rows at or beyond its exclusive end are offered to the team again.
+def contestedEnd (h first : Nat) := stripeEnd h first ((h + 15) / 16)
+
+theorem contested_progress (h first : Nat) (inside : first < h) :
+    first < contestedEnd h first ∧ contestedEnd h first ≤ h ∧
+    contestedEnd h first - first ≤ (h + 15) / 16 := by
+  unfold contestedEnd stripeEnd
+  omega
+
+theorem contested_complete (h first : Nat) (done : h ≤ first) :
+    contestedEnd h first = h := by
+  unfold contestedEnd stripeEnd
+  omega
+
+theorem contested_partition (h first row : Nat) :
+    (first ≤ row ∧ row < h) ↔
+      ((first ≤ row ∧ row < contestedEnd h first) ∨
+       (contestedEnd h first ≤ row ∧ row < h)) := by
+  unfold contestedEnd stripeEnd
+  omega
+
+theorem contested_disjoint (h first row : Nat) (localRow : row < contestedEnd h first) :
+    ¬ contestedEnd h first ≤ row := by omega
+
 -- After a failed Vulkan attempt only Auto can advance to software.
 def retrySoftware (auto software : Bool) := auto && !software
 
@@ -2556,6 +2605,39 @@ theorem viewer_scheduler_no_replay (a b r w l c d : Nat) (p q : Bool) (h : r ≤
 theorem viewer_scheduler_mode_boundary (a b r w l c d : Nat) :
     viewerRequestAccept a b r w l c d true false = false := by
   simp [viewerRequestAccept]
+
+-- Only an inert end-of-clock notice has this transition. A frame-bearing
+-- result is not a clock end. Retirement does not grant native admission.
+def retireClockEnd (failed playing transport newPlaying : Bool)
+    (oldEpoch newEpoch current now deadline : Nat) : Bool :=
+  !failed && playing && transport && newPlaying && decide (oldEpoch < newEpoch) &&
+    decide (newEpoch = current) && decide (now ≤ deadline)
+
+theorem viewer_retire_clock_exact (f p t q : Bool) (a b c n d : Nat) :
+    retireClockEnd f p t q a b c n d = true ↔
+      ¬ f ∧ p ∧ t ∧ q ∧ a < b ∧ b = c ∧ n ≤ d := by
+  simp [retireClockEnd, and_assoc]
+
+theorem viewer_retire_clock_keep (f p t q : Bool) (a b c n d : Nat)
+    (keep : f = true ∨ p = false ∨ t = false ∨ q = false ∨ b ≤ a ∨ b ≠ c ∨ d < n) :
+    retireClockEnd f p t q a b c n d = false := by
+  apply Bool.eq_false_iff.mpr
+  intro h
+  obtain ⟨hf, hp, ht, hq, hab, hbc, hnd⟩ := (viewer_retire_clock_exact _ _ _ _ _ _ _ _ _).mp h
+  rcases keep with k | k | k | k | k | k | k
+  · exact hf k
+  · simp [k] at hp
+  · simp [k] at ht
+  · simp [k] at hq
+  · exact Nat.not_lt.mpr k hab
+  · exact k hbc
+  · exact Nat.not_le.mpr k hnd
+
+theorem viewer_retire_clock_stale (f p t q : Bool) (a b c n d r w l oldDeadline : Nat)
+    (retired : retireClockEnd f p t q a b c n d = true) :
+    viewerRequestAccept a c r w l n oldDeadline p q = false := by
+  obtain ⟨_, _, _, _, hab, hbc, _⟩ := (viewer_retire_clock_exact _ _ _ _ _ _ _ _ _).mp retired
+  exact viewer_scheduler_stale_epoch _ _ _ _ _ _ _ _ _ (by omega)
 end ReaMier
 
 namespace ReaMier
@@ -3643,6 +3725,40 @@ theorem slot_bounded (d e r p : Nat) (ok : slotGrid d e r) :
   unfold slotGrid at ok
   unfold slotStable
   split <;> first | omega | split <;> omega
+
+-- The slot is floor(refresh / 2) ns after the previous vblank, so the
+-- next one follows it by the complementary half, including for odd periods.
+def toVblank (r : Nat) : Nat := r - r / 2
+
+theorem handoff_complement (r : Nat) : r / 2 + toVblank r = r := by
+  unfold toVblank
+  omega
+
+def handoffTarget (align : Bool) (due refresh : Nat) : Nat :=
+  if refresh < 3000000 ∨ 25000000 < refresh then 0
+  else if align then due - toVblank refresh
+  else if due + refresh / 2 ≤ maxSignal then due + refresh / 2 else 0
+
+theorem handoff_target_invalid (a : Bool) (d r : Nat) (bad : r < 3000000 ∨ 25000000 < r) :
+    handoffTarget a d r = 0 := by simp [handoffTarget, bad]
+
+theorem handoff_target_underflow (d r : Nat) (small : d ≤ toVblank r) :
+    handoffTarget true d r = 0 := by simp [handoffTarget, Nat.sub_eq_zero_of_le small]
+
+theorem handoff_target_overflow (d r : Nat) (large : maxSignal < d + r / 2) :
+    handoffTarget false d r = 0 := by simp [handoffTarget, Nat.not_le.mpr large]
+
+theorem handoff_vblank_bounded (d e r p : Nat) (grid : slotGrid (handoffTarget true d r) e r) :
+    4 * (chooseSlot (handoffTarget true d r) e r p + toVblank r) ≤ 4 * d + 3 * r ∧
+    4 * d ≤ 4 * (chooseSlot (handoffTarget true d r) e r p + toVblank r) + 3 * r := by
+  have h := slot_bounded _ _ _ p grid
+  have pos : 0 < handoffTarget true d r := Nat.lt_of_lt_of_le grid.1 grid.2.1
+  have back : handoffTarget true d r + toVblank r = d := by
+    have valid : ¬(r < 3000000 ∨ 25000000 < r) :=
+      fun bad => (Nat.ne_of_gt pos) (handoff_target_invalid true d r bad)
+    simp [handoffTarget, valid] at pos ⊢
+    omega
+  omega
 
 theorem slot_keeps_phase (d e r p : Nat) (ok : slotGrid d e r) (stable : slotStable d e r p) :
     chooseSlot d e r p = p := by simp only [chooseSlot, if_pos ok, if_pos stable]
@@ -4740,6 +4856,124 @@ theorem play_clock_jitter :
     clockSample false true true 40000 17000 = true ∧
     clockSample false true true (-33000 : Int).natAbs 3000 = true := by decide
 
+-- Only consulted after clockSample fails on an advancing observation.
+-- The fallback tolerances are in playback time at 1x (speed in thousandths).
+-- No heartbeat or deadline is extended. The caller still checks freshness.
+def recoverClock (live starting looping recovered : Bool) (speedMilli : Nat)
+    (forward : Bool) (deltaUs phaseUs : Nat) (highRate : Bool) :=
+  live && !starting && !looping && !recovered && decide (speedMilli = 1000) &&
+    forward && decide (deltaUs ≤ if highRate then 60000 else 50000) &&
+    decide (phaseUs ≤ if highRate then 40000 else 30000)
+theorem play_clock_recover_exact (l s o r : Bool) (speed : Nat) (f : Bool) (d p : Nat) (hi : Bool) :
+    recoverClock l s o r speed f d p hi = true ↔
+      l ∧ ¬ s ∧ ¬ o ∧ ¬ r ∧ speed = 1000 ∧ f ∧
+      d ≤ (if hi then 60000 else 50000) ∧ p ≤ (if hi then 40000 else 30000) := by
+  simp [recoverClock, and_assoc]
+theorem play_clock_recover_no_repeat (l s o : Bool) (speed : Nat) (f : Bool) (d p : Nat) (hi : Bool) :
+    recoverClock l s o true speed f d p hi = false := by
+  simp [recoverClock]
+theorem play_clock_recover_high (f : Bool) (d p : Nat) :
+    recoverClock true false false false 1000 f d p true = clockSample false true f d p := by
+  simp [recoverClock, clockSample]
+-- On accepted changes only. Equal positions and rejected samples preserve state.
+def clockRecoveredAfter (recovered ordinary forward : Bool) :=
+  if !ordinary then true else if forward then false else recovered
+theorem play_clock_recover_rearm (ordinary forward : Bool) :
+    clockRecoveredAfter true ordinary forward = false ↔ ordinary ∧ forward := by
+  cases ordinary <;> cases forward <;> decide
+theorem play_clock_recover_jitter :
+    clockSample false false true 45148 25548 = false ∧
+    recoverClock true false false false 1000 true 45148 25548 false = true ∧
+    clockSample false false true 36827 19405 = false ∧
+    recoverClock true false false false 1000 true 36827 19405 false = true := by decide
+
+-- A high-rate advancing observation may cancel the preceding recovery
+-- once. Eligibility includes tracking, a pending recovery and opposite signs.
+def settledPair (eligible forward : Bool) (delta phase combined block half : Nat) :=
+  eligible && forward && decide (0 < block ∧ block ≤ 50000) &&
+    decide (delta ≤ 60000 ∧ phase ≤ 40000 ∧ phase ≤ block + half) &&
+    decide (combined ≤ 25000 ∧ combined ≤ block)
+
+theorem play_settled_exact (e f : Bool) (d p c b h : Nat) :
+    settledPair e f d p c b h = true ↔ e ∧ f ∧ 0 < b ∧ b ≤ 50000 ∧
+      d ≤ 60000 ∧ p ≤ 40000 ∧ p ≤ b + h ∧ c ≤ 25000 ∧ c ≤ b := by
+  simp [settledPair, and_assoc]
+
+theorem play_settled_subtract (p b h : Nat) :
+    p ≤ b + h ↔ p ≤ b ∨ p - b ≤ h := by omega
+
+-- Consuming this exception clears the pending flag but is not an ordinary
+-- advance. It cannot authorize a third consecutive exceptional sample.
+theorem play_settled_consumed (f : Bool) (d p c b h : Nat) :
+    clockRecoveredAfter true false f = true ∧
+    settledPair false f d p c b h = false ∧
+    recoverClock true false false true 1000 f d p true = false := by
+  simp [clockRecoveredAfter, settledPair, recoverClock]
+
+-- A block estimate may enlarge the phase tolerance only up to 50 ms.
+def phaseThreshold (halfUs blockUs : Nat) :=
+  if blockUs ≤ 50000 then max halfUs blockUs else halfUs
+theorem play_phase_threshold_bounds (h b : Nat) :
+    h ≤ phaseThreshold h b ∧ phaseThreshold h b ≤ max h 50000 := by
+  unfold phaseThreshold
+  split <;> omega
+theorem play_phase_threshold_ignore (h b : Nat) (bad : b = 0 ∨ 50000 < b) :
+    phaseThreshold h b = h := by
+  unfold phaseThreshold
+  split <;> omega
+
+-- A phase revision supplements (and does not replace) the epoch/deadline gate.
+def allowPresent (observed planned : Nat) := decide (observed = planned)
+theorem play_revision_exact (observed planned : Nat) :
+    allowPresent observed planned = true ↔ observed = planned := by simp [allowPresent]
+theorem play_revision_stale (planned delta : Nat) :
+    allowPresent (planned + delta + 1) planned = false := by
+  simp only [allowPresent, decide_eq_false_iff_not]
+  omega
+
+-- Count earlier same-sign excesses only. An isolated spike cannot confirm
+-- a phase shift. A new observation at exactly half a frame is in bounds.
+def confirmPhase (forward sameDirection : Bool) (consecutive errorUs halfFrameUs : Nat) :=
+  forward && sameDirection && decide (2 ≤ consecutive) && decide (halfFrameUs < errorUs)
+theorem play_confirm_phase_exact (f s : Bool) (k e h : Nat) :
+    confirmPhase f s k e h = true ↔ f ∧ s ∧ 2 ≤ k ∧ h < e := by
+  simp [confirmPhase, and_assoc]
+theorem play_confirm_phase_keep (f s : Bool) (k e h : Nat)
+    (keep : f = false ∨ s = false ∨ k < 2 ∨ e ≤ h) :
+    confirmPhase f s k e h = false := by
+  apply Bool.eq_false_iff.mpr
+  intro yes
+  obtain ⟨hf, hs, hk, he⟩ := (play_confirm_phase_exact _ _ _ _ _).mp yes
+  rcases keep with bad | bad | bad | bad
+  · simp [bad] at hf
+  · simp [bad] at hs
+  · exact Nat.not_le.mpr bad hk
+  · exact Nat.not_lt.mpr bad he
+theorem play_confirm_phase_examples :
+    confirmPhase true true 0 25548 16667 = false ∧
+    confirmPhase true true 1 3458 16667 = false ∧
+    confirmPhase true true 1 26000 16667 = false ∧
+    confirmPhase true true 2 26000 16667 = true := by decide
+
+-- Nanoseconds. A warm history may move scheduled work closer to the
+-- handoff, never earlier than the original lead. Nat adds before clamping.
+def renderLead (ceiling peak : Nat) (warm : Bool) :=
+  if warm then min ceiling (max 16000000 (peak + 4000000)) else ceiling
+theorem play_render_lead_bounds (c p : Nat) (w : Bool) :
+    min c 16000000 ≤ renderLead c p w ∧ renderLead c p w ≤ c ∧
+    min c (p + 4000000) ≤ renderLead c p w := by
+  cases w <;> simp only [renderLead, Bool.false_eq_true, if_false, if_true] <;> omega
+theorem play_render_lead_monotone (c a b : Nat) (w : Bool) (h : a ≤ b) :
+    renderLead c a w ≤ renderLead c b w := by
+  cases w <;> simp [renderLead] <;> omega
+theorem play_render_lead_keep (c p : Nat) (w : Bool)
+    (guard : w = false ∨ c ≤ 16000000 ∨ c - 4000000 ≤ p) :
+    renderLead c p w = c := by
+  cases w <;> simp [renderLead] at guard ⊢ <;> omega
+theorem play_render_lead_add_safe (c p : Nat)
+    (limit : c ≤ 18446744073709551615) (room : p < c - 4000000) :
+    p + 4000000 ≤ 18446744073709551615 := by omega
+
 -- One live input sample per refresh is appropriate only around a
 -- one-to-one ratio. The display can change phase, never the audio cursor.
 def playOneToOne (live : Bool) (period refresh : Nat) :=
@@ -4941,4 +5175,67 @@ theorem inline_preserve (a b : Nat) (t p u v busy : Bool)
     (h : t = false ∨ p = false ∨ u = false ∨ v = false ∨ busy = true) :
     inlineValue a b t p u v busy = a := by
   rcases h with h | h | h | h | h <;> simp [inlineValue, inlineAccept, h]
+end ReaMier
+
+namespace ReaMier
+-- Preview-only time in microseconds. Speed is in thousandths. An offset
+-- in milliseconds therefore shifts project time by offset * speed ticks.
+def syncValid (ms : Int) : Bool := decide (-500 ≤ ms ∧ ms ≤ 500)
+
+def syncSetting (old ms : Int) (parsed : Bool) :=
+  if parsed && syncValid ms then ms else old
+
+theorem sync_setting_exact (old ms : Int) (parsed : Bool) :
+    syncSetting old ms parsed =
+      if parsed = true ∧ -500 ≤ ms ∧ ms ≤ 500 then ms else old := by
+  simp [syncSetting, syncValid]
+
+theorem sync_setting_preserved (old ms : Int) (parsed : Bool)
+    (bad : parsed = false ∨ ms < -500 ∨ 500 < ms) : syncSetting old ms parsed = old := by
+  rw [sync_setting_exact]
+  split <;> simp_all <;> omega
+
+def syncPosition (t ms speed left right : Int) (playing offline : Bool) :=
+  if playing ∧ ¬offline ∧ syncValid ms ∧ ms ≠ 0 ∧ speed > 0 ∧ t ≥ 0 then
+    let shifted := t - ms * speed
+    if 0 ≤ left ∧ left ≤ t ∧ t < right then left + (shifted - left) % (right - left)
+    else max 0 shifted
+  else t
+
+theorem sync_bypass (t ms s l r : Int) (p o : Bool)
+    (off : p = false ∨ o = true ∨ syncValid ms = false ∨ ms = 0 ∨ s ≤ 0 ∨ t < 0) :
+    syncPosition t ms s l r p o = t := by
+  rcases off with h | h | h | h | h | h <;> simp [syncPosition, h, show ¬(0 < s) ↔ s ≤ 0 from by omega] <;> omega
+
+theorem sync_unlooped (t ms s l r : Int) (hp : 0 ≤ t) (hs : 0 < s)
+    (h : syncValid ms = true) (out : ¬ (0 ≤ l ∧ l ≤ t ∧ t < r)) :
+    syncPosition t ms s l r true false = max 0 (t - ms * s) := by
+  by_cases z : ms = 0
+  · simp [syncPosition, z]; omega
+  · simp [syncPosition, hp, hs, h, out, z]
+
+theorem sync_delay (t ms s : Int) (hp : 0 ≤ t) (hs : 0 < s)
+    (h : syncValid ms = true) (delay : 0 ≤ ms) :
+    0 ≤ syncPosition t ms s 0 0 true false ∧ syncPosition t ms s 0 0 true false ≤ t := by
+  rw [sync_unlooped _ _ _ _ _ hp hs h (by omega)]
+  have := Int.mul_nonneg delay (Int.le_of_lt hs)
+  omega
+
+theorem sync_advance (t ms s : Int) (hp : 0 ≤ t) (hs : 0 < s)
+    (h : syncValid ms = true) (advance : ms ≤ 0) :
+    syncPosition t ms s 0 0 true false = t - ms * s ∧ t ≤ syncPosition t ms s 0 0 true false := by
+  rw [sync_unlooped _ _ _ _ _ hp hs h (by omega)]
+  have := Int.mul_le_mul_of_nonneg_right advance (Int.le_of_lt hs)
+  simp only [Int.zero_mul] at this
+  omega
+
+theorem sync_loop_bounds (t ms s l r : Int) (p o : Bool) (lo : l ≤ t) (hi : t < r)
+    (start : 0 ≤ l) : l ≤ syncPosition t ms s l r p o ∧ syncPosition t ms s l r p o < r := by
+  unfold syncPosition
+  split
+  · simp only [start, lo, hi, and_self, if_true]
+    have := Int.emod_nonneg (t - ms * s - l) (show r - l ≠ 0 by omega)
+    have := Int.emod_lt_of_pos (t - ms * s - l) (show 0 < r - l by omega)
+    omega
+  · exact ⟨lo, hi⟩
 end ReaMier

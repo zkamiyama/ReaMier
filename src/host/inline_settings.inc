@@ -192,6 +192,7 @@ bool open_action(ReaProject* p,const Action& action) {
     } else if(command==Command::performance) {
         const auto cfg=worker->configuration();
         const auto old=host::preview_dialog(cfg);
+        const int oldSync=stored_sync_ms();
         std::array<std::string_view,6> f{};
         if(!preview_fields::split(old,'|',f))throw std::runtime_error("Invalid saved preview options");
         const auto autoDisk=cfg.viewer_auto_bytes/preview_ram::GiB;
@@ -201,18 +202,28 @@ bool open_action(ReaProject* p,const Action& action) {
             choice("LZ4",std::string(f[2]),{"Off","On"}),
             choice("Preview divisor",std::string(f[3]),{"1","2","3","4","8"},true),
             integer("GPU buffer MiB",std::string(f[4]),1,16,1024),
-            {"Cache parent",std::string(f[5])}},
-            [old](ReaProject*,const Values& values){
+            {"Cache parent",std::string(f[5])},
+            {"Video sync (ms)",std::to_string(oldSync),"int",{"1","-500","500","Global preview • + delay, - advance"}}},
+            [old,oldSync](ReaProject*,const Values& values){
                 auto cfg=worker->configuration();
-                if(host::preview_dialog(cfg)!=old)throw std::runtime_error("Preview options changed. Reopen settings.");
+                if(host::preview_dialog(cfg)!=old || stored_sync_ms()!=oldSync)
+                    throw std::runtime_error("Preview options changed. Reopen settings.");
+                int sync=0;
+                if(!preview_sync::read_ms(values.back(),sync))
+                    throw std::runtime_error("Video sync must be a whole number from -500 to 500 ms.");
+                // Keep the five-field preference and cache path independent.
+                // Changing only the clock must not reconfigure the renderer.
                 std::string wire;
-                for(const auto& v:values){if(!wire.empty())wire+="|";wire+=v;}
+                for(std::size_t i=0;i+1<values.size();++i){if(i)wire+="|";wire+=values[i];}
                 if(!host::read_preview_dialog(wire,cfg))
                     throw std::runtime_error("Check memory limits, divisor and absolute cache path or Default.");
-                configure_preview_quota(cfg);
-                worker->configure(cfg);
-                SetExtState("ReaMier","performance",host::preview_performance(cfg).c_str(),true);
-                SetExtState("ReaMier","viewer_cache_parent",cfg.viewer_cache_parent.c_str(),true);
+                if(host::preview_dialog(cfg)!=old) {
+                    configure_preview_quota(cfg);
+                    worker->configure(cfg);
+                    SetExtState("ReaMier","performance",host::preview_performance(cfg).c_str(),true);
+                    SetExtState("ReaMier","viewer_cache_parent",cfg.viewer_cache_parent.c_str(),true);
+                }
+                if(sync!=oldSync)SetExtState("ReaMier","video_sync_offset_ms",std::to_string(sync).c_str(),true);
             });
     } else if(command==Command::video_size) {
         const auto [width,height]=composition_canvas(p);

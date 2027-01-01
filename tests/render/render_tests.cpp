@@ -202,7 +202,7 @@ void static_prefix_tests() {
     require(!scratch(),"Cancelled capture published a static group");
     scene.capture={};
     compare(0,3);
-    quota->observe({8*preview_ram::GiB,preview_ram::MiB});
+    quota->observe([]{return preview_ram::HostRam{8*preview_ram::GiB,preview_ram::MiB};});
     compare(Time(1,25),3);
     require(!scratch(),"Memory pressure retained the static group");
 }

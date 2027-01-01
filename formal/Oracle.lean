@@ -19,6 +19,14 @@ def emitCompositionSettings : IO Unit := do
     for used in [0,4*gib,8*gib] do
       for avail in [0,2*gib-1,2*gib,3*gib,64*gib,18446744073709551615] do
         IO.println s!"previewRam {total} {used} {avail} {previewRamAuto total} {previewRamLimit total used avail}"
+  for total in [0,64*gib,18446744073709551615] do
+    for (opening, retired, added) in [(4*gib,0,2*gib),(4*gib,2*gib,2*gib),
+        (4*gib,4*gib,0),(4*gib,0,0),(0,0,2*gib)] do
+      for avail in [0,2*gib-1,2*gib,2*gib+1,4*gib,18446744073709551615] do
+        for request in [0,1,gib,2*gib] do
+          let cap := previewRamSampleLimit total opening retired avail
+          let fits := sharedPreviewAdmit (opening - retired + added) request cap
+          IO.println s!"previewRamSample {total} {opening} {retired} {added} {avail} {request} {cap} {bit fits}"
   for enabled in [false,true] do
     for scale in [0,1,2,3,4,5,8] do
       IO.println s!"bindBake {bit enabled} {scale} {bit (bindBake enabled scale)}"
@@ -440,6 +448,11 @@ def gizmoCases : IO Unit := do
     let flag := fun i => mask.testBit i
     IO.println s!"gizmoApply {mask} {bit (gizmoApply (flag 0) (flag 1) (flag 2) (flag 3))}"
 
+def emitContestedRows : IO Unit := do
+  for h in [0,1,2,15,16,17,31,32,33,720,1081,4294967295] do
+    for first in [0,1,15,16,45,719,1080,4294967294,4294967295] do
+      IO.println s!"contestedEnd {h} {first} {contestedEnd h first}"
+
 def existingCases : IO Unit := do
   emitViewerCoverageCases
   emitViewerColorCases
@@ -696,6 +709,12 @@ def emitTransportCases : IO Unit := do
                   (last-1,0,1),(last-1,last,last),(0,0,last),(1,1,last),
                   (last-1,last-17,17),(last-1,last-16,17)] do
     IO.println s!"scrubAdvance {n} {d} {p} {scrubAdvance n d p}"
+  for align in [false,true] do
+    for r in [0,2999999,3000000,3000001,16666666,16666667,24999999,25000000,25000001,last] do
+      let h := r / 2
+      let before := r - h
+      for d in [0,before-1,before,before+1,1000000000,last-h-1,last-h,min last (last-h+1),last] do
+        IO.println s!"handoffTarget {bit align} {d} {r} {handoffTarget align d r}"
   for (slot,deadline) in [(0,0),(0,last),(1,0),(1,1),(84999998,84999999),
                           (84999999,84999999),(85000000,84999999),
                           (last-1,last),(last,last),(last,last-1)] do
@@ -831,6 +850,26 @@ def emitPipelineCases : IO Unit := do
         IO.println s!"pipelinePublish {bit a} {bit b} {bit c} {bit (pipelinePublish a b c)} {result}"
 
 def emitPlayInputCases : IO Unit := do
+  for warm in [false,true] do
+    let top := 18446744073709551615
+    for cap in [0,3999999,4000000,15999999,16000000,16000001,21000000,21000001,top] do
+      for peak in [0,11999999,12000000,12000001,16999999,17000000,17000001,
+                   cap-4000001,cap-4000000,cap-3999999,top-4000001,top-4000000,top] do
+        IO.println s!"renderLead {cap} {peak} {bit warm} {renderLead cap peak warm}"
+  for flags in [:16] do
+    let b := fun i => flags.testBit i
+    let emit := fun (oldEpoch newEpoch current now deadline : Nat) => do
+      let ok := retireClockEnd (b 0) (b 1) (b 2) (b 3) oldEpoch newEpoch current now deadline
+      IO.println s!"retireClockEnd {flags} {oldEpoch} {newEpoch} {current} {now} {deadline} {bit ok}"
+    for oldEpoch in [1,2,3] do
+      for newEpoch in [1,2,3] do
+        for current in [1,2,3] do
+          for now in [99,100,101] do
+            emit oldEpoch newEpoch current now 100
+    let top := 18446744073709551615
+    emit (top-1) top top top top
+    emit top 1 1 0 0
+    emit 1 2 2 top (top-1)
   for flags in [:8] do
     let b := fun i => flags.testBit i
     let emit := fun (d p : Nat) => do
@@ -842,6 +881,59 @@ def emitPlayInputCases : IO Unit := do
     for d in [0,59999,60000,60001,18446744073709551615] do
       for p in [0,39999,40000,40001,18446744073709551615] do
         emit d p
+  for flags in [:64] do
+    let b := fun i => flags.testBit i
+    let emit := fun (speed d p : Nat) => do
+      let ok := recoverClock (b 0) (b 1) (b 2) (b 3) speed (b 4) d p (b 5)
+      IO.println s!"recoverClock {flags} {speed} {d} {p} {bit ok}"
+    emit 1000 45148 25548
+    emit 1000 36827 19405
+    emit 1000 40000 26000
+    for speed in [999,1000,1001] do
+      emit speed 50000 30000
+    for d in [0,36827,45148,49999,50000,50001,18446744073709551615] do
+      for p in [0,25548,29999,30000,30001,18446744073709551615] do
+        emit 1000 d p
+    for d in [59999,60000,60001] do
+      for p in [39999,40000,40001] do
+        emit 1000 d p
+  let maxU64 := 18446744073709551615
+  for flags in [:4] do
+    let emit := fun (d p c b h : Nat) => do
+      let ok := settledPair (flags.testBit 0) (flags.testBit 1) d p c b h
+      IO.println s!"settledPair {flags} {d} {p} {c} {b} {h} {bit ok}"
+    -- Adjacent Windows REAPER samples at 60 fps, 512 and 2048 frames at 48 kHz.
+    emit 35641 12609 2684 10667 8334
+    emit 27209 9942 7971 42667 8334
+    for d in [59999,60000,60001,maxU64] do
+      emit d 40000 25000 31666 8334
+    for p in [39999,40000,40001,maxU64] do
+      emit 60000 p 25000 50000 maxU64
+    for p in [19000,19001,19002] do
+      emit 35641 p 2684 10667 8334
+    for c in [10666,10667,10668,24999,25000,25001,maxU64] do
+      emit 35641 12609 c 10667 8334
+      emit 35641 12609 c 50000 8334
+    for b in [0,1,49999,50000,50001,maxU64] do
+      emit 0 0 0 b 0
+  for half in [0,8333,16667,20000,50000,50001,maxU64] do
+    for block in [0,8333,10667,16666,16667,16668,49999,50000,50001,maxU64] do
+      IO.println s!"phaseThreshold {half} {block} {phaseThreshold half block}"
+  for observed in [0,1,2,maxU64-1,maxU64] do
+    for planned in [0,1,2,maxU64-1,maxU64] do
+      IO.println s!"allowPresent {observed} {planned} {bit (allowPresent observed planned)}"
+  for flags in [:4] do
+    let emit := fun (k e h : Nat) => do
+      let ok := confirmPhase (flags.testBit 0) (flags.testBit 1) k e h
+      IO.println s!"confirmPhase {flags} {k} {e} {h} {bit ok}"
+    emit 0 25548 16667
+    emit 1 3458 16667
+    emit 1 26000 16667
+    emit 2 26000 16667
+    for k in [0,1,2,18446744073709551615] do
+      for e in [0,16666,16667,16668,18446744073709551615] do
+        for h in [0,8333,16667,20000,18446744073709551615] do
+          emit k e h
   for flags in [:16] do
     let b := fun i => flags.testBit i
     IO.println s!"stagePixels {flags} {bit (stagePixels (b 0) (b 1) (b 2) (b 3))}"
@@ -934,7 +1026,21 @@ def emitDragCases : IO Unit := do
           let result := dragVisible u v 3840 2160 roi x0 y0 x1 y1
           IO.println s!"dragVisible {u} {v} {bit roi} {x0} {y0} {x1} {y1} {bit result}"
 
+def emitPreviewSync : IO Unit := do
+  for ms in ([-501,-500,-499,-1,0,1,499,500,501] : List Int) do
+    for parsed in [false,true] do
+      let valid := parsed && syncValid ms
+      IO.println s!"syncSetting {ms} {bit parsed} {bit valid} {syncSetting 41 ms parsed} {syncSetting 0 ms parsed}"
+    for flags in [:4] do
+      let playing := flags.testBit 0
+      let offline := flags.testBit 1
+      for rate in ([-1000,0,500,1000,1250,4000] : List Int) do
+        for t in ([-1,0,1,100000,499999,500000,990000,1000000,1000001,1050000,1099999,1100000] : List Int) do
+          let value := syncPosition t ms rate 1000000 1100000 playing offline
+          IO.println s!"syncPosition {t} {ms} {rate} {flags} {value}"
+
 def main : IO Unit := do
+  emitPreviewSync
   emitCompositionSettings
   emitMotionCases
   emitPlayInputCases
@@ -947,6 +1053,7 @@ def main : IO Unit := do
   emitRawCases
   gizmoCases
   existingCases
+  emitContestedRows
   for builtin in [false,true] do
     for frame in [0,1,7,1000000] do
       for old in [0,9] do

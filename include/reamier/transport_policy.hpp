@@ -14,6 +14,17 @@ constexpr bool can_issue(bool moving,std::uint64_t sequence) noexcept {
     return sequence>=1 && (sequence==1 || moving);
 }
 
+// Queue half a refresh before the audio due time for aligned presentation.
+// Preserve the later midpoint otherwise. Zero requests ordinary pacing (ns).
+constexpr std::uint64_t handoff_target(bool align,std::uint64_t due,std::uint64_t refresh) noexcept {
+    if(refresh<3'000'000 || refresh>25'000'000)return 0;
+    const auto half=refresh/2;
+    // The grid rounds the slot down, so the remaining half rounds up.
+    const auto untilVblank=refresh-half;
+    if(align)return due>untilVblank?due-untilVblank:0;
+    return due>UINT64_MAX-half?0:due+half;
+}
+
 // Prefer the predicted refresh across midpoint jitter. If the audio clock
 // drifts farther than 3/4 of a refresh, return to the nearest slot.
 // Zero requests ordinary pacing when the grid is invalid.
