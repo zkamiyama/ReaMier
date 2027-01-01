@@ -14,6 +14,20 @@ int main(){
     assert(a.position(9.125)==9.625);
     a.publish({});
     assert(a.position(9.125)==9.125);
+    PreviewTiming timing;
+    std::uint64_t ticket=0;
+    a.publish({0,1,0,0});
+    assert(a.read(timing,ticket) && ticket && a.current(ticket));
+    const auto old=ticket;
+    a.publish({0,1,0,0});
+    assert(a.current(old));
+    a.publish({0,1,0,0,true});
+    assert(!a.current(old) && a.read(timing,ticket) && timing.suspended);
+    a.publish({0,1,0,0});
+    assert(!a.current(old) && !a.current(ticket));
+    a.publish({});
+    assert(!a.current(old) && !a.current(ticket));
+    assert(!PreviewPlayback::stable(1,1) && !PreviewPlayback::stable(2,4));
     // Readers see a complete setting or the unmodified host time.
     std::atomic<bool> start{false};
     std::thread ui([&]{

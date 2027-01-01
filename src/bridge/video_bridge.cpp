@@ -211,6 +211,10 @@ IVideoFrame *VideoBridge::render(const double *params, int count, double time,
                       time, rate, frame.width, frame.height);
 
   const bool native_background = (frame.flags & REAMIER_FRAME_NATIVE_BACKGROUND) != 0;
+  if (status == REAMIER_FRAME_EMPTY && (frame.flags & REAMIER_FRAME_SKIP) &&
+      !(request.flags & REAMIER_REQUEST_OFFLINE))
+    return native_background && processor_->getNumInputs() > 0
+        ? processor_->renderInputVideoFrame(0, format) : nullptr;
   // Input 0 is the candidate native background. Whether it contains the same
   // native composition as a bypassed Master is a REAPER integration acceptance
   // test, especially with multiple Sound tracks and upstream Video Processors.

@@ -69,8 +69,10 @@ requests::ClockEnd run_transport(Engine& engine,Work& work,requests::Admission& 
         auto anchor=clock->sample();
         const auto first=clock->loop.first,after=first+ram::Index(clock->loop.count);
         const auto looping=clock->loop.count!=0;
-        auto index=ram::Index(std::llround(anchor.position*clock->fps));
-        if(looping)index=std::clamp(index,first,after-1);
+        const auto frameAt=[&](double p) {
+            return transport_policy::playback_frame(looping,std::llround(p*clock->fps),first,after);
+        };
+        auto index=frameAt(anchor.position);
         const auto period=1e9/(clock->fps*clock->speed);
         // Absolute due times retain fractional periods, including NTSC
         // rates. At a repeat boundary respect the actual audio loop length.
@@ -144,30 +146,32 @@ requests::ClockEnd run_transport(Engine& engine,Work& work,requests::Admission& 
             // before the desired vblank on the normal 1x playback path.
             // Actual scanout still depends on the compositor and driver.
             const bool align=!interactive && !looping && clock->speed==1;
-            const auto candidate=sampled_sequence==sequence && pulse.interval && due>0 ?
-                grid.select(transport_policy::handoff_target(align,perf::Nanoseconds(due),pulse.interval),
-                            perf::Nanoseconds(period+.5),
-                            pulse.vblank,pulse.interval,interactive) : 0;
+            const auto plan=sampled_sequence==sequence && pulse.interval && due>0 ?
+                grid.plan(align,interactive,perf::Nanoseconds(due),perf::Nanoseconds(period+.5),
+                          pulse.vblank,pulse.interval) : RefreshGrid::Plan{};
+            // Never replay a backlog at the cost of live audio. Keep the
+            // same bound through decode, transfer and final queue admission.
+            const double nextDue=due+delta();
+            if(double(now)>=nextDue){advance();continue;}
+            const auto heartbeat=sample.at+Transport::horizon-1;
+            const auto deadline=transport_policy::frame_deadline(heartbeat,
+                perf::Nanoseconds(std::ceil(nextDue)));
             // A late UI heartbeat may expire between the audio due time
             // and the selected refresh. Keep observing audio until due in
             // that case, without reserving a GPU image we cannot submit.
-            const auto deadline=sample.at+Transport::horizon-1;
-            const auto slot=transport_policy::eligible_slot(candidate,deadline);
+            const auto slot=transport_policy::eligible_slot(plan.slot,deadline);
             const auto begin=slot ? double(slot)-double(lead) : due;
             if(double(now)<begin) {
                 wait.pause(std::max<perf::Nanoseconds>(1,perf::Nanoseconds(begin-double(now))));
                 continue;
             }
-            // Never replay a backlog at the cost of live audio. A slow
-            // frame advances the sequence number, leaving a measurable gap.
-            if(double(now)>=due+delta()){advance();continue;}
             work.time=frame_time(index,work.snap->scene.frame_rate);
             work.stamp.deadline=deadline;
             if(!play_input(work))return result;
             auto row=work.trace;
-            row.ticket=sample.ticket;row.sampled_frame=std::llround(sample.position*clock->fps);
+            row.ticket=sample.ticket;row.sampled_frame=frameAt(sample.position);
             row.frame=index;row.sequence=sequence;row.clocked=true;row.submitted=now;
-            row.slot=slot;row.refresh=pulse.interval;
+            row.slot=slot;row.refresh=plan.refresh;
             work.trace=row;
             auto done=render_work(engine,work,gate);
             const PhaseGuard phase{&clock->published,sample.revision};
@@ -180,6 +184,13 @@ requests::ClockEnd run_transport(Engine& engine,Work& work,requests::Admission& 
             }
             auto& r=done.result;
             if(!r.gpu) {
+                // A missed frame is not a failed renderer. Leave the
+                // sequence gap observable and resample the audio clock.
+                if(done.cancelled && !done.error && deadline<heartbeat && perf::ns()>deadline &&
+                   gate.current(work.stamp) && phase.current() && (!work.scrub || work.scrub->fresh())) {
+                    advance();
+                    continue;
+                }
                 // A cache miss can take longer than a clock heartbeat.
                 // Use the ordinary retry/deadline path for the rest of this play.
                 result.failed=gate.current(work.stamp) && !done.cancelled &&
@@ -187,7 +198,7 @@ requests::ClockEnd run_transport(Engine& engine,Work& work,requests::Admission& 
                 return result;
             }
             if(work.scrub)++work.scrub->shown;
-            grid.last=slot;
+            grid.last=plan.refresh ? slot : 0;
             if(!interactive && ceiling>16'000'000) {
                 if(slot && done.trace.transfer_ready>=now) {
                     costs[cursor]=done.trace.transfer_ready-now;

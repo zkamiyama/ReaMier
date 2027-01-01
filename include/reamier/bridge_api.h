@@ -33,7 +33,12 @@ enum ReaMierTransformParameter {
 };
 
 enum ReaMierFrameRequestFlags { REAMIER_REQUEST_OFFLINE = 1u << 0 };
-enum ReaMierFrameFlags { REAMIER_FRAME_NATIVE_BACKGROUND = 1u << 0 };
+enum ReaMierFrameFlags {
+  REAMIER_FRAME_NATIVE_BACKGROUND = 1u << 0,
+  /* EMPTY during live playback only. No exact picture is ready for this
+     instant. Do not compose a black frame in place of a missed deadline. */
+  REAMIER_FRAME_SKIP = 1u << 1
+};
 enum ReaMierFrameStatus {
   REAMIER_FRAME_OK = 0,
   /* Empty is a successful transparent result. No lease is acquired. */

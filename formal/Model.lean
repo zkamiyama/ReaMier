@@ -5238,4 +5238,47 @@ theorem sync_loop_bounds (t ms s l r : Int) (p o : Bool) (lo : l ≤ t) (hi : t 
     have := Int.emod_lt_of_pos (t - ms * s - l) (show 0 < r - l by omega)
     omega
   · exact ⟨lo, hi⟩
+
+-- Audio-clock preview admission. The next due time is exclusive. The
+-- captured audio heartbeat remains an independent absolute upper bound.
+def frameDeadline (sample next : Nat) := min sample (next - 1)
+theorem frame_deadline_both (s n t : Nat) (pos : 0 < n) :
+    t ≤ frameDeadline s n ↔ t ≤ s ∧ t < n := by unfold frameDeadline; omega
+theorem frame_deadline_invalid (s : Nat) : frameDeadline s 0 = 0 := by
+  unfold frameDeadline; omega
+
+def playbackFrame (active : Bool) (rounded first after : Int) : Int :=
+  if active && decide (0 ≤ first) && decide (first < after)
+  then min (max rounded first) (after - 1) else rounded
+theorem playback_frame_inside (r l h : Int) (lo : 0 ≤ l) (valid : l < h) :
+    l ≤ playbackFrame true r l h ∧ playbackFrame true r l h < h := by
+  simp [playbackFrame, lo, valid]; omega
+theorem playback_frame_unmapped (r l h : Int) : playbackFrame false r l h = r := rfl
+
+-- One outstanding prediction. 0 = no new work, 1 = request, 2 = next.
+def bridgePlan (playing continuous hit allowed ready : Bool) : Nat :=
+  if playing && continuous && allowed then (if ready then 0 else 2)
+  else if hit then 0 else 1
+def bridgeDeliver (playing hit recent : Bool) := hit || (!playing && recent)
+theorem bridge_exact_only (h r : Bool) : bridgeDeliver true h r = h := by
+  simp [bridgeDeliver]
+theorem bridge_prior_stopped (h r : Bool) : bridgeDeliver false h r = (h || r) := by
+  simp [bridgeDeliver]
+theorem bridge_prediction_requires_motion (p c h a r : Bool) :
+    bridgePlan p c h a r = 2 ↔ p ∧ c ∧ a ∧ ¬r := by
+  cases p <;> cases c <;> cases h <;> cases a <;> cases r <;> decide
+theorem bridge_discontinuity (p h a r : Bool) :
+    bridgePlan p false h a r = (if h then 0 else 1) := by simp [bridgePlan]
+theorem bridge_ready_no_duplicate (h : Bool) : bridgePlan true true h true true = 0 := rfl
+
+-- A changing shared clock is a miss, never permission to publish a
+-- frame from an unconfirmed generation. The writer reserves odd values.
+def bridgeStable (before after : Nat) : Bool :=
+  decide (before = after) && decide (before % 2 = 0)
+theorem bridge_generation_change (b a : Nat) (diff : b ≠ a) :
+    bridgeStable b a = false := by simp [bridgeStable,diff]
+theorem bridge_busy_rejected (b a : Nat) :
+    bridgeStable (2*b+1) a = false := by
+  have h : (2*b+1)%2 ≠ 0 := by omega
+  simp [bridgeStable,h]
 end ReaMier

@@ -702,6 +702,18 @@ def emitTransportCases : IO Unit := do
             IO.println s!"scrubEligible {flags} {bit (scrubEligible a b c d e)}"
             IO.println s!"rawExactSource {flags} {bit (rawExactSource a b c d e)}"
             IO.println s!"rawDirectInput {flags} {bit (rawDirectInput a b c d e)}"
+  for flags in [:32] do
+    let b := fun i => flags.testBit i
+    let plan := bridgePlan (b 0) (b 1) (b 2) (b 3) (b 4)
+    IO.println s!"bridgePlan {flags} {plan} {bit (bridgeDeliver (b 0) (b 2) (b 4))}"
+  for (s,n) in [(85,33),(84,85),(85,86),(0,0),(last,0),(0,last),(last,last),(1,1)] do
+    IO.println s!"frameDeadline {s} {n} {frameDeadline s n}"
+  for (b,a) in [(0,0),(1,1),(2,2),(2,3),(2,4),(last,last),(last-1,last-1),(last,0)] do
+    IO.println s!"bridgeStable {b} {a} {bit (bridgeStable b a)}"
+  for active in [false,true] do
+    for (r,l,h) in ([(300,270,300),(270,270,300),(269,270,300),(299,270,300),
+      (-1,0,1),(2,1,1),(7,-1,3),(9,5,4)] : List (Int × Int × Int)) do
+      IO.println s!"playbackFrame {bit active} {r} {l} {h} {playbackFrame active r l h}"
   -- Sample immediately around the grid and at the limits of a 64-bit clock.
   for (n,d,p) in [(0,0,0),(0,1,0),(0,0,1),(1,1,1),(0,1,1),
                   (99,100,17),(100,100,17),(116,100,17),(117,100,17),(118,100,17),

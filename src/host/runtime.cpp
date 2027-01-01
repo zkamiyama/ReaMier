@@ -1,4 +1,5 @@
 #include "runtime.hpp"
+#include "preview_playback.hpp"
 #include "viewer_disk_policy.hpp"
 #include "static_spans.hpp"
 #include "reamier/original_media.hpp"
@@ -147,7 +148,10 @@ void PreparedProject::isolate_unavailable_media() {
 void RenderWorker::invalidate_preview(){
     ++epoch_;
     pending_.reset();
-    hot_.clear();
+    // Only the worker populates hot_, and it drains retired_ before
+    // starting work for a new epoch. No pixel destruction on a live seek.
+    if(!hot_.empty())hot_.swap(retired_);
+    window_={};
     bytes_=0;
     active_=nullptr;
     refresh_=false;
@@ -157,43 +161,80 @@ std::uint64_t RenderWorker::preview_size(){
     std::lock_guard<std::mutex> lock(mutex_);
     return bytes_;
 }
+bool RenderWorker::try_snapshot(void* id,std::shared_ptr<const PreparedProject>& out){
+    std::unique_lock<std::mutex> lock(mutex_,std::try_to_lock);
+    if(!lock)return false;
+    const auto it=projects_.find(id);
+    out=it==projects_.end()?nullptr:it->second;
+    return true;
+}
+bool RenderWorker::clock_current(const PreparedProject& project) const {
+    return !window_.generation || (project.playback && project.playback->current(window_.generation));
+}
 std::shared_ptr<const Frame> RenderWorker::preview_now(void* id,
-        const std::shared_ptr<const PreparedProject>& snapshot,double time){
-    if(!snapshot || !std::isfinite(time)) return {};
-    std::lock_guard<std::mutex> lock(mutex_);
+        const std::shared_ptr<const PreparedProject>& snapshot,double time,double fps,std::uint64_t generation){
+    if(!snapshot || !std::isfinite(time))return {};
+    const bool playing=generation!=0;
+    std::unique_lock<std::mutex> lock(mutex_,std::defer_lock);
+    if(playing){
+        if(!lock.try_lock() || !snapshot->playback || !snapshot->playback->current(generation))return {};
+    } else lock.lock();
     auto it=projects_.find(id);
-    if(stopping_ || it==projects_.end() || it->second!=snapshot) return {};
-    if(active_!=snapshot.get()){
+    if(stopping_ || it==projects_.end() || it->second!=snapshot)return {};
+    auto window=window_;
+    const auto& quota=options_.preview_quota;
+    const auto limit=cache_share(quota?quota->limit(preview_ram::Tier::history):options_.preview_bytes);
+    const auto& scene=snapshot->scene;
+    // Two future pictures are useful when REAPER asks for consecutive
+    // frames in a burst. With no history, use only the next delivery slot.
+    const bool two=scene.width>0 && scene.height>0 &&
+        std::uint64_t(scene.width)*scene.height<=limit/8;
+    const bool reset=window.observe(time,fps,generation,two);
+    if(active_!=snapshot.get() || reset){
+        if(pending_)++preview_drops_;
         invalidate_preview();
         active_=snapshot.get();
+        window={};
+        window.observe(time,fps,generation,two);
     }
-    requested_=time;
-    auto exact=hot_.find(time);
-    auto prior=hot_.upper_bound(time);
-    bool recent=prior!=hot_.begin() && time-std::prev(prior)->first<=0.5;
-    if(playback_route(false,exact!=hot_.end(),recent)==1){
-        if(pending_) ++preview_drops_;
-        pending_.reset();
+    window_=window;
+    requested_=playing?window_.key(time):time;
+    const auto exact=hot_.find(requested_);
+    const bool hit=exact!=hot_.end();
+    auto candidate=exact;
+    if(!hit && !playing){
+        auto upper=hot_.upper_bound(time);
+        if(upper!=hot_.begin() && time-std::prev(upper)->first<=0.5)candidate=std::prev(upper);
+    }
+    std::shared_ptr<const Frame> image;
+    if(bridge_preview::deliver(playing,hit,candidate!=hot_.end()))
+        image=candidate->second.frame;
+    if(hit){
         ++preview_hits_;
         exact->second.touch=++tick_;
-        return exact->second.frame;
+    } else ++preview_fallbacks_;
+    const auto running=[&](double t){return running_==epoch_ && running_time_==t;};
+    std::optional<double> missing;
+    for(unsigned i=0;i<window_.count;++i){
+        const auto next=window_.next[i];
+        if(!hot_.count(next) && !running(next)){
+            missing=next;
+            break;
+        }
     }
-    ++preview_fallbacks_;
-    if(pending_ && pending_->time!=time) ++preview_drops_;
-    if(running_==epoch_ && running_time_==time) pending_.reset();
-    else if(!pending_ || pending_->time!=time){
-        auto job=std::make_unique<Job>();
-        job->project=snapshot;
-        job->time=time;
-        job->id=id;
-        job->epoch=epoch_;
-        job->preview=true;
-        job->options=options_;
-        job->configuration_generation=configuration_generation_;
-        pending_=std::move(job);
+    const auto choice=bridge_preview::plan(playing,window_.count!=0,hit,!scene.capture,!missing);
+    const auto target=choice==2?*missing:requested_;
+    const bool enqueue=choice && !running(target);
+    if(pending_ && (!enqueue || pending_->time!=target)){
+        ++preview_drops_;
+        pending_.reset();
+    }
+    if(enqueue && !pending_){
+        pending_=PreviewRequest{id,snapshot,target,choice==2};
         wake_.notify_one();
     }
-    return recent?std::prev(prior)->second.frame:nullptr;
+    if(!clock_current(*snapshot))return {};
+    return image; // Bridge handoff
 }
 void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> frame,const std::string& warning,
                                   preview_ram::Lease prepaid){
@@ -206,14 +247,17 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
     auto& candidate=incoming.frame;
     std::lock_guard<std::mutex> lock(mutex_);
     running_=0;
-    if(stopping_ || job.epoch!=epoch_ || job.configuration_generation!=configuration_generation_) return;
+    if(stopping_ || job.epoch!=epoch_ || job.configuration_generation!=configuration_generation_ ||
+       !clock_current(*job.project))return;
     const bool current=publish_preview(active_==job.project.get(),
         job.configuration_generation==configuration_generation_,requested_==job.time);
     if(current && !warning.empty()) errors_[job.id]=warning.substr(0,4096);
     // A frame completed just behind playback can feed the fallback cache.
     // Never evict the exact frame or send a host refresh for a fallback.
-    const bool recent=requested_>job.time && requested_-job.time<=0.5 && !hot_.count(requested_);
-    if(!candidate || !keep_preview(active_==job.project.get(),current,true,recent)) return;
+    const bool recent=!window_.generation && requested_>job.time &&
+        requested_-job.time<=0.5 && !hot_.count(requested_);
+    const bool future=window_.contains(job.time);
+    if(!candidate || !keep_preview(active_==job.project.get(),current || future,true,recent)) return;
     const auto cost=candidate->rgba.size();
     // The unchanged no-quota mode keeps its old retention behavior. With a
     // shared owner, active delivery may use a different, bounded allowance.
@@ -228,7 +272,8 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
             return bool(incoming.prepaid);
         };
         const bool history=bytes<=cache && acquire(preview_ram::Tier::history);
-        if(!history && (!current || !acquire(preview_ram::Tier::delivery))) return;
+        const bool next=future && job.time==window_.next[0];
+        if(!history && ((!current && !next) || !acquire(preview_ram::Tier::delivery))) return;
         limit=history?cache:cost;
         candidate=preview_ram::pin(std::move(candidate),std::move(incoming.prepaid));
     }
@@ -242,6 +287,9 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
     }
     if(hot_.emplace(job.time,Entry{std::move(candidate),++tick_}).second) bytes_+=cost;
     if(current) refresh_=true;
+    if(future && window_.count==2 && job.time==window_.next[0] && !pending_ &&
+       jobs_.empty() && cost<=limit/2 && !hot_.count(window_.next[1]))
+        pending_=PreviewRequest{job.id,job.project,window_.next[1],true};
 }
 
 RenderWorker::RenderWorker(RendererOptions options,std::function<void()> hook) : options_(options), before_preview_(std::move(hook)), thread_([this] { run(); }) {
@@ -416,8 +464,14 @@ void RenderWorker::run() {
         {
             std::unique_lock<std::mutex> lock(mutex_);
             const auto stale=[&]{return archive.epoch() && archive.epoch()!=epoch_;};
-            if(!ahead) wake_.wait(lock, [&] { return stopping_ || pending_ || !jobs_.empty() || stale(); });
+            if(!ahead) wake_.wait(lock, [&] { return stopping_ || pending_ || !jobs_.empty() || stale() || !retired_.empty(); });
             if (stopping_ && jobs_.empty()) return;
+            if(!retired_.empty()){
+                decltype(retired_) discard;
+                discard.swap(retired_);
+                lock.unlock();
+                continue;
+            }
             if(stale()) {
                 // A closed project or a smaller budget may never submit
                 // another preview. Drop its RAM and spool without holding
@@ -432,7 +486,23 @@ void RenderWorker::run() {
             const Job* front=jobs_.empty()?nullptr:jobs_.front().get();
             if(!front && pending_){
                 ahead.reset();
-                job=std::move(pending_);
+                auto request=std::move(*pending_);
+                pending_.reset();
+                if(!clock_current(*request.project))continue;
+                try {
+                    job=std::make_unique<Job>();
+                    job->id=request.id;
+                    job->project=std::move(request.project);
+                    job->time=request.time;
+                    job->epoch=epoch_;
+                    job->preview=true;
+                    job->forecast=request.forecast;
+                    job->options=options_;
+                    job->configuration_generation=configuration_generation_;
+                } catch(const std::bad_alloc&) {
+                    ++preview_drops_;
+                    continue;
+                }
                 running_=job->epoch;
                 running_time_=job->time;
             } else if(ahead && take_prediction(front!=nullptr,front && front->offline,
@@ -481,7 +551,7 @@ void RenderWorker::run() {
             Scene scene = prepared.scene;
             scene.snapshot=job->project;
             scene.preview_history=job->preview;
-            scene.speculative=job->speculative;
+            scene.speculative=job->speculative || job->forecast;
             scene.available_bytes=trim_bytes(UINT64_MAX,available_memory(),2ULL<<30);
             if(job->epoch || job->speculative) {
                 bool admitted=false;
@@ -493,10 +563,11 @@ void RenderWorker::run() {
                     std::lock_guard<std::mutex> lock(mutex_);
                     const bool same=task->configuration_generation==configuration_generation_ && !stopping_;
                     if(task->epoch) {
-                        const bool recent=requested_>task->time && requested_-task->time<=0.5 &&
+                        const bool recent=!window_.generation && requested_>task->time && requested_-task->time<=0.5 &&
                                           !hot_.count(requested_);
-                        return stop_work(false,keep_preview(same && task->epoch==epoch_,
-                            requested_==task->time,admitted,recent),!jobs_.empty());
+                        const bool valid=same && task->epoch==epoch_ && clock_current(*task->project);
+                        return stop_work(false,keep_preview(valid,requested_==task->time ||
+                            window_.contains(task->time),admitted,recent),!jobs_.empty());
                     }
                     const auto* front=jobs_.empty()?nullptr:jobs_.front().get();
                     const bool match=front && front->offline && front->project==task->project &&

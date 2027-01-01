@@ -1896,7 +1896,12 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
         v.use_display=false;v.preview_cpu=false;v.dirty=true;
     }
     const auto rate=snap->scene.frame_rate;
-    const auto frame=std::llround(seconds*rate.to_double());
+    const auto loop=ram::selection(background.loop_start,background.loop_end,rate);
+    // Pinned composition times have already been mapped out of the
+    // editor's coordinate system and cannot use its loop indices.
+    const bool insideLoop=playing && !locked && seconds>=background.loop_start && seconds<background.loop_end;
+    const auto frame=transport_policy::playback_frame(insideLoop,std::llround(seconds*rate.to_double()),
+                                                      loop.first,loop.first+ram::Index(loop.count));
     const auto time=frame_time(frame,rate);
     const auto now=perf::ns();
     if(v.wanted.id && !playing && v.desiredTime!=time) v.forget();
@@ -1953,7 +1958,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     bool moved=w.mx!=v.oldX || w.my!=v.oldY;
     if(moved) v.sampleStatus.clear();
     const bool current=!playing && !v.dirty && v.lastAccepted==v.wanted.id && v.error.empty() &&
-        v.shown==snap && v.image && v.stamp==frame_time(std::llround(seconds*snap->scene.frame_rate.to_double()),snap->scene.frame_rate);
+        v.shown==snap && v.image && v.stamp==time;
     if(picking) {
         const auto& s=v.settings;
         if(w.keys.find(char(27))!=std::string::npos) {
@@ -2058,9 +2063,7 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     Affine toLocal=identity_affine,toCanvas=identity_affine;
     if(!coords.empty()) {
         try {
-            const auto rate=snap->scene.frame_rate;
-            const auto at=frame_time(std::llround(seconds*rate.to_double()),rate);
-            auto matrix=guideMatrix(*snap,at,stageId);
+            auto matrix=guideMatrix(*snap,time,stageId);
             if(!matrix) coords.clear();
             else { toLocal=*matrix; toCanvas=inverse(toLocal); }
         } catch(const std::invalid_argument&) { coords.clear(); }
@@ -2230,7 +2233,6 @@ void tick(void* root,void* project,Snapshot snap,double seconds,RendererOptions 
     // Host time is sampled on the UI thread. Once a working Vulkan
     // surface is established, send clock updates instead of frame jobs.
     const Transport::Sample beat{background.sampled?background.sampled:now,seconds,ticket};
-    const auto loop=ram::selection(background.loop_start,background.loop_end,rate);
     const bool inRange=background.loop_end<=background.loop_start ||
         (loop.count && seconds>=background.loop_start && seconds<background.loop_end &&
          (background.loop_end-background.loop_start)*rate.to_double()>double(loop.count)-.75);

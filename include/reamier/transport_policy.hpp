@@ -14,6 +14,21 @@ constexpr bool can_issue(bool moving,std::uint64_t sequence) noexcept {
     return sequence>=1 && (sequence==1 || moving);
 }
 
+// The heartbeat grants a maximum lifetime. An image superseded by its
+// successor expires earlier, even when a transfer is already in flight.
+constexpr std::uint64_t frame_deadline(std::uint64_t sampleDeadline,std::uint64_t nextDue) noexcept {
+    if(!nextDue)return 0;
+    return sampleDeadline<nextDue ? sampleDeadline : nextDue-1;
+}
+
+// Rounding a sample just inside either loop boundary can select a frame
+// outside the loop. All playback paths share the same half-open range.
+constexpr std::int64_t playback_frame(bool loopActive,std::int64_t rounded,
+                                      std::int64_t first,std::int64_t after) noexcept {
+    if(!loopActive || first<0 || after<=first)return rounded;
+    return rounded<first ? first : rounded>=after ? after-1 : rounded;
+}
+
 // Queue half a refresh before the audio due time for aligned presentation.
 // Preserve the later midpoint otherwise. Zero requests ordinary pacing (ns).
 constexpr std::uint64_t handoff_target(bool align,std::uint64_t due,std::uint64_t refresh) noexcept {

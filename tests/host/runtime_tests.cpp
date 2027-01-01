@@ -2,6 +2,7 @@
 #include "comp_bake.hpp"
 #include <chrono>
 #include "preview_archive.hpp"
+#include "preview_playback.hpp"
 #include "runtime.hpp"
 #include "static_spans.hpp"
 #include "viewer_idle_reuse.hpp"
@@ -190,8 +191,78 @@ static void idle_edit_ranges() {
     edit=p;edit.scene.media[0].original_rotation=1;
     check(!rv::idle::compare(p,edit).keep(10,11),"Media definition changed without invalidation");
 }
+static void bridge_playback() {
+    const double fps=30000./1001;
+    const auto at=[&](int n){return (n+30)/fps-.001;};
+    bridge_preview::Window w;
+    check(w.observe(at(0),fps,2,true) && !w.count,"Bridge predicted on startup");
+    check(!w.observe(at(0),fps,2,true) && !w.count,"A poll started playback");
+    for(int i=1;i<=3000;++i) {
+        check(!w.observe(at(i),fps,2,true) && w.count==2 &&
+              w.contains(w.key(at(i+1))) && w.contains(w.key(at(i+2))) &&
+              !w.contains(w.key(at(i+3))),"Bridge forecast drift or unbounded prediction");
+    }
+    check(w.observe(at(0),fps,2,true) && !w.count,"Loop retained a future frame");
+    check(!w.observe(at(1),fps,2,false) && w.count==1,"Delivery-only Bridge forecast overflow");
+    check(w.observe(at(2),fps,4,true) && !w.count,"Changed clock retained forecast");
+    check(w.observe(at(3),24,4,true) && !w.count,"Changed rate retained forecast");
+
+    auto project=std::make_shared<PreparedProject>();
+    project->scene.width=8;project->scene.height=8;
+    project->scene.frame_rate={30000,1001};
+    auto playback=std::make_shared<PreviewPlayback>();
+    project->playback=playback;
+    playback->publish({1,1});
+    RendererOptions cfg;
+    cfg.preview_bytes=4096;
+    auto quota=cfg.preview_quota=std::make_shared<preview_ram::Quota>();
+    quota->configure(cfg.preview_bytes,false);
+    quota->observe([]{return preview_ram::HostRam{};},UINT64_MAX);
+    RenderWorker worker(cfg);
+    int owner;
+    worker.publish(&owner,project);
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(8);
+    const auto pause=[&](){
+        check(std::chrono::steady_clock::now()<until,"Bridge forecast timed out");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    const auto request=[&](int n,std::uint64_t token) {
+        // A live callback can skip a contended lock. Only retry a skipped
+        // observation; a cache miss must remain a miss in this test.
+        const auto before=worker.diagnostics();
+        for(;;){
+            auto result=worker.preview_now(&owner,project,at(n),fps,token);
+            const auto after=worker.diagnostics();
+            if(after.preview_fallbacks!=before.preview_fallbacks ||
+               after.preview_hits!=before.preview_hits)return result;
+            pause();
+        }
+    };
+    std::shared_ptr<const PreparedProject> snapshot;
+    while(!worker.try_snapshot(&owner,snapshot))pause();
+    check(snapshot==project,"Wrong nonblocking snapshot");
+    check(!request(0,2),"Cold bridge returned a picture");
+    while(!worker.take_refresh())pause();
+    auto held=request(0,2);
+    check(held && !request(1,2),"Live playback substituted an older picture");
+    while(worker.preview_size()!=3*256)pause();
+    check(!worker.take_refresh(),"Speculation requested a host refresh");
+    check(request(2,2) && request(3,2),"Missing adjacent frames in a burst");
+    check(!request(0,2),"Seek reused a frame from a previous epoch");
+    while(!worker.take_refresh())pause();
+    playback->publish({-1,1});
+    check(!worker.preview_now(&owner,project,at(0),fps,2) && !request(0,4),
+          "Stale clock accepted the previous frame");
+    worker.forget(&owner);
+    while(!worker.try_snapshot(&owner,snapshot))pause();
+    check(!snapshot && held->rgba.size()==256,"Closing project invalidated an owned image");
+    while(quota->used(preview_ram::Tier::history)!=256)pause();
+    held.reset();
+    check(!quota->used(preview_ram::Tier::history),"Bridge quota survived its final lease");
+}
 int main() {
     try {
+        bridge_playback();
         idle_edit_ranges();
         nested_boundaries();
         branch_edits();

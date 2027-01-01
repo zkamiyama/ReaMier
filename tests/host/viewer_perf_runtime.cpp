@@ -88,6 +88,21 @@ void idlePlayback() {
         reference.push_back(previewPixels);
     }
     for(int i=0;i<6;++i)require(reference[i]!=reference[(i+1)%6],"Indistinct reference");
+    // At the end of a loop a positive 1 ms offset wraps the first
+    // sample to 0.499 s. Rounding to 0.5 would render outside [0.2,0.5).
+    // Exercise the real per-tick fallback independently of GPU pacing.
+    {
+        auto loop=idle;
+        loop.speed=1;loop.loop_start=.2;loop.loop_end=.5;loop.syncMs=1;
+        previewPixels.clear();
+        ticks_until([]{return !previewPixels.empty();},[&] {
+            rv::tick(&owner,&owner,snap,.499,opt,false,false,{},nullptr,true,{},{},loop);
+        },"No loop boundary frame in the CPU fallback");
+        require(previewPixels==reference[4],"Playing Viewer rounded beyond the loop");
+        previewPixels.clear();
+        ticks_until([]{return !previewPixels.empty();},[&]{tick(5);},"No stopped frame after loop test");
+        require(previewPixels==reference[5],"Loop clamped a stopped cursor");
+    }
     auto until=Clock::now()+std::chrono::milliseconds(900);
     while(Clock::now()<until) {tick(5);std::this_thread::sleep_for(std::chrono::milliseconds(15));}
     require(!q->used(preview_ram::Tier::history),"Busy host admitted a background frame");

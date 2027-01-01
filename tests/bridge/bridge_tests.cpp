@@ -326,6 +326,19 @@ void video_tests() {
 
     host.backend.status = REAMIER_FRAME_EMPTY;
     frame = render(host); pixel(frame, {0, 0, 0, 255}); frame->Release();
+    host.backend.flags = REAMIER_FRAME_SKIP;
+    frame = render(host); pixel(frame, {0, 0, 0, 255}); frame->Release(); // Offline ignores SKIP.
+    CHECK(mode->set(plugin.plugin, CLAP_RENDER_REALTIME));
+    const auto missed = host.backend.released;
+    CHECK(!render(host) && host.backend.released == missed && host.backend.leases == 0);
+    CHECK(host.native_reads == reads + 1 && host.backend.errors.empty());
+    host.backend.flags |= REAMIER_FRAME_NATIVE_BACKGROUND;
+    frame = render(host); CHECK(frame == host.native); frame->Release();
+    saved_native = host.native;
+    host.native = nullptr;
+    CHECK(!render(host) && host.backend.released == missed);
+    host.native = saved_native;
+    CHECK(mode->set(plugin.plugin, CLAP_RENDER_OFFLINE));
     host.backend.flags = REAMIER_FRAME_NATIVE_BACKGROUND;
     frame = render(host); CHECK(frame == host.native); frame->Release();
 

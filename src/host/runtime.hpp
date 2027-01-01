@@ -1,5 +1,6 @@
 #pragma once
 #include "reamier/bridge_api.h"
+#include "reamier/bridge_preview.hpp"
 #include "reamier/model.hpp"
 #include "reamier/renderer.hpp"
 #include "source_loading.hpp"
@@ -74,7 +75,9 @@ struct PreparedProject {
 class RenderWorker {
 public:
     explicit RenderWorker(RendererOptions options = {},std::function<void()> before_preview = {});
-    std::shared_ptr<const Frame> preview_now(void*,const std::shared_ptr<const PreparedProject>&,double);
+    std::shared_ptr<const Frame> preview_now(void*,const std::shared_ptr<const PreparedProject>&,double,
+                                             double fps=0,std::uint64_t generation=0);
+    bool try_snapshot(void*,std::shared_ptr<const PreparedProject>&);
     bool take_refresh(){return refresh_.exchange(false);}
     std::uint64_t preview_size();
     ~RenderWorker();
@@ -100,6 +103,7 @@ private:
         bool preview=false;
         void* id=nullptr;
         std::uint64_t epoch=0;
+        bool forecast=false;
         bool offline=false, speculative=false;
         RendererOptions options;
         std::uint64_t configuration_generation = 0;
@@ -122,14 +126,24 @@ private:
     void invalidate_preview();
     void finish_preview(const Job&,std::shared_ptr<const Frame>,const std::string&,preview_ram::Lease prepaid={});
     struct Entry { std::shared_ptr<const Frame> frame; std::uint64_t touch; };
-    std::map<double,Entry> hot_;
+    std::map<double,Entry> hot_,retired_;
     std::vector<std::pair<double,std::shared_ptr<const Frame>>> evicted_;
     const PreparedProject* active_=nullptr;
     std::uint64_t cancelled_jobs_=0;
     std::uint64_t preview_hits_=0,preview_drops_=0,preview_fallbacks_=0,archive_hits_=0;
     std::uint64_t epoch_=1,running_=0,tick_=0,bytes_=0;
     double requested_=0,running_time_=0;
-    std::unique_ptr<Job> pending_;
+    // The live callback only updates a single slot. Allocate the Job and
+    // copy potentially large options on its consumer, off the video thread.
+    struct PreviewRequest {
+        void* id;
+        std::shared_ptr<const PreparedProject> project;
+        double time;
+        bool forecast;
+    };
+    std::optional<PreviewRequest> pending_;
+    bridge_preview::Window window_;
+    bool clock_current(const PreparedProject&) const;
     std::atomic<bool> refresh_{false};
     std::function<void()> before_preview_;
     std::thread thread_;
