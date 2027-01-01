@@ -185,6 +185,12 @@ constexpr bool reuse_node(bool pure,bool source,bool time,bool region) {
     return pure && source && time && region;
 }
 
+// Coherence alone does not imply fast CPU reads. Keep system memory
+// ahead of device-local heaps and rank cached readback within each group.
+constexpr int host_heap_order(bool readback,bool local,bool cached) noexcept {
+    return readback ? 2*int(local)+int(!cached) : int(local);
+}
+
 constexpr bool allow_local(std::uint64_t usage,std::uint64_t budget,std::uint64_t bytes) {
     return can_reserve(usage,bytes,budget-budget/8);
 }

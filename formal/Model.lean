@@ -5308,4 +5308,40 @@ theorem evict_future_last (a b : Nat) :
     evictBefore false true a b = true ∧ evictBefore true false a b = false := by simp [evictBefore]
 theorem evict_equal_lru (f : Bool) (a b : Nat) :
     evictBefore f f a b = decide (a < b) := by simp [evictBefore]
+
+-- Only grow the prediction set within the existing Bridge share.
+def bridgeSlots (fast : Bool) (pixels limit : Nat) :=
+  if pixels = 0 ∨ limit / 8 < pixels then 1
+  else if fast ∧ pixels ≤ limit / 16 then 4 else 2
+theorem bridge_slots_bounded (f : Bool) (p l : Nat) :
+    1 ≤ bridgeSlots f p l ∧ bridgeSlots f p l ≤ 4 := by
+  unfold bridgeSlots
+  split
+  · omega
+  · split <;> omega
+theorem bridge_slots_history (f : Bool) (p l : Nat) (many : bridgeSlots f p l > 1) :
+    0 < p ∧ bridgeSlots f p l * p * 4 ≤ l := by
+  unfold bridgeSlots at *
+  by_cases small : p = 0 ∨ l / 8 < p
+  · simp [small] at many
+  simp only [if_neg small] at *
+  split <;> omega
+theorem bridge_slots_zero (f : Bool) (p : Nat) : bridgeSlots f p 0 = 1 := by
+  unfold bridgeSlots
+  split
+  · omega
+  · split <;> omega
+
+-- Rank only already-compatible host-visible, coherent heap types.
+def hostHeapOrder (readback localHeap cached : Bool) : Nat :=
+  if readback then (if localHeap then 2 else 0) + (if cached then 0 else 1)
+  else if localHeap then 1 else 0
+theorem host_read_cached_first (l : Bool) :
+    hostHeapOrder true l true < hostHeapOrder true l false := by cases l <;> decide
+theorem host_heap_preference (r a b : Bool) :
+    hostHeapOrder r false a < hostHeapOrder r true b := by
+  cases r <;> cases a <;> cases b <;> decide
+theorem host_heap_reachable (r l c : Bool) : hostHeapOrder r l c < 4 := by
+  cases r <;> cases l <;> cases c <;> decide
+theorem host_write_order (l c : Bool) : hostHeapOrder false l c = (if l then 1 else 0) := by rfl
 end ReaMier

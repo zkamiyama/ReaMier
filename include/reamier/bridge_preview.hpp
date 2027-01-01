@@ -16,6 +16,10 @@ constexpr bool deliver(bool playing,bool hit,bool recent) noexcept {
 constexpr unsigned horizon(unsigned elapsed) noexcept {
     return elapsed>=7?8u:elapsed+1;
 }
+constexpr unsigned slots(bool fast,std::uint64_t pixels,std::uint64_t limit) noexcept {
+    if(!pixels || pixels>limit/8)return 1;
+    return fast && pixels<=limit/16?4u:2u;
+}
 constexpr bool evict_before(bool left_future,bool right_future,
                             std::uint64_t left_touch,std::uint64_t right_touch) noexcept {
     return left_future!=right_future ? !left_future : left_touch<right_touch;
@@ -27,7 +31,7 @@ constexpr bool evict_before(bool left_future,bool right_future,
 struct Window {
     std::uint64_t generation=0;
     double rate=0,last=0;
-    double next[2]{};
+    double next[4]{};
     unsigned count=0,steps=0,lead=1,faster=0;
 
     // Match the nanosecond resolution of Time::from_seconds. Always
@@ -36,7 +40,14 @@ struct Window {
         return std::abs(t)<1e10 ? std::round(t*1e9)/1e9 : t;
     }
     bool contains(double t) const noexcept {
-        return (count && t==next[0]) || (count>1 && t==next[1]);
+        for(unsigned i=0;i<count;++i)if(next[i]==t)return true;
+        return false;
+    }
+    template<class Ready>
+    unsigned missing(Ready ready) const noexcept {
+        unsigned i=0;
+        while(i<count && ready(next[i]))++i;
+        return i;
     }
     // The number of forward requests observed during a render estimates
     // how far ahead to start. A single fast cache hit must not immediately
@@ -51,27 +62,27 @@ struct Window {
     // A longer lead skips unreachable timestamps, never reserves more
     // pictures. Preserve an image in flight or already ready until due.
     template<class Ready>
-    void retarget(unsigned slots,Ready ready) noexcept {
-        if(lead==8 && slots>1)slots=1;
+    void retarget(unsigned capacity,Ready ready) noexcept {
+        if(capacity>4)capacity=4;
         unsigned used=0;
-        for(unsigned i=0;i<count && used<slots;++i)
+        for(unsigned i=0;i<count && used<capacity;++i)
             if(next[i]>key(last) && ready(next[i]))next[used++]=next[i];
-        if(used<slots){
-            const auto first=key(last+lead/rate);
-            if(!used || next[0]!=first)next[used++]=first;
-            if(used<slots)next[used++]=key(last+(lead+1)/rate);
-        }
         count=used;
-        if(count==2 && next[0]>next[1]){
-            const auto temp=next[0];
-            next[0]=next[1];
-            next[1]=temp;
+        for(unsigned step=lead;step<=8 && count<capacity;++step){
+            const auto t=key(last+step/rate);
+            if(contains(t))continue;
+            unsigned i=count++;
+            while(i && t<next[i-1]){
+                next[i]=next[i-1];
+                --i;
+            }
+            next[i]=t;
         }
     }
     // True means old jobs and cache entries must be retired. The new
     // observation is already the first anchor after the discontinuity.
     template<class Ready>
-    bool observe(double t,double fps,std::uint64_t token,bool two,Ready ready) noexcept {
+    bool observe(double t,double fps,std::uint64_t token,unsigned capacity,Ready ready) noexcept {
         const bool playing=token!=0;
         const bool same=token==generation && (!playing || rate==fps);
         const bool repeat=same && playing && key(t)==key(last);
@@ -82,12 +93,12 @@ struct Window {
         last=t;
         if(advance) {
             ++steps;
-            retarget(two?2:1,ready);
+            retarget(capacity,ready);
         } else if(!repeat){
             count=steps=faster=0;
             lead=1;
         }
-        else if(!two && count>1)count=1;
+        else if(count>capacity)count=capacity;
         return !same || (playing && !repeat && !advance);
     }
 };

@@ -185,19 +185,19 @@ std::shared_ptr<const Frame> RenderWorker::preview_now(void* id,
     const auto& quota=options_.preview_quota;
     const auto limit=cache_share(quota?quota->limit(preview_ram::Tier::history):options_.preview_bytes);
     const auto& scene=snapshot->scene;
-    // Two future pictures are useful when REAPER asks for consecutive
-    // frames in a burst. With no history, use only the next delivery slot.
-    const bool two=scene.width>0 && scene.height>0 &&
-        std::uint64_t(scene.width)*scene.height<=limit/8;
+    // Absorb consecutive requests at high frame rates within the existing
+    // hot cache. With no history, use only the next delivery slot.
+    const auto pixels=scene.width>0 && scene.height>0 ? std::uint64_t(scene.width)*scene.height : 0;
+    const auto capacity=bridge_preview::slots(fps>=50,pixels,limit);
     const auto running=[&](double t){return running_==epoch_ && running_time_==t;};
     const auto ready=[&](double t){return running(t) || hot_.count(t);};
-    const bool reset=window.observe(time,fps,generation,two,ready);
+    const bool reset=window.observe(time,fps,generation,capacity,ready);
     if(active_!=snapshot.get() || reset){
         if(pending_)++preview_drops_;
         invalidate_preview();
         active_=snapshot.get();
         window={};
-        window.observe(time,fps,generation,two,ready);
+        window.observe(time,fps,generation,capacity,ready);
     }
     window_=window;
     requested_=playing?window_.key(time):time;
@@ -215,16 +215,10 @@ std::shared_ptr<const Frame> RenderWorker::preview_now(void* id,
         ++preview_hits_;
         exact->second.touch=++tick_;
     } else ++preview_fallbacks_;
-    std::optional<double> missing;
-    for(unsigned i=0;i<window_.count;++i){
-        const auto next=window_.next[i];
-        if(!ready(next)){
-            missing=next;
-            break;
-        }
-    }
-    const auto choice=bridge_preview::plan(playing,window_.count!=0,hit,!scene.capture,!missing);
-    const auto target=choice==2?*missing:requested_;
+    const auto missing=window_.missing(ready);
+    const auto choice=bridge_preview::plan(playing,window_.count!=0,hit,!scene.capture,
+                                           missing==window_.count);
+    const auto target=choice==2?window_.next[missing]:requested_;
     const bool enqueue=choice && !running(target);
     if(pending_ && (!enqueue || pending_->time!=target)){
         ++preview_drops_;
@@ -292,9 +286,10 @@ void RenderWorker::finish_preview(const Job& job,std::shared_ptr<const Frame> fr
     }
     if(hot_.emplace(job.time,Entry{std::move(candidate),++tick_}).second) bytes_+=cost;
     if(current) refresh_=true;
-    if(future && window_.count==2 && job.time==window_.next[0] && !pending_ &&
-       jobs_.empty() && cost<=limit/2 && !hot_.count(window_.next[1]))
-        pending_=PreviewRequest{job.id,job.project,window_.next[1],true};
+    if(job.forecast && !pending_ && jobs_.empty() && window_.count && cost<=limit/window_.count){
+        const auto i=window_.missing([&](double t){return hot_.count(t);});
+        if(i<window_.count)pending_=PreviewRequest{job.id,job.project,window_.next[i],true};
+    }
 }
 
 RenderWorker::RenderWorker(RendererOptions options,std::function<void()> hook) : options_(options), before_preview_(std::move(hook)), thread_([this] { run(); }) {
@@ -504,9 +499,9 @@ void RenderWorker::run() {
                 if(request.forecast){
                     // A pending request may have been chosen while a slower
                     // render was in progress. Rebase it on the latest cost.
-                    window_.retarget(window_.count,[&](double t){return hot_.count(t);});
-                    unsigned i=0;
-                    while(i<window_.count && hot_.count(window_.next[i]))++i;
+                    const auto ready=[&](double t){return hot_.count(t);};
+                    window_.retarget(window_.count,ready);
+                    const auto i=window_.missing(ready);
                     if(i==window_.count)continue;
                     request.time=window_.next[i];
                 }

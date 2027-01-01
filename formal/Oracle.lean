@@ -709,6 +709,14 @@ def emitTransportCases : IO Unit := do
     for r in [false,true] do
       for (a,b) in [(0,last),(last,0),(1,1)] do
         IO.println s!"evictBefore {bit l} {bit r} {a} {b} {bit (evictBefore l r a b)}"
+  for f in [false,true] do
+    for (p,l) in [(0,0),(0,last),(1,0),(1,7),(1,8),(2,31),(2,32),(last,last),
+        (last/16,last),(last/16+1,last),(last/8,last),(last/8+1,last)] do
+      IO.println s!"bridgeSlots {bit f} {p} {l} {bridgeSlots f p l}"
+  for r in [false,true] do
+    for l in [false,true] do
+      for c in [false,true] do
+        IO.println s!"hostHeapOrder {bit r} {bit l} {bit c} {hostHeapOrder r l c}"
   for elapsed in [0,1,2,3,6,7,8,9,4294967295] do
     IO.println s!"bridgeHorizon {elapsed} {bridgeHorizon elapsed}"
   for flags in [:32] do

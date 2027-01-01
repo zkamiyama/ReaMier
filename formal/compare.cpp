@@ -363,6 +363,13 @@ int main() {
         } else if (op=="evictBefore") {
             std::uint64_t left,right; std::cin>>a>>b>>left>>right>>v;
             ok=bridge_preview::evict_before(a,b,left,right)==bool(v);
+        } else if (op=="bridgeSlots") {
+            std::uint64_t pixels,limit; unsigned expected;
+            std::cin>>a>>pixels>>limit>>expected;
+            ok=bridge_preview::slots(a,pixels,limit)==expected;
+        } else if (op=="hostHeapOrder") {
+            std::cin>>a>>b>>c>>v;
+            ok=host_heap_order(a,b,c)==v;
         } else if (op=="bridgeHorizon") {
             unsigned elapsed,expected; std::cin>>elapsed>>expected;
             ok=bridge_preview::horizon(elapsed)==expected;
@@ -1337,5 +1344,5 @@ int main() {
             std::cerr<<op<<" "<<a<<" "<<b<<" "<<c<<" "<<d<<" expected "<<v<<"\n";
     }
     std::cout<<cases<<" cases, "<<errors<<" differences\n";
-    return errors || cases!=43061;
+    return errors || cases!=43093;
 }
